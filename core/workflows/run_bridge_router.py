@@ -829,7 +829,9 @@ def _process_handoff(
         # A person closed it: the handoff is noted there and nothing starts.
         ok = _record_handoff(origin, run_id, handoff, write=OPEN)
         if start_rca and not _rca_exists(run_id, handoff, run_service):
-            _record_root_cause_not_started(origin, run_id, handoff, CASE_CLOSED)
+            _record_root_cause_not_started(
+                origin, run_id, handoff, {"reason": CASE_CLOSED}
+            )
         return ok
     if closer:
         # Any other close: the handoff opens a case linked to the closed one, as an
@@ -853,9 +855,9 @@ def _process_handoff(
         case_id = opened or handoff.case_id
     if not start_rca or _rca_exists(run_id, handoff, run_service):
         return ok
-    unbound = _root_cause_unserved(registry)
-    if unbound:
-        _record_root_cause_not_started(case_id, run_id, handoff, unbound)
+    unserved = _root_cause_unserved(registry)
+    if unserved:
+        _record_root_cause_not_started(case_id, run_id, handoff, unserved)
         return ok
     _start_root_cause(run_id, handoff, case_id)
     return ok
@@ -908,15 +910,38 @@ def _link_handoff_case(
         return False
 
 
-# What a root-cause run needs that this deployment does not bind, read the way a
-# hunt's preflight reads its own and against the same catalogue resolve_root_cause
-# grants from. An integration that cannot be reached binds nothing there either, so
-# the run it would have started could not have searched.
-def _root_cause_unserved(registry: Optional[MCPRegistry]) -> List[str]:
-    from core.workflows.hunt_preflight import capabilities
-    from core.workflows.playbook_resolver import ROOT_CAUSE_CAPABILITIES
+# Why this deployment cannot serve a root-cause run, as the not-started entry's
+# details, or None when it can. Asked as the plugin asks it: is a telemetry tool bound
+# that root cause reads? Against the same catalogue resolve_root_cause grants from. An
+# integration that cannot be reached binds nothing there either, so the run it would
+# have started could not have searched. Unread: None, and the run starts as before.
+def _root_cause_unserved(registry: Optional[MCPRegistry]) -> Optional[Dict[str, Any]]:
+    from core.integrations.integration_bridge_service import instances
+    from core.workflows.playbook_resolver import (
+        ROOT_CAUSE_CAPABILITIES,
+        _server_title,
+        root_cause_reads,
+        root_cause_tools,
+    )
 
-    return list(capabilities(registry, ROOT_CAUSE_CAPABILITIES)["unbound"])
+    try:
+        readable, other = root_cause_tools(registry)
+        if readable:
+            return None
+        if not other:
+            return {"unbound": list(ROOT_CAUSE_CAPABILITIES)}
+        named = instances()
+        # Titled as Integrations titles them, each once.
+        sources = [_server_title(t.get("server") or t["id"], named) for t in other]
+        reads = [_server_title(s, named) for s in root_cause_reads().values()]
+        return {
+            "reason": SOURCE_UNREADABLE,
+            "sources": list(dict.fromkeys(sources)),
+            "reads": list(dict.fromkeys(reads)),
+        }
+    except Exception:  # noqa: BLE001 - a missed check is a run that fails, as before
+        logger.exception("could not read which telemetry root cause can search")
+        return None
 
 
 # The case the run belongs to at this moment: the one it started on, or the one
@@ -3070,6 +3095,12 @@ def _start_root_cause(
             source_run_id,
         )
         return
+    # Turned off under Workflows: refused before any run row, so the case says why.
+    if result.get("disabled"):
+        _record_root_cause_not_started(
+            case_id, source_run_id, handoff, {"reason": WORKFLOW_DISABLED}
+        )
+        return
     # Read rather than assumed: execute_workflow refuses by returning, not by
     # raising, so nothing above catches a queue outage or a refused definition. The
     # row it left behind is finalised as failed, which _rca_exists does not count,
@@ -3196,31 +3227,61 @@ ROOT_CAUSE_NOT_STARTED = (
     "Root cause was not started: it needs a SIEM to search, and none is connected. "
     "Connect one, then run Root cause analysis on this case from Workflows."
 )
-# The reason in place of the unbound capabilities: a person closed the case.
+# The reasons in place of the unbound capabilities. A person closed the case:
 CASE_CLOSED = "case_closed"
 ROOT_CAUSE_NOT_STARTED_CLOSED = (
     "Root cause was not started: a person closed this case before the hunt's "
     "handoff arrived. Reopen the case, then run Root cause analysis on it from "
     "Workflows."
 )
+# A SIEM is connected, but not one root cause can read (#7315):
+SOURCE_UNREADABLE = "source_unreadable"
+ROOT_CAUSE_NOT_STARTED_UNREADABLE = (
+    "Root cause was not started: it can't read {sources} yet. Root cause reads "
+    "only {reads} so far. Once a supported SIEM is connected, run Root cause "
+    "analysis on this case from Workflows."
+)
+# Root cause analysis is turned off on Workflows:
+WORKFLOW_DISABLED = "workflow_disabled"
+ROOT_CAUSE_NOT_STARTED_DISABLED = (
+    "Root cause was not started: Root cause analysis is turned off under "
+    "Workflows. Turn it on there, then run it on this case."
+)
+
+
+def _not_started_text(why: Dict[str, Any]) -> str:
+    reason = why.get("reason")
+    if reason == CASE_CLOSED:
+        return ROOT_CAUSE_NOT_STARTED_CLOSED
+    if reason == WORKFLOW_DISABLED:
+        return ROOT_CAUSE_NOT_STARTED_DISABLED
+    if reason == SOURCE_UNREADABLE:
+        return ROOT_CAUSE_NOT_STARTED_UNREADABLE.format(
+            sources=_joined(why["sources"]), reads=_joined(why["reads"])
+        )
+    return ROOT_CAUSE_NOT_STARTED
+
+
+def _joined(names: List[str]) -> str:
+    return names[0] if len(names) < 2 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
 # Once per handoff, like the handoff itself: the terminal re-carries it, finds no
 # root-cause run (none was started) and asks again.
 def _record_root_cause_not_started(
-    case_id: Optional[str], run_id: str, handoff: TerminalHandoff, unbound: Any
+    case_id: Optional[str], run_id: str, handoff: TerminalHandoff, why: Dict[str, Any]
 ) -> None:
     from core.storage.service import OPEN
 
-    # ``unbound``: the capabilities this deployment lacks, or CASE_CLOSED.
-    closed = unbound == CASE_CLOSED
+    # ``why``: {"unbound": the capabilities this deployment lacks}, or a "reason"
+    # with what it names. Carried into the entry's details as is.
     if not case_id:
         logger.warning(
-            "root-cause run for handoff %s of %s not started (unbound: %s), and "
-            "there is no case to say so on",
+            "root-cause run for handoff %s of %s not started (%s), and there is no "
+            "case to say so on",
             handoff.case_id,
             run_id,
-            unbound if isinstance(unbound, str) else ", ".join(unbound),
+            why,
         )
         return
     try:
@@ -3229,16 +3290,8 @@ def _record_root_cause_not_started(
         _add_activity(
             case_id,
             "agent_run_root_cause_not_started",
-            ROOT_CAUSE_NOT_STARTED_CLOSED if closed else ROOT_CAUSE_NOT_STARTED,
-            (
-                {"run_id": run_id, "handoff_id": handoff.case_id, "reason": CASE_CLOSED}
-                if closed
-                else {
-                    "run_id": run_id,
-                    "handoff_id": handoff.case_id,
-                    "unbound": unbound,
-                }
-            ),
+            _not_started_text(why),
+            {"run_id": run_id, "handoff_id": handoff.case_id, **why},
             # Vigil's note about ending the work: never sealed (#6967).
             write=OPEN,
         )

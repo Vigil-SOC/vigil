@@ -80,6 +80,7 @@ from core.storage.service import (
     case_for_write,
     closed_refusal,
     merged_home,
+    readable_home,
 )
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
@@ -412,7 +413,8 @@ def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
 
 
 def _stored_close(session: Session, closure) -> dict:
-    """A stored close for a trail entry: category, channel, time, and the closer
+    """A stored close for a trail entry: category, channel, the run that closed it
+    (so a reader can tell a run from an unrecorded closer, #7154), time, and the closer
     only as a principal id. A stored closer that is text may be a name, which
     the hash must never hold, so it is marked unresolved instead."""
     from core.storage.models import Principal
@@ -423,6 +425,7 @@ def _stored_close(session: Session, closure) -> dict:
     return {
         "category": closure.closure_category,
         "channel": closure.close_channel,
+        "closed_by_run_id": closure.closed_by_run_id,
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
         **(
             {"closed_by": closure.closed_by}
@@ -1702,6 +1705,7 @@ class CaseWorkflowService:
         reopen_reason: Optional[str] = None,
         conclusion_choice: Optional[str] = None,
         conclusion_reason: Optional[str] = None,
+        source_threads: Optional[list] = None,
     ) -> Optional[int]:
         """Absorb ``source_case_id`` into ``target_case_id``.
 
@@ -1729,6 +1733,9 @@ class CaseWorkflowService:
         person's conclusion stands on it, and the target's differs or the source
         is challenged (``ConclusionChoiceNeeded``, a 422); any other merge's is
         ignored, and the target keeps its own.
+
+        The source's Slack threads move to the target; ``source_threads``, when
+        given, is filled with the refs it had, for the notice after the commit.
 
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
@@ -1770,7 +1777,7 @@ class CaseWorkflowService:
                 raise closed_refusal(
                     target_case_id,
                     case_trail.standing_close(session, target_case_id),
-                    home,
+                    readable_home(session, home),
                 )
             # The gate loads no findings; the merge moves them.
             session.expire(target, ["findings"])
@@ -1932,6 +1939,10 @@ class CaseWorkflowService:
             with _moving("indicator confirmations"):
                 move_confirmations(session, source_case_id, target_case_id)
                 session.flush()
+            # Its Slack threads follow, whoever holds the case; Jira stays (#6942).
+            from core.cases import slack_thread
+
+            threads = slack_thread.move_threads(session, source_case_id, target_case_id)
 
             _carry_leftovers(session, source, target, owner, merged_activity)
 
@@ -2025,4 +2036,6 @@ class CaseWorkflowService:
             )
         # After the commit, so a run told of the merge finds it made (#7105).
         _tell_moved_runs(source_case_id, target_case_id, merged_by)
+        if source_threads is not None:
+            source_threads.extend(threads)
         return moved_findings

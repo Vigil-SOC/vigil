@@ -2950,7 +2950,9 @@ def _proposal_answer(step) -> str:
 @requires("detections.read")
 def list_detection_rules(
     health: Optional[_HEALTH] = None,
-    tool: Optional[Literal["elastic", "splunk", "wazuh"]] = None,
+    tool: Optional[
+        Literal["elastic", "splunk", "wazuh", "azure_sentinel", "microsoft_defender"]
+    ] = None,
     q: Annotated[Optional[str], Field(max_length=200)] = None,
     offset: Annotated[int, Field(ge=0)] = 0,
     sort: Literal["worst", "most_fires", "fewest_fires", "name"] = "worst",

@@ -955,7 +955,8 @@ class WorkflowsService:
             }
         )
         try:
-            note_run_start(
+            await asyncio.to_thread(
+                note_run_start,
                 run_id=run_id,
                 actor=actor_principal,
                 origin_kind=resolved_origin,
@@ -981,7 +982,7 @@ class WorkflowsService:
         except Exception as exc:  # noqa: BLE001 - the row must not stay running
             logger.error("run %s: operator fields not resolved: %s", run_id, exc)
             run_service.finalize_run(run_id, status="failed", error=str(exc))
-            note_terminal(run_id, "failed", "")
+            await asyncio.to_thread(note_terminal, run_id, "failed", "")
             return {"success": False, "error": str(exc), "run_id": run_id}
 
         try:
@@ -999,7 +1000,7 @@ class WorkflowsService:
             )
         except SubjectsRefused as exc:  # the row must not stay running
             run_service.finalize_run(run_id, status="failed", error=str(exc))
-            note_terminal(run_id, "failed", "")
+            await asyncio.to_thread(note_terminal, run_id, "failed", "")
             return {"success": False, "error": str(exc), "run_id": run_id}
         try:
             job_id = await enqueue_run(job)
@@ -1007,7 +1008,7 @@ class WorkflowsService:
             run_service.finalize_run(
                 run_id, status="failed", error=f"Could not enqueue run: {exc}"
             )
-            note_terminal(run_id, "failed", "")
+            await asyncio.to_thread(note_terminal, run_id, "failed", "")
             logger.error("Could not enqueue workflow run %s: %s", run_id, exc)
             return {
                 "success": False,

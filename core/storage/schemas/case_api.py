@@ -248,7 +248,16 @@ class CaseClosureView(BaseModel):
     outcome: Optional[str] = None
     false_positive_cause: Optional[str] = None
     closed_by: str
+    # analyst, agent or jira: the old word, kept for API consumers.
     closed_by_kind: str
+    # Who closed it, in full: person, run (a Vigil workflow run), chat,
+    # api_token, mcp (an outside client), jira, local (dev mode's account) or
+    # unrecorded (the agent channel with no run on the row) (#7154).
+    closer_kind: Optional[
+        Literal[
+            "person", "run", "chat", "api_token", "mcp", "jira", "local", "unrecorded"
+        ]
+    ] = None
     closed_at: Optional[str] = None
     # When the standing conclusion was made: moves on an Agree, which closed_at
     # does not (#7079).
@@ -393,6 +402,14 @@ class CaseQueueItem(BaseModel):
     reader_teams: list[str] = []
     # Every alert on it is practice data: Vigil learns nothing from it (#7196).
     practice: bool = False
+    # Only on a figure's list (#7058): the standing close, as the API words it, and
+    # what permitted it ("not recorded" when none is stored).
+    closed_at: OptDateTime = None
+    closure_category: Optional[str] = None
+    outcome: Optional[str] = None
+    permitted_by: Optional[str] = None
+    # Closed by one of Vigil's runs, so what else went the same way can start from it.
+    closed_by_run: Optional[bool] = None
 
 
 class CaseQueueStrip(BaseModel):
@@ -409,8 +426,22 @@ class CaseQueueStrip(BaseModel):
     idle: int = 0
 
 
+class CaseFigureInfo(BaseModel):
+    """What a figure's list was read for: its window, and the workflow and model it
+    was matched to (for what else went the same way, the close's own)."""
+
+    figure: str
+    # None in demo mode, whose sample cases are not windowed.
+    since: OptDateTime = None
+    until: OptDateTime = None
+    workflow_id: Optional[str] = None
+    model: Optional[str] = None
+
+
 class CaseListResponse(BaseModel):
     cases: list[CaseQueueItem]
+    # Set when the list is a figure's (``figure=`` or ``closed_by=draw``).
+    figure: Optional[CaseFigureInfo] = None
     total: int
     limit: int
     offset: int
@@ -713,6 +744,11 @@ class CaseRecordRow(BaseModel):
     # A late run's note that contradicts a person's conclusion (``answered`` false
     # until a person answers it).
     disagrees: Optional[dict[str, Any]] = None
+    # The case a merge copied this entry from (``from_case_id``).
+    from_case_id: Optional[str] = None
+    # A merge row's moved item ids: ``source_case_id``, ``finding_ids``, ``ioc_ids``,
+    # ``evidence_ids``, ``task_ids``, ``comment_ids`` and ``notes_moved``.
+    merged: Optional[dict[str, Any]] = None
 
 
 class CaseRecordResponse(BaseModel):

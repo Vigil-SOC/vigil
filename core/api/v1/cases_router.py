@@ -19,7 +19,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -96,6 +96,13 @@ from core.cases.closure import (
 )
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
+from core.cases.figure_lists import (
+    Figure,
+    FigureError,
+    bounds,
+    close_details,
+    figure_list,
+)
 from core.cases.linked_entities import finding_entities
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
@@ -560,6 +567,12 @@ def get_cases(
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
     zone: Optional[str] = None,
+    figure: Optional[Figure] = None,
+    model: Optional[str] = None,
+    like: Optional[str] = None,
+    period: Optional[Literal["24h", "7d", "30d"]] = None,
+    since: Optional[date] = None,
+    until: Optional[date] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     workflows: WorkflowsService = Depends(provide_workflows),
@@ -584,7 +597,16 @@ def get_cases(
     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
-    before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+    before kinds. ``draw`` is the ``not_checked_yet`` figure's list.
+    ``figure`` opens the cases a figure about agents counted (#7058), open or closed:
+    the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
+    and ``model`` (``(unknown)`` for runs under no single model) scope it as the
+    panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
+    ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
+    is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
+    model's no-attack closes 7 days either side of it unless a window is given, ones
+    no person has checked first. Its rows carry ``permitted_by`` and the close.
+    Figure lists skip the ``team`` and ``workflow`` filters.
     And ``alerts_from=today|24h|all`` keeps cases holding an
     alert created that UTC day, in the last 24 hours, or ever.
     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
@@ -603,6 +625,8 @@ def get_cases(
     whatever the filters, so a filter can't probe what they hold.
     """
     team_ids = _team_ids(team)
+    if closed_by == "draw":  # one definition of "sampled, not checked yet"
+        figure, closed_by = figure or "not_checked_yet", None
     # Demo cases live in memory. The database being down is a different empty.
     if data_service.is_demo_mode():
         from core.findings.demo_reads import case_queue, load_demo
@@ -632,9 +656,15 @@ def get_cases(
             data_source=_blank(data_source),
             teams=team_ids,
             finding_ids=zone_ids,
+            figure=figure,
         )
     if not data_service.is_using_database():
         _zone_finding_ids(_blank(zone), [])  # an unknown zone still answers 422
+        if figure:  # an unreadable list is not an empty one
+            raise HTTPException(
+                status_code=503,
+                detail="The database is not open, so this list cannot be read.",
+            )
         return _empty_queue(limit, offset)
     zone_ids = _zone_finding_ids(_blank(zone))
 
@@ -658,6 +688,19 @@ def get_cases(
     )
     with unit_of_work() as session:
         repo = CaseRepository(session)
+        listed = None
+        if figure:
+            try:
+                listed = figure_list(
+                    session,
+                    figure,
+                    workflow=_blank(workflow),
+                    model=_blank(model),
+                    like=_blank(like),
+                    window=bounds(period, since, until, now),
+                )
+            except FigureError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.message)
         rows, total, hidden = repo.queue(
             limit=limit,
             offset=offset,
@@ -665,7 +708,7 @@ def get_cases(
             priority=_blank(priority),
             assignee=_owner(assignee),
             unassigned=unassigned,
-            workflow=_blank(workflow),
+            workflow=None if listed else _blank(workflow),
             data_source=_blank(data_source),
             sla_at_risk=sla_at_risk,
             state=_blank(state),
@@ -680,8 +723,9 @@ def get_cases(
             closed_by=closed_by_clause(closed_by) if closed_by else None,
             alerts_span=alerts_span,
             counted_span=counted_span,
-            team_ids=team_ids,
+            team_ids=None if listed else team_ids,
             finding_ids=zone_ids,
+            listed_ids=listed.ids if listed else None,
             practice_sql=practice_case_sql("cases.case_id"),
         )
         strip = repo.strip(
@@ -709,8 +753,20 @@ def get_cases(
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
         with_handoff(session, cases, now)
+        if listed:
+            found = close_details(session, [c["case_id"] for c in cases])
+            for c in cases:
+                c.update(found.get(c["case_id"], {}))
     _know_cases(request, [c["case_id"] for c in cases])
     return {
+        "figure": listed
+        and {
+            "figure": figure,
+            "since": listed.start.replace(tzinfo=timezone.utc),
+            "until": listed.end.replace(tzinfo=timezone.utc),
+            "workflow_id": listed.workflow_id,
+            "model": listed.model,
+        },
         "cases": cases,
         "total": total,
         "limit": limit,
@@ -2167,6 +2223,7 @@ def keep_close_open(
 def merge_cases(
     case_id: str,
     data: MergeRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
     """Merge source case into target case.
@@ -2190,6 +2247,7 @@ def merge_cases(
 
     # A missing case surfaces as NotFoundError, which the shared handler
     # renders as a 404 naming which of the two it was.
+    threads: List[str] = []
     moved_findings = CaseWorkflowService().merge_cases(
         case_id,
         data.source_case_id,
@@ -2198,7 +2256,12 @@ def merge_cases(
         reopen_reason=data.reopen_reason,
         conclusion_choice=data.conclusion_choice,
         conclusion_reason=data.conclusion_reason,
+        source_threads=threads,
     )
+    # After the commit, on the app's loop; a failure never reaches the merge.
+    from core.cases import slack_thread
+
+    background_tasks.add_task(slack_thread.announce_merge, threads, case_id)
 
     result_case = _for(current_user, data_service.get_case(case_id))
     return {

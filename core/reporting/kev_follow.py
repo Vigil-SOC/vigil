@@ -70,9 +70,15 @@ class Follow:
         self._covered: Dict[str, bool] = {}
         self._drafts: Optional[Dict[Any, Any]] = None
 
+    def _cover(self, cves: List[str]) -> None:
+        """Whether a rule names each CVE not read yet, in one bulk read."""
+        new = [c for c in dict.fromkeys(cves) if c not in self._covered]
+        if new:
+            hit = catalog.covered_cves(new)
+            self._covered.update((c, c in hit) for c in new)
+
     def covered(self, cve: str) -> bool:
-        if cve not in self._covered:
-            self._covered[cve] = catalog.cve_covered(cve)
+        self._cover([cve])
         return self._covered[cve]
 
     def attach(self, entries: List[dict]) -> None:
@@ -107,6 +113,7 @@ class Follow:
             entry["hunt"] = DESKTOP_LINE if self.desktop else _summary(entry["hosts"])
 
     def _read(self, cves: List[str]) -> None:
+        self._cover(cves)  # hunt_states and the judge below ask each of these
         new = [c for c in dict.fromkeys(cves) if c not in self._entries]
         mapped = {c: kev_ctid.mapped(c) for c in new}
         techniques = {

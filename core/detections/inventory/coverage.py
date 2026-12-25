@@ -83,6 +83,9 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 SIEMS = ("elastic", "splunk", "wazuh")
+# The map's lenses: the SIEMs plus the read-only provider inventories. SIEMS
+# alone still decides which sources by_layer gives alert-label credit.
+LENSES = (*SIEMS, *catalog.PROVIDER_SOURCES)
 UNMAPPED_TACTIC = "Unmapped"
 # Defense Evasion, which ATT&CK 18 split into Stealth and Defense Impairment, is
 # kept as a column for a rule that still declares it on an id ATT&CK lacks.
@@ -321,7 +324,7 @@ def coverage() -> Dict[str, Any]:
                         **split[siem],
                         "state": "proven" if split[siem]["proven"] else "unproven",
                     }
-                    for siem in SIEMS
+                    for siem in LENSES
                     if siem in split
                 },
             }
@@ -333,7 +336,7 @@ def coverage() -> Dict[str, Any]:
         "tactics": tactics,
         # Every SIEM with a listed rule, so the lens hides none: one whose rules
         # declare no technique has no row to show it by.
-        "siems": [s for s in SIEMS if s in listed_siems],
+        "siems": [s for s in LENSES if s in listed_siems],
         "summary": {s: sum(1 for row in rows if row["state"] == s) for s in STATES},
         # Techniques with any caught rule, beside the states, not one of them.
         "caught_techniques": sum(1 for row in rows if row["caught"]),

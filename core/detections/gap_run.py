@@ -288,18 +288,12 @@ def served_kev() -> List[Served]:
     )
 
 
-def covered_cves(cves: Iterable[str]) -> Set[str]:
-    """The CVEs an active, passing rule names (``catalog.cve_covered``), asked once each."""
-    from core.detections.inventory import catalog
-
-    return {c for c in cves if catalog.cve_covered(c)}
-
-
 class KevJudge:
     """How one KEV technique stands, from ``identify_gaps``' report over the served
     techniques: the gaps run and the Day 1 Report's per-entry list both ask it, so the
     list cannot disagree with the run. ``covered`` is the CVEs a rule names
-    (``covered_cves``); ``siem_rules`` is ``catalog.siem_rules_by_technique``."""
+    (``catalog.covered_cves``); ``siem_rules`` is ``catalog.siem_rules_by_technique``.
+    """
 
     def __init__(
         self,

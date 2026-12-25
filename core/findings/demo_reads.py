@@ -335,6 +335,7 @@ def _matches(
     alerts_from_ids: Optional[set[str]],
     counted_ids: Optional[set[str]] = None,
     team_ids: Optional[set[str]] = None,
+    figure_ids: Optional[set[str]] = None,
 ) -> bool:
     # Demo cases have no workflow and no SLA, so those filters keep nothing.
     if workflow_constrained or sla_at_risk:
@@ -342,7 +343,10 @@ def _matches(
     status = (case.get("status") or "").strip()
     if closed_by:
         closed = True
-    if closed is True:
+    if figure_ids is not None:  # a figure's list is open and closed cases alike
+        if (case.get("case_id") or "") not in figure_ids:
+            return False
+    elif closed is True:
         if status != _CLOSED:
             return False
     elif state:
@@ -353,7 +357,8 @@ def _matches(
     case_id = case.get("case_id") or ""
     if needs_you_only and case_id not in needs_you_ids:
         return False
-    # Demo closes have no closure row, so they all read as an agent close.
+    # Demo closes have no closure row; the demo tells them as its agents' runs, so
+    # they read as a run's close (Overview's Resolved automatically opens ``run``).
     # A case's sampled close needs ``sampled_at``, which a demo case does not have.
     # (An alert's drawn dismissal is on one demo finding: see ``_demo_triage``.)
     # Demo cases have no live run, so no demo case is being worked.
@@ -362,7 +367,7 @@ def _matches(
     # Idle is open and not needs-you; every open demo case needs you, so none.
     if idle and (status == _CLOSED or case_id in needs_you_ids):
         return False
-    if closed_by not in (None, "agent"):
+    if closed_by not in (None, "agent", "run"):
         return False
     if alerts_from_ids is not None and not alerts_from_ids.intersection(
         _ids(case.get("finding_ids"))
@@ -424,6 +429,36 @@ def case_owners(cases: list[dict]) -> list[dict]:
     return [{"owner": name, "owner_state": states[name]} for name in names]
 
 
+def demo_figure_ids(cases: list[dict], figure: str) -> set[str]:
+    """The sample cases a figure's list holds: the oldest closed case is an agent
+    close drawn into the sample and not checked yet, and the oldest case still open
+    is a close a person overruled by reopening it. No sample case has a workflow, so
+    none is matched to a model, and the other figures are empty."""
+
+    def oldest(status_is_closed: bool) -> list[dict]:
+        rows = [
+            c
+            for c in cases
+            if isinstance(c.get("case_id"), str)
+            and (c.get("status") == _CLOSED) is status_is_closed
+        ]
+
+        def key(c: dict) -> tuple:
+            return (parse_utc(c.get("created_at")) or datetime.max, c["case_id"])
+
+        return sorted(rows, key=key)[:1]
+
+    sampled, overruled = oldest(True), oldest(False)
+    by_figure = {
+        "closed_by_agent_alone": sampled,
+        "draws": sampled,
+        "not_checked_yet": sampled,
+        "disagreed": overruled,
+        "scored": overruled,
+    }
+    return {c["case_id"] for c in by_figure.get(figure, [])}
+
+
 def case_queue(
     cases: list[dict],
     findings: list[dict],
@@ -448,9 +483,11 @@ def case_queue(
     alerts_or_new_from: Optional[str] = None,
     teams: Optional[list[str]] = None,
     finding_ids: Optional[set[str]] = None,
+    figure: Optional[str] = None,
 ) -> dict:
     """One page of demo cases, in the queue's shape. ``finding_ids`` keeps cases
-    holding one of those findings (a zone's, #7207).
+    holding one of those findings (a zone's, #7207). ``figure`` keeps a figure's
+    list (``demo_figure_ids``).
 
     The strip follows ``alerts_from``, ``alerts_or_new_from`` and ``teams``, and ignores the other
     filters. ``waiting`` is open unowned cases: a demo case has no live run.
@@ -490,7 +527,8 @@ def case_queue(
             row["case_id"]
             for row in alertless_demo_cases(cases, findings, counted_window)
         }
-    team_ids = set(teams) if teams else None
+    team_ids = set(teams) if teams and figure is None else None
+    figure_ids = None if figure is None else demo_figure_ids(cases, figure)
     matched = [
         case
         for case in cases
@@ -514,6 +552,7 @@ def case_queue(
             alerts_from_ids=alerts_from_ids,
             counted_ids=counted_ids,
             team_ids=team_ids,
+            figure_ids=figure_ids,
         )
     ]
     if finding_ids is not None:
@@ -581,6 +620,15 @@ def case_queue(
                 )
             )
         )
+    if figure is not None:  # sample closes keep no trail, so nothing permitted them
+        for item in items:
+            item.update(
+                closed_at=item["last_activity"],
+                closure_category=None,
+                outcome=None,
+                permitted_by="not recorded",
+                closed_by_run=False,
+            )
     by_state: dict[str, int] = {}
     waiting = 0
     for case in cases:
@@ -597,6 +645,7 @@ def case_queue(
             waiting += 1
     return {
         "cases": items,
+        "figure": None if figure is None else {"figure": figure},
         "total": len(matched),
         "limit": limit,
         "offset": offset,
@@ -870,6 +919,7 @@ def demo_challenge(case_id: str, cases: list[dict]) -> Optional[dict]:
         "false_positive_cause": None,
         "closed_by": "Triage agent",
         "closed_by_kind": "agent",
+        "closer_kind": "run",
         "closed_at": at,
         "verdict": "The sign-ins matched the account's usual automation.",
         "verdict_by": "Triage agent",

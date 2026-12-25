@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
+import { utcDay, utcDayClock } from '../../shared/utc'
 import { analyticsApi, caseSearchApi, casesApi, workflowApi, type AgreementTally } from '../../services/api'
 import { mapQueueCase } from '../../data/mappers'
 import { CASE_EDIT_FIELDS, type CaseEditField, type CaseEditValues, type CaseRecord, type CaseRow } from '../../data/data'
@@ -15,10 +16,14 @@ import {
   INITIAL_CASE_FILTERS,
   isCaseStatus,
   isClosedBy,
+  isFigure,
+  closureLabel,
+  FIGURE_LABELS,
+  UNKNOWN_MODEL,
+  type CaseFigure,
   type CaseFilters,
   type ClosedByFilter,
   type CaseStatus,
-  type Phase,
 } from './useCases'
 import { ConfirmDialog, EmptyState, FilterButton, FilterGroup, Popup, Select, activateOnKey } from '../../shared/ui'
 import { FilterChip } from '../../shared/FilterChip'
@@ -35,8 +40,8 @@ import { useToast } from '../../shell/toast'
 import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { Disagreements } from './Disagreements'
+import { MergeCaseDialog } from './MergeCaseDialog'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
-import { ConclusionQuestion, choiceNeeded, type ConclusionChoice } from './MergeConclusions'
 import { PracticeMark } from '../../shared/PracticeMark'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
 import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue, statusWord } from './CaseConflicts'
@@ -47,7 +52,7 @@ import { CloseCounts } from './CloseCounts'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
-import { falseCloseText } from '../../shared/autonomy'
+import { falseCloseText, weekEitherSide } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
 import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
 import { SavedViews } from '../../shared/SavedViews'
@@ -105,13 +110,12 @@ const NEAR_SLA_TIP = {
 const CLOSED_TODAY_TIP = {
   source: 'Case closure records, and the fleet false-close tally over the last 30 days.',
   calculation: 'Closures since midnight UTC. "By an agent alone" is the share of those closed by one of Vigil’s own runs; chat, API token, outside MCP and Jira closes are not in it. The 30-day figure is false closes over answered sampled dismissals, across every workflow.',
-  limit: 'The count is today only, and the team filter narrows whose cases count. Opening the card lists sampled dismissals still closed by an agent, not only today’s.',
+  limit: 'The count is today only, and the team filter narrows whose cases count. Opening the card lists the sampled closes not checked yet in the last 30 days, the sample the false-close figure is drawn from.',
 }
 const CLOSED_BY_LABEL: Record<ClosedByFilter, string> = {
   agent: 'Closed by an agent',
   person: 'Closed by a person',
   jira: 'Closed from Jira',
-  draw: 'Sampled dismissal',
   run: 'Closed by a Vigil run',
   chat: 'Closed from chat',
   api_token: 'Closed with an API token',
@@ -255,6 +259,8 @@ function originOf(state: unknown): { pathname: string; search: string } | null {
   return typeof o?.pathname === 'string' ? { pathname: o.pathname, search: typeof o.search === 'string' ? o.search : '' } : null
 }
 
+// a stable empty list: a new one each render would reload the list each render
+const NO_TEAMS: string[] = []
 const DATE = /^\d{4}-\d\d-\d\d$/
 const SPANS = ['24h', 'today', 'all'] as const
 const span = (v: string | null) => (SPANS as readonly (string | null)[]).includes(v) ? (v as (typeof SPANS)[number]) : ''
@@ -263,19 +269,22 @@ const PARAMS = {
   state: 'state', needsYou: 'needs_you', working: 'working', idle: 'idle', closedBy: 'closed_by',
   alertsFrom: 'alerts_from', alertsOrNewFrom: 'alerts_or_new_from', assignee: 'owner', unassigned: 'unassigned',
   query: 'q', kind: 'kind', priority: 'priority', sla: 'sla', workflow: 'workflow', dataSource: 'source',
-  zone: 'zone', view: 'view', period: 'period', since: 'since', until: 'until',
+  zone: 'zone', figure: 'figure', model: 'model', like: 'like', view: 'view', period: 'period', since: 'since', until: 'until',
 } as const satisfies Record<keyof Omit<CaseFilters, 'limit' | 'offset'>, string>
 
 /** Every CaseFilters field but the page, from the URL; a missing param is the default. */
 function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | 'offset'> {
   const get = (key: keyof typeof PARAMS) => params.get(PARAMS[key]) ?? ''
-  const closedBy = get('closedBy')
+  // an old link or saved view on closed_by=draw opens the figure's list, across all time
+  const oldDraw = get('closedBy') === 'draw'
+  const closedBy = oldDraw ? '' : get('closedBy')
+  const figure = oldDraw ? 'not_checked_yet' : get('figure')
   const state = get('state')
   return {
     query: get('query'),
     // a closed_by link is about closed cases, whatever ?state says
     // an old link or saved view on new, open or investigating reads as Open
-    state: isClosedBy(closedBy) ? 'closed' : OPEN_WORDS.has(state) ? '' : /^[a-z_]+$/.test(state) ? state : '',
+    state: isFigure(figure) ? '' : isClosedBy(closedBy) ? 'closed' : OPEN_WORDS.has(state) ? '' : /^[a-z_]+$/.test(state) ? state : '',
     needsYou: get('needsYou') === '1',
     working: get('working') === '1',
     idle: get('idle') === '1',
@@ -290,8 +299,11 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     workflow: get('workflow'),
     dataSource: get('dataSource'),
     zone: get('zone'),
+    figure: isFigure(figure) ? figure : '',
+    model: isFigure(figure) ? get('model') : '',
+    like: figure === 'same_way' ? get('like') : '',
     view: get('view') === 'disagreements' ? 'disagreements' : '',
-    period: (['24h', '30d', 'dates'] as const).find((p) => p === get('period')) ?? '7d',
+    period: (['24h', '30d', 'dates'] as const).find((p) => p === get('period')) ?? (oldDraw ? 'dates' : '7d'),
     since: DATE.test(get('since')) ? get('since') : '',
     until: DATE.test(get('until')) ? get('until') : '',
   }
@@ -315,6 +327,14 @@ function writeCaseFilters(prev: URLSearchParams, filters: CaseFilters, team: str
   if (team === teamDefault(next)) next.delete('team')
   else next.set('team', team)
   return next
+}
+
+
+/** " · Jun 1, 2026 to Jun 30, 2026" for the window a figure's list was read for; "up to" with no start. */
+function figureWindow(listed: { since?: string | null; until?: string | null } | null): string {
+  if (!listed?.since || !listed.until) return ''
+  const to = utcDay(new Date(Date.parse(listed.until) - 1).toISOString())
+  return Date.parse(listed.since) < Date.UTC(2000, 0, 1) ? ` · up to ${to}` : ` · ${utcDay(listed.since)} to ${to}`
 }
 
 // the chip for the cases Overview counts: alerts from the span, or opened in it with none
@@ -455,7 +475,8 @@ function CasesTable({
   }, [peopleLoaded, teamPick, peopleFailed, mineKey, openCases.settled, openCases.demo])
   // A query carried in from a link is not sent for a role that hides identities: it is refused.
   const sent = useMemo(() => (clear || !filters.query ? filters : { ...filters, query: '' }), [clear, filters])
-  const { rows, total, hidden, strip, phase, error, reload } = useCases(sent, filters.view ? null : teamIds)
+  // a figure's list is every case the figure counted, whatever team owns it
+  const { rows, total, hidden, figure: listed, strip, phase, error, reload } = useCases(sent, filters.view ? null : filters.figure ? NO_TEAMS : teamIds)
   // the menu badge and the Findings card count what this list opened on: read them again as it loads
   useEffect(() => {
     if (phase === 'ready') refreshOpenCases()
@@ -504,6 +525,7 @@ function CasesTable({
     (filters.priority !== 'any' ? 1 : 0) +
     (filters.assignee.trim() || filters.unassigned ? 1 : 0) +
     (filters.workflow.trim() ? 1 : 0) +
+    (filters.model.trim() ? 1 : 0) +
     (filters.dataSource.trim() ? 1 : 0)
   const activeFilters =
     panelFilters +
@@ -516,7 +538,8 @@ function CasesTable({
     (filters.alertsOrNewFrom ? 1 : 0) +
     (filters.kind ? 1 : 0) +
     (filters.sla ? 1 : 0) +
-    (filters.zone ? 1 : 0)
+    (filters.zone ? 1 : 0) +
+    (filters.figure ? 1 : 0)
   const showingSearch = results !== null
   const display = showingSearch ? results : rows
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
@@ -549,10 +572,13 @@ function CasesTable({
       workflow: '',
       dataSource: '',
       zone: '',
+      figure: '',
+      model: '',
+      like: '',
     })
 
   // State: the needs-you, working and idle flags read as their own options; each makes its own call
-  const allOpen: Partial<CaseFilters> = { state: '', needsYou: false, working: false, idle: false, closedBy: '' }
+  const allOpen: Partial<CaseFilters> = { state: '', needsYou: false, working: false, idle: false, closedBy: '', figure: '', model: '', like: '' }
   const stateValue = filters.needsYou ? NEEDS_YOU : filters.working ? WORKING : filters.idle ? IDLE : filters.state
   const pickState = (v: string) =>
     setFilters(
@@ -584,6 +610,7 @@ function CasesTable({
     ...(filters.sla === 'risk' && ownerSel ? [{ value: OTHER, label: `${ownerSel === MINE ? 'Assigned to me' : ownerLabel(owner)} · ${SLA_LABEL}` }] : []),
   ]
   const noOwner = { assignee: '', unassigned: false }
+  const noFigure = { figure: '', model: '', like: '' } as const
   const pickAssigned = (v: string) => {
     if (v === OTHER) return
     if (v === NEAR_SLA) return setFilters({ sla: 'risk', ...noOwner })
@@ -603,7 +630,7 @@ function CasesTable({
         <PageHead
           title="Cases"
           level="h1"
-          description={filters.view ? 'Where a person overruled an agent, by when they did.' : "Every open case, who owns it and what it is waiting on."}
+          description={filters.view ? 'Where a person overruled an agent, by when they did.' : filters.figure ? 'The cases a figure about agents counted, open or closed, whatever team owns them.' : "Every open case, who owns it and what it is waiting on."}
           actions={
             <>
               {clear && (
@@ -635,6 +662,12 @@ function CasesTable({
                   <span className="filter-grp-label">Workflow</span>
                   <UrlInput aria-label="Workflow filter" className={inputCls} value={filters.workflow} onValue={(workflow) => setFilters({ workflow })} />
                 </label>
+                {filters.figure && (
+                  <label className="filter-grp">
+                    <span className="filter-grp-label">Model</span>
+                    <UrlInput aria-label="Model filter" className={inputCls} placeholder={`${UNKNOWN_MODEL} for no single model`} value={filters.model} onValue={(model) => setFilters({ model })} />
+                  </label>
+                )}
                 <label className="filter-grp">
                   <span className="filter-grp-label">Data source</span>
                   <UrlInput aria-label="Data source filter" className={inputCls} value={filters.dataSource} onValue={(dataSource) => setFilters({ dataSource })} />
@@ -682,8 +715,8 @@ function CasesTable({
                 {rateReady && <span>{falseCloseText(overall) ?? <NotMeasured label="30 days" />}</span>}
               </>
             }
-            onClick={() => setFilters(filters.closedBy === 'draw' ? { ...allOpen } : { ...allOpen, state: 'closed', closedBy: 'draw' })}
-            pressed={filters.closedBy === 'draw'}
+            onClick={() => setFilters(filters.figure === 'not_checked_yet' ? { ...allOpen } : { ...allOpen, figure: 'not_checked_yet', period: '30d', since: '', until: '' })}
+            pressed={filters.figure === 'not_checked_yet'}
           />
         </StatCards>}
         <div className="filter-row" role="group" aria-label="Filters">
@@ -694,9 +727,26 @@ function CasesTable({
               active={!!filters.view}
               label="Disagreements"
               title="Where a person overruled an agent"
-              onClick={() => setFilters(filters.view ? { view: '', period: '7d', since: '', until: '' } : { view: 'disagreements' })}
+              onClick={() => setFilters(filters.view ? { view: '', period: '7d', since: '', until: '' } : { view: 'disagreements', ...noFigure })}
             />
-            {filters.view && (
+            <FilterChip
+              list
+              active={!!filters.figure}
+              label="Agent closes"
+              title="The cases behind the figures about what agents did alone"
+              onClick={() => setFilters(filters.figure ? { ...noFigure, period: '7d', since: '', until: '' } : { figure: 'closed_by_agent_alone', view: '' })}
+            />
+            {filters.figure && (
+              <Select
+                name="Figure"
+                value={filters.figure}
+                options={Object.entries(FIGURE_LABELS)
+                  .filter(([value]) => value !== 'same_way' || filters.figure === 'same_way')
+                  .map(([value, label]) => ({ value, label }))}
+                onSelect={(figure) => setFilters({ figure: figure as CaseFigure })}
+              />
+            )}
+            {(filters.view || filters.figure) && (
               <>
                 <Select
                   name="Period"
@@ -712,7 +762,7 @@ function CasesTable({
                 )}
               </>
             )}
-            {!filters.view && (myTeams.length > 0 || teamChoices.length > 0) && (
+            {!filters.view && !filters.figure && (myTeams.length > 0 || teamChoices.length > 0) && (
               <Select
                 name="Team"
                 searchable={teamChoices.length > 8}
@@ -726,13 +776,34 @@ function CasesTable({
                 onSelect={(value) => onFilters({ ...filters, offset: 0 }, value)}
               />
             )}
-            {!filters.view && <Select name="State" value={stateValue} options={stateOptions} onSelect={pickState} />}
-            {!filters.view && kinds.length > 0 && (
+            {!filters.view && !filters.figure && <Select name="State" value={stateValue} options={stateOptions} onSelect={pickState} />}
+            {!filters.view && !filters.figure && kinds.length > 0 && (
               <Select
                 name="Kind"
                 value={filters.kind}
                 options={[{ value: '', label: 'All kinds' }, ...kinds.map((kind) => ({ value: kind, label: kindWord(kind) }))]}
                 onSelect={(kind) => setFilters({ kind })}
+              />
+            )}
+            {/* a figure's list is scoped as its figure is: by workflow and model */}
+            {filters.figure && (listed?.workflow_id || filters.workflow) && (
+              <FilterChip
+                list
+                active
+                label={`Workflow ${listed?.workflow_id || filters.workflow}`}
+                count={<Icon name="close" size={11} />}
+                title="Remove this filter"
+                onClick={() => setFilters({ workflow: '', like: '', ...(filters.like ? { figure: 'closed_by_agent_alone' as const } : {}) })}
+              />
+            )}
+            {filters.figure && (listed?.model || filters.model) && (
+              <FilterChip
+                list
+                active
+                label={`Model ${(listed?.model || filters.model) === UNKNOWN_MODEL ? 'unknown' : listed?.model || filters.model}`}
+                count={<Icon name="close" size={11} />}
+                title="Remove this filter"
+                onClick={() => setFilters({ model: '', like: '', ...(filters.like ? { figure: 'closed_by_agent_alone' as const } : {}) })}
               />
             )}
             {!filters.view && <Select name="Assigned" searchable={owners.owners.length > 8} value={assignedValue} options={assignedOptions} onSelect={pickAssigned} />}
@@ -780,11 +851,13 @@ function CasesTable({
             )}
           </div>
           {!filters.view && phase === 'ready' && (
-            <span className="filter-row-summary">
-              {activeFilters || filters.query
+            <span className="filter-row-summary" role={filters.figure ? 'status' : undefined}>
+              {filters.figure
+                ? `${total.toLocaleString()} ${total === 1 ? 'case' : 'cases'} · ${FIGURE_LABELS[filters.figure]}${figureWindow(listed)}`
+                : activeFilters || filters.query
                 ? `Showing ${total.toLocaleString()} ${filters.state === 'closed' ? `closed case${total === 1 ? '' : 's'}` : `of ${openCount.toLocaleString()}`}`
                 : `${openCount.toLocaleString()} open case${openCount === 1 ? '' : 's'}`}
-              {hidden > 0 && ` · ${hidden.toLocaleString()} restricted not counted (any team or state)`}
+              {hidden > 0 && (filters.figure ? ` · ${hidden.toLocaleString()} restricted left out: you can’t read them` : ` · ${hidden.toLocaleString()} restricted not counted (any team or state)`)}
               {teamPick === 'mine' && peopleFailed && ' · Every case you can read, because your teams couldn’t be read'}
               {activeFilters > 0 && <> · <button type="button" onClick={clearAll}>Clear</button></>}
             </span>
@@ -803,7 +876,7 @@ function CasesTable({
         <Disagreements filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
       ) : (<>
       <div className="cases-card list-scroll" data-testid="cases-scroll">
-        <div className="cases-grid" role="table" aria-label="Cases">
+        <div className={`cases-grid${filters.figure ? ' has-close' : ''}`} role="table" aria-label="Cases">
           <div className="cg-row cg-head" role="row">
             <span role="columnheader"><span className="sr-only">Select</span></span>
             <span role="columnheader">Case</span>
@@ -812,8 +885,10 @@ function CasesTable({
             <span role="columnheader">Severity</span>
             <span role="columnheader">Status</span>
             <span role="columnheader">Team</span>
-            <span role="columnheader" className="col-low">Owner</span>
-            <span role="columnheader" className="cg-th-info col-low">Time left (SLA)<InfoTip label="How time left is calculated" {...TIME_LEFT_TIP} /></span>
+            {/* a figure's list gives Owner and Time left's room to the close and what permitted it */}
+            {!filters.figure && <span role="columnheader" className="col-low">Owner</span>}
+            {!filters.figure && <span role="columnheader" className="cg-th-info col-low">Time left (SLA)<InfoTip label="How time left is calculated" {...TIME_LEFT_TIP} /></span>}
+            {filters.figure && <span role="columnheader" className="col-low">The close, and what permitted it</span>}
             <span role="columnheader"><span className="sr-only">Comments</span></span>
           </div>
           <div role="rowgroup">
@@ -873,23 +948,42 @@ function CasesTable({
                       />
                     </span>
                     <span role="cell" className="cg-team" title={c.teamName || undefined}>{c.teamName || '—'}</span>
-                    <span role="cell" className="cg-owner col-low">
-                      <span className="cg-avatar" aria-hidden="true">{c.owner}</span>
-                      <span className="cg-owner-text">
-                        <span className="cg-owner-name">
-                          {c.ownerName || 'Unassigned'}
-                          {me && c.ownerName === me && ' (you)'}
+                    {!filters.figure && (
+                      <>
+                        <span role="cell" className="cg-owner col-low">
+                          <span className="cg-avatar" aria-hidden="true">{c.owner}</span>
+                          <span className="cg-owner-text">
+                            <span className="cg-owner-name">
+                              {c.ownerName || 'Unassigned'}
+                              {me && c.ownerName === me && ' (you)'}
+                            </span>
+                            {c.ownerStale && <span className="owner-note">{STALE_OWNER_NOTE}</span>}
+                            {c.ownerOnTeam === false && <span className="owner-note">owner no longer on team</span>}
+                            {c.handoff && <span className="owner-note">{c.handoff.state === 'overdue' ? 'overdue' : 'awaiting acknowledgment'}</span>}
+                            {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
+                          </span>
                         </span>
-                        {c.ownerStale && <span className="owner-note">{STALE_OWNER_NOTE}</span>}
-                        {c.ownerOnTeam === false && <span className="owner-note">owner no longer on team</span>}
-                        {c.handoff && <span className="owner-note">{c.handoff.state === 'overdue' ? 'overdue' : 'awaiting acknowledgment'}</span>}
-                        {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
+                        <span role="cell" className="cg-time col-low">
+                          <span>{c.timeLeft}</span>
+                          {!c.slaPaused && c.timeLeft !== '—' && <LevelBadge level={slaLevel(c.slaHealth)} variant="pill" />}
+                        </span>
+                      </>
+                    )}
+                    {filters.figure && (
+                      <span role="cell" className="cg-close col-low">
+                        <span>{closureLabel(c.closedAs) || 'Not closed'}{c.closedAt && <span className="cg-close-at"> · {utcDayClock(c.closedAt)}</span>}</span>
+                        <span className="cg-close-by">Permitted by: {c.permittedBy ?? 'not recorded'}</span>
+                        {c.closedAt && c.closedByRun && c.status === 'closed' && (
+                          <button
+                            type="button"
+                            className="cg-close-link"
+                            onClick={(e) => { e.stopPropagation(); setFilters({ figure: 'same_way', like: c.id, workflow: '', model: '', period: 'dates', ...weekEitherSide(c.closedAt!) }) }}
+                          >
+                            What else went the same way
+                          </button>
+                        )}
                       </span>
-                    </span>
-                    <span role="cell" className="cg-time col-low">
-                      <span>{c.timeLeft}</span>
-                      {!c.slaPaused && c.timeLeft !== '—' && <LevelBadge level={slaLevel(c.slaHealth)} variant="pill" />}
-                    </span>
+                    )}
                     <span role="cell" className={`cg-comments${c.comments ? '' : ' none'}`}>
                       <Icon name="comment" size={13} />
                       {c.comments ?? 0}
@@ -1511,138 +1605,6 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && (!category || !preview))}>{busy ? 'Saving…' : 'Save changes'}</button>
       </div>
     </div>
-  )
-}
-
-function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }: {
-  open: boolean
-  c: CaseRow | null
-  /** The case's answer: whether this person may merge it into another team's case. */
-  acrossTeams: boolean
-  /** Re-read the case after a refusal, so its answers follow. */
-  onRefused: () => void
-  onClose: () => void
-  onMerged: () => void
-}) {
-  const { refreshUser } = useAuth()
-  const [target, setTarget] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [rows, setRows] = useState<CaseRow[]>([])
-  const [phase, setPhase] = useState<Phase>('loading')
-  const [loadError, setLoadError] = useState('')
-  const [loadKey, setLoadKey] = useState(0)
-  // Merging into a closed case is refused: reopen the target, then merge again.
-  const [refused, setRefused] = useState<Refused | null>(null)
-  // Which conclusion stands on the target, asked only when the server says so (#7168).
-  const [question, setQuestion] = useState<ReturnType<typeof choiceNeeded>>(null)
-  const [choice, setChoice] = useState<ConclusionChoice | null>(null)
-  const [choiceWhy, setChoiceWhy] = useState('')
-  const [choiceErr, setChoiceErr] = useState('')
-  const others = useMemo(() => rows.filter((r) => r.id !== c?.id), [rows, c])
-  // Without the cross-team answer, only this case's own team is offered.
-  const candidates = useMemo(() => (acrossTeams ? others : others.filter((r) => r.teamId === c?.teamId)), [others, acrossTeams, c])
-  const leftOut = candidates.length < others.length
-
-  // the picker loads its own list: the drawer holds none
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    setTarget('')
-    setErr('')
-    setQuestion(null)
-    setChoice(null)
-    setChoiceWhy('')
-    setChoiceErr('')
-    setPhase('loading')
-    casesApi
-      .getAll({ limit: CASE_PAGE_LIMIT })
-      .then((res) => {
-        if (cancelled) return
-        setRows((res.data.cases ?? []).map((x) => mapQueueCase(x)))
-        setPhase('ready')
-      })
-      .catch((e) => {
-        if (cancelled) return
-        setLoadError(errorDetail(e, 'Failed to load cases'))
-        setPhase('error')
-      })
-    return () => { cancelled = true }
-  }, [open, loadKey])
-
-  const submit = async () => {
-    if (!c) return
-    if (!target) { setErr('Select a case to merge into.'); return }
-    if (question && !choice) { setChoiceErr('Choose which conclusion stands.'); return }
-    if (question && !choiceWhy.trim()) { setChoiceErr('Say why: your choice needs a reason.'); return }
-    setBusy(true)
-    setErr('')
-    setChoiceErr('')
-    setRefused(null)
-    try {
-      await casesApi.merge(target, c.id, question && choice ? { conclusion_choice: choice, conclusion_reason: choiceWhy.trim() } : undefined)
-      onMerged()
-      onClose()
-    } catch (e) {
-      const shut = refusedBy(e)
-      const asked = choiceNeeded(e)
-      if (shut) setRefused(shut)
-      // Asked instead of failing: the refusal carries both conclusions; a second ask keeps what was typed.
-      else if (asked) { setQuestion(asked); if (question) setChoiceErr(errorDetail(e, 'Choose which conclusion stands.')) }
-      else setErr(refusedText(e, 'Merge failed', refreshUser, onRefused))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Popup open={open} onClose={onClose} title="Merge case" width={520}>
-      <div className="flex flex-col gap-3.5">
-        <p className="text-[13px] text-tx-2 leading-[1.5] m-0">
-          Merge <span className="mono text-tx">{c?.id}</span> into another case. Its linked findings, IOCs and
-          evidence move to the target case, and this case is closed.
-        </p>
-        <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
-          <span>Merge into</span>
-          <Select
-            value={target}
-            onSelect={(next) => { setTarget(next); setRefused(null); setQuestion(null); setChoice(null); setChoiceErr('') }}
-            placeholder={phase === 'loading' ? 'Loading cases…' : 'Select target case…'}
-            options={candidates.map((r) => ({ value: r.id, label: `${r.id} — ${r.title}` }))}
-          />
-        </label>
-        {leftOut && (
-          <p className="text-xs text-tx-3 m-0">
-            Cases in other teams are left out. Merging across teams needs membership of this case’s team, or access to move cases.
-          </p>
-        )}
-        {phase === 'error' && (
-          <div role="alert" className="text-[13px]" style={{ color: 'var(--crit)' }}>
-            Couldn’t load cases: {loadError}{' '}
-            <button type="button" className="btn ghost" onClick={() => setLoadKey((k) => k + 1)}>Retry</button>
-          </div>
-        )}
-        {question && c && (
-          <ConclusionQuestion
-            refusal={question}
-            source={c.id}
-            target={target}
-            choice={choice}
-            reason={choiceWhy}
-            error={choiceErr}
-            busy={busy}
-            onChoice={(next) => { setChoice(next); setChoiceErr('') }}
-            onReason={(next) => { setChoiceWhy(next); setChoiceErr('') }}
-          />
-        )}
-        {refused && <ClosedRefusal key={refused.refusal.case_id} refused={refused} again={() => void submit()} onDismiss={() => setRefused(null)} />}
-        {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
-        <div className="flex justify-end gap-2.5">
-          <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={submit} disabled={busy || phase !== 'ready'}>{busy ? 'Merging…' : question ? 'Choose and merge' : 'Merge case'}</button>
-        </div>
-      </div>
-    </Popup>
   )
 }
 
