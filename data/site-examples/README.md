@@ -5,7 +5,7 @@ Two example `site/` folders Vigil ships with:
 - `office/`: a small office on 192.0.2.0/24 whose users sign in as
   `name@example.corp`.
 - `plant/`: a small plant with controllers, an HMI and an engineering
-  workstation. Each zone's description names its Purdue level.
+  workstation. Each zone states its Purdue level in `level`.
 
 `POST /api/ingest/sample-alerts?kind=office|plant` applies the matching folder,
 with sample alerts that fit it, when no site is applied and `VIGIL_INTENT_DIR`
