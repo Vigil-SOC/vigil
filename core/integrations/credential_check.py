@@ -9,7 +9,8 @@ to the external system.
 
 Each source that federation pulls alerts from has a direct check, built on the
 client and credentials its adapter uses, and so do Palo Alto and agentgateway,
-whose Tests read the setup a block needs. Anything else with a read-only call
+whose Tests read the setup a block needs, and GitHub, read with the token
+``github_auth`` hands every GitHub caller. Anything else with a read-only call
 is one row in ``_READ_ONLY``: a fixed tool and fixed arguments, called through
 ``execute_mcp_tool``. An integration with a federation adapter and neither
 gets ``_adapter_fetch``: the adapter's own first fetch of at most one item.
@@ -922,7 +923,60 @@ async def _rss(iid: Optional[str] = None) -> Outcome:
     )
 
 
-_CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
+async def _github(iid: Optional[str] = None) -> Check:
+    """One read with the credential every GitHub caller sends: an App's
+    installation repositories (one), or the token's own user. Passing says
+    GitHub accepted it, not which repositories or permissions it has."""
+    from core.detections import github_auth as gh
+
+    integration_id = iid or "github"
+    saved = gh.fields(integration_id)
+    if not gh.configured(integration_id):
+        return NotChecked("not checked: no credential saved")
+    app = gh.mode(saved) == gh.APP
+    path = "/installation/repositories?per_page=1" if app else "/user"
+
+    def read() -> httpx.Response:
+        return httpx.get(
+            f"{gh.API}{path}",
+            headers={
+                "Authorization": f"Bearer {gh.token(integration_id)}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            timeout=_REQUEST_TIMEOUT,
+        )
+
+    try:
+        resp = await asyncio.to_thread(read)
+    except gh.GitHubAuthError as exc:  # its text never names a secret
+        text = str(exc)
+        kind = (
+            "network"
+            if "could not reach" in text
+            else "auth" if "minting" in text else "config"
+        )
+        return failed(text, kind=kind)
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "Credential check for %s failed (%s)", integration_id, type(exc).__name__
+        )
+        return failed(f"GitHub could not be reached ({type(exc).__name__})", exc=exc)
+    status = resp.status_code
+    if status == 401:
+        if app:
+            gh.invalidate()
+        return failed("GitHub rejected the credential", status=status)
+    if status == 429 or (
+        status == 403 and resp.headers.get("x-ratelimit-remaining") == "0"
+    ):
+        return failed("GitHub rate limit reached; try again later", status=429)
+    if resp.is_error:
+        return failed(f"GitHub answered {status}", status=status)
+    return True, "GitHub accepted the credential"
+
+
+_CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Check]]] = {
     SPLUNK.id: _splunk,
     ELASTIC.id: _elastic,
     OPENSEARCH.id: _opensearch,
@@ -941,6 +995,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     RSS.id: _rss,
     PALO_ALTO.id: _palo_alto,
     AGENTGATEWAY.id: _agentgateway,
+    "github": _github,
 }
 
 

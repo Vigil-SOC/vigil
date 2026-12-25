@@ -530,6 +530,8 @@ function AttemptLine({ action, state }: { action: ApprovalAction; state: string 
   if (at.carried_by === 'run') return <p className="needs-row-reason">Carried out by the run that asked for it, not by Vigil.</p>
   if (at.carried_by === 'nobody') return <p className="needs-row-reason">Not carried out by Vigil.</p>
   const going = at.set_going_at && <UtcTime at={at.set_going_at} utc />
+  // A call the tool didn't answer in time (#7169) says so; any other lost answer says only that none was recorded.
+  const unanswered = at.timed_out ? "The tool didn't answer within the act timeout" : 'No answer was recorded'
   if (state === 'held') {
     return (
       <p className="needs-row-reason">
@@ -542,12 +544,12 @@ function AttemptLine({ action, state }: { action: ApprovalAction; state: string 
     return (
       <p className="needs-row-reason">
         {at.started
-          ? <>Set going {going}. No answer was recorded, so Vigil cannot tell whether it took effect. Running it again may repeat it.</>
+          ? <>Set going {going}. {unanswered}, so Vigil cannot tell whether it took effect. Running it again may repeat it.</>
           : <>Approved or released {going}; it was never sent.</>}
       </p>
     )
   }
-  if (state === 'running' && at.started) return <p className="needs-row-reason">Set going {going}; no answer yet.</p>
+  if (state === 'running' && at.started) return <p className="needs-row-reason">Set going {going}; {at.timed_out ? "the tool didn't answer in time, so Vigil can't tell yet whether it took effect" : 'no answer yet'}.</p>
   // After a refused or failed rerun, or a request not yet read done: the earlier start stands.
   if (at.started && at.unanswered_at) return <p className="needs-row-reason">{earlier('An')} and {state === 'rejected' ? 'may have reached the tool' : 'may be in force'}.</p>
   return null

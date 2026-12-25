@@ -2721,6 +2721,11 @@ select.vg-side-input {
   white-space: nowrap;
 }
 
+/* "No route out": a stated fact, its globe in place of the status dot */
+.vg-route-chip {
+  color: var(--tx2);
+}
+
 .vg-setup-chip {
   display: inline-flex;
   align-items: center;

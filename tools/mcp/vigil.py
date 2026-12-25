@@ -2088,7 +2088,8 @@ def list_approval_actions(
     ``attempt`` is null unless the row is a containment Vigil sends to a tool: then
     ``attempt.interrupted`` is true for an approved one with no recorded outcome 15
     minutes after it was set going (``started`` says whether a call may have reached
-    the tool; its outcome is unknown, not "approved and done").
+    the tool; its outcome is unknown, not "approved and done", and ``timed_out``
+    that the tool did not answer that call within the act timeout).
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one. ``review`` is how
@@ -2657,8 +2658,9 @@ async def save_skill(
 def get_autonomy_ceiling() -> str:
     """Read the autonomy ceiling, as GET /api/v1/autonomy does: the stored act
     flags, who stopped it, the actions that stop is holding, the effective
-    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels,
-    the declared crown_jewels count, the step-score factor switches
+    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels
+    (holds a model's act on a declared crown jewel or a machine under a declared
+    OT role), the declared crown_jewels and ot_roles counts, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
     confidence_seen_before, confidence_rule_guide: on counts the factor),

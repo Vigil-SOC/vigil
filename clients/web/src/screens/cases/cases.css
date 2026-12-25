@@ -160,6 +160,19 @@
   gap: 12px;
 }
 
+/* A Ready to close item's held steps, each its own card inside it (#7152). */
+.case-needs .needs-ready-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gap);
+}
+
+.case-needs .needs-ready-steps article {
+  padding: 14px 16px;
+  border-color: var(--ln1);
+  border-radius: var(--radius-card-inner);
+}
+
 .case-needs .needs-head {
   display: flex;
   align-items: center;
@@ -2201,7 +2214,7 @@
 }
 .case-page .case-other-runs li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   gap: 12px;
   align-items: center;
   padding: 9px 12px;
@@ -2210,8 +2223,11 @@
 }
 .case-page .case-other-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx0); text-decoration: none; }
 .case-page .case-other-name:hover { text-decoration: underline; }
-.case-page .case-other-state { color: var(--tx2); font-size: 12px; }
+.case-page .case-other-state { color: var(--tx2); font-size: 12px; text-align: right; }
 .case-page .case-other-state b { color: var(--tx1); font-weight: 650; }
+.case-page .case-other-main { display: flex; flex-direction: column; min-width: 0; }
+.case-page .case-other-origin { min-width: 0; overflow-wrap: anywhere; color: var(--tx2); font-size: 12px; }
+.case-page .case-other-origin a { color: var(--tx1); }
 
 /* Summary: the account's verdict. The closed mood places it where the board's "Support" line sits (grid, 13px); the open moods have no board, so the card keeps the Summary cards' padding and type. */
 .case-page .case-verdict {

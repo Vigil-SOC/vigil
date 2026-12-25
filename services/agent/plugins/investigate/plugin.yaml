@@ -95,9 +95,10 @@ system: |
 
   Where a person's conclusion stands on this case or on another case you read,
   and the results you cite say it is wrong, call challenge_conclusion with the
-  conclusion you would reach, what you found, and the alert ids it rests on. It
-  reopens that case for a person to answer, and is the only way you dispute a
-  person's conclusion: you cannot close over it or change it.
+  conclusion you would reach, what you found, and the alert ids it rests on. On
+  this case it reopens it for a person to answer; on another closed case it is
+  held until your attack verdict is upheld. It is the only way you dispute a
+  conclusion: you cannot close over it or change it.
 
   A malicious answer is held to the same standard from the other side. Before
   you give one, put the most likely benign explanation that fits this activity

@@ -620,6 +620,14 @@ Revision `0206_containment_review` gives each containment already in force with 
 
 To roll back, restore as for any revision. The `review_at` and `review_answers` keys an older release does not read stay in `approval_actions.parameters` and do no harm.
 
+## One in 20 of an agent's dismissals is kept for a person to check
+
+Revision `0208_dismissal_samples` adds the `dismissal_samples` table: one row per alert, drawn one in 20 when an agent dismisses it (triage's "dismiss" that stood, or a workflow run's `dismiss_finding`). It holds when it was drawn, whether triage or a run dismissed it, the run, the reason as it stood, and the answer a signed-in person gives (`real` or `noise`, empty until then), with who and when. Nothing is filled, so no alert already dismissed is in it. Undoing a dismissal, rescuing the alert, marking it again and reopening a case never delete or clear a row.
+
+The row is its own record, not a noise mark, so `finding_precedent` never reads it, and it feeds no false-close rate and changes no autonomy. A run's `dismiss_finding` now writes a `finding.dismiss` entry to the audit trail. Rescuing or undoing a dismissal an agent made says whose it was.
+
+To roll back, restore as for any revision. An older release never reads the table.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.

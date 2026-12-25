@@ -1,4 +1,9 @@
+import { useEffect, useState } from 'react'
 import { Icon, type IconName } from '../../shared/icons'
+import { configApi } from '../../services/api'
+import { saveRouteOut } from '../../shared/routeOut'
+import { errorText } from '../../shared/errorText'
+import ChoiceCard from './ChoiceCard'
 import { SettingsCard } from '../../shared/ui'
 import type { CheckPhase } from './CheckMark'
 import CheckTable from './CheckTable'
@@ -47,6 +52,7 @@ export default function SystemChecksStep({ checks, warnings, rerun }: Props) {
           }
         />
       </SettingsCard>
+      <RouteOutCard />
       <SettingsCard title="What you'll need">
         <ul className="su-needs">
           {NEEDS.map((need) => (
@@ -63,5 +69,48 @@ export default function SystemChecksStep({ checks, warnings, rerun }: Props) {
         </ul>
       </SettingsCard>
     </>
+  )
+}
+
+/** "Does this site reach the internet?" An answer, not a probe: Vigil never checks. */
+function RouteOutCard() {
+  // null until read; a refused read hides the card
+  const [routeOut, setRouteOut] = useState<boolean | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    configApi
+      .getRouteOut()
+      .then((res) => live && setRouteOut(res.data.route_out))
+      .catch(() => live && setRouteOut(null))
+    return () => {
+      live = false
+    }
+  }, [])
+  if (routeOut === null) return null
+  const pick = async (next: boolean) => {
+    if (next === routeOut || saving) return
+    setSaving(true)
+    setErr(null)
+    try {
+      setRouteOut((await saveRouteOut(next)).route_out)
+    } catch (e) {
+      setErr(errorText(e, 'Not saved.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <SettingsCard
+      title="Does this site reach the internet?"
+      desc="With no route out, setup and Home leave out what needs one. You can change this later in Settings › General."
+    >
+      <div role="group" aria-label="Does this site reach the internet?" className="su-choices two">
+        <ChoiceCard title="Yes" selected={routeOut} disabled={saving} onSelect={() => void pick(true)} />
+        <ChoiceCard title="No, it has no route out" selected={!routeOut} disabled={saving} onSelect={() => void pick(false)} />
+      </div>
+      {err && <p className="su-note err">{err}</p>}
+    </SettingsCard>
   )
 }

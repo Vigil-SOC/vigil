@@ -40,6 +40,7 @@ from core.site import (
     match,
     parse_site,
 )
+from core.site_example import is_example
 from core.site_traffic import ADMIN_PORTS
 from core.tarball import tar_gz
 from core.time import utcnow
@@ -177,7 +178,15 @@ def diff(proposed: Dict[str, Any], applied: Dict[str, Any]) -> List[Dict[str, st
     return out
 
 
+def _base(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The applied row a proposal is drafted against. Vigil's shipped example
+    (``example:<kind>``, #7210) is not this site: a proposal treats it as none,
+    so applying one replaces the example as any apply does."""
+    return {} if is_example(row) else row
+
+
 def _applied_items(row: Dict[str, Any]) -> Dict[str, Any]:
+    row = _base(row)
     return (row.get("items") or empty_items()) if row.get("revision") else empty_items()
 
 
@@ -208,6 +217,7 @@ def status(value: Dict[str, Any], row: Dict[str, Any]) -> str:
     """Against the revision applied now: applied, outdated, discarded or open."""
     if value.get("discarded"):
         return DISCARDED
+    row = _base(row)
     if row.get("revision") and not diff(value.get("items") or {}, _applied_items(row)):
         return APPLIED
     if row.get("revision") != value.get("base_revision"):
@@ -408,7 +418,7 @@ def _store(named, items, given, questions, claims, skipped) -> Dict[str, Any]:
     """Check provenance against the diff and replace the row, under the lock."""
     from core.storage.connection import get_db_manager
 
-    row = applied_site(fresh=True)
+    row = _base(applied_site(fresh=True))
     # Unpacking the archive adds and overwrites; it cannot delete a file.
     dropped = sorted(
         {f.get("file") for f in row.get("files") or []} - {n for n, _ in named}
@@ -1160,7 +1170,7 @@ def _start_refresh(person: Optional[Dict[str, str]], registry: Any) -> Dict[str,
                 intake_id=intake_id,
             )
         row = applied_site(fresh=True)
-        if person is None and not row.get("revision"):
+        if person is None and not _base(row).get("revision"):
             return _outcome(NOTHING_NEW, "No site/ revision is applied.")
         view = site_view(row)
         proposal = view.get("proposal")
