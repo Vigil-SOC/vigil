@@ -207,7 +207,7 @@ HAYSTACK = (
 NOT_DEPLOYED = "not deployed"
 SEES_TOOLS = ("elastic", "wazuh", "splunk")
 # The tools whose findings resolve to a rule version (rule_for_finding):
-# Accurate and Caught run there.
+# Accurate and Caught run there. Accurate also grades PROVIDER_SOURCES.
 RESOLVES = ("elastic", "wazuh", "splunk")
 # Noisy, Silent and the never-firing count read a rule's own history.
 HISTORY_TOOLS = ("elastic", "wazuh", "splunk")
@@ -3072,7 +3072,8 @@ KEY_READERS = {
     "elastic": (("elastic", _kibana_rule_id), ("wazuh", _wazuh_rule_id)),
     "azure_sentinel": (("azure_sentinel", _sentinel_rule_id),),
 }
-# Read-only provider inventories, never traced by a rule name and never checked.
+# Read-only provider inventories, never traced by a rule name. No Runs, Sees or
+# Caught: only Accurate grades them, from findings Vigil already holds.
 # Sentinel attributes by the analytic rule id; Defender by an alertTemplate.title
 # exactly one microsoft_defender rule publishes, within that source only.
 PROVIDER_SOURCES = ("azure_sentinel", DEFENDER)
