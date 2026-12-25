@@ -26,8 +26,8 @@ result through ``_record_changes`` so ``rule_health`` flags a broken copy. Its
 hits add to checks['shadow'] or checks['live'] per-day counts; a shadow copy
 also keeps a small sample, a live copy's hits become findings for the caller to
 queue. A run fetches at most ``MAX_DOCS`` documents (its count is the full
-total): a live copy past that in one run is over the daily hit limit and
-reverts in the same tick.
+total: Elastic's tracked hits, Splunk's job ``resultCount``): a live copy past
+that in one run is over the daily hit limit and reverts in the same tick.
 
 A copy's active exceptions (``core/detections/exceptions.py``) drop the fetched
 documents they match before any of that: a dropped document is not in the
@@ -148,7 +148,7 @@ VIGIL_RUNS = ("splunk", "elastic")
 PR_WATCH_EVERY = timedelta(hours=1)
 FIRST_WINDOW = timedelta(hours=1)
 LAG = reconstruction.LAG  # how late an event may be indexed and still be seen
-MAX_DOCS = 100  # documents fetched per run; the count is the full total
+MAX_DOCS = 100  # documents fetched per run; the count is the full total, not capped
 SAMPLE = 3
 SAMPLE_CHARS = 500
 KEEP_DAYS = 14
@@ -421,9 +421,11 @@ async def _splunk_query(
         # Every field, so an exception on one the SPL doesn't name can match.
         all_fields=True,
     )
-    # Rows, not event_count: that is events scanned, wrong for transforming SPL.
+    # result_count, not event_count: that is events scanned, wrong for
+    # transforming SPL. Rows past MAX_DOCS are counted but not fetched.
     rows = found.results[:MAX_DOCS]
-    return len(rows), [_splunk_doc(row) for row in rows]
+    total = max(found.result_count or 0, len(rows))
+    return total, [_splunk_doc(row) for row in rows]
 
 
 def _digest(value: Any) -> str:
