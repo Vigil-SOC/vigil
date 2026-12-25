@@ -12031,6 +12031,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/export/opencti": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Case To Opencti
+         * @description Create, or add to, the case's one OpenCTI report, created by the
+         *     ``write_as`` organization and holding the ticked indicators.
+         */
+        post: operations["post_api_v1_cases_case_id_export_opencti"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/export/opencti/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Opencti Send
+         * @description What a send would carry: the indicators offered, how many the do-not-share
+         *     list left out, and any listed value in the title or summary.
+         */
+        post: operations["post_api_v1_cases_case_id_export_opencti_review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/findings/{finding_id}": {
         parameters: {
             query?: never;
@@ -14721,6 +14763,12 @@ export interface components {
              * @default []
              */
             notes: unknown[];
+            /**
+             * @default {
+             *       "sendable": false
+             *     }
+             */
+            opencti: components["schemas"]["CaseOpenCTI"];
             /** Opened From */
             opened_from?: string | null;
             /** Owner Cannot Read */
@@ -15222,6 +15270,31 @@ export interface components {
             reason?: string | null;
             /** Source Team Id */
             source_team_id: string;
+        };
+        /**
+         * CaseOpenCTI
+         * @description Whether Send to OpenCTI is offered (write_as set, the case closed as
+         *     resolved and not restricted), and the report once there is one.
+         */
+        CaseOpenCTI: {
+            report?: components["schemas"]["CaseOpenCTIReport"] | null;
+            /**
+             * Sendable
+             * @default false
+             */
+            sendable: boolean;
+        };
+        /**
+         * CaseOpenCTIReport
+         * @description The case's one OpenCTI report (#6959); ``url`` is set once OpenCTI answered.
+         */
+        CaseOpenCTIReport: {
+            /** Name */
+            name: string;
+            /** Published */
+            published?: string | null;
+            /** Url */
+            url?: string | null;
         };
         /**
          * CaseOwner
@@ -20680,6 +20753,107 @@ export interface components {
             client_id?: string | null;
             /** Client Secret */
             client_secret?: string | null;
+        };
+        /**
+         * OpenCTIListedValue
+         * @description A do-not-share value found in the title or summary.
+         */
+        OpenCTIListedValue: {
+            /** Field */
+            field: string;
+            /** Value */
+            value: string;
+        };
+        /** OpenCTIReport */
+        OpenCTIReport: {
+            /** Name */
+            name: string;
+            /** Published */
+            published?: string | null;
+            /** Url */
+            url?: string | null;
+        };
+        /** OpenCTIReviewRequest */
+        OpenCTIReviewRequest: {
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /** OpenCTIReviewResponse */
+        OpenCTIReviewResponse: {
+            /**
+             * Default Marking
+             * @default TLP:AMBER
+             */
+            default_marking: string;
+            /**
+             * Listed
+             * @default []
+             */
+            listed: components["schemas"]["OpenCTIListedValue"][];
+            /**
+             * Markings
+             * @default [
+             *       "TLP:CLEAR",
+             *       "TLP:GREEN",
+             *       "TLP:AMBER",
+             *       "TLP:AMBER+STRICT",
+             *       "TLP:RED"
+             *     ]
+             */
+            markings: string[];
+            /**
+             * Offered Ioc Ids
+             * @default []
+             */
+            offered_ioc_ids: number[];
+            /** Refused */
+            refused?: string | null;
+            report?: components["schemas"]["OpenCTIReport"] | null;
+            /**
+             * Withheld
+             * @default 0
+             */
+            withheld: number;
+        };
+        /** OpenCTISendRequest */
+        OpenCTISendRequest: {
+            /** Ioc Ids */
+            ioc_ids?: number[];
+            /**
+             * Marking
+             * @default TLP:AMBER
+             */
+            marking: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Title */
+            title: string;
+        };
+        /** OpenCTISendResponse */
+        OpenCTISendResponse: {
+            /** Name */
+            name: string;
+            /** Published */
+            published: string;
+            /** Referenced */
+            referenced: number;
+            /** Report Id */
+            report_id: string;
+            /** Sent */
+            sent: number;
+            /** Url */
+            url: string;
         };
         /** OpenedOut */
         OpenedOut: {
@@ -47439,6 +47613,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseEvidenceSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_cases_case_id_export_opencti: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenCTISendRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenCTISendResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_cases_case_id_export_opencti_review: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenCTIReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenCTIReviewResponse"];
                 };
             };
             /** @description Validation Error */

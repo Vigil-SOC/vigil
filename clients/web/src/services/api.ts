@@ -551,6 +551,12 @@ export const casesApi = {
       merged_by: 'user',
     }),
 
+  /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */
+  reviewOpenCTI: (id: string, data: Schema<'OpenCTIReviewRequest'>) =>
+    api.post<Schema<'OpenCTIReviewResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti/review`, data),
+  sendOpenCTI: (id: string, data: Schema<'OpenCTISendRequest'>) =>
+    api.post<Schema<'OpenCTISendResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti`, data, { timeout: 0 }),
+
   /** Exports the case to a Jira issue and returns the note to show; a refused export throws its error. */
   exportJira: async (id: string, projectKey: string): Promise<string> => {
     const res = await api.post<Schema<'JiraExportResponse'>>(`/cases/${encodeURIComponent(id)}/export/jira`, {

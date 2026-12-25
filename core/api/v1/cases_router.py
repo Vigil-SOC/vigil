@@ -42,6 +42,7 @@ from core.cases import (
     case_records_service,
     elastic_alert_sync,
     jira_readback,
+    opencti_send,
 )
 from core.cases.agent_closure import title_edited_activity
 from core.cases.assignee import (
@@ -759,6 +760,8 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
         case["carried_challenges"] = carried_challenges(session, case_id)
     # Past the read check above: a case the caller can't read never gets here.
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
+    if session is not None and (row := session.get(Case, case_id)) is not None:
+        case["opencti"] = opencti_send.case_view(session, row)
     if data_service.is_demo_mode():
         from core.findings.demo_reads import demo_jira, linked_findings, load_demo
 

@@ -171,6 +171,29 @@ def _jira_outcome(p: Mapping[str, Any]) -> str:
     return "Pushed the case to Jira"
 
 
+def _opencti_intent(p: Mapping[str, Any]) -> str:
+    report = p.get("report")
+    return "Asked to send the case to OpenCTI" + (
+        f" as report {report}" if report else ""
+    )
+
+
+def _opencti_outcome(p: Mapping[str, Any]) -> str:
+    if p.get(trail.OUTCOME) == trail.OUTCOME_DONE:
+        return f"Sent the case to OpenCTI as report {p.get('report') or ''}".rstrip()
+    # Starts with a verb: the Record puts the actor in front and lowers the first letter.
+    return "Could not send the case to OpenCTI" + (
+        f": {p['error']}" if p.get("error") else ""
+    )
+
+
+def _opencti_send(p: Mapping[str, Any]) -> str:
+    n = p.get("indicators")
+    count = f" with {n} indicator{'' if n == 1 else 's'}" if isinstance(n, int) else ""
+    marking = f", marked {p['marking']}" if p.get("marking") else ""
+    return f"Sent the case to OpenCTI{count}{marking}"
+
+
 def _elastic_intent(p: Mapping[str, Any]) -> str:
     status = _word(p.get("status"))
     if status:
@@ -888,6 +911,9 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.jira.outcome": _jira_outcome,
     "case.jira.status": _jira_status,
     "case.jira.resolution": _jira_resolution,
+    "case.opencti.intent": _opencti_intent,
+    "case.opencti.outcome": _opencti_outcome,
+    "case.opencti.send": _opencti_send,
     "elastic.alert.intent": _elastic_intent,
     "elastic.alert.outcome": _elastic_outcome,
     "case.delete": "Deleted the case",

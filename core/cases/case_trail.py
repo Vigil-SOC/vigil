@@ -51,6 +51,8 @@ REOPEN = "case.reopen"
 CHALLENGE = "case.challenge"
 # A person kept the case open against a Jira resolution (#6942).
 JIRA_KEEP_OPEN = "case.jira.keep_open"
+# A person sent the closed case to OpenCTI as a report (#6959).
+OPENCTI_SEND = "case.opencti.send"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"
 LINK = "case.link"
