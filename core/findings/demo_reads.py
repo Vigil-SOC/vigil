@@ -335,6 +335,7 @@ def _matches(
     alerts_from_ids: Optional[set[str]],
     counted_ids: Optional[set[str]] = None,
     team_ids: Optional[set[str]] = None,
+    figure_ids: Optional[set[str]] = None,
 ) -> bool:
     # Demo cases have no workflow and no SLA, so those filters keep nothing.
     if workflow_constrained or sla_at_risk:
@@ -342,7 +343,10 @@ def _matches(
     status = (case.get("status") or "").strip()
     if closed_by:
         closed = True
-    if closed is True:
+    if figure_ids is not None:  # a figure's list is open and closed cases alike
+        if (case.get("case_id") or "") not in figure_ids:
+            return False
+    elif closed is True:
         if status != _CLOSED:
             return False
     elif state:
@@ -424,6 +428,33 @@ def case_owners(cases: list[dict]) -> list[dict]:
     return [{"owner": name, "owner_state": states[name]} for name in names]
 
 
+def demo_figure_ids(cases: list[dict], figure: str) -> set[str]:
+    """The sample cases a figure's list holds: the oldest closed case is an agent
+    close drawn into the sample and not checked yet, and the oldest case still open
+    is a close a person overruled by reopening it. No sample case has a workflow, so
+    none is matched to a model, and the other figures are empty."""
+
+    def oldest(status_is_closed: bool) -> list[dict]:
+        rows = [
+            c
+            for c in cases
+            if isinstance(c.get("case_id"), str)
+            and (c.get("status") == _CLOSED) is status_is_closed
+        ]
+        key = lambda c: (parse_utc(c.get("created_at")) or datetime.max, c["case_id"])
+        return sorted(rows, key=key)[:1]
+
+    sampled, overruled = oldest(True), oldest(False)
+    by_figure = {
+        "closed_by_agent_alone": sampled,
+        "draws": sampled,
+        "not_checked_yet": sampled,
+        "disagreed": overruled,
+        "scored": overruled,
+    }
+    return {c["case_id"] for c in by_figure.get(figure, [])}
+
+
 def case_queue(
     cases: list[dict],
     findings: list[dict],
@@ -448,9 +479,11 @@ def case_queue(
     alerts_or_new_from: Optional[str] = None,
     teams: Optional[list[str]] = None,
     finding_ids: Optional[set[str]] = None,
+    figure: Optional[str] = None,
 ) -> dict:
     """One page of demo cases, in the queue's shape. ``finding_ids`` keeps cases
-    holding one of those findings (a zone's, #7207).
+    holding one of those findings (a zone's, #7207). ``figure`` keeps a figure's
+    list (``demo_figure_ids``).
 
     The strip follows ``alerts_from``, ``alerts_or_new_from`` and ``teams``, and ignores the other
     filters. ``waiting`` is open unowned cases: a demo case has no live run.
@@ -490,7 +523,8 @@ def case_queue(
             row["case_id"]
             for row in alertless_demo_cases(cases, findings, counted_window)
         }
-    team_ids = set(teams) if teams else None
+    team_ids = set(teams) if teams and figure is None else None
+    figure_ids = None if figure is None else demo_figure_ids(cases, figure)
     matched = [
         case
         for case in cases
@@ -514,6 +548,7 @@ def case_queue(
             alerts_from_ids=alerts_from_ids,
             counted_ids=counted_ids,
             team_ids=team_ids,
+            figure_ids=figure_ids,
         )
     ]
     if finding_ids is not None:
@@ -581,6 +616,15 @@ def case_queue(
                 )
             )
         )
+    if figure is not None:  # sample closes keep no trail, so nothing permitted them
+        for item in items:
+            item.update(
+                closed_at=item["last_activity"],
+                closure_category=None,
+                outcome=None,
+                permitted_by="not recorded",
+                closed_by_run=False,
+            )
     by_state: dict[str, int] = {}
     waiting = 0
     for case in cases:
@@ -597,6 +641,7 @@ def case_queue(
             waiting += 1
     return {
         "cases": items,
+        "figure": None if figure is None else {"figure": figure},
         "total": len(matched),
         "limit": limit,
         "offset": offset,

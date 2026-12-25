@@ -138,7 +138,7 @@ def _reason(entry: Entry) -> Dict[str, Any]:
     return {"reason": None, "reason_state": "erased"}
 
 
-def _authority(payload: Mapping[str, Any]) -> str:
+def authority(payload: Mapping[str, Any]) -> str:
     """What permitted a model's close; "not recorded" when none is stored."""
     from core.cases.case_record import authority_text
 
@@ -153,7 +153,7 @@ def _run_side(entry: Entry, workflows: Mapping[str, str]) -> Dict[str, Any]:
         "at": entry.at,
         "run_id": entry.run_id,
         "workflow_id": workflows.get(entry.run_id or ""),
-        "authority": _authority(entry.payload),
+        "authority": authority(entry.payload),
         **_conclusion(entry.payload.get("category")),
     }
 

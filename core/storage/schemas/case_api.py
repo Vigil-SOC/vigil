@@ -339,6 +339,14 @@ class CaseQueueItem(BaseModel):
     reader_teams: list[str] = []
     # Every alert on it is practice data: Vigil learns nothing from it (#7196).
     practice: bool = False
+    # Only on a figure's list (#7058): the standing close, as the API words it, and
+    # what permitted it ("not recorded" when none is stored).
+    closed_at: OptDateTime = None
+    closure_category: Optional[str] = None
+    outcome: Optional[str] = None
+    permitted_by: Optional[str] = None
+    # Closed by one of Vigil's runs, so what else went the same way can start from it.
+    closed_by_run: Optional[bool] = None
 
 
 class CaseQueueStrip(BaseModel):
@@ -355,8 +363,22 @@ class CaseQueueStrip(BaseModel):
     idle: int = 0
 
 
+class CaseFigureInfo(BaseModel):
+    """What a figure's list was read for: its window, and the workflow and model it
+    was matched to (for what else went the same way, the close's own)."""
+
+    figure: str
+    # None in demo mode, whose sample cases are not windowed.
+    since: OptDateTime = None
+    until: OptDateTime = None
+    workflow_id: Optional[str] = None
+    model: Optional[str] = None
+
+
 class CaseListResponse(BaseModel):
     cases: list[CaseQueueItem]
+    # Set when the list is a figure's (``figure=`` or ``closed_by=draw``).
+    figure: Optional[CaseFigureInfo] = None
     total: int
     limit: int
     offset: int

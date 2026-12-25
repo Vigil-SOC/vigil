@@ -804,6 +804,8 @@
   cursor: pointer;
 }
 .case-page .case-closed-late:hover { text-decoration: underline; }
+.case-page a.case-closed-late { text-decoration: none; }
+.case-page a.case-closed-late:hover { text-decoration: underline; }
 
 /* An agent's headline, or an analyst's note kept whole with its line breaks. */
 .case-page .case-closed .case-closed-verdict {
@@ -1798,6 +1800,14 @@
 
 .cg-th-info { display: flex; align-items: center; gap: 4px; }
 .cg-hide-note { margin-top: 2px; font-weight: 400; color: var(--tx3); }
+
+/* a figure's list swaps Owner and Time left for the close and what permitted it (the same 200px+ the two took), ahead of Comments */
+.cases-grid.has-close { --cg-tracks: 942px; }
+.has-close .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 80px 72px 132px 120px 200px 32px; }
+.cg-close { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.cg-close-at, .cg-close-by { color: var(--tx2); font-size: 11px; }
+.cg-close-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--ac); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.cg-close-link:hover { text-decoration: underline; }
 
 /* Kind, Owner and Time left (304px + 3 gaps) step aside while Ask Vigil is docked: a hidden grid cell
    would still take a track, so the cells leave the grid and the tracks are redefined without them */

@@ -140,6 +140,11 @@ interface QueueCase {
   needs_you_group?: string | null
   sla_paused?: boolean | null
   mitre_techniques?: string[] | null
+  closed_at?: string | null
+  closure_category?: string | null
+  outcome?: string | null
+  permitted_by?: string | null
+  closed_by_run?: boolean | null
 }
 
 function formatSpan(seconds?: number | null): string {
@@ -217,6 +222,10 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     needsYou: c.needs_you === true,
     needsReason: c.needs_you_reason || undefined,
     needsGroup: isNeedsYouGroup(c.needs_you_group) ? c.needs_you_group : undefined,
+    closedAt: c.closed_at,
+    closedAs: c.outcome || c.closure_category,
+    permittedBy: c.permitted_by,
+    closedByRun: c.closed_by_run === true,
   }
 }
 

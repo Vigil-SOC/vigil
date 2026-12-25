@@ -2809,6 +2809,64 @@
         "title": "CaseFieldConflict",
         "type": "object"
       },
+      "CaseFigureInfo": {
+        "description": "What a figure's list was read for: its window, and the workflow and model it\nwas matched to (for what else went the same way, the close's own).",
+        "properties": {
+          "figure": {
+            "title": "Figure",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "required": [
+          "figure"
+        ],
+        "title": "CaseFigureInfo",
+        "type": "object"
+      },
       "CaseHandoffView": {
         "description": "A handoff waiting on the owner's acknowledgment (#6750). Read only.\n\nPresent only while its recipient owns the open case. ``overdue`` once\n``due_at`` has passed; ``outcome`` is what the overdue notice to the hander\ndid, null until it runs.",
         "properties": {
@@ -3546,6 +3604,16 @@
             "title": "Cases",
             "type": "array"
           },
+          "figure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseFigureInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "has_more": {
             "title": "Has More",
             "type": "boolean"
@@ -3804,6 +3872,39 @@
             "title": "Case Id",
             "type": "string"
           },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by_run": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By Run"
+          },
+          "closure_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closure Category"
+          },
           "combined_state": {
             "title": "Combined State",
             "type": "string"
@@ -3928,6 +4029,17 @@
             ],
             "title": "Needs You Reason"
           },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
           "owner_cannot_read": {
             "anyOf": [
               {
@@ -3964,6 +4076,17 @@
               }
             ],
             "title": "Owner State"
+          },
+          "permitted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permitted By"
           },
           "practice": {
             "default": false,
@@ -13209,6 +13332,123 @@
                 }
               ],
               "title": "Zone"
+            }
+          },
+          {
+            "in": "query",
+            "name": "figure",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "closed_by_agent_alone",
+                    "scored",
+                    "agreed",
+                    "disagreed",
+                    "agreed_unchecked",
+                    "agreed_unknown",
+                    "draws",
+                    "answered",
+                    "not_checked_yet",
+                    "false_closes",
+                    "unattributed",
+                    "same_way"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Figure"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model"
+            }
+          },
+          {
+            "in": "query",
+            "name": "like",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Like"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "24h",
+                    "7d",
+                    "30d"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
             }
           },
           {

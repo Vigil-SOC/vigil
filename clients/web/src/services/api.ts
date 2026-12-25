@@ -424,6 +424,14 @@ export const casesApi = {
     kind?: string
     /** A declared site zone; an undeclared one answers 422. */
     zone?: string
+    /** The cases a figure about agents counted (core/cases/figure_lists.py); `model` and `workflow` scope it, `like` is the close what-else-went-the-same-way matches. */
+    figure?: string
+    model?: string
+    like?: string
+    /** The figure's window: a named period, or two UTC dates; all time with neither. */
+    period?: '24h' | '7d' | '30d'
+    since?: string
+    until?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
     limit?: number

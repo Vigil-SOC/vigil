@@ -5182,6 +5182,10 @@
       color: var(--tx2);
    }
 
+   /* a figure about agents, linked to the cases it counted */
+   .figure-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+   .figure-link:hover { color: var(--ac); text-decoration-style: solid; }
+
    /* a workflow's record per model, and its latest replay; model ids are long and unbroken */
    .lim-row-title .lim-wf-model {
       overflow-wrap: anywhere;

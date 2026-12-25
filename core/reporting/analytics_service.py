@@ -24,6 +24,7 @@ from core.cases.closure import (
     NOT_REAL_CATEGORIES,
     closer_kind,
     closure_says_real,
+    says_false,
 )
 from core.config import get_settings
 from core.ingestion.sample_alerts import practice_case_sql
@@ -1011,6 +1012,9 @@ def _call_row(r: Any) -> Dict[str, Any]:
     }
 
 
+_EPOCH = datetime(1970, 1, 1)
+
+
 # Agent agreement: the investigation's verdict scored against the closure.
 #
 # Each Case with a closure row, and two investigation verdicts, each the newest
@@ -1147,8 +1151,19 @@ def _agreement_tally() -> Dict[str, Any]:
     }
 
 
-def _case_ids(tally: Dict[str, Any]) -> Dict[str, list]:
-    return tally.setdefault("case_ids", {"disagreed": [], "false_closed": []})
+def _note(tally: Dict[str, Any], key: str, case_id: str, with_cases: bool) -> None:
+    """Count one row under ``key``; with ``with_cases`` also keep its case, so a
+    figure and the list it opens come from the same row (``core.cases.figure_lists``).
+    ``scored`` is agreed and disagreed together, the panel's reviews."""
+    tally[key] += 1
+    if with_cases:
+        ids = tally.setdefault("case_ids", {"disagreed": [], "false_closed": []})
+        # The ceiling stores the false closes under their older name.
+        ids.setdefault("false_closed" if key == "false_closes" else key, []).append(
+            case_id
+        )
+        if key in ("agreed", "disagreed"):
+            ids.setdefault("scored", []).append(case_id)
 
 
 def _wilson(successes: int, n: int) -> Optional[Tuple[float, float]]:
@@ -1359,10 +1374,15 @@ def agent_agreement(
     investigation whose verdict is scored (:mod:`core.supervisory.run_model`);
     ``unattributed`` counts its rows whose run used more than one model or none.
     ``readable``, a read clause on cases, leaves out the closures it does not admit.
-    ``with_cases`` adds ``case_ids`` to each tally: the cases behind ``disagreed``
-    and behind ``false_closes``. For the autonomy ceiling, not for the API.
+    ``with_cases`` adds ``case_ids`` to each tally: the cases behind each figure (the
+    key is the figure's name; ``false_closed`` for ``false_closes``; ``scored`` is
+    agreed and disagreed together), newest first, and a workflow's ``unknown_model``
+    ids for its rows under no single model. The autonomy ceiling and the lists the
+    panel's figures open read them, so a figure and its list are the same rows.
     """
     rows = list(db.execute(_CLOSURE_VERDICTS, {"start": start_time, "end": end_time}))
+    if with_cases:
+        rows.sort(key=lambda r: r.closed_at or r.sampled_at or _EPOCH, reverse=True)
     if readable is not None and rows:
         kept = set(
             db.scalars(
@@ -1381,6 +1401,8 @@ def agent_agreement(
     # Per workflow: model id -> tally, and the rows under no model.
     by_model: Dict[str, Dict[str, Dict[str, Any]]] = {}
     unattributed: Dict[str, int] = {}
+    # Per workflow, the rows under no single model, tallied apart for ``with_cases``.
+    unknown: Dict[str, Dict[str, Any]] = {}
 
     unattributed_cases: set = set()
 
@@ -1388,11 +1410,15 @@ def agent_agreement(
         found = (overall, by_workflow.setdefault(workflow_id, _agreement_tally()))
         models = by_model.setdefault(workflow_id, {})
         if (model := run_models.get(run_id)) is None:
+            gap = unknown.setdefault(workflow_id, _agreement_tally())
             # Once per case, though its close and its draw are both counted.
             if case_id not in unattributed_cases:
                 unattributed_cases.add(case_id)
                 unattributed[workflow_id] = unattributed.get(workflow_id, 0) + 1
-            return found
+                gap.setdefault("case_ids", {}).setdefault("unattributed", []).append(
+                    case_id
+                )
+            return found + (gap,) if with_cases else found
         return found + (models.setdefault(model, _agreement_tally()),)
 
     def old_rules(moment: Optional[datetime]) -> bool:
@@ -1438,9 +1464,19 @@ def agent_agreement(
                 row.step_score, (row.disposition or "").strip().lower()
             )
             for tally in tallies:
-                tally[key] += 1
-                if with_cases and key == "disagreed":
-                    _case_ids(tally)["disagreed"].append(row.case_id)
+                _note(tally, key, row.case_id, with_cases)
+                if with_cases and key == "closed_by_agent_alone":
+                    # "What else went the same way": a run's no-attack close, the
+                    # ones no person has checked first.
+                    if says_false(row.closure_category):
+                        tally["case_ids"].setdefault(
+                            (
+                                "same_way"
+                                if row.sample_answer is None
+                                else "same_way_checked"
+                            ),
+                            [],
+                        ).append(row.case_id)
                 if key in ("agreed", "disagreed"):
                     tally["by_confidence"][level][key] += 1
                     if step is None:
@@ -1468,15 +1504,13 @@ def agent_agreement(
             and closure_says_real(row.sample_answer) is True
         )
         for tally in tallies_of(row.case_id, workflow_id, run_id):
-            tally["draws"] += 1
+            _note(tally, "draws", row.case_id, with_cases)
             if not answered:
-                tally["not_checked_yet"] += 1
+                _note(tally, "not_checked_yet", row.case_id, with_cases)
                 continue
-            tally["answered"] += 1
+            _note(tally, "answered", row.case_id, with_cases)
             if false_close:
-                tally["false_closes"] += 1
-                if with_cases:
-                    _case_ids(tally)["false_closed"].append(row.case_id)
+                _note(tally, "false_closes", row.case_id, with_cases)
     for tally in (overall, *by_workflow.values()):
         _finish(tally)
     for models in by_model.values():
@@ -1493,6 +1527,11 @@ def agent_agreement(
                     for model, m in sorted(by_model[workflow_id].items())
                 ],
                 "unattributed": unattributed.get(workflow_id, 0),
+                **(
+                    {"unknown_model": unknown[workflow_id].get("case_ids", {})}
+                    if with_cases and workflow_id in unknown
+                    else {}
+                ),
             }
             for workflow_id, tally in sorted(by_workflow.items())
         ],
