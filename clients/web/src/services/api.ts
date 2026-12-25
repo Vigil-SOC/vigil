@@ -343,6 +343,18 @@ export interface CaseRecordRow {
   after_close?: string | null
   /** A late run's note that contradicts a person's conclusion, and has not been answered. */
   disagrees?: { category: string; closed_by: string; channel: string; closed_at: string; answered: boolean } | null
+  /** The case a merge copied this entry from. */
+  from_case_id?: string | null
+  /** A merge row: the ids of what moved. An older merge names only alerts, or less. */
+  merged?: {
+    source_case_id?: string
+    finding_ids?: string[]
+    ioc_ids?: string[]
+    evidence_ids?: string[]
+    task_ids?: string[]
+    comment_ids?: string[]
+    notes_moved?: number
+  } | null
 }
 
 export interface CaseRecordResponse {
@@ -572,10 +584,12 @@ export const casesApi = {
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),
 
-  merge: (targetCaseId: string, sourceCaseId: string) =>
+  /** A reopen reason reopens a closed target in the same save. */
+  merge: (targetCaseId: string, sourceCaseId: string, reopenReason?: string) =>
     api.post<Schema<'CaseMergeResponse'>>(`/cases/${targetCaseId}/merge`, {
       source_case_id: sourceCaseId,
       merged_by: 'user',
+      ...(reopenReason ? { reopen_reason: reopenReason } : {}),
     }),
 
   /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */

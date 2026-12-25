@@ -688,6 +688,11 @@ class CaseRecordRow(BaseModel):
     # A late run's note that contradicts a person's conclusion (``answered`` false
     # until a person answers it).
     disagrees: Optional[dict[str, Any]] = None
+    # The case a merge copied this entry from (``from_case_id``).
+    from_case_id: Optional[str] = None
+    # A merge row's moved item ids: ``source_case_id``, ``finding_ids``, ``ioc_ids``,
+    # ``evidence_ids``, ``task_ids``, ``comment_ids`` and ``notes_moved``.
+    merged: Optional[dict[str, Any]] = None
 
 
 class CaseRecordResponse(BaseModel):

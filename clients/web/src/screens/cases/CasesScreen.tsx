@@ -24,7 +24,6 @@ import {
   type CaseFilters,
   type ClosedByFilter,
   type CaseStatus,
-  type Phase,
 } from './useCases'
 import { ConfirmDialog, EmptyState, FilterButton, FilterGroup, Popup, Select, activateOnKey } from '../../shared/ui'
 import { FilterChip } from '../../shared/FilterChip'
@@ -41,6 +40,7 @@ import { useToast } from '../../shell/toast'
 import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { Disagreements } from './Disagreements'
+import { MergeCaseDialog } from './MergeCaseDialog'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { PracticeMark } from '../../shared/PracticeMark'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
@@ -1605,110 +1605,6 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && (!category || !preview))}>{busy ? 'Saving…' : 'Save changes'}</button>
       </div>
     </div>
-  )
-}
-
-function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }: {
-  open: boolean
-  c: CaseRow | null
-  /** The case's answer: whether this person may merge it into another team's case. */
-  acrossTeams: boolean
-  /** Re-read the case after a refusal, so its answers follow. */
-  onRefused: () => void
-  onClose: () => void
-  onMerged: () => void
-}) {
-  const { refreshUser } = useAuth()
-  const [target, setTarget] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [rows, setRows] = useState<CaseRow[]>([])
-  const [phase, setPhase] = useState<Phase>('loading')
-  const [loadError, setLoadError] = useState('')
-  const [loadKey, setLoadKey] = useState(0)
-  // Merging into a closed case is refused: reopen the target, then merge again.
-  const [refused, setRefused] = useState<Refused | null>(null)
-  const others = useMemo(() => rows.filter((r) => r.id !== c?.id), [rows, c])
-  // Without the cross-team answer, only this case's own team is offered.
-  const candidates = useMemo(() => (acrossTeams ? others : others.filter((r) => r.teamId === c?.teamId)), [others, acrossTeams, c])
-  const leftOut = candidates.length < others.length
-
-  // the picker loads its own list: the drawer holds none
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    setTarget('')
-    setErr('')
-    setPhase('loading')
-    casesApi
-      .getAll({ limit: CASE_PAGE_LIMIT })
-      .then((res) => {
-        if (cancelled) return
-        setRows((res.data.cases ?? []).map((x) => mapQueueCase(x)))
-        setPhase('ready')
-      })
-      .catch((e) => {
-        if (cancelled) return
-        setLoadError(errorDetail(e, 'Failed to load cases'))
-        setPhase('error')
-      })
-    return () => { cancelled = true }
-  }, [open, loadKey])
-
-  const submit = async () => {
-    if (!c) return
-    if (!target) { setErr('Select a case to merge into.'); return }
-    setBusy(true)
-    setErr('')
-    setRefused(null)
-    try {
-      await casesApi.merge(target, c.id)
-      onMerged()
-      onClose()
-    } catch (e) {
-      const shut = refusedBy(e)
-      if (shut) setRefused(shut)
-      else setErr(refusedText(e, 'Merge failed', refreshUser, onRefused))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Popup open={open} onClose={onClose} title="Merge case" width={520}>
-      <div className="flex flex-col gap-3.5">
-        <p className="text-[13px] text-tx-2 leading-[1.5] m-0">
-          Merge <span className="mono text-tx">{c?.id}</span> into another case. Its linked findings, IOCs and
-          evidence move to the target case, and this case is closed.
-        </p>
-        <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
-          <span>Merge into</span>
-          <Select
-            value={target}
-            onSelect={(next) => { setTarget(next); setRefused(null) }}
-            placeholder={phase === 'loading' ? 'Loading cases…' : 'Select target case…'}
-            options={candidates.map((r) => ({ value: r.id, label: `${r.id} — ${r.title}` }))}
-          />
-        </label>
-        {leftOut && (
-          <p className="text-xs text-tx-3 m-0">
-            Cases in other teams are left out. Merging across teams needs membership of this case’s team, or access to move cases.
-          </p>
-        )}
-        {phase === 'error' && (
-          <div role="alert" className="text-[13px]" style={{ color: 'var(--crit)' }}>
-            Couldn’t load cases: {loadError}{' '}
-            <button type="button" className="btn ghost" onClick={() => setLoadKey((k) => k + 1)}>Retry</button>
-          </div>
-        )}
-        {refused && <ClosedRefusal key={refused.refusal.case_id} refused={refused} again={() => void submit()} onDismiss={() => setRefused(null)} />}
-        {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
-        <div className="flex justify-end gap-2.5">
-          <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={submit} disabled={busy || phase !== 'ready'}>{busy ? 'Merging…' : 'Merge case'}</button>
-        </div>
-      </div>
-    </Popup>
   )
 }
 
