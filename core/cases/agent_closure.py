@@ -426,9 +426,10 @@ def record_close(
     if by_model and authority:
         payload["authority"] = authority
     if closed_over:
-        from core.cases.close_check import recorded
-
-        payload["closed_over"] = [recorded(i) for i in closed_over]
+        # Ids only: an item's reason text may name a person, so it stays off the hash.
+        payload["closed_over"] = [
+            {k: v for k, v in i.items() if k != "reason"} for i in closed_over
+        ]
         # The dev-mode bypass closes as a person, labelled the local account.
         if closer_is_person() and close_channel() != CHANNEL_COOKIE:
             payload["local_account"] = True
