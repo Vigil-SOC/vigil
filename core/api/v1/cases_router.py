@@ -85,13 +85,6 @@ from core.cases.case_status import (
     status_change,
 )
 from core.cases.closer_filter import ClosedBy, closed_by_clause, closure_is
-from core.cases.figure_lists import (
-    Figure,
-    FigureError,
-    bounds,
-    close_details,
-    figure_list,
-)
 from core.cases.closure import (
     KIND_RUN,
     ClosureCategory,
@@ -102,6 +95,13 @@ from core.cases.closure import (
 )
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
+from core.cases.figure_lists import (
+    Figure,
+    FigureError,
+    bounds,
+    close_details,
+    figure_list,
+)
 from core.cases.linked_entities import finding_entities
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
