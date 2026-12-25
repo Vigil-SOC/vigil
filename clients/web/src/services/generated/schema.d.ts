@@ -23500,6 +23500,11 @@ export interface components {
          * @description An expected link (#6517): two ends and a service; it forbids nothing.
          */
         SiteLink: {
+            /**
+             * Expected
+             * @default true
+             */
+            expected: boolean;
             /** File */
             file: string;
             /** From */
@@ -23775,6 +23780,8 @@ export interface components {
             description?: string | null;
             /** File */
             file: string;
+            /** Level */
+            level?: string | null;
             /** Line */
             line: number;
             /** Name */

@@ -7,7 +7,10 @@ readers import from this module and keep no second model of the site.
 
 Each file's YAML front matter may hold these lists:
 
-- ``zones``: ``name``, ``selectors``, ``description``
+- ``zones``: ``name``, ``selectors``, ``description``, ``level`` (#7206) -- the
+  zone's Purdue level, one of 0, 1, 2, 3, 3.5 (the industrial DMZ), 4 or 5,
+  written as a YAML number or a quoted string and kept as a string (``"3.5"``).
+  Kept only when declared. A crown jewel's level is its ``zone``'s.
 - ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``,
   ``depends_on``, ``administered_by`` (#5839) -- what the crown jewel rests on
   and who administers it, as selectors. Read only by :func:`jewel_relations`,
@@ -37,11 +40,15 @@ Each file's YAML front matter may hold these lists:
   entity matches applies. Preferred names, with their MITRE D3FEND class, ship
   in ``core/site_roles.yaml`` (:func:`role_names`); any other name is accepted.
 
-- ``links``: ``from``, ``to``, ``service`` (#6517) -- an expected link between
-  two ends, each ``zone:<name>``, ``crown_jewel:<name>``,
+- ``links``: ``from``, ``to``, ``service``, ``expected`` (#6517) -- an expected
+  link between two ends, each ``zone:<name>``, ``crown_jewel:<name>``,
   ``administrators:<crown jewel>`` or ``internet``, over an admin-type service
   name, a port, or ``any``. Read only by the Day 1 Report's site traffic
   section; it describes what should be there and forbids nothing.
+  ``expected: false`` (#7206) says people say the link should not be there:
+  only a person can state it, it is never cover, and the report ranks it first
+  when seen. Kept only when false; two links with the same ends and service
+  that differ on it refuse the revision.
 - ``subjects``: ``name``, ``selectors``, ``not``, ``why`` (#6581) -- keys that
   name one subject. ``selectors`` (two or more) are linked to each other, and
   ``not`` keys are a split: no stated Entity Link may join a selector to one.
@@ -101,7 +108,7 @@ MAX_SITE_ITEMS = 2000
 # Per list: field -> required. SELECTOR_LISTS fields are lists of selectors,
 # the rest strings.
 KINDS: Dict[str, Dict[str, bool]] = {
-    "zones": {"name": True, "selectors": True, "description": False},
+    "zones": {"name": True, "selectors": True, "description": False, "level": False},
     "crown_jewels": {
         "name": True,
         "mission": True,
@@ -122,7 +129,7 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "grants": False,
     },
     "roles": {"name": True, "selectors": True, "also": False, "description": False},
-    "links": {"from": True, "to": True, "service": True},
+    "links": {"from": True, "to": True, "service": True, "expected": False},
     "repositories": {
         "name": True,
         "git_url": True,
@@ -401,6 +408,20 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             f"{kind}.{field}: {value!r} is not true or false",
                         )
                     item[field] = value
+                elif (kind, field) == ("zones", "level"):
+                    try:
+                        item[field] = _level(value)
+                    except ValueError as exc:
+                        raise SiteRejected(name, where, f"zones.level: {exc}") from None
+                elif (kind, field) == ("links", "expected"):
+                    if not isinstance(value, bool):
+                        raise SiteRejected(
+                            name,
+                            where,
+                            f"links.expected: {value!r} is not true or false",
+                        )
+                    if not value:  # the default is not kept on the item
+                        item[field] = False
                 elif kind == "links":
                     try:
                         item[field] = _link_value(field, value)
@@ -456,6 +477,23 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
 
 
 LINK_ENDS = ("zone", "crown_jewel", "administrators")
+# Purdue levels a zone may state (#7206); 3.5 is the industrial DMZ.
+LEVELS = ("0", "1", "2", "3", "3.5", "4", "5")
+
+
+def _level(value: Any) -> str:
+    """A zone's level as one of ``LEVELS``: 3.5, 3.50 and "3.5" are all "3.5"."""
+    # bool is an int in Python: refuse it before the number check.
+    if not isinstance(value, bool) and isinstance(value, (int, float, str)):
+        try:
+            number = float(str(value).strip())
+        except ValueError:
+            number = None
+        if number is not None:
+            text = f"{number:g}"
+            if text in LEVELS:
+                return text
+    raise ValueError(f"{value!r} is not one of {', '.join(LEVELS)}")
 
 
 def _link_value(field: str, value: Any) -> Any:
@@ -496,6 +534,7 @@ def _where_at(item: Dict[str, Any]) -> str:
 def _check_links(items: Dict[str, List[Dict[str, Any]]]) -> None:
     """Each link end names exactly one declared item; an end to itself is refused."""
     zones = {z["name"] for z in items["zones"]}
+    stated: Dict[tuple, Dict[str, Any]] = {}  # (from, to, service) -> first link
     jewels: Dict[str, List[Dict[str, Any]]] = {}
     for j in items["crown_jewels"]:
         jewels.setdefault(j["name"], []).append(j)
@@ -529,6 +568,16 @@ def _check_links(items: Dict[str, List[Dict[str, Any]]]) -> None:
                 link["file"],
                 link["line"],
                 f"links: {link['from']} to itself is not a link",
+            )
+        # One link cannot be both expected and not expected.
+        other = stated.setdefault((link["from"], link["to"], link["service"]), link)
+        if other.get("expected", True) != link.get("expected", True):
+            raise SiteRejected(
+                link["file"],
+                link["line"],
+                f"links: {link['from']} to {link['to']} over {link['service']} is "
+                f"declared both expected and not expected; the other is at "
+                f"{_where_at(other)}",
             )
 
 

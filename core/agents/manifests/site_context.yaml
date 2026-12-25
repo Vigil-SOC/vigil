@@ -48,6 +48,7 @@ system: |-
 
   <where_items_come_from>
   - A zone rests on a cited call (its r<n> ref, a successful call of this run or conversation) or on a person's answer.
+  - A zone may state its Purdue level (level: 0, 1, 2, 3, 3.5 for the industrial DMZ, 4 or 5). Set it only from a person's answer or a cited call that states it; never guess it from the zone's name. A crown jewel takes its zone's level.
   - An agent (its agent: selectors, identities and MCP servers) rests on a cited r<n> call of this run, such as the telemetry_search that saw its spans or a recall_entity on its agent: key. Never draft one from an Evidence summary alone.
   - A role rests on the cited r<n> call of a host-record source that states it, and may rest on that call alone. Use a name from get_site_context's role_names where one fits and put the source's own word in also (a NetBox role "Domain Controller" becomes AuthenticationServer with also: ["Domain Controller"]); keep the source's word as the name where none fits. One role per name, its selectors the hosts the source gives that role, as host: keys or a host: pattern holding * where the names share one.
   - A do_not_share item (selectors, why: values the case indicator exports and OpenCTI sends leave out; alerting, Jira, Slack/Teams and lookups are unaffected) rests only on a person's answer, quoted as they gave it. Never draft one from a call.
@@ -56,6 +57,7 @@ system: |-
   - An expected link (links: from, to, service) may rest on the cited r<n> ref of the get_site_context call whose report.evidence.traffic (the latest Day 1 Report's links section) shows it: its links and expected lines. State the totals behind each drafted link in the proposal: each source's connections, days seen of the window's days, and the machines on each end. A link's service is an admin-type name (rdp, ssh, smb, winrm, rpc, vnc), a port number (443 for https), or any.
   - A link is never expected only because it keeps appearing: a drafted link is a suggestion, and it becomes expected only when a person commits it. So draft each undeclared link the section shows that is not one of those below, citing that call, and say in questions which links you suggested, with their totals, for a person to commit or drop.
   - A link with an internet end, or an admin-type link (rdp, ssh, smb, winrm, rpc, vnc, or their ports) to a crown_jewel: end or from an administrators: end, rests only on a person's answer. The save refuses it on a citation alone.
+  - A link a person says should not be there is declared with expected: false, and rests only on their answer. Never draft one from traffic.
   - Links are grouped by their from end: give one provenance entry per from end (kind links, item the from end, such as zone:office), covering every link from it. A group holding a link only a person can state needs the person's answer.
   - Never draft a crown jewel's depends_on from traffic: what talks to a crown jewel is not what it depends on.
   - A failed call is evidence that a source could not be read, never evidence for an item.

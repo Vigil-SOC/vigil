@@ -10,7 +10,7 @@ Every item the folder adds, changes or removes against the applied revision
 rests on provenance: a cited call on the calling run's own ledger, or a
 person's answer in a chat turn. Crown jewels, owners, blind spots, subjects and do_not_share rest only
 on a person's answer, as does a link with an ``internet`` end or an admin-type
-link to a crown jewel (:func:`person_only_link`). Status and the diff are
+link to a crown jewel, or a link declared not expected (:func:`person_only_link`). Status and the diff are
 computed on read.
 
 Site questions are computed on read and stored nowhere: what the SOC's runs
@@ -93,7 +93,10 @@ _ADMIN_NAMES = frozenset(ADMIN_PORTS.values())
 def person_only_link(link: Dict[str, Any]) -> bool:
     """A link only a person can state (epic #6515 decision 7): an ``internet``
     end, or an admin-type service to a crown jewel or from its administrators.
-    ``any`` is not admin-type, as in ``site.admin_access``."""
+    ``any`` is not admin-type, as in ``site.admin_access``. A link people say
+    should not be there (``expected: false``, #7206) is a person's answer too."""
+    if link.get("expected") is False:
+        return True
     ends = (link.get("from"), link.get("to"))
     if "internet" in ends:
         return True
