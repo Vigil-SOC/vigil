@@ -237,7 +237,8 @@ async def start_run(
     _begin_run_row(run_id, request, user.username, person_id, sid)
 
     try:
-        note_run_start(
+        await asyncio.to_thread(
+            note_run_start,
             run_id=run_id,
             actor=actor,
             origin_kind="person",
@@ -277,7 +278,7 @@ async def start_run(
         )
     except SubjectsRefused as exc:  # the row made above must not stay running
         WorkflowRunService().finalize_run(run_id, status="failed", error=str(exc))
-        note_terminal(run_id, "failed", "")
+        await asyncio.to_thread(note_terminal, run_id, "failed", "")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         job_id = await enqueue_run(job)
@@ -286,7 +287,7 @@ async def start_run(
         WorkflowRunService().finalize_run(
             run_id, status="failed", error="run queue unavailable"
         )
-        note_terminal(run_id, "failed", "")
+        await asyncio.to_thread(note_terminal, run_id, "failed", "")
         raise HTTPException(status_code=503, detail="run queue unavailable") from exc
 
     return StartRunResponse(run_id=run_id, job_id=job_id)
