@@ -1727,9 +1727,7 @@ class CaseWorkflowService:
             # Its Slack threads follow, whoever holds the case; Jira stays (#6942).
             from core.cases import slack_thread
 
-            threads = slack_thread.move_threads(
-                session, source_case_id, target_case_id
-            )
+            threads = slack_thread.move_threads(session, source_case_id, target_case_id)
 
             _carry_leftovers(session, source, target, owner, merged_activity)
 
