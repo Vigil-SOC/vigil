@@ -195,7 +195,10 @@ links:
   - from: zone:office           # zone:<name> | crown_jewel:<name> |
     to: zone:control            # administrators:<crown jewel> | internet
     service: rdp                # rdp | ssh | smb | winrm | rpc | vnc | a port | any
+    expected: false             # optional, default true; false: people say it should not be there
 ```
+
+`expected: false` (#7206) records that people say the link should not be there. It is never cover: the link reads *not expected* when seen, and `site.admin_access` reads it as it reads a link nobody declared. Only a person can state it: a site proposal that adds, changes or removes one must rest on a person's answer, as below. Two links with the same ends and service, one expected and one not, refuse the revision with the later one's file and line, naming the other's.
 
 `administrators:<crown jewel>` is only a from end, toward `crown_jewel:<that crown jewel>`: the read counts administrators apart only there. An end that names no declared zone or crown jewel, a crown jewel name that fits two items, a link from an end to itself, an `administrators:` end used anywhere else, or an unknown service refuses the whole revision with its file and line, and the last good revision stays. Links appear on `GET /api/config/site`, `/mcp` `get_site_context` and in Settings' site card. A link never becomes expected because it keeps appearing: the site agent may suggest one from the links section, citing its `get_site_context` call and stating the totals behind it, for a person to commit (#6519). A site proposal that adds, changes or removes a link with an `internet` end, or an admin-type link (`rdp`, `ssh`, `smb`, `winrm`, `rpc`, `vnc` or one of their ports; not `any`) to a crown jewel or from its administrators, must rest on a person's answer; the save refuses it on a citation alone and names the link. Links are grouped by their from end, so that answer covers every link from the same end. The site agent never drafts a crown jewel's `depends_on` from traffic.
 
@@ -207,11 +210,13 @@ A port an expected link names is counted on its own. Other ports with no standar
 - **The links**, one per from end, to end and service, each with its state:
   - *Declared administrator*: a crown jewel's declared administrators reaching it.
   - *Expected*: a declared link with the same two ends and the service (or `any`). A link between zones never covers admin-type access to a crown jewel: only its administrators, or a link naming that crown jewel and the service (not `any`), do. Traffic from a crown jewel's address also counts in that address's zone (or `undeclared`), so a link from one crown jewel to another covers the crown jewel line only.
+  - *Not expected*: a declared `expected: false` link with the same two ends and the service (or `any`). It reads so even when another declared link would cover it.
   - *Not declared*: anything else.
 - Each link keeps each source's counts apart: days seen, connections, and the machines on each end on its busiest single day. Seen by two sources, it reads "may overlap" and nothing is added. Links that touch a crown jewel, and admin-type access, also show first and last seen. A declared blind spot whose selectors overlap an end is named beside it.
 - **What changed.** A link is *new* when no earlier kept day of that source holds it, and the section names its first day. When an earlier kept day of that source was not read, or read first pass only, it reads "first seen, but earlier days were not all read". A link whose first day was read first pass only is never compared with a fully read day. A link whose end was declared differently on a kept day (its stored fingerprint differs from the applied site's) reads "not compared". With no day kept before the window, the section says it has nothing to compare with.
-- **The order:** admin-type access to a crown jewel that nobody declared, then new links not declared, then other links not declared, then expected and declared ones. New undeclared links from one end to three or more others are one line. The list stops at 40 and says how many it left out.
+- **The order:** links declared not expected, then admin-type access to a crown jewel that nobody declared, then new links not declared, then other links not declared, then expected and declared ones. New undeclared links from one end to three or more others are one line. The list stops at 40 and says how many it left out.
 - **Blocked attempts** are listed apart. They are never new and fail nothing.
+- **Not expected links** are listed apart, in the same words: for them, *seen* is the state to read.
 - **Each expected link** reads *seen*; *not seen* when its days were read and it was absent; *not read* when they were not (a link the first pass does not cover needs a fully read day); or *cannot be checked from traffic* when an end has no `ip:` or `cidr:` selector to match.
 - With no `links` declared, the links and what changed still show.
 

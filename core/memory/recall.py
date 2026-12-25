@@ -1033,8 +1033,7 @@ def recall(
 
 
 def _run_case(claims: Any) -> Optional[str]:
-    """The case the calling run works now, a merge followed (#7105): the read is
-    for that case. Its memory still counts the run on its origin."""
+    """The case the calling run belongs to now (merges followed), if any."""
     if claims is None or not claims.run_id:
         return None
     from core.cases.case_access import run_case_id
@@ -1052,7 +1051,7 @@ def recall_entity(args: Args, own_case: Optional[str] = None) -> Dict[str, Any]:
     meant for a page of findings is not one for an entity's history.
 
     ``own_case`` is never read from ``args``: a model could name any case. The
-    case shell passes its case; a run's is the case it works now.
+    case shell passes its case; a run's is the case it belongs to now.
     """
     supplied = dict(args or {})
     for ignored in RECALL_IGNORED_ARGS:

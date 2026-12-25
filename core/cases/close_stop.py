@@ -22,8 +22,6 @@ from typing import Iterable, Optional
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
-from core.storage import case_merges as merges
-
 logger = logging.getLogger(__name__)
 
 _PENDING = "case_close_stops"
@@ -51,35 +49,6 @@ _PARENT = text(
     " WHERE run_id = CAST(:id AS uuid) AND kind = 'run'"
     " AND payload->'parent'->>'run_id' IS NOT NULL LIMIT 1"
 )
-
-# Each live run's origin case and start; ``_live_cases`` takes them to their case.
-_LIVE_RUNS = text("""
-    SELECT trigger_context->>'case_id', started_at FROM workflow_runs
-    WHERE status = ANY(:live) AND trigger_context->>'case_id' IS NOT NULL
-    """)
-
-
-def arrival(
-    edges: merges.Edges, origin: str, started: Optional[datetime]
-) -> tuple[str, datetime]:
-    """``(case, since)``: the case a run started on ``origin`` works now, a merge
-    followed (#7105), and since when: its start, or the merge that moved it there.
-    A close of that case from before then was not this run's."""
-    hops, home = merges.follow(edges, origin, merges.naive(started) or datetime.min)
-    return home, hops[-1][2] if hops else (merges.naive(started) or datetime.min)
-
-
-def _live_cases(session) -> dict[str, datetime]:
-    """Each case a live run works now, and when its earliest one arrived there."""
-    from core.workflows.run_status import LIVE_RUN_STATUSES
-
-    rows = session.execute(_LIVE_RUNS, {"live": list(LIVE_RUN_STATUSES)}).all()
-    edges = merges.edges(session) if rows else {}
-    live: dict[str, datetime] = {}
-    for origin, started in rows:
-        case_id, since = arrival(edges, origin, started)
-        live[case_id] = min(live.get(case_id, since), since)
-    return live
 
 
 def _closes(session, case_ids: Iterable[str]) -> dict[str, tuple]:
@@ -119,21 +88,27 @@ def _root(session, run_id: str) -> Optional[tuple[str, Optional[str], datetime]]
 
 
 def before_close(run_id: str) -> Optional[tuple[str, datetime]]:
-    """``(case id, close time)`` when this run was on the case it works now (a
-    merge followed) before that case's last close, else None. Holds after a
-    reopen: a new run passes, an old one doesn't."""
+    """``(case id, close time)`` when a case this run was on closed while it was
+    there, else None. Holds after a reopen: a new run passes, an old one doesn't.
+    A run a merge moved is held by its current case from when it arrived, and
+    by a close of a case it left (#7105)."""
+    from core.cases.case_access import run_home
     from core.storage.connection import get_db_session
 
     with get_db_session() as session:
         found = _root(session, run_id)
         if found is None or not found[1] or found[2] is None:
             return None
-        # The case it works now: a run a merge moved meets its new case's close.
-        case_id, since = arrival(merges.edges(session), found[1], found[2])
-        close = _closes(session, [case_id]).get(case_id)
-    if close is None or not since < close[0]:
-        return None
-    return case_id, close[0]
+        home = run_home(session, found[0])
+        if home is None:
+            return None
+        cases = [home.home, *reversed(home.moved_from)]
+        closes = _closes(session, cases)
+    for case_id in cases:
+        close = closes.get(case_id)
+        if close is not None and home.on_at(case_id, close[0]):
+            return case_id, close[0]
+    return None
 
 
 def _family(run_id: Optional[str]) -> set[str]:
@@ -241,17 +216,21 @@ def sweep() -> int:
     whose stop never ran (the API died after commit). The first pass after the
     upgrade stops them as ``system`` and says so; later ones name the closer."""
     from core.audit.trail import in_use
+    from core.cases.case_access import live_run_homes
     from core.storage.connection import get_db_session
 
     with get_db_session() as session:
         if not in_use(session):
             return 0
         first = not _first_sweep_done(session)
-        live = _live_cases(session)
-        closes = _closes(session, live)
+        # Every live run, and each case it has been on (#7105).
+        homes = list(live_run_homes(session).values())
+        closes = _closes(
+            session, {case for home in homes for case in [home.home, *home.moved_from]}
+        )
     pending = []
     for case_id, (closed_at, run_id, principal, actor_text) in closes.items():
-        if not live[case_id] < closed_at:
+        if not any(home.on_at(case_id, closed_at) for home in homes):
             continue
         if first:
             closer, principal = SYSTEM, None

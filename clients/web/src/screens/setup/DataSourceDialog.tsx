@@ -11,7 +11,8 @@ import ChoiceCard from './ChoiceCard'
 import ConnectSource, { type ConnectResult } from './ConnectSource'
 import { fieldsOf, type ConnectConfig } from './connectConfig'
 import { DemoSource, UploadSource } from './FileAndDemoSources'
-import { HistoryImportCard } from '../settings/DataIngestion'
+import { HistoryImportCard, SampleAlertsCard } from '../settings/DataIngestion'
+import { LOOK_AROUND, WATCH_VIGIL_WORK } from '../settings/example'
 import { useToast } from '../../shell/toast'
 import { refusalOf } from '../../shared/decisionOffer'
 import type { SetupOffers } from './setupOffers'
@@ -168,12 +169,14 @@ const DataSourceDialog = ({ offers, onAdvance }: { offers: SetupOffers; onAdvanc
     return { connected, error: data?.error, missing_credentials: data?.missing_credentials }
   }
 
-  // the first source, else the first of upload and demo this person may use
-  const firstPick = offers.connect ? dataSources[0]?.id : offers.upload ? 'upload' : 'demo'
+  // the first source, else the first of upload, demo and the example this person may use
+  const firstPick = offers.connect ? dataSources[0]?.id : offers.upload ? 'upload' : offers.demo ? 'demo' : 'example'
   const selectedId = picked === undefined ? firstPick : picked
   const selected = dataSources.find((i) => i.id === selectedId)
   // a source picked from the search takes the last source tile, so the selection stays visible
-  const tiles = dataSources.slice(0, TILE_COUNT)
+  // the extra practice tiles take source tiles, so the grid stays at two rows of four
+  const tileCount = Math.min(TILE_COUNT, TILE_COUNT + 2 - [offers.upload, offers.demo, offers.example].filter(Boolean).length)
+  const tiles = dataSources.slice(0, tileCount)
   if (selected && !tiles.includes(selected)) tiles[tiles.length - 1] = selected
   const pick = (id: string) => {
     setPicked(id)
@@ -206,13 +209,24 @@ const DataSourceDialog = ({ offers, onAdvance }: { offers: SetupOffers; onAdvanc
         )}
         {offers.demo && (
           <ChoiceCard
-            title="Try demo data"
-            body="Explore first, connect later"
+            title={LOOK_AROUND}
+            body="Demo data on every screen; Vigil does no work on it"
             icon={<Icon name="sparkle" />}
             chip="No setup"
             chipTone="vio"
             selected={selectedId === 'demo'}
             onSelect={() => pick('demo')}
+          />
+        )}
+        {offers.example && (
+          <ChoiceCard
+            title={WATCH_VIGIL_WORK}
+            body="Example alerts that Vigil triages"
+            icon={<Icon name="play" />}
+            chip="No setup"
+            chipTone="vio"
+            selected={selectedId === 'example'}
+            onSelect={() => pick('example')}
           />
         )}
       </div>
@@ -232,7 +246,7 @@ const DataSourceDialog = ({ offers, onAdvance }: { offers: SetupOffers; onAdvanc
       ) : (
         <>
           {dataSources.length === 0 && <p className="su-note">No connectable data sources found.</p>}
-          {dataSources.length > TILE_COUNT && (
+          {dataSources.length > tileCount && (
             <button
               type="button"
               className="su-more"
@@ -263,6 +277,8 @@ const DataSourceDialog = ({ offers, onAdvance }: { offers: SetupOffers; onAdvanc
         <UploadSource />
       ) : selectedId === 'demo' && offers.demo ? (
         <DemoSource />
+      ) : selectedId === 'example' && offers.example ? (
+        <SampleAlertsCard notify={notify} />
       ) : selected && cfgError ? (
         <p className="su-note">
           {cfgError === 'refused'

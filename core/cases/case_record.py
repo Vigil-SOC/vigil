@@ -665,9 +665,9 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
     if action in _CLOSING:
         return _closing_detail(entry, text)
     beside = _short(entry.get("operator_text"))
-    if (
-        action == "case.challenge"
-        and (entry.get("payload") or {}).get("event") == "answered"
+    if action == "case.challenge" and (entry.get("payload") or {}).get("event") in (
+        "answered",
+        "ended",
     ):
         return _join(text, f"Reason: {beside}" if beside else None)
     if action == "case.challenge":

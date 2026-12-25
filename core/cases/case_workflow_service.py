@@ -2,7 +2,6 @@
 
 import logging
 import secrets
-from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy import select
@@ -33,6 +32,8 @@ from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_JIRA,
+    ENDED_ATTACK_GONE,
+    ENDED_REOPENED,
     REASON_GIVEN,
     REASON_NONE,
     ChallengeOpen,
@@ -142,6 +143,35 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     flag_modified(target, "activities")
 
 
+def _tell_moved_runs(source_case_id: str, target_case_id: str, actor: str) -> None:
+    """One ``note`` to each live run the merge moved: it carries on, on the
+    target (#7105). Never raises: a note not sent leaves the merge made."""
+    from core.agents.directives import enqueue_directive
+    from core.cases.case_access import live_run_homes
+
+    try:
+        with unit_of_work() as session:
+            moved = [
+                run_id
+                for run_id, home in live_run_homes(session).items()
+                if home.home == target_case_id and source_case_id in home.moved_from
+            ]
+    except Exception:
+        logger.exception("could not find the runs merging %s moved", source_case_id)
+        return
+    body = (
+        f"Case {source_case_id} was merged into {target_case_id}. Carry on: this "
+        f"run now works {target_case_id}, and a call naming {source_case_id} "
+        f"goes to {target_case_id}."
+    )
+    for run_id in moved:
+        try:
+            with unit_of_work() as session:
+                enqueue_directive(session, run_id, "note", body, actor)
+        except Exception:
+            logger.exception("run %s was not told of the merge", run_id)
+
+
 def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
     """What let this model close: the run's workflow tier, or the fleet's (#7003)."""
     from core.cases.agent_closure import run_agent
@@ -223,6 +253,13 @@ def _challenge_to_answer(closure, raised_at: Optional[str]) -> dict:
             409,
             answer=answer_view(object_session(closure), answered),
         )
+    if challenge.get("ended"):
+        raise ChallengeAnswerRefused(
+            "This challenge has ended, so there is nothing to answer: reload the "
+            "case to see how it ended. Nothing was changed.",
+            "challenge_ended",
+            409,
+        )
     if raised_at is not None and raised_at != challenge.get("raised_at"):
         raise ChallengeAnswerRefused(
             "The challenge on this case is not the one you answered: reload the "
@@ -242,13 +279,15 @@ def _seen_evidence(
     """What answered challenges cited, raising ``no_new_evidence`` when this one
     cites nothing else (D19, #7006). The case that raised an answered one counts
     as cited, and so does this one's raising case (#7170, decision 8)."""
-    answered = (
+    prior = (
         closure.challenge
-        if current is None
-        and isinstance(closure.challenge, dict)
-        and closure.challenge.get("answered")
+        if current is None and isinstance(closure.challenge, dict)
         else None
     )
+    answered = prior if prior and prior.get("answered") else None
+    # One that ended unanswered keeps what answered ones before it cited (#7172).
+    if not answered and prior and prior.get("seen_ids"):
+        answered = {"seen_ids": prior["seen_ids"]}
     if not answered:
         return set()
     seen = {
@@ -345,6 +384,60 @@ def _raise(
     return raised
 
 
+def _end(
+    session: Session, case_id: str, closure, current: dict, reason: str, **said
+) -> None:
+    """End ``current`` unanswered on the locked closure row, with its one
+    ``case.challenge`` entry (#7172): ``open_challenge`` no longer reads it."""
+    ended = {"reason": reason, "at": utcnow().isoformat() + "Z", **said}
+    closure.challenge = {**current, "ended": ended}
+    case_trail.append_case(
+        session,
+        case_trail.CHALLENGE,
+        case_id,
+        event="ended",
+        reason=reason,
+        raised_at=current.get("raised_at"),
+        conclusion=current.get("conclusion"),
+        **said,
+    )
+
+
+def _end_rested_on(session: Session, case_id: str) -> None:
+    """``case_id`` closed saying no attack: every open question it raised on
+    another case ends, the attack it rested on no longer standing (#7172)."""
+    from sqlalchemy import text
+
+    from core.storage.models import CaseClosureInfo
+
+    ids = session.scalars(
+        select(CaseClosureInfo.case_id)
+        .where(
+            CaseClosureInfo.challenge["from_case"].astext == case_id,
+            CaseClosureInfo.case_id != case_id,
+        )
+        .order_by(CaseClosureInfo.case_id)
+    ).all()
+    if not ids:
+        return
+    # Each questioned case's lock, as every challenge writer takes it, in id
+    # order; whoever closes this case need not read those cases.
+    session.execute(
+        text(
+            "SELECT 1 FROM cases WHERE case_id = ANY(:ids) ORDER BY case_id FOR UPDATE"
+        ),
+        {"ids": list(ids)},
+    )
+    for cid in ids:
+        row = session.get(CaseClosureInfo, cid, populate_existing=True)
+        if (current := open_challenge(row)) is not None and (
+            current.get("from_case") == case_id
+        ):
+            _end(
+                session, row.case_id, row, current, ENDED_ATTACK_GONE, from_case=case_id
+            )
+
+
 class CaseWorkflowService:
     """Service for case lifecycle workflows."""
 
@@ -378,6 +471,7 @@ class CaseWorkflowService:
         authority: Optional[dict] = None,
         answers: Optional[str] = None,
         reopens: bool = False,
+        closed_over: Optional[list] = None,
         from_case: Optional[str] = None,
     ):
         """Mark a case closed and record its closure metadata.
@@ -478,6 +572,10 @@ class CaseWorkflowService:
         keeps working: the case is reopened in this transaction, so only the
         conclusion and its entry are written. Runs, asks, timed acts, the SLA,
         the owner and the alerts are left as an open case has them.
+
+        ``closed_over`` is the ``close_check.unsettled`` list a person's or an
+        outside caller's close went over, read under the lock by the caller; it
+        goes on the close's trail entry (#7151).
 
         **A correction from another case** (#7170, ``from_case``) rewrites an
         agent's conclusion on a case that stays closed: ``closed_at`` stays and
@@ -757,10 +855,14 @@ class CaseWorkflowService:
                 run_id=run_id,
                 no_conclusion=no_conclusion,
                 authority=authority if by_model else None,
+                closed_over=closed_over,
                 from_case=from_case,
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
+        # The questions this case raised end when it says no attack (#7172).
+        if not reopens and closure_says_real(closure.closure_category) is False:
+            _end_rested_on(session, case_id)
         # Every close stops the runs working the case once this commits (#7150),
         # but the one that closed it, which finishes its report. Not a merge's.
         if reopens:
@@ -893,6 +995,10 @@ class CaseWorkflowService:
                 reason=reason.strip(),
                 reopened=True,
             )
+        # A plain reopen withdraws a question over a conclusion that is not a
+        # person's (#7172); a person's keeps its question.
+        elif not stands and not challenge and (current := open_challenge(closure)):
+            _end(session, case_id, closure, current, ENDED_REOPENED)
         if closure is not None and not kept:
             # The reason went with the determination it explained.
             closure.standing_reason = None
@@ -1142,6 +1248,12 @@ class CaseWorkflowService:
                 )
         keep = answer == ANSWER_KEEP
         reopens = not keep and not close
+        # A close of an open case records what it goes over, read under the lock (#7151).
+        closed_over = None
+        if not was_closed and (keep or close):
+            from core.cases.close_check import unsettled
+
+            closed_over = unsettled(case_id)
         answered = self._answer(
             session,
             case_id,
@@ -1160,6 +1272,7 @@ class CaseWorkflowService:
                 closure_category=ClosureCategory(standing),
                 closed_by=answered_by,
                 reason=reason,
+                closed_over=closed_over,
             )
         elif not keep:
             # The reason becomes the standing reason of the new conclusion.
@@ -1173,6 +1286,7 @@ class CaseWorkflowService:
                 false_positive_reason=reason if fp else None,
                 closure_notes=None if fp else reason,
                 reopens=reopens,
+                closed_over=closed_over,
             )
             if reopens:
                 append_to_case(session, case_id, {}, write=OPEN, status="open")
@@ -1401,50 +1515,6 @@ class CaseWorkflowService:
                     "findings_moved": moved_findings,
                 },
             )
-        # After the commit, and never undoing it: each run the merge moved is told.
+        # After the commit, so a run told of the merge finds it made (#7105).
         _tell_moved_runs(source_case_id, target_case_id, merged_by)
         return moved_findings
-
-
-def _tell_moved_runs(source_case_id: str, target_case_id: str, merged_by: str) -> None:
-    """One ``note`` to each live run this merge moved onto the target (#7105). The
-    run carries on, on the target; a note that fails is logged, the merge stands."""
-    from core.agents.directives import enqueue_directive
-    from core.storage import case_merges as merges
-    from core.storage.models import WorkflowRun
-    from core.workflows.run_status import LIVE_RUN_STATUSES
-
-    try:
-        with unit_of_work() as session:
-            edges = merges.edges(session)
-            run_case = WorkflowRun.trigger_context["case_id"].astext
-            rows = session.query(
-                WorkflowRun.run_id, run_case, WorkflowRun.started_at
-            ).filter(
-                run_case.in_(
-                    {source_case_id} | merges.merged_into(edges, source_case_id)
-                ),
-                WorkflowRun.status.in_(list(LIVE_RUN_STATUSES)),
-                WorkflowRun.deleted_at.is_(None),
-            )
-            moved = []
-            for run_id, origin, started in rows:
-                hops, home = merges.follow(
-                    edges, origin, merges.naive(started) or datetime.min
-                )
-                if home == target_case_id and hops and hops[-1][0] == source_case_id:
-                    moved.append(run_id)
-    except Exception:  # noqa: BLE001
-        logger.exception("runs moved by merging %s were not told", source_case_id)
-        return
-    note = (
-        f"Case {source_case_id} was merged into {target_case_id} by {merged_by}. "
-        f"Carry on: this run now works {target_case_id}, and a call naming "
-        f"{source_case_id} reaches {target_case_id}."
-    )
-    for run_id in moved:
-        try:
-            with unit_of_work() as session:
-                enqueue_directive(session, run_id, "note", note, "system")
-        except Exception:  # noqa: BLE001 — the merge stands either way
-            logger.exception("run %s was not told of the merge", run_id)

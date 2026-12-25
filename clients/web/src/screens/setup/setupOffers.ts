@@ -12,6 +12,8 @@ export function useSetupOffers() {
   const upload = can('post /api/ingest/upload')
   const history = can('post /api/ingest/history/connected')
   const demo = can('get /api/config/demo-mode') && can('post /api/config/demo-mode')
+  // the example card reads its status before it offers a load
+  const example = can('get /api/ingest/sample-alerts') && can('post /api/ingest/sample-alerts')
   // the Bifrost proxy checks platform.write inside the route (services/api/routers/bifrost_config.py,
   // _require_settings_admin), where the route table can't see it
   const ai = can('get /api/llm/providers') && hasPermission('platform.write')
@@ -25,7 +27,7 @@ export function useSetupOffers() {
   const raise = autonomy && hasPermission('ai_autonomy.write')
   const steps = {
     checks: true,
-    data: connect || upload || demo,
+    data: connect || upload || demo || example,
     ai,
     workflows: workflows || orchestrator || lower || raise,
     limits: orchestrator,
@@ -36,6 +38,7 @@ export function useSetupOffers() {
     upload,
     history,
     demo,
+    example,
     ai,
     workflows,
     orchestrator,

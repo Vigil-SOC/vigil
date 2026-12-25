@@ -1,7 +1,9 @@
-"""Read-only client for the OpenCTI GraphQL API (``POST {url}/graphql``).
+"""Client for the OpenCTI GraphQL API (``POST {url}/graphql``).
 
-The one place Vigil calls OpenCTI: Settings' check and the MCP tool server both
-go through ``OpenCTIService``. It only ever sends queries, never mutations.
+The one place Vigil calls OpenCTI: Settings' check, the MCP tool server and the
+case send all go through ``OpenCTIService``. Lookups are queries; the only
+mutations are the case send's (#6959), made only with ``write_as`` set: the
+organization, new indicators, and the report Vigil itself created.
 """
 
 import logging
@@ -132,6 +134,24 @@ def _target(node: Dict[str, Any]) -> Dict[str, Any]:
     if node.get("x_mitre_id"):
         out["x_mitre_id"] = node["x_mitre_id"]
     return out
+
+
+# The OpenCTI observable type an indicator's STIX pattern names.
+_MAIN_OBSERVABLE = {
+    "ipv4-addr": "IPv4-Addr",
+    "ipv6-addr": "IPv6-Addr",
+    "domain-name": "Domain-Name",
+    "url": "Url",
+    "file": "StixFile",
+}
+
+
+def _eq(key: str, value: str) -> Dict[str, Any]:
+    return {
+        "mode": "and",
+        "filters": [{"key": [key], "values": [value]}],
+        "filterGroups": [],
+    }
 
 
 class OpenCTIService:
@@ -475,6 +495,111 @@ class OpenCTIService:
             total += count if isinstance(count, int) else len(nodes)
             ids += [str(node_of(n).get("x_mitre_id") or "") for n in nodes]
         return {"techniques": [i for i in ids if i], "read": read, "total": total}
+
+    # --- The case send (#6959): Vigil changes only what it created; an
+    # indicator or observable OpenCTI already holds is referenced by id.
+
+    async def _first_id(self, field: str, key: str, value: str) -> Optional[str]:
+        data = await self._query(
+            f"query($f: FilterGroup) {{ {field}(first: 1, filters: $f)"
+            " { edges { node { id } } } }",
+            {"f": _eq(key, value)},
+        )
+        nodes = _nodes(data.get(field))
+        return nodes[0]["id"] if nodes else None
+
+    async def organization(self, name: str) -> str:
+        """The organization's id, created when OpenCTI has none by that name."""
+        found = await self._first_id("organizations", "name", name)
+        if found:
+            return found
+        data = await self._query(
+            "mutation($i: OrganizationAddInput!) { organizationAdd(input: $i) { id } }",
+            {"i": {"name": name}},
+        )
+        return data["organizationAdd"]["id"]
+
+    async def marking(self, definition: str) -> Optional[str]:
+        """The id of the marking definition named so (``TLP:AMBER``), or None."""
+        return await self._first_id("markingDefinitions", "definition", definition)
+
+    async def existing(self, value: str, pattern: str) -> Optional[str]:
+        """An indicator with this pattern, else an observable with this value."""
+        found = await self._first_id("indicators", "pattern", pattern)
+        if found:
+            return found
+        # Search is fuzzy: only the exact value counts. A URL's path is
+        # case-sensitive; an address, domain or hash is not.
+        data = await self._query(
+            "query($s: String) { stixCyberObservables(search: $s, first: 20)"
+            " { edges { node { id observable_value } } } }",
+            {"s": value},
+        )
+        fold = (lambda v: v) if "://" in value else str.lower
+        for obs in _nodes(data.get("stixCyberObservables")):
+            if fold(obs.get("observable_value") or "") == fold(value.strip()):
+                return obs["id"]
+        return None
+
+    async def add_indicator(
+        self,
+        value: str,
+        pattern: str,
+        *,
+        description: Optional[str],
+        created_by: str,
+        markings: List[str],
+    ) -> str:
+        path = pattern.strip("[").split(":", 1)[0]
+        data = await self._query(
+            "mutation($i: IndicatorAddInput!) { indicatorAdd(input: $i) { id } }",
+            {
+                "i": {
+                    "name": value,
+                    "pattern": pattern,
+                    "pattern_type": "stix",
+                    "x_opencti_main_observable_type": _MAIN_OBSERVABLE.get(
+                        path, "Unknown"
+                    ),
+                    "description": description or "",
+                    "createdBy": created_by,
+                    "objectMarking": markings,
+                }
+            },
+        )
+        return data["indicatorAdd"]["id"]
+
+    async def put_report(
+        self,
+        name: str,
+        published: str,
+        *,
+        description: str,
+        created_by: str,
+        markings: List[str],
+        objects: List[str],
+    ) -> str:
+        """Create the report, or add to the one OpenCTI already has for this name
+        and publication date (its id derives from both), updating its description."""
+        data = await self._query(
+            "mutation($i: ReportAddInput!) { reportAdd(input: $i) { id } }",
+            {
+                "i": {
+                    "name": name,
+                    "published": published,
+                    "description": description,
+                    "report_types": ["threat-report"],
+                    "createdBy": created_by,
+                    "objectMarking": markings,
+                    "objects": objects,
+                    "update": True,
+                }
+            },
+        )
+        return data["reportAdd"]["id"]
+
+    def report_url(self, report_id: str) -> str:
+        return f"{self.url}/dashboard/analyses/reports/{report_id}"
 
 
 def configured_service(

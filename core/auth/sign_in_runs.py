@@ -42,41 +42,26 @@ def live_runs(sign_in_ids: Iterable[str]) -> dict[str, str]:
 
 
 def case_runs(case_id: str, before: Optional[datetime] = None) -> dict[str, str]:
-    """As ``live_runs``, for the runs working this case, minus the ones already
+    """As ``live_runs``, for the runs filed under this case, minus the ones already
     asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure).
-    A run a merge moved here from a case merged into this one is this case's
-    (#7105), by ``case_merges.follow``.
-    ``before``: only runs on this case earlier (naive UTC): started, or moved here
-    by a merge (``close_stop.arrival``). Their child runs with them.
+    A run a merge moved here is this case's from when it arrived (#7105).
+    ``before``: the runs that were on it then (naive UTC), wherever a merge has
+    taken them since, with their child runs.
     """
-    from core.cases.close_stop import arrival
-    from core.storage import case_merges as merges
+    from core.cases.case_access import live_run_homes
     from core.storage.connection import get_db_session
 
     with get_db_session() as session:
-        edges = merges.edges(session)
-        rows = session.execute(
-            text(
-                "SELECT CAST(run_id AS text), trigger_context->>'case_id', started_at"
-                " FROM workflow_runs WHERE trigger_context->>'case_id' = ANY(:ids)"
-                " AND status = ANY(:live)"
-            ),
-            {
-                "ids": [case_id, *merges.merged_into(edges, case_id)],
-                "live": list(LIVE_RUN_STATUSES),
-            },
-        ).all()
-    roots = []
-    for run_id, origin, started in rows:
-        home, since = arrival(edges, origin, started)
-        if home == case_id and (before is None or since < before):
-            roots.append(run_id)
+        roots = [
+            run_id
+            for run_id, home in live_run_homes(session).items()
+            if (home.home == case_id if before is None else home.on_at(case_id, before))
+        ]
     if not roots:
         return {}
     runs = _tree("CAST(run_id AS text) = ANY(:roots) AND ", {"roots": roots})
     if not runs:
         return runs
-    from core.storage.connection import get_db_session
 
     with get_db_session() as session:
         asked = set(

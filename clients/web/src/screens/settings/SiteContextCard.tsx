@@ -853,6 +853,7 @@ export default function SiteContextCard({
           <Group title="Zones" count={zones.length}>
             {zones.map((z) => (
               <Item key={`${z.file}:${z.line}`} head={<span className="text-tx font-medium">{z.name}</span>} at={z}>
+                {z.level && <span>Level {z.level}{z.level === '3.5' && ' (industrial DMZ)'}</span>}
                 {z.description && <span>{z.description}</span>}
                 <Selectors selectors={z.selectors} />
                 <span>
@@ -919,7 +920,7 @@ export default function SiteContextCard({
               </Item>
             ))}
           </Group>
-          <Group title="Expected links" count={links.length}>
+          <Group title="Links" count={links.length}>
             {links.map((l) => (
               <Item
                 key={`${l.file}:${l.line}`}
@@ -931,6 +932,7 @@ export default function SiteContextCard({
                 at={l}
               >
                 <span>Service: {typeof l.service === 'number' ? `port ${l.service}` : l.service}</span>
+                {l.expected === false && <span>Not expected: people say this link should not be there</span>}
               </Item>
             ))}
           </Group>

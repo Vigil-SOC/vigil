@@ -110,7 +110,9 @@ def decide(run_id: str, from_case: str) -> None:
         _decide(run_id, from_case, call)
 
 
-def _decide(run_id: str, from_case: str, call: Dict[str, Any]) -> None:
+def _decide(run_id: str, from_case: str, call: Dict[str, Any]) -> Optional[str]:
+    """``corrected`` or ``questioned``; None when the call was dropped. Runs
+    with no held entry on the run's row too (#7171): ``_take`` is then a no-op."""
     from core.cases.case_workflow_service import CaseWorkflowService
     from core.response.ceiling import close_authority, close_held, finding_keys
     from core.storage.service import OPEN, case_for_write
@@ -126,6 +128,7 @@ def _decide(run_id: str, from_case: str, call: Dict[str, Any]) -> None:
     )
     authority = close_authority(run_id) if allowed else None
     dropped: Optional[str] = None
+    done = "corrected"
     with service_session() as session:
         case = case_for_write(session, case_id, write=OPEN)
         closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
@@ -159,6 +162,7 @@ def _decide(run_id: str, from_case: str, call: Dict[str, Any]) -> None:
                 from_case=from_case,
             )
         else:
+            done = "questioned"
             try:
                 CaseWorkflowService.question(
                     session,
@@ -175,6 +179,8 @@ def _decide(run_id: str, from_case: str, call: Dict[str, Any]) -> None:
         _take(session, run_id, case_id)
     if dropped:
         _note_dropped(run_id, case_id, dropped)
+        return None
+    return done
 
 
 def held_call(
