@@ -31,7 +31,11 @@ def get_triage(
     range: Literal["today", "24h", "all"] = Query("today"),
     drawn: Optional[date] = Query(
         None,
-        description="Only alerts whose dismissal was drawn for a check on this UTC day (#7061).",
+        description="Only alerts whose dismissal was drawn for a check on this UTC day (#7061). Not bounded by when the alert arrived.",
+    ),
+    by: Optional[Literal["agents", "people"]] = Query(
+        None,
+        description="Only alerts now dismissed by agents (a run, or triage itself) or by people. `range` then bounds when they were dismissed, not when the alert arrived.",
     ),
 ):
     """Intake rows, ranking inputs, and the strip. Polled.
@@ -48,6 +52,7 @@ def get_triage(
             state=state or None,
             range=range,
             drawn=drawn,
+            by=by,
         )
     )
 
