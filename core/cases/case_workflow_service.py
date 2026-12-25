@@ -74,6 +74,7 @@ from core.storage.service import (
     case_for_write,
     closed_refusal,
     merged_home,
+    readable_home,
 )
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
@@ -1602,7 +1603,7 @@ class CaseWorkflowService:
                 raise closed_refusal(
                     target_case_id,
                     case_trail.standing_close(session, target_case_id),
-                    home,
+                    readable_home(session, home),
                 )
             # The gate loads no findings; the merge moves them.
             session.expire(target, ["findings"])
