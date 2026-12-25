@@ -335,6 +335,8 @@ export interface CaseRecordRow {
   run_id?: string | null
   /** Added to a closed case: when the close it followed was made. */
   after_close?: string | null
+  /** A late run's note that contradicts a person's conclusion, and has not been answered. */
+  disagrees?: { category: string; closed_by: string; channel: string; closed_at: string; answered: boolean } | null
 }
 
 export interface CaseRecordResponse {

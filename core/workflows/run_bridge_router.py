@@ -28,6 +28,7 @@ from core.cases.closure import (
     CHANNEL_COOKIE,
     ClosureCategory,
     FalsePositiveCause,
+    closure_says_real,
 )
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
 from core.exceptions import CaseClosed
@@ -560,14 +561,16 @@ def _deliver(
     keys = handoff_keys(update.handoffs)
     # A case closed before the run delivered keeps one note of it and nothing
     # else; one reopened since takes the delivery as ever (#6966).
+    closure = None
     try:
-        late = bool(origin) and not gone and _closed(origin, run_id)
+        closure = _closure(origin, run_id) if origin and not gone else None
+        late = bool(origin) and not gone and closure is not None
     except Exception:  # noqa: BLE001 - unread: nothing filed, left for a retry
         logger.exception("run %s: could not read case %s", run_id, origin)
         late = None
         failed.append("case")
     if late:
-        step("after_close", _after_close, origin, run_id, update)
+        step("after_close", _after_close, origin, run_id, update, closure)
     elif late is False and origin and not gone:
         step(
             "report",
@@ -1615,19 +1618,41 @@ def _concluded(disposition: Optional[str]) -> str:
     )
 
 
-def _closed(case_id: str, run_id: Optional[str] = None) -> bool:
-    """True when the case is closed, and not by ``run_id`` itself: a retried
-    delivery finds its own close. Raises when unread: the delivery retries."""
+def _closure(case_id: str, run_id: Optional[str] = None) -> Optional[Any]:
+    """The closure row of a case that is closed, and not by ``run_id`` itself (a
+    retried delivery finds its own close); None otherwise. One read, so a caller
+    decides "closed" and what the close said on the same view. Raises when unread:
+    the delivery retries."""
     from core.cases.agent_closure import service_session
     from core.storage.models import Case, CaseClosureInfo
 
     with service_session() as session:
-        status, closed_by = session.execute(
-            select(Case.status, CaseClosureInfo.closed_by)
+        row = session.execute(
+            select(
+                Case.status,
+                CaseClosureInfo.closed_by,
+                CaseClosureInfo.closure_category,
+                CaseClosureInfo.close_channel,
+                CaseClosureInfo.closed_at,
+            )
             .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
             .where(Case.case_id == case_id)
-        ).first() or (None, None)
-    return status == "closed" and (run_id is None or closed_by != run_id)
+        ).first()
+    if row is None or row.status != "closed":
+        return None
+    return None if run_id is not None and row.closed_by == run_id else row
+
+
+def _closed(case_id: str, run_id: Optional[str] = None) -> bool:
+    return _closure(case_id, run_id) is not None
+
+
+# What a person's conclusion says, as the closure vocabulary reads it: None when
+# the close was not made in the console or determined neither real nor not.
+def _person_says_real(closure: Any) -> Optional[bool]:
+    if closure.close_channel != CHANNEL_COOKIE:
+        return None
+    return closure_says_real(closure.closure_category)
 
 
 def _stopped_by(run_id: str, update: TerminalUpdate) -> Optional[str]:
@@ -1658,7 +1683,9 @@ def _note_after_close(
     update: TerminalUpdate,
     opened: Optional[str] = None,
     decided: Optional[str] = None,
+    closure: Any = None,
 ) -> None:
+    from core.reporting.analytics_service import _NOT_REAL, _REAL
     from core.storage.service import OPEN
 
     stopped_by = _stopped_by(run_id, update) if update.outcome != "completed" else None
@@ -1693,6 +1720,25 @@ def _note_after_close(
         lines.append(
             "It ended in an alarm and did not reopen the case: reopen it to act on this"
         )
+    # A person's conclusion the run's disposition contradicts: marked, not answered.
+    # Read with the close when the caller has it, else here.
+    closure = closure or _closure(case_id)
+    person = _person_says_real(closure) if closure else None
+    run_says = (
+        True if disposition in _REAL else False if disposition in _NOT_REAL else None
+    )
+    disagrees = None
+    if person is not None and run_says is not None and person != run_says:
+        said = disposition.replace("_", " ")
+        category = str(closure.closure_category).replace("_", " ")
+        lines.append(f"This run found {said}; a person closed the case as {category}")
+        disagrees = {
+            "category": closure.closure_category,
+            "closed_by": closure.closed_by,
+            "channel": closure.close_channel,
+            "closed_at": _iso_utc(closure.closed_at),
+            "answered": False,
+        }
     # Each line a sentence: the Record shows the note on one line.
     lines = [line if line[-1] in ".!?" else f"{line}." for line in lines]
     lines.append(f"Open run: {link}")
@@ -1709,6 +1755,7 @@ def _note_after_close(
             "proposed_actions": len(update.proposed_actions),
             "run_link": link,
             **({"opened_case": opened, "conclusion": decided} if opened else {}),
+            **({"disagrees": disagrees} if disagrees else {}),
         },
         once=True,
         write=OPEN,  # Vigil's note about ending the work: never sealed (#6967)
@@ -1807,7 +1854,9 @@ def _cited_findings(run_id: str) -> List[str]:
 # not say opens one linked case with the alarm, whoever closed the old one, and a
 # no-attack conclusion is corrected or put in question from it (#7171). An
 # attack_blocked close stays note-only: the run cannot say the attack succeeded.
-def _after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+def _after_close(
+    case_id: str, run_id: str, update: TerminalUpdate, closure: Any = None
+) -> None:
     from core.cases.case_sla_service import case_title, open_case
     from core.cases.closure import closure_says_real
     from core.storage.database_data_service import DatabaseDataService
@@ -1829,7 +1878,7 @@ def _after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         and closure_says_real(seen["standing"]) is not True
         and not seen["merged"]
     ):
-        _note_after_close(case_id, run_id, update)
+        _note_after_close(case_id, run_id, update, closure=closure)
         return
     cited = _cited_findings(run_id)
     if not existed:
@@ -1879,7 +1928,7 @@ def _after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
                 seen["standing"],
             ),
         )
-    _note_after_close(case_id, run_id, update, new_id, decided)
+    _note_after_close(case_id, run_id, update, new_id, decided, closure)
 
 
 def _already_closed(case_id: str) -> bool:
