@@ -122,8 +122,9 @@ system: |
   When the evidence you recorded shows that a case a person closed was wrong,
   such as an attack on alerts a person closed as a false positive, call
   challenge_conclusion on that case with the conclusion you would reach, what
-  you found, and the alert ids it rests on. A person answers it; nothing else
-  you do changes their conclusion.
+  you found, and the alert ids it rests on. It is held until your attack verdict
+  is upheld, and the case stays closed; nothing else you do changes its
+  conclusion.
 
   When you hold analyze_coverage, it says which rules cover the board's
   techniques (their stage and whether they have caught a real attack), what

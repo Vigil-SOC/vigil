@@ -3833,7 +3833,9 @@ def _challenge_entries(
                     Case.case_id.in_(set(homes.values()))
                 )
             )
-    hidden, _readers = _restricted_cases(set(found) | set(homes.values()))
+    # The cases that raised them (#7170): one the caller can't read is not named.
+    raisers = {c["from_case"] for c, _t, _a in found.values() if c.get("from_case")}
+    hidden, _readers = _restricted_cases(set(found) | set(homes.values()) | raisers)
     items: List[Dict[str, Any]] = []
     hidden_ids: set[str] = set()
     for case_id, (challenge, title, author) in found.items():
@@ -3878,9 +3880,21 @@ def _challenge_entries(
         would = str(challenge.get("conclusion") or "").replace("_", " ")
         # Short enough for a Home card's two lines; the evidence is on the case.
         merged = f" on {case_id}, merged here" if home != case_id else ""
-        item["reason"] = (
-            f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
-        )
+        raised_from = challenge.get("from_case")
+        if raised_from:
+            named = raised_from
+            if raised_from in hidden:
+                # Its run is the restricted case's too.
+                named, item["run_id"] = "a restricted case", None
+            # The raising case last: a Home card cuts the third line.
+            item["reason"] = (
+                f"In question{merged}: {who}'s {was}. An agent would conclude "
+                f"{would}, from {named}"
+            )
+        else:
+            item["reason"] = (
+                f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
+            )
         items.append(item)
     return items, hidden_ids
 
