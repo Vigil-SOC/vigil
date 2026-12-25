@@ -80,6 +80,18 @@ class CaseClosed(SOCError):
         }
 
 
+class RelationshipReserved(SOCError):
+    """A link type only Vigil writes (``merged_into``, by a merge) asked for by hand."""
+
+    status_code = 422
+
+    def __init__(self, relationship_type: str):
+        super().__init__(
+            f"'{relationship_type}' links are made by merging cases, not by hand.",
+            "RELATIONSHIP_RESERVED",
+        )
+
+
 class ChallengeAnswerRefused(SOCError):
     """A person's answer to an agent's challenge refused before anything is
     written (#7006). A 409 carries the answer that stands in ``body``."""

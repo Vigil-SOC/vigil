@@ -17,7 +17,7 @@ other existing callers) keep working.
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import (
     Any,
@@ -56,12 +56,13 @@ from core.response.config import (
 )
 from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
 from core.shared_facts import RUN_OUTCOMES
+from core.storage import case_merges as merges
+from core.storage.case_merges import naive as _naive
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
     Case,
     CaseClosureInfo,
-    CaseRelationship,
     Finding,
     Investigation,
     User,
@@ -2769,14 +2770,6 @@ LESSER_KINDS = frozenset(
 )
 
 
-def _naive(value: Optional[datetime]) -> Optional[datetime]:
-    if value is None:
-        return None
-    if value.tzinfo is not None:
-        return value.astimezone(timezone.utc).replace(tzinfo=None)
-    return value
-
-
 def _ending_text(value: Any) -> str:
     if not isinstance(value, str):
         return ""
@@ -3304,60 +3297,6 @@ class _GroupedRun:
     merged_at: Optional[datetime] = None
 
 
-def _merges() -> Dict[str, List[tuple[datetime, str]]]:
-    """Merges Vigil made, ``{source: [(when, target)]}`` in date order.
-
-    The audit trail's ``case.merge`` entry is one, and outlives a deleted source.
-    Without an entry, the ``merged_into`` link and the ``case_merged`` activity on
-    the target must name the same two cases: either alone can be added by hand.
-    """
-    stmt = text(
-        "SELECT payload->>'source_case_id', payload->>'case_id', occurred_at"
-        " FROM public.audit_trail WHERE payload->>'action' = :merge"
-    )
-    found: set[tuple[str, str, datetime]] = set()
-    with get_db_manager().session_scope() as session:
-        for source, target, occurred in session.execute(
-            stmt, {"merge": case_trail.MERGE}
-        ):
-            when = _naive(occurred)
-            if source and target and when is not None:
-                found.add((source, target, when))
-        logged = {(source, target) for source, target, _when in found}
-        links = [
-            (source, target)
-            for source, target in session.query(
-                CaseRelationship.case_id, CaseRelationship.related_case_id
-            ).filter(CaseRelationship.relationship_type == "merged_into")
-            if (source, target) not in logged
-        ]
-        for target, activities in session.query(Case.case_id, Case.activities).filter(
-            Case.case_id.in_({target for _source, target in links})
-        ):
-            for one in activities or []:
-                details = one.get("details") if isinstance(one, dict) else None
-                if not isinstance(details, dict):
-                    continue
-                pair = (details.get("source_case_id"), details.get("target_case_id"))
-                if one.get("activity_type") != "case_merged" or pair[1] != target:
-                    continue
-                if (pair[0], target) not in links:
-                    continue
-                try:
-                    when = _naive(
-                        datetime.fromisoformat(str(one.get("timestamp")).rstrip("Z"))
-                    )
-                except (ValueError, TypeError):
-                    continue
-                if when is not None:
-                    found.add((pair[0], target, when))
-    by_source: Dict[str, List[tuple[datetime, str]]] = {}
-    for source, target, when in sorted(found, key=lambda one: one[2]):
-        if source != target:
-            by_source.setdefault(source, []).append((when, target))
-    return by_source
-
-
 def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
     """Finished and live runs on open cases, one query, each filed under the
     open case its wait now belongs to.
@@ -3370,7 +3309,8 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
     Null delivery was written before that column and is already delivered.
     ``idx_workflow_runs_case_id`` is the case lookup.
     """
-    merges = _merges()
+    with get_db_manager().session_scope() as session:
+        edges = merges.edges(session)
     case_key = WorkflowRun.trigger_context["case_id"].astext
     kind_key = WorkflowRun.trigger_context["run_kind"].astext
     stmt = (
@@ -3396,18 +3336,12 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
         .outerjoin(Case, Case.case_id == case_key)
         .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
         .where(WorkflowRun.deleted_at.is_(None))
-        .where(or_(Case.status != CLOSED, case_key.in_(set(merges))))
+        .where(or_(Case.status != CLOSED, case_key.in_(set(edges))))
         .where(or_(WorkflowRun.delivery.is_(None), WorkflowRun.delivery != "pending"))
     )
     if wanted:
         # Every case whose runs could end up on it, by any date.
-        feeders, grew = {wanted}, True
-        while grew:
-            grew = False
-            for source, moves in merges.items():
-                if source not in feeders and any(to in feeders for _, to in moves):
-                    feeders.add(source)
-                    grew = True
+        feeders = merges.merged_into(edges, wanted) | {wanted}
         stmt = stmt.where(case_key.in_(feeders))
     db = get_db_manager()
     with db.session_scope() as session:
@@ -3417,13 +3351,7 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
             start, case_id = _naive(row.started_at) or datetime.min, _text_id(
                 row.case_id
             )
-            hops, current = [], case_id
-            while current:
-                move = next((m for m in merges.get(current, ()) if m[0] > start), None)
-                if move is None:
-                    break
-                hops.append((current, start, move[0]))
-                current, start = move[1], move[0]
+            hops, current = merges.follow(edges, case_id or "", start)
             moved.append((hops, current))
         # The cases a merge touched: where each run ended up, and every one on the way.
         touched = {c for hops, _ in moved for c, _s, _l in hops} | {
@@ -3822,15 +3750,8 @@ CHALLENGE_GROUP = "challenge"
 
 def merged_homes() -> Dict[str, str]:
     """Each merged case's surviving case: its last merge's target, followed on."""
-    merges = _merges()
-    homes: Dict[str, str] = {}
-    for source in merges:
-        current, seen = source, {source}
-        while current in merges and (to := merges[current][-1][1]) not in seen:
-            seen.add(to)
-            current = to
-        homes[source] = current
-    return homes
+    with get_db_manager().session_scope() as session:
+        return merges.homes(merges.edges(session))
 
 
 def _challenge_entries(

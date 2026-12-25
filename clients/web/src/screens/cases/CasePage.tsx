@@ -1213,9 +1213,19 @@ function RunReader({ runId, evidenceLimit, onRead, onLoader, onSettled, onReread
   return null
 }
 
+/** The case a merge moved a run here from. */
+function RunOrigin({ id, gone }: { id?: string | null; gone?: boolean }) {
+  if (!id) return null
+  return (
+    <span className="case-other-origin">
+      From case {gone ? <>{id} (deleted)</> : <Link to={`/cases?case=${encodeURIComponent(id)}`}>{id}</Link>}
+    </span>
+  )
+}
+
 /** The other runs on the case, one head line each, under the primary run's cards. */
-function OtherRuns({ runs, names }: { runs: CaseRun[]; names: Record<string, string> }) {
-  if (runs.length === 0) return null
+function OtherRuns({ runs, withheld, names }: { runs: CaseRun[]; withheld: CaseInvestigationRef[]; names: Record<string, string> }) {
+  if (runs.length === 0 && withheld.length === 0) return null
   return (
     <section className="case-other-runs" aria-label="Other runs on this case">
       <h3>Other runs on this case</h3>
@@ -1225,7 +1235,10 @@ function OtherRuns({ runs, names }: { runs: CaseRun[]; names: Record<string, str
           const state = run.phase === 'loading' ? 'Loading…' : run.phase === 'error' ? 'Couldn’t read the run' : wordDisplay(run.fold?.outcome || run.fold?.run.status || run.ref.status || '—')
           return (
             <li key={run.ref.run_id}>
-              <Link className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
+              <div className="case-other-main">
+                <Link className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
+                <RunOrigin id={run.ref.origin_case_id} />
+              </div>
               <span className="case-other-state">
                 {state}
                 {word && <> · <b>{wordDisplay(word)}</b></>}
@@ -1233,6 +1246,17 @@ function OtherRuns({ runs, names }: { runs: CaseRun[]; names: Record<string, str
             </li>
           )
         })}
+        {withheld.map((ref) => (
+          <li key={ref.run_id}>
+            <div className="case-other-main">
+              <span className="case-other-name" title="Its case was deleted, so what the run did is not shown.">Run {ref.run_id.slice(0, 8)} · details withheld</span>
+              <RunOrigin id={ref.origin_case_id} gone />
+            </div>
+            <span className="case-other-state">
+              {wordDisplay(ref.status || '—')}
+            </span>
+          </li>
+        ))}
       </ul>
     </section>
   )
@@ -1872,7 +1896,7 @@ export function CasePage({
   // RunReader, re-read on Watch a run's interval while it is in flight, and pages its evidence alone.
   const caseRuns = useMemo(() => {
     const rest = investigations
-      .filter((item, i) => item.run_id && investigations.findIndex((one) => one.run_id === item.run_id) === i && item.run_id !== latest?.run_id)
+      .filter((item, i) => item.run_id && investigations.findIndex((one) => one.run_id === item.run_id) === i && item.run_id !== latest?.run_id && !item.withheld)
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
     return latest ? [latest, ...rest] : rest
   }, [investigations, latest])
@@ -2529,7 +2553,7 @@ export function CasePage({
   // A case with several runs can ask where they part ways; the brief carries every run.
   const started = howStarted(runs)
   const startedCard = started && <HowStarted started={started} names={workflowNames} />
-  const disagree = investigations.length > 1 && (
+  const disagree = investigations.filter((item) => !item.withheld).length > 1 && (
     <div className="case-disagree">
       <button type="button" className="btn" onClick={() => setAskSeed({ id, seed: { text: DISAGREE_ASK } })}>
         Where do the runs disagree?
@@ -2848,7 +2872,7 @@ export function CasePage({
                     </div>
                   </section>
                 )}
-                <OtherRuns runs={runs.filter((one) => one.ref !== latest)} names={workflowNames} />
+                <OtherRuns runs={runs.filter((one) => one.ref !== latest)} withheld={investigations.filter((item) => item.withheld)} names={workflowNames} />
                 {runId !== null && (
                   <section className="case-card" aria-label="Findings so far">
                     <h3>Findings so far</h3>

@@ -287,6 +287,24 @@ def _tier(ref: Mapping) -> int:
     return 1
 
 
+def withheld_ref(
+    run_id: str, status: str, started: Optional[datetime], origin: str
+) -> dict:
+    """A run of a deleted case, listed for every reader: its id, state and origin.
+    What describes the work (workflow, cost, steps) is not in it."""
+    state = RUN_CASE_STATE.get(status)
+    return {
+        "investigation_id": None,
+        "status": status,
+        "workflow_id": "",
+        "run_id": run_id,
+        "live": state is not None or status in LIVE_INVESTIGATION_STATUSES,
+        "created_at": started.isoformat() if started else None,
+        "origin_case_id": origin,
+        "withheld": True,
+    }
+
+
 def primary_choice(refs: Sequence[dict]) -> tuple[Optional[dict], Optional[str]]:
     """The case's run and what picked it, the one place either is decided.
 
@@ -297,6 +315,7 @@ def primary_choice(refs: Sequence[dict]) -> tuple[Optional[dict], Optional[str]]
     stands, then one unread, then one that does not stand. Newest first in, as
     ``case_run_refs`` returns them. ``(None, None)`` only when there is no ref.
     """
+    refs = [ref for ref in refs if not ref.get("withheld")]
     listed = {ref["run_id"] for ref in refs}
     eligible = [ref for ref in refs if ref.get("spawned_by") not in listed] or list(
         refs
@@ -327,6 +346,8 @@ def case_run_refs(
     runs: Sequence[WorkflowRun],
     steps: Mapping[str, int] = {},
     facts: Mapping[str, Mapping] = {},
+    origins: Mapping[str, str] = {},
+    withheld: Sequence[dict] = (),
 ) -> list[tuple[dict, str]]:
     """Investigation and run refs together, newest first, each with its state word.
 
@@ -334,6 +355,8 @@ def case_run_refs(
     ``workflow_runs`` row; that run is listed once, as the investigation. ``steps``
     is phases recorded per run id, for a run that reports no iteration. ``facts`` is
     ``list_run_facts`` of the same ids: what each run's report stands on, merged in.
+    ``origins`` names the case a run a merge moved here ran on; ``withheld`` are the
+    refs of runs whose case is deleted, listed with their state only.
     """
     items: list[tuple[datetime, dict, str]] = [
         (item.created_at or datetime.min, investigation_ref(item), item.status)
@@ -351,6 +374,21 @@ def case_run_refs(
     ]
     for _, ref, _ in items:
         ref.update(facts.get(ref["run_id"], {}))
+        if ref["run_id"] in origins:
+            ref["origin_case_id"] = origins[ref["run_id"]]
+    items += [
+        (
+            (
+                datetime.fromisoformat(ref["created_at"])
+                if ref["created_at"]
+                else datetime.min
+            ),
+            ref,
+            RUN_CASE_STATE.get(ref["status"], ref["status"]),
+        )
+        for ref in withheld
+        if ref["run_id"] not in seen
+    ]
     items.sort(key=lambda item: (item[0], item[1]["run_id"]), reverse=True)
     return [(ref, state) for _, ref, state in items]
 
@@ -362,9 +400,11 @@ def detail_fields(
     runs: Sequence[WorkflowRun] = (),
     steps: Mapping[str, int] = {},
     facts: Mapping[str, Mapping] = {},
+    origins: Mapping[str, str] = {},
+    withheld: Sequence[dict] = (),
 ) -> dict:
     """Extras on ``GET /cases/{id}``. Inputs are newest first; so is the output."""
-    refs = case_run_refs(investigations, runs, steps, facts)
+    refs = case_run_refs(investigations, runs, steps, facts, origins, withheld)
     primary, basis = primary_choice([ref for ref, _ in refs])
     for ref, _ in refs:
         ref["primary"] = ref is primary

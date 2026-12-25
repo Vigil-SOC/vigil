@@ -12,6 +12,7 @@ from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
+from core.storage import case_merges as merges
 from core.storage.activity_actor_hook import fields as actor_fields
 from core.storage.intake_queue import insert_intake_trigger, intake_severity_band
 from core.storage.models import Case, Finding, IntakeTrigger
@@ -120,37 +121,7 @@ def _eligible(session: Session, case: Case, finding_id: str) -> bool:
         return False
     if latest.merged_into == case.case_id:
         return True
-    return latest.merged_into in _cases_merged_into(case)
-
-
-def _cases_merged_into(case: Case) -> set[str]:
-    """Cases ``merge_cases`` folded into this one, including through later merges.
-
-    A hand-made relationship does not count: only the ``case_merged`` activity
-    the merge writes, which it also copies onto the target.
-    """
-    incoming: dict[str, set[str]] = {}
-    for activity in case.activities or []:
-        if (
-            not isinstance(activity, dict)
-            or activity.get("activity_type") != "case_merged"
-        ):
-            continue
-        details = activity.get("details") or {}
-        source = details.get("source_case_id")
-        target = details.get("target_case_id")
-        if isinstance(source, str) and source and isinstance(target, str) and target:
-            incoming.setdefault(target, set()).add(source)
-    case_id = case.case_id
-    found: set[str] = set()
-    stack = [case_id]
-    while stack:
-        current = stack.pop()
-        for source in incoming.get(current, ()):
-            if source not in found and source != case_id:
-                found.add(source)
-                stack.append(source)
-    return found
+    return latest.merged_into in merges.merged_into(merges.edges(session), case.case_id)
 
 
 def _title(session: Session, finding_id: str) -> str:
