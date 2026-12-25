@@ -2268,8 +2268,13 @@ def _left_open_by_conclusion(
         else f"a person's conclusion stands: {standing}, by {stands['closed_by']}. "
         f"An agent disputes it only with {CHALLENGE_TOOL}"
     )
-    _add_activity(
-        case_id,
+    from core.cases import case_trail
+    from core.cases.agent_closure import service_session
+    from core.cases.case_workflow_service import _stored_close
+    from core.storage.models import Case, CaseClosureInfo
+    from core.storage.service import EDIT, case_for_write
+
+    activity = (
         "agent_run_left_open",
         f"Left open for a person: {_concluded(disposition)}, and {said}",
         {
@@ -2283,6 +2288,34 @@ def _left_open_by_conclusion(
             "step_score": quoted,
         },
     )
+    # One transaction under the case lock: the activity and the trail entry land
+    # together, once per run, whatever delivery or retry got here first.
+    with service_session() as session:
+        case = case_for_write(session, case_id, write=EDIT)
+        if not isinstance(case, Case):
+            # Demo's case dict, or a case this caller may not write: no trail entry.
+            _add_activity(case_id, *activity)
+            return
+        if any(
+            a.get("activity_type") == "agent_run_left_open"
+            and (a.get("details") or {}).get("run_id") == run_id
+            for a in case.activities or []
+        ):
+            return
+        _add_activity(case_id, *activity, session=session)
+        # The refusal on the trail for the disagreements list (#7115): what the run
+        # wanted and the stored conclusion it ran into, the closer as an id only.
+        closure = session.get(CaseClosureInfo, case_id)
+        case_trail.append_case(
+            session,
+            REFUSED_AUDIT,
+            case_id,
+            run_id=run_id,
+            disposition=disposition,
+            wanted=_category(disposition).value,
+            challenge=True if challenged else None,
+            stood=_stored_close(session, closure) if closure else None,
+        )
 
 
 def _merge_held(case_id: str, run_id: str) -> Optional[str]:
@@ -2439,6 +2472,8 @@ DROPPED_ACTIVITY = "agent_run_close_dropped"
 # Why a waiting close a person kept open was dropped: their answer, asked no more.
 KEPT_OPEN = "a person chose Keep open"
 HELD_AUDIT = "case.close.held"
+# A run's close a person's standing conclusion refused (#7115).
+REFUSED_AUDIT = "case.close.refused"
 RESPONSE_CLOSED = (
     "Closed as resolved: the investigation verified a blocked attempt, and its "
     "precautionary response was carried out"
