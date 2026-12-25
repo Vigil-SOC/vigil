@@ -3731,6 +3731,10 @@ export interface paths {
          *     Moves all findings, timeline entries, activities, IOCs, evidence, tasks,
          *     and comments from the source case into the target. The source case is
          *     closed with a note and linked via a 'merged_into' relationship.
+         *
+         *     A closed target is reopened first, in the same save, when
+         *     ``reopen_reason`` is given; a target that was itself merged away is
+         *     refused, naming the case it went into.
          */
         post: operations["post_api_cases_case_id_merge"];
         delete?: never;
@@ -12570,6 +12574,10 @@ export interface paths {
          *     Moves all findings, timeline entries, activities, IOCs, evidence, tasks,
          *     and comments from the source case into the target. The source case is
          *     closed with a note and linked via a 'merged_into' relationship.
+         *
+         *     A closed target is reopened first, in the same save, when
+         *     ``reopen_reason`` is given; a target that was itself merged away is
+         *     refused, naming the case it went into.
          */
         post: operations["post_api_v1_cases_case_id_merge"];
         delete?: never;
@@ -14822,6 +14830,8 @@ export interface components {
             code: "CASE_CLOSED";
             /** Detail */
             detail: string;
+            /** Merged Into */
+            merged_into?: string | null;
             /**
              * Reopen
              * @default true
@@ -16250,6 +16260,8 @@ export interface components {
         CaseSuccessResponse: {
             /** After Close */
             after_close?: string | null;
+            /** Merged Into */
+            merged_into?: string | null;
             /** Success */
             success: boolean;
         };
@@ -16450,6 +16462,8 @@ export interface components {
         CaseUpdateResponse: {
             /** After Close */
             after_close?: string | null;
+            /** Merged Into */
+            merged_into?: string | null;
             /** Reason Note */
             reason_note?: string | null;
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
@@ -20744,6 +20758,8 @@ export interface components {
              * @default system
              */
             merged_by: string;
+            /** Reopen Reason */
+            reopen_reason?: string | null;
             /** Source Case Id */
             source_case_id: string;
         };
