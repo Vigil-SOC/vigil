@@ -18,7 +18,9 @@ from pydantic import BaseModel, StringConstraints
 from core.audit import trail
 from core.auth.permissions import permission_gate
 from core.cases import case_trail
-from core.cases.closure import ClosedByKind, FalsePositiveCause
+from core.cases.agent_closure import close_channel
+from core.cases.closure import CHANNEL_COOKIE, ClosedByKind, FalsePositiveCause
+from core.findings import dismissal_samples
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.config_service import get_config_service
@@ -66,6 +68,12 @@ class RescueResponse(BaseModel):
     rescue_reason: str
     # False when the finding already had a queued intake row.
     queued: bool
+
+
+class AgreeNoiseResponse(BaseModel):
+    finding_id: str
+    answer: str
+    answered_at: datetime
 
 
 class IntakeLaunchResponse(BaseModel):
@@ -164,13 +172,16 @@ def clear_finding_noise(
     """Clear the noise mark. The actor is the signed-in user; the columns go back to null."""
     finding = _finding_or_404(session, finding_id)
     logger.info("cleared noise mark on %s by %s", finding_id, current_user.user_id)
+    # Whose dismissal this ends, read before the fields go. The sample, and any
+    # answer on it, stays: undoing alone answers nothing.
+    undone = dismissal_samples.undone_by(session, finding)
     if finding.noise_marked_at is not None:
         case_trail.append_or_legacy(
             session,
             action=trail.ACTION_FINDING_NOISE_CLEAR,
             signed_in=current_user.username,
             case_id=None,
-            ids=lambda: {"finding_id": finding_id},
+            ids=lambda: {"finding_id": finding_id, **undone},
         )
     finding.noise_marked_at = None
     finding.noise_marked_by = None
@@ -195,13 +206,14 @@ def rescue_finding(
     records who and why, and queues the finding for investigation, in one transaction.
     """
     finding = _finding_or_404(session, finding_id)
+    undone = dismissal_samples.undone_by(session, finding)
     if finding.noise_marked_at is not None:
         case_trail.append_or_legacy(
             session,
             action=trail.ACTION_FINDING_NOISE_CLEAR,
             signed_in=current_user.username,
             case_id=None,
-            ids=lambda: {"finding_id": finding_id},
+            ids=lambda: {"finding_id": finding_id, **undone},
         )
     finding.noise_marked_at = None
     finding.noise_marked_by = None
@@ -217,8 +229,10 @@ def rescue_finding(
         signed_in=current_user.username,
         case_id=None,
         operator_text=body.reason,
-        ids=lambda: {"finding_id": finding_id},
+        ids=lambda: {"finding_id": finding_id, **undone},
     )
+    # A person's rescue says the alert was real; it answers a drawn dismissal.
+    dismissal_samples.answer(session, [finding_id], dismissal_samples.REAL)
     # None means a queued row already exists; the mark still stands.
     trigger_id = insert_intake_trigger(
         kind="detection",
@@ -232,6 +246,39 @@ def rescue_finding(
         rescued_by=finding.rescued_by,
         rescue_reason=finding.rescue_reason,
         queued=trigger_id is not None,
+    )
+
+
+@router.post(
+    "/{finding_id}/agree-noise",
+    response_model=AgreeNoiseResponse,
+    dependencies=_FINDINGS_WRITE,
+)
+def agree_noise(finding_id: str, session: UnitOfWorkSession):
+    """Say the agent was right to dismiss this alert, which was drawn for a check.
+
+    Answers the sample ``noise``. It is not a noise mark: no noise field is
+    written, and the precedent never sees it. Only a signed-in person answers.
+    """
+    _finding_or_404(session, finding_id)
+    if close_channel() != CHANNEL_COOKIE:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person signed in to the console can answer a sampled dismissal",
+        )
+    sample = dismissal_samples.sample_of(session, finding_id)
+    if sample is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This alert's dismissal was not drawn for a check",
+        )
+    if not dismissal_samples.answer(session, [finding_id], dismissal_samples.NOISE):
+        raise HTTPException(
+            status_code=409, detail="This dismissal is already answered"
+        )
+    session.refresh(sample)
+    return AgreeNoiseResponse(
+        finding_id=finding_id, answer=sample.answer, answered_at=sample.answered_at
     )
 
 

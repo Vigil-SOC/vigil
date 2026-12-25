@@ -30,6 +30,7 @@ from core.cases.closure import (
     ANSWER_NO_LONGER_HOLDS,
     CAUSE_CATEGORIES,
     CHANNEL_AGENT,
+    CHANNEL_COOKIE,
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
@@ -39,6 +40,7 @@ from core.cases.closure import (
     ConclusionStands,
     api_category,
     closed_by_person,
+    closure_says_real,
     conclusion_author,
     exact_outcome,
     false_positive_cause_value,
@@ -50,7 +52,8 @@ from core.cases.closure import (
 )
 from core.cases.closure_block import append_closure_block
 from core.exceptions import ChallengeAnswerRefused, NotFoundError
-from core.storage.models import Case, CaseTask, User
+from core.findings import dismissal_samples
+from core.storage.models import Case, CaseTask, User, case_findings
 from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
@@ -679,6 +682,21 @@ class CaseWorkflowService:
             closure.evidence_opened = (
                 evidence_opened if closed_by_person(channel) else None
             )
+            # A console person's attack or no-attack conclusion answers the
+            # case's drawn dismissals; a close that takes neither side, none.
+            if channel == CHANNEL_COOKIE and (
+                (real := closure_says_real(category.value)) is not None
+            ):
+                dismissal_samples.answer(
+                    session,
+                    [
+                        row[0]
+                        for row in session.query(case_findings.c.finding_id).filter(
+                            case_findings.c.case_id == case_id
+                        )
+                    ],
+                    dismissal_samples.REAL if real else dismissal_samples.NOISE,
+                )
             # Only a false alarm (or the old word) takes a cause; expected
             # activity is its own outcome and stores none (#7007).
             if category not in CAUSE_CATEGORIES:
