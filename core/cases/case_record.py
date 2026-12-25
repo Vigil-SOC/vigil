@@ -19,6 +19,11 @@ from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
+<<<<<<< HEAD
+=======
+from core.cases.closure import CHANNEL_JIRA, closed_by_person, trust_word
+from core.cases.run_reports import withhold_reports
+>>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
@@ -664,6 +669,7 @@ def merge_record(
     unread: Sequence[Mapping[str, Any]] = (),
     case_id: Optional[str] = None,
     trail: Sequence[Mapping[str, Any]] = (),
+    run_content: bool = True,
 ) -> list[dict]:
     """Every run's rows, trail, case-audit and case-activity rows, newest first.
 
@@ -677,7 +683,11 @@ def merge_record(
     trail's own chain, not a run's ledger, so they are not ``chained`` here. A
     case-audit row an entry carries as ``legacy`` is shown once, as that entry,
     and so is an activity noting a merge, task update or link the trail has.
+    Without ``run_content`` (``RUN_CONTENT_READ``) a run's report is withheld, and
+    so is the text beside a journal entry whose activity is no longer found.
     """
+    if not run_content:
+        activities = withhold_reports(activities)
     rows: list[dict] = [{**row, "_seq": 0} for row in unread]
     # An activity (a run's report) names no run's ids of its own: it reads against all.
     combined = RecordContext(case_id=case_id)
@@ -740,6 +750,9 @@ def merge_record(
         )
         index = _journaled(entry, activities)
         if index is None:
+            if not run_content and payload.get("action") == "case.journal":
+                # It may have been a report: its words are not known to be readable.
+                entry = {**entry, "operator_text": None}
             text = _detail(entry, _trail_text(entry))
         else:
             journaled.add(index)

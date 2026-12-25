@@ -252,6 +252,7 @@ def _records(
     evidence rows, and the cases whose evidence directories it may read."""
     from core.cases.assignee import with_owner_state
     from core.cases.case_evidence_service import CaseEvidenceService, case_dirs
+    from core.cases.run_reports import withhold_reports
     from core.storage.database_data_service import get_database_data_service
     from core.storage.schemas import FindingSchema
     from core.storage.unit_of_work import unit_of_work
@@ -263,12 +264,14 @@ def _records(
         on_case = findings_on_case(session, case_id)
         findings = FindingSchema.dump_many(newest_first(on_case).all())
         records = side_records(session, case_id, on_case)
+        # One owner lookup for the case and its tasks (a copy: demo rows are shared).
+        case = dict(case)
         if not full:
             # Flows sum the findings' telemetry: findings.read, as the records are.
             findings = [_summary(f) for f in findings]
             records.pop("flows", None)
-        # One owner lookup for the case and its tasks (a copy: demo rows are shared).
-        case = dict(case)
+            # A run's report is run content (RUN_CONTENT_READ).
+            case["activities"] = withhold_reports(case.get("activities"))
         with_owner_state(session, [case, *records["tasks"]])
         evidence = [
             (evidence_summary(row), row.file_path)
