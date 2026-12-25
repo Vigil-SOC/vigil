@@ -1513,13 +1513,13 @@ class DatabaseService:
             logger.info(f"Deleted finding: {finding_id}")
             return True
 
-    def count_findings_from_source(self, data_source: str) -> int:
-        """How many findings carry this ``data_source``."""
+    def finding_ids_from_source(self, data_source: str) -> set:
+        """The ids of the findings that carry this ``data_source``."""
         with self.db_manager.session_scope() as session:
-            return session.scalar(
-                select(func.count())
-                .select_from(Finding)
-                .where(Finding.data_source == data_source)
+            return set(
+                session.scalars(
+                    select(Finding.finding_id).where(Finding.data_source == data_source)
+                )
             )
 
     def delete_findings_from_source(self, data_source: str) -> Dict[str, int]:

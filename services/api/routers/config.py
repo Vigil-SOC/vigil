@@ -938,8 +938,11 @@ def build_setup_steps(
     tools_done: Optional[bool] = None,
     survey_shape: Optional[str] = None,
     survey_kept: bool = False,
+    route_out: bool = True,
 ) -> dict:
     """Five to seven setup steps from config that already exists. No ranking, no dismissal.
+
+    ``route_out`` False (the site has no route to the internet) leaves out notify: Slack and PagerDuty can't be reached.
 
     ``survey_shape`` (compose, helm or native) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
 
@@ -1026,6 +1029,8 @@ def build_setup_steps(
             "/settings?section=ai-config&tab=assignment",
         ),
     ]
+    if not route_out:
+        steps = [s for s in steps if s["id"] != "notify"]
     if skills_root_set:
         steps.append(
             _step(
@@ -1114,6 +1119,7 @@ async def get_setup_steps(
         # Any kept survey counts, an old one too: an upgrade does not reopen the step.
         survey_kept=survey_shape is not None
         and deployment_survey.stored(session) is not None,
+        route_out=_route_out(get_config_service().get_system_config(ROUTE_OUT_KEY)),
     )
     not_needed = set(
         _not_needed_ids(get_config_service().get_system_config(SETUP_NOT_NEEDED_KEY))
@@ -1198,6 +1204,101 @@ def put_setup_not_needed(
         logger.exception("setup not-needed steps were not saved")
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
     return SetupNotNeeded(not_needed=ids)
+
+
+# Whether the site reaches the internet: a statement an admin makes, not a
+# probe. No row means it does, so an upgrade changes nothing.
+ROUTE_OUT_KEY = "site.route_out"
+ROUTE_OUT_LOCK = 48753
+
+
+def _route_out(raw: Any) -> bool:
+    return not (isinstance(raw, dict) and raw.get("route_out") is False)
+
+
+class RouteOut(BaseModel):
+    route_out: bool
+    # Who stated it and when; None while nobody has.
+    updated_by_name: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class RouteOutUpdate(BaseModel):
+    route_out: bool
+
+
+def _route_out_view(session: Session, row: Optional[SystemConfig]) -> RouteOut:
+    if row is None:
+        return RouteOut(route_out=True)
+    editor = row.updated_by and session.get(User, row.updated_by)
+    return RouteOut(
+        route_out=_route_out(row.value),
+        updated_by_name=(editor.full_name or editor.username) if editor else None,
+        updated_at=_iso_utc(row.updated_at),
+    )
+
+
+@router.get("/route-out", response_model=RouteOut, dependencies=_PLATFORM_READ)
+def get_route_out(session: UnitOfWorkSession):
+    """Whether the site has a route to the internet, and who said so when."""
+    return _route_out_view(
+        session,
+        session.query(SystemConfig).filter_by(key=ROUTE_OUT_KEY).one_or_none(),
+    )
+
+
+@router.put("/route-out", response_model=RouteOut, dependencies=_PLATFORM_WRITE)
+def put_route_out(
+    update: RouteOutUpdate,
+    current_user: User = Depends(get_current_active_user),
+):
+    """State whether the site has a route out. Same permission both ways: it
+    describes the site, it is not a security control."""
+    try:
+        with unit_of_work() as session:
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"), {"key": ROUTE_OUT_LOCK}
+            )
+            row = session.query(SystemConfig).filter_by(key=ROUTE_OUT_KEY).one_or_none()
+            raw = row.value if row is not None else None
+            if _route_out(raw) == update.route_out:
+                return _route_out_view(session, row)
+            payload = {"route_out": update.route_out}
+            if row is None:
+                row = SystemConfig(
+                    key=ROUTE_OUT_KEY,
+                    value=payload,
+                    description="Whether this site has a route to the internet",
+                    config_type="site",
+                    updated_by=str(current_user.user_id),
+                )
+                session.add(row)
+                action = "create"
+            else:
+                row.value = payload
+                row.updated_by = str(current_user.user_id)
+                action = "update"
+            _for_user(current_user)._create_audit_log(
+                session,
+                config_type="site",
+                config_key=ROUTE_OUT_KEY,
+                action=action,
+                old_value={"route_out": _route_out(raw)},
+                new_value=payload,
+                change_reason=(
+                    "site has a route out"
+                    if update.route_out
+                    else "site has no route out"
+                ),
+            )
+            session.flush()
+            session.refresh(row)  # the stored updated_at, not the in-memory one
+            return _route_out_view(session, row)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("route out was not saved")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
 
 
 # The setup wizard's place, kept for the install rather than one browser, so a
@@ -2885,6 +2986,8 @@ class SiteZone(BaseModel):
     name: str
     selectors: list[str]
     description: Optional[str] = None
+    # Purdue level (#7206): "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
     file: str
     line: int
     # The owners whose selectors overlap this zone's.
@@ -2969,6 +3072,8 @@ class SiteLink(BaseModel):
     to: str
     # A port, an admin-type service name, or "any".
     service: Union[int, str]
+    # False when people say the link should not be there (#7206); absent means expected.
+    expected: bool = True
     file: str
     line: int
 

@@ -531,10 +531,6 @@ export const casesApi = {
   answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
     api.post<Schema<'ChallengeAnswerResponse'>>(`/cases/${encodeURIComponent(id)}/challenge/answer`, data),
 
-  /** The runs a close of the case would stop now: the read the close itself makes. */
-  closeStops: (id: string) =>
-    api.get<Schema<'CaseCloseStopsResponse'>>(`/cases/${encodeURIComponent(id)}/close-stops`),
-
   /** The disposition block a close now would append. Read-only; not a reason. */
   closureDispositions: (id: string) =>
     api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),
@@ -953,6 +949,11 @@ export const configApi = {
   
   getDemoMode: () => api.get('/config/demo-mode'),
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
+  /** Whether the site has a route to the internet, as an admin stated it (platform.read). */
+  getRouteOut: () => coalesce('route-out', () => api.get<Schema<'RouteOut'>>('/config/route-out')),
+  putRouteOut: (routeOut: boolean) =>
+    // the answer changes Home's setup steps too, so a read already in flight is not reused
+    afterWrite('setup-steps', afterWrite('route-out', api.put<Schema<'RouteOut'>>('/config/route-out', { route_out: routeOut }))),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
   /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
@@ -1345,12 +1346,15 @@ export const ingestionApi = {
   getJob: (jobId: string) => api.get<IngestionJob>(`/ingest/jobs/${jobId}`),
   // a fixed set of example alerts, stored as findings the daemon triages
   sampleAlerts: () => api.get<SampleAlertsStatus>('/ingest/sample-alerts'),
-  loadSampleAlerts: () => api.post<SampleAlertsStatus>('/ingest/sample-alerts'),
+  loadSampleAlerts: (kind: SampleKind = 'office') =>
+    api.post<SampleAlertsLoaded>('/ingest/sample-alerts', undefined, { params: { kind } }),
   clearSampleAlerts: () => api.delete<SampleAlertsCleared>('/ingest/sample-alerts'),
 }
 
 export type ConnectedHistorySource = Schema<'ConnectedHistoryRequest'>['source']
 export type SampleAlertsStatus = Schema<'SampleAlertsStatus'>
+export type SampleAlertsLoaded = Schema<'SampleAlertsLoaded'>
+export type SampleKind = NonNullable<SampleAlertsStatus['example_site']>
 export type SampleAlertsCleared = Schema<'SampleAlertsCleared'>
 
 export interface BudgetSettings {

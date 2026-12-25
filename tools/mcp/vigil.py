@@ -25,6 +25,7 @@ from core.auth.permissions import (
     missing_permission,
     permission_refusal,
 )
+from core.cases import ticket_resolution
 from core.cases.agent_closure import acting_principal, actor, service_session
 from core.cases.assignee import (
     OwnerNotCurrent,
@@ -33,7 +34,6 @@ from core.cases.assignee import (
     task_is_open,
     with_owner_state,
 )
-from core.cases import ticket_resolution
 from core.cases.case_handoff import ESCALATE_REPLACED
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
@@ -545,6 +545,7 @@ def update_case(
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
     dropped_suggestions: Optional[list] = None,
+    close_over_open_work: Optional[bool] = None,
 ) -> str:
     """Update a case. Closing or reopening records the closure row.
 
@@ -558,7 +559,13 @@ def update_case(
     and closes by itself once nothing is left. ``dropped_suggestions``: pending
     steps agents proposed that your close drops, each ``{action_id, reason}``;
     they become Not taken with your reason. A person's own steps, and
-    containment for a confirmed attack, still hold the close."""
+    containment for a confirmed attack, still hold the close.
+
+    An outside client's close over open work (live runs, open steps) is
+    refused with the list in ``unsettled``. Send ``close_over_open_work: true``
+    to close over it: live runs stop, proposed steps become Not taken, and the
+    close's Record entry lists what it went over. Unread alerts alone don't
+    refuse. A part that couldn't be checked refuses either way."""
     return _call(
         tool_registry.update_case,
         case_id=case_id,
@@ -570,6 +577,7 @@ def update_case(
         add_note=add_note,
         reason=reason,
         dropped_suggestions=dropped_suggestions,
+        close_over_open_work=close_over_open_work,
     )
 
 
@@ -1916,9 +1924,8 @@ _releases: set = set()
 
 def _run_case_params(run_id: str) -> dict:
     from core.workflows.run_bridge_router import _origin_case
-    from core.workflows.workflow_run_service import WorkflowRunService
 
-    case_id = _origin_case(run_id, WorkflowRunService())
+    case_id = _origin_case(run_id)
     return {"run_id": run_id, **({"case_ids": [case_id]} if case_id else {})}
 
 
@@ -2658,8 +2665,9 @@ async def save_skill(
 def get_autonomy_ceiling() -> str:
     """Read the autonomy ceiling, as GET /api/v1/autonomy does: the stored act
     flags, who stopped it, the actions that stop is holding, the effective
-    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels,
-    the declared crown_jewels count, the step-score factor switches
+    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels
+    (holds a model's act on a declared crown jewel or a machine under a declared
+    OT role), the declared crown_jewels and ot_roles counts, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
     confidence_seen_before, confidence_rule_guide: on counts the factor),
