@@ -523,3 +523,21 @@ export function useCaseDetail(id: string | null) {
     recheck, reviewersDiffer, jira, opencti, answers, phase, error, reload, refresh,
   }
 }
+
+/** The case this one was merged into, while this one is closed; null when it was not, or the link is one the reader can't see. */
+export function useMergedInto(caseId: string, closed: boolean): { id: string; title: string } | null {
+  const [into, setInto] = useState<{ caseId: string; id: string; title: string } | null>(null)
+  useEffect(() => {
+    if (!closed) return
+    let live = true
+    casesApi.getRelationships(caseId).then((res) => {
+      // A case merged more than once points at the latest.
+      const row = (res.data.relationships ?? [])
+        .filter((r) => r.relationship_type === 'merged_into' && r.related_case_id)
+        .sort((a, b) => (b.relationship_id ?? 0) - (a.relationship_id ?? 0))[0]
+      if (live) setInto(row ? { caseId, id: row.related_case_id as string, title: row.related_title || '' } : null)
+    }, () => { if (live) setInto(null) })
+    return () => { live = false }
+  }, [caseId, closed])
+  return closed && into?.caseId === caseId ? into : null
+}

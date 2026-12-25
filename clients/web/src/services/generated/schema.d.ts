@@ -15867,10 +15867,16 @@ export interface components {
             disagrees?: {
                 [key: string]: unknown;
             } | null;
+            /** From Case Id */
+            from_case_id?: string | null;
             /** Id */
             id: string;
             /** Kind */
             kind: string;
+            /** Merged */
+            merged?: {
+                [key: string]: unknown;
+            } | null;
             /** Run Id */
             run_id?: string | null;
             /** Source */

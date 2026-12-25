@@ -62,7 +62,7 @@ import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
 import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, when } from './caseFormat'
+import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, movedParts, runLabel, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -107,7 +107,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase, useMergedInto } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -1880,6 +1880,7 @@ export function CasePage({
   // The list maps every status other than open/investigating to closed, so a
   // `new` case must not use that fallback while the detail read is in flight.
   const closed = combinedState === 'closed' || (phase === 'ready' && !combinedState && c?.status === 'closed')
+  const mergedInto = useMergedInto(id, closed)
   // Each time the case is seen reopened (here, in the edit dialog, or by someone else), any
   // "Reopen and save" left on the page is cleared; the forms keep what was typed.
   const [reopens, setReopens] = useState(0)
@@ -2690,6 +2691,12 @@ export function CasePage({
               </p>
             )}
             <RecordOutageBanner />
+            {mergedInto && (
+              <p className="case-recheck">
+                Merged into <Link className="mono" to={`/cases?case=${encodeURIComponent(mergedInto.id)}`}>{mergedInto.id}</Link>
+                {mergedInto.title && ` · ${mergedInto.title}`}
+              </p>
+            )}
             {recheck && (
               <p className="case-recheck">
                 Opened from a re-check of a ticket closed on {utcDay(recheck.closed_at) || recheck.closed_at} in {recheck.source}.{' '}
@@ -2826,6 +2833,9 @@ export function CasePage({
                           onCancel={() => { setReopenWhy(null); setReopenWhyErr(''); setNoLongerHolds(false) }}
                           onSubmit={() => void reopen()}
                         >
+                          {mergedInto && (
+                            <p className="muted">This case was merged into {mergedInto.id}. Reopening it does not bring its alerts or work back: they stay on {mergedInto.id}.</p>
+                          )}
                           {closure?.person_conclusion && (
                             <label className="case-reopen-holds">
                               <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
@@ -3005,6 +3015,7 @@ export function CasePage({
                   {shown.map((row) => {
                     const type = recordChip(row.kind, row.source)
                     const runLabel = row.run_id ? runLabels[row.run_id] || row.run_id.slice(0, 8) : null
+                    const moved = row.merged ? movedParts(row.merged) : []
                     return (
                       <div key={row.id} className="rec-row">
                         <UtcTime className="rec-time" at={row.at} />
@@ -3013,8 +3024,12 @@ export function CasePage({
                           {row.after_close && <span className="after-close">After close</span>}
                           {row.disagrees && !row.disagrees.answered && <span className="after-close disagrees">Disagrees, not answered</span>}
                           {runLabel && <span className="rec-run">{runLabel}</span>}
+                          {row.from_case_id && (
+                            <span className="rec-run">from <Link className="mono" to={`/cases?case=${encodeURIComponent(row.from_case_id)}`}>{row.from_case_id}</Link></span>
+                          )}
                           {row.text || row.kind}
                           {row.chained && <span className="rec-chained">chained</span>}
+                          {moved.length > 0 && <span className="rec-moved">Moved: {moved.join(' · ')}</span>}
                         </span>
                         <button type="button" className="rec-why" onClick={() => setAskSeed({ id, seed: { text: promptFor(row.text) } })}>Why?</button>
                       </div>
