@@ -9,7 +9,7 @@ import logging
 import re
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from sqlalchemy import (
     DateTime,
@@ -1522,32 +1522,48 @@ class DatabaseService:
                 )
             )
 
-    def delete_findings_from_source(self, data_source: str) -> Dict[str, int]:
+    @staticmethod
+    def source_cases(session, data_source: str) -> Tuple[List[str], List[str]]:
+        """The cases holding only findings with this ``data_source``: those the
+        caller may read, and the restricted ones it may not."""
+        from_source = select(Finding.finding_id).where(
+            Finding.data_source == data_source
+        )
+        touched = select(case_findings.c.case_id).where(
+            case_findings.c.finding_id.in_(from_source)
+        )
+        mixed = (
+            select(case_findings.c.case_id)
+            .join(Finding, Finding.finding_id == case_findings.c.finding_id)
+            .where(Finding.data_source != data_source)
+        )
+        only_these = select(Case.case_id).where(
+            Case.case_id.in_(touched), Case.case_id.not_in(mixed)
+        )
+        readable = case_read_hook.read_clause()
+        return (
+            list(session.scalars(only_these.where(readable))),
+            list(session.scalars(only_these.where(~readable))),
+        )
+
+    def delete_findings_from_source(
+        self,
+        data_source: str,
+        sweep: Optional[Callable[[Any, List[str], List[str]], Dict[str, int]]] = None,
+    ) -> Dict[str, Any]:
         """Delete every finding with this ``data_source``, and the cases that
         held only such findings. A case that also holds another finding keeps
         it and only loses the link. Returns ``{findings, cases, live, kept}``:
         when one of those cases has a live Investigation nothing is deleted and
         ``live`` names the blocking runs, as a single case delete refuses
         (#1001). A restricted case the caller may not read is kept whole, its
-        findings too, and counted in ``kept``, not in ``cases``."""
+        findings too, and counted in ``kept``, not in ``cases``.
+
+        ``sweep(session, case_ids, kept_ids)`` runs in this session before the
+        cases go (the sample clear passes its memory sweep); what it returns
+        comes back as ``swept``."""
         with self.db_manager.session_scope() as session:
-            from_source = select(Finding.finding_id).where(
-                Finding.data_source == data_source
-            )
-            touched = select(case_findings.c.case_id).where(
-                case_findings.c.finding_id.in_(from_source)
-            )
-            mixed = (
-                select(case_findings.c.case_id)
-                .join(Finding, Finding.finding_id == case_findings.c.finding_id)
-                .where(Finding.data_source != data_source)
-            )
-            only_these = select(Case.case_id).where(
-                Case.case_id.in_(touched), Case.case_id.not_in(mixed)
-            )
-            readable = case_read_hook.read_clause()
-            case_ids = list(session.scalars(only_these.where(readable)))
-            kept_ids = list(session.scalars(only_these.where(~readable)))
+            case_ids, kept_ids = self.source_cases(session, data_source)
             if case_ids:
                 live = list(
                     session.scalars(
@@ -1558,7 +1574,14 @@ class DatabaseService:
                     )
                 )
                 if live:
-                    return {"findings": 0, "cases": 0, "live": live, "kept": 0}
+                    return {
+                        "findings": 0,
+                        "cases": 0,
+                        "live": live,
+                        "kept": 0,
+                        "swept": {},
+                    }
+            swept = sweep(session, case_ids, kept_ids) if sweep else {}
             # A kept case keeps what it holds.
             held = select(case_findings.c.finding_id).where(
                 case_findings.c.case_id.in_(kept_ids)
@@ -1588,6 +1611,7 @@ class DatabaseService:
                 "cases": cases,
                 "live": [],
                 "kept": len(kept_ids),
+                "swept": swept,
             }
 
     @default_on_error(list)

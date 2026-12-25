@@ -7163,8 +7163,8 @@ export interface paths {
         post: operations["post_api_ingest_sample-alerts"];
         /**
          * Clear Sample Alerts
-         * @description Delete the sample alerts and the cases that held only them, and the
-         *     example site when it is the one applied.
+         * @description Delete the sample alerts and the cases that held only them, what
+         *     practice wrote to memory, and the example site when it is the one applied.
          */
         delete: operations["delete_api_ingest_sample-alerts"];
         options?: never;
@@ -23342,6 +23342,18 @@ export interface components {
             /** Findings Deleted */
             findings_deleted: number;
             /**
+             * Learned Deleted
+             * @default 0
+             */
+            learned_deleted: number;
+            /**
+             * Memory Deleted
+             * @default {}
+             */
+            memory_deleted: {
+                [key: string]: number;
+            };
+            /**
              * Restricted Cases Kept
              * @default 0
              */
@@ -23356,6 +23368,11 @@ export interface components {
              * @default []
              */
             kinds: ("office" | "plant")[];
+            /**
+             * Learned
+             * @default 0
+             */
+            learned: number;
             /** Loaded */
             loaded: number;
             /** Site Applied */
@@ -23377,6 +23394,11 @@ export interface components {
              * @default []
              */
             kinds: ("office" | "plant")[];
+            /**
+             * Learned
+             * @default 0
+             */
+            learned: number;
             /** Loaded */
             loaded: number;
             /** Total */
