@@ -29,11 +29,19 @@ UNDETERMINED = "undetermined"
 
 class MCPFailure(Exception):
     # owner: whose failure it is, only where the kind's default in facts.json is wrong.
-    def __init__(self, kind: str, detail: str, owner: Optional[str] = None) -> None:
+    # timeout_ms: a timeout's own limit, where it is not the tool's bound.
+    def __init__(
+        self,
+        kind: str,
+        detail: str,
+        owner: Optional[str] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> None:
         super().__init__(detail)
         self.kind = kind
         self.detail = detail
         self.owner = owner
+        self.timeout_ms = timeout_ms
 
 
 # Tool names arrive flattened as {server}_{tool}, which registry.get_all_tools
