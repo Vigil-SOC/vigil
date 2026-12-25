@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Tuple
 
 from core.agents.attribution import current_claims
 from core.agents.mcp_tools import MCPFailure
@@ -187,20 +187,24 @@ def required_permission(tool: str) -> Optional[str]:
     return in_process.required_permission(tool)
 
 
-def not_a_read(tool: str, classes: Optional[Dict[str, Optional[str]]] = None) -> bool:
-    """Whether ``tool`` may change something: one of Vigil's own tools gated by
-    more than a read permission, or an outside tool whose stored class is not a
-    read. ``classes`` is ``tool_classes`` already read for it, when the caller has."""
+# Those of names a call to which only reads: Vigil's own gated by a read permission, an
+# outside tool classed a read. What a try may take (#5674), all a Slack turn gets (#7103).
+def read_tools(names: Iterable[str]) -> frozenset[str]:
     from core.response.ceiling import is_read, own_tool_names, tool_classes
 
-    if tool in own_tool_names():
-        return (
-            not (required_permission(tool) or "").endswith(".read")
-            or tool in READ_PERMISSION_WRITES
+    names = list(names)
+    own = own_tool_names()
+    classes = tool_classes(names)
+    return frozenset(
+        n
+        for n in names
+        if (
+            (required_permission(n) or "").endswith(".read")
+            and n not in READ_PERMISSION_WRITES
+            if n in own
+            else is_read(classes.get(n))
         )
-    if classes is None:
-        classes = tool_classes([tool])
-    return not is_read(classes.get(tool))
+    )
 
 
 # A page of findings is what a hunt groups alerts by, so each carries the hosts,

@@ -1518,16 +1518,18 @@ services:
   # with the customer's repository rules and decoders and Vigil's shadow Wazuh
   # copies, and replays a sample of wazuh-archives-* through wazuh-logtest to
   # count each copy with Wazuh's own engine. The customer's manager is never
-  # written to or asked to replay. Pinned to the release Vigil reads.
-  # Cost (measured on 4.9.2): image 1.98 GB; ~70 s to the API; ~335 MiB idle,
-  # ~370 MiB replaying. Vigil paces its calls under the API's default 300 a
-  # minute, so the image runs unmodified. Set WAZUH_SANDBOX_URL to
+  # written to or asked to replay. Pinned to the release line Vigil reads.
+  # Cost (measured on 4.14.12): image 2.89 GB; ~20 s to the API; ~490 MiB idle,
+  # ~560 MiB replaying; each uploaded file keeps ~21 MiB until a restart, so a
+  # 50-file load reaches ~1.6 GiB (the 2g limit; 1g is killed at ~25 files).
+  # Vigil paces its calls under the API's default 300 a minute, so the image
+  # runs unmodified. Set WAZUH_SANDBOX_URL to
   # https://wazuh-sandbox:55000 for the backend and daemon to use it.
   wazuh-sandbox:
-    image: wazuh/wazuh-manager:${WAZUH_SANDBOX_TAG:-4.9.2}
+    image: wazuh/wazuh-manager:${WAZUH_SANDBOX_TAG:-4.14.12}
     container_name: deeptempo-wazuh-sandbox
     hostname: wazuh-sandbox
-    mem_limit: 1g
+    mem_limit: 2g
     environment:
       # The image makes this its one API user and disables its default ones
       # (wazuh, wazuh-wui). No default password: without one the manager
@@ -1545,7 +1547,7 @@ services:
     # Healthy once the manager's API answers (401 to no token). Without a
     # password it never does, so the idle container reads unhealthy, never
     # healthy. A check during start_period that fails isn't counted, so the
-    # API's boot (~30-70 s) doesn't mark it unhealthy; without a password it
+    # API's boot (~20 s) doesn't mark it unhealthy; without a password it
     # turns unhealthy after start_period plus three failed checks (~90 s).
     healthcheck:
       test:

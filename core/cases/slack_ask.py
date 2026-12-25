@@ -1,20 +1,15 @@
-"""Answer a question asked in a case's Slack thread with Ask Vigil (#7103).
+"""Questions asked of Vigil in a case's Slack thread, answered there (#7103).
 
-The thread poll (``core/cases/slack_thread.py``) keeps a mention of the bot from
-a bound Slack user as a ``slack_ask`` row. :func:`kick`, called after each poll,
-starts one background pass that takes those rows one at a time, oldest first:
-
-1. Post "working" in the thread once and keep its ts in the row's ``cursor``
-   (``?`` when Slack's answer was unknown, so it is never posted again).
-2. Run the console's turn (``core.chat.turn.assemble``) as that person, with the
-   case attached, read-only tools, and the thread's earlier questions and
-   answers as history. Its ledger run is the thread's.
-3. Hide the answer for a person without ``entities.clear``, check again that the
-   person and the case still qualify, and edit "working" into the answer (or a
-   fixed line). Then delete the row.
-
-A row is held ``FOR UPDATE SKIP LOCKED`` while it is answered, so a second
-replica skips it; a restart leaves it to be answered again in the same message.
+The thread poll (core/cases/slack_thread.py) keeps each question from a person
+with a bound account as a ``slack_ask`` row in ``case_external_links``:
+``external_ref`` is ``<channel>:<question ts>``, ``cursor`` the ts of the
+"working" reply once posted. :func:`kick` answers them in the background, one
+at a time, oldest first, each held with ``FOR UPDATE SKIP LOCKED`` so two
+replicas never answer one twice. The answer is an Ask Vigil turn
+(core/chat/turn.py) under that person's account, with no agent, the case
+attached, the thread as its history and only tools that read. Just before
+publishing every check runs again; a failure publishes one fixed line. A row
+is deleted once its answer is out, so a restart answers what was left.
 """
 
 from __future__ import annotations
@@ -22,407 +17,312 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import threading
+import re
 from types import SimpleNamespace
-from typing import Any, NamedTuple, Optional
+from typing import Any, Optional
 
 import httpx
-from sqlalchemy import select, text
+from sqlalchemy import select
+from sqlalchemy import text as sql
 
-from core.auth.permissions import builtin_reader, case_restricted, missing_permission
-from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
-from core.auth.tool_principal import Claims, bound_claims
+from core.auth.permissions import (
+    ENTITIES_CLEAR,
+    RUN_CONTENT_READ,
+    builtin_reader,
+    case_restricted,
+    missing_permission,
+)
 from core.cases import slack_thread
-from core.cases.slack_thread import ASK, SLACK, SYSTEM, _call, _outcome
 from core.config import is_integration_enabled
-from core.storage.connection import get_db_session
 from core.storage.models import Case, CaseExternalLink
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
 
-WORKING = "Working on your question… (Vigil checks this thread every 2 minutes)"
-# Fixed lines: they name no case and no error.
-REFUSED = "Vigil can't answer this question here. Ask in the Vigil console."
-RETRY = "Vigil couldn't answer this time. Ask again in a moment."
+ASK = "slack_ask"
 TITLE = "Ask Vigil"
-LINK = "Open in Vigil: "
-# The "working" reply's outcome was unknown: the answer goes out as a new reply.
-UNKNOWN = "?"
-# The thread's most recent turns carried as history.
-HISTORY = 6
-# Past the turn's own wall budget (chat_layers DEFAULT_BUDGETS, 300 s).
-TURN_TIMEOUT = 330
-# A held row's transaction is touched this often, so the idle-in-transaction
-# timeout never ends it during a slow turn.
-PING_EVERY = 60
-NOTE = (
-    "This question was asked in the case's Slack thread; everyone in that channel "
-    "reads the answer. Answer briefly in plain text, from the case."
+WORKING = "Working on your question… (Vigil checks this thread every 2 minutes)"
+UNBOUND = (
+    "Your Slack account isn't linked to a Vigil account, so Vigil can't answer "
+    "you here. A Vigil admin can link it."
 )
+# Fixed lines: no case content and no reason, whatever went wrong.
+REFUSED = "Vigil can't answer this question here."
+RETRY = "Vigil couldn't answer this question. Ask again in a few minutes."
+# ``cursor`` when the "working" reply may or may not have gone out: never posted
+# again, and the answer goes out as a new reply.
+UNSURE = "?"
+# Earlier questions and answers in the thread a turn sees.
+HISTORY = 6
+# Just past a chat turn's own wall budget (DEFAULT_BUDGETS), which normally ends
+# it first. The answer's lock is held in a transaction left idle meanwhile, so
+# that transaction's idle limit is raised past it.
+TURN_SECONDS = 330
 
-_task: Optional[asyncio.Task] = None
+_running: Optional[asyncio.Task] = None
+_services: Optional[tuple[Any, Any]] = None
 
 
 def kick() -> None:
-    """Start answering pending questions unless a pass is already running.
-    Never waits: one slow model call must not hold the scheduler."""
-    global _task
-    if _task is None or _task.done():
-        _task = asyncio.create_task(_answer_all())
+    """Answer the pending questions in the background, unless that is under way."""
+    global _running
+    if _running is None or _running.done():
+        _running = asyncio.create_task(_drain())
 
 
-class Pending(NamedTuple):
-    link_id: int
-    case_id: str
-    ref: str  # <channel_id>:<question ts>
-    cursor: Optional[str]
-    thread: Optional[str]  # the case's <channel_id>:<thread_ts>
-
-
-class _Claim:
-    """One session holding one row locked while it is answered."""
-
-    def __init__(self) -> None:
-        self.session = get_db_session()
-        self.row: Optional[CaseExternalLink] = None
-        # The ping runs beside the turn: one session, one thread at a time.
-        self.lock = threading.Lock()
-
-    def take(self, tried: set[int]) -> Optional[Pending]:
-        with builtin_reader():
-            query = self.session.query(CaseExternalLink).filter(
-                CaseExternalLink.system == ASK
-            )
-            if tried:
-                query = query.filter(CaseExternalLink.link_id.notin_(tried))
-            row = (
-                query.order_by(CaseExternalLink.link_id)
-                .with_for_update(skip_locked=True)
-                .first()
-            )
-            if row is None:
-                return None
-            thread = self.session.execute(
-                select(CaseExternalLink.external_ref)
-                .where(
-                    CaseExternalLink.case_id == row.case_id,
-                    CaseExternalLink.system == SYSTEM,
-                )
-                .order_by(CaseExternalLink.link_id)
-                .limit(1)
-            ).scalar_one_or_none()
-        self.row = row
-        return Pending(row.link_id, row.case_id, row.external_ref, row.cursor, thread)
-
-    def keep(self, cursor: str) -> bool:
-        """Commit the "working" reply's ts, then take the row again. False when
-        another replica took it in between."""
-        with self.lock:
-            return self._keep(cursor)
-
-    def _keep(self, cursor: str) -> bool:
-        link_id = self.row.link_id
-        self.row.cursor = cursor
-        self.session.commit()
-        with builtin_reader():
-            self.row = (
-                self.session.query(CaseExternalLink)
-                .filter(CaseExternalLink.link_id == link_id)
-                .with_for_update(skip_locked=True)
-                .one_or_none()
-            )
-        return self.row is not None
-
-    def ping(self) -> None:
-        with self.lock:
-            self.session.execute(text("SELECT 1"))
-
-    def done(self) -> None:
-        with self.lock:
-            self.session.delete(self.row)
-            self.session.commit()
-
-    def close(self) -> None:
-        with self.lock:
-            try:
-                self.session.rollback()
-            finally:
-                self.session.close()
-
-
-async def _answer_all() -> None:
-    if not is_integration_enabled("slack"):
-        return
-    tried: set[int] = set()
-    while True:
-        claim = _Claim()
-        try:
-            try:
-                pending = await asyncio.to_thread(claim.take, tried)
-            except Exception as exc:  # noqa: BLE001 - the database: the next tick
-                logger.warning("Slack questions not read: %s", exc)
-                return
-            if pending is None:
-                return
-            tried.add(pending.link_id)
-            await _answer(claim, pending)
-        except Exception as exc:  # noqa: BLE001 - the row stays for the next pass
-            logger.warning("Slack question not answered; retried next tick: %s", exc)
-        finally:
-            await asyncio.to_thread(claim.close)
-
-
-async def _answer(claim: _Claim, p: Pending) -> None:
-    channel, _, question_ts = p.ref.partition(":")
-    if not p.thread:  # the case's thread is gone: nowhere to answer
-        await asyncio.to_thread(claim.done)
-        return
-    thread_ts = p.thread.partition(":")[2]
-    cursor = p.cursor
-    if cursor is None:
-        sent = await _call(
-            SLACK,
-            "slack_send_alert",
-            {
-                "channel": channel,
-                "thread_ts": thread_ts,
-                "message": WORKING,
-                "title": TITLE,
-                "severity": "low",
-            },
-        )
-        outcome, reason = _outcome(SLACK, sent)
-        if outcome == "failed":  # nothing went out: the next pass tries again
-            logger.warning("Slack 'working' reply not sent: %s", reason)
-            return
-        cursor = sent["ts"] if outcome == "delivered" and sent.get("ts") else UNKNOWN
-        if not await asyncio.to_thread(claim.keep, cursor):
-            return
-
-    async def ping() -> None:
-        while True:
-            await asyncio.sleep(PING_EVERY)
-            await asyncio.to_thread(claim.ping)
-
-    pinger = asyncio.create_task(ping())
+async def _drain() -> None:
     try:
-        reply = await _reply(p.case_id, channel, thread_ts, question_ts)
-    finally:
-        pinger.cancel()
-    # Kept when nothing went out (Slack refused both): answered again next tick.
-    if await _publish(channel, thread_ts, cursor, reply):
-        await asyncio.to_thread(claim.done)
+        while is_integration_enabled("slack") and await _answer_next():
+            pass
+    except Exception:  # noqa: BLE001 - the next tick tries again
+        logger.exception("Slack questions not answered; retried next tick")
 
 
-async def _publish(channel: str, thread_ts: str, cursor: str, message: str) -> bool:
-    """Whether the message may have gone out."""
-    if cursor != UNKNOWN:
-        data = await _call(
-            SLACK,
-            "slack_update_message",
-            {"channel": channel, "ts": cursor, "message": message},
-        )
-        # Not edited (the message was deleted, say): posted as a new reply.
-        if _outcome(SLACK, data)[0] != "failed":
-            return True
-        logger.warning("Slack answer not edited in: %s", data.get("error"))
-    data = await _call(
-        SLACK,
+async def post(channel: str, thread_ts: str, text: str) -> dict:
+    """A reply in the thread, its outcome kept for the bell."""
+    data = await slack_thread._call(
+        slack_thread.SLACK,
         "slack_send_alert",
         {
             "channel": channel,
             "thread_ts": thread_ts,
-            "message": message,
+            "message": text,
             "title": TITLE,
             "severity": "low",
         },
     )
-    if data.get("error"):
-        logger.warning("Slack answer not sent: %s", data["error"])
-    return _outcome(SLACK, data)[0] != "failed"
+    await slack_thread._note(slack_thread.SLACK, data, "a reply in a case thread")
+    return data
 
 
-def _person(slack_user: Optional[str]) -> Optional[SimpleNamespace]:
-    """Who the turn runs as: the account bound to this Slack user."""
+def _claim(session, link_id: Optional[int] = None):
+    """The oldest question no other replica holds (or ``link_id``), locked, with
+    its case's thread ref."""
+    query = select(CaseExternalLink).where(CaseExternalLink.system == ASK)
+    if link_id is not None:
+        query = query.where(CaseExternalLink.link_id == link_id)
+    row = session.execute(
+        query.order_by(CaseExternalLink.link_id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    ).scalar()
+    if row is None:
+        return None, None
+    thread = session.execute(
+        select(CaseExternalLink.external_ref)
+        .where(
+            CaseExternalLink.case_id == row.case_id,
+            CaseExternalLink.system == slack_thread.SYSTEM,
+        )
+        .order_by(CaseExternalLink.link_id)
+        .limit(1)
+    ).scalar()
+    return row, thread
+
+
+async def _answer_next() -> bool:
+    """Answer one question; False when none is left to take."""
     with unit_of_work() as session:
-        user = slack_thread.bound(session, slack_user)
+        row, thread = _claim(session)
+        if row is None:
+            return False
+        if thread is None:  # the case's thread is gone: nowhere to answer
+            session.delete(row)
+            return True
+        link_id = row.link_id
+        if row.cursor is None:
+            channel, _, thread_ts = thread.partition(":")
+            sent = await post(channel, thread_ts, WORKING)
+            ts = sent.get("ts") if sent.get("success") else None
+            row.cursor = str(ts) if ts else UNSURE
+    # Committed: a restart from here edits the same "working" reply. The lock is
+    # held again for the turn; the answer reads as the asker, not as Vigil.
+    with unit_of_work() as session:
+        row, thread = _claim(session, link_id)
+        if row is None:  # answered, or taken by another replica in between
+            return True
+        if thread is None:
+            session.delete(row)
+            return True
+        session.execute(
+            sql("SELECT set_config('idle_in_transaction_session_timeout', :ms, true)"),
+            {"ms": str((TURN_SECONDS + 120) * 1000)},
+        )
+        channel, _, thread_ts = thread.partition(":")
+        try:
+            text = await _answer(row.case_id, row.external_ref, thread_ts)
+        # A question that fails every time must not hold the ones behind it.
+        except Exception:  # noqa: BLE001
+            logger.exception("Slack question %s not answered", link_id)
+            text = RETRY
+        sent = "failed"  # no working reply to edit
+        if row.cursor != UNSURE:
+            data = await slack_thread._call(
+                slack_thread.SLACK,
+                "slack_update_message",
+                {"channel": channel, "ts": row.cursor, "message": text},
+            )
+            sent = await slack_thread._note(
+                slack_thread.SLACK, data, "a reply in a case thread"
+            )
+        # Only an edit that surely failed: one that may have landed is not doubled.
+        if sent == "failed":
+            sent = slack_thread._outcome(
+                slack_thread.SLACK, await post(channel, thread_ts, text)
+            )[0]
+        if sent != "delivered":
+            logger.warning("Answer to Slack question %s: %s", link_id, sent)
+        session.delete(row)
+    return True
+
+
+def _asker(slack_user: Optional[str], case_id: str):
+    """The bound account, when it may still be answered about this case: active,
+    holding the permissions, and the case readable, open and unrestricted. None
+    otherwise."""
+    from core.cases.case_access import READ, case_access
+    from core.integrations.mcp.surface import acting_as
+
+    with unit_of_work() as session:
+        user = slack_thread.bound_user(session, slack_user)
         if user is None:
             return None
-        return SimpleNamespace(
+        for permission in ("ai_chat.use", "cases.read"):
+            if missing_permission(user.user_id, permission, session) is not None:
+                return None
+        with builtin_reader():
+            case = session.get(Case, case_id)
+            if case is None or case.status == "closed" or case_restricted(case):
+                return None
+        asker = SimpleNamespace(
             user_id=user.user_id,
             username=user.username,
-            principal_id=getattr(user, "principal_id", None),
+            principal_id=user.principal_id,
+            hidden=missing_permission(user.user_id, ENTITIES_CLEAR, session)
+            is not None,
         )
+    with acting_as(asker.username):
+        return asker if case_access(case_id) == READ else None
 
 
-def _bound_users(slack_users: set[str]) -> set[str]:
+def _turns(replies: list[dict], question: dict, own: set[str]) -> list[tuple]:
+    """The thread before ``question`` as turns: the bot's replies are its own,
+    earlier questions to it from bound people are the user's. The most recent."""
+    mention = re.compile(rf"<@{re.escape(slack_thread.bot_user or '')}(\|[^>]*)?>")
+    before = sorted(
+        (
+            r
+            for r in replies
+            if slack_thread._ts(r.get("ts")) < slack_thread._ts(question["ts"])
+        ),
+        key=lambda r: slack_thread._ts(r.get("ts")),
+    )
+    people = {r.get("user") for r in before if slack_thread.mentions_bot(r.get("text"))}
     with unit_of_work() as session:
-        return {u for u in slack_users if slack_thread.bound(session, u) is not None}
-
-
-def _history(
-    replies: list[dict], own: set[str], askers: set[str], before: str
-) -> list[tuple[str, str]]:
-    """The thread's earlier questions to the bot and the bot's answers."""
-    bot_user = slack_thread._bot_user
-    asks = slack_thread.mention(bot_user)
-    pairs = []
-    for r in sorted(replies, key=lambda r: slack_thread._ts(r.get("ts"))):
-        if slack_thread._ts(r.get("ts")) >= slack_thread._ts(before):
-            break
-        said = (r.get("text") or "").strip()
+        bound = {u for u in people if slack_thread.bound_user(session, u) is not None}
+    said = []
+    for r in before:
+        text = (r.get("text") or "").strip()
         if r.get("user") in own or r.get("bot_id") in own:
-            # Notices and "working" are attachments, with no text. The link
-            # line is Vigil's, not the model's: left in, the model repeats it.
-            said = "\n".join(
-                line for line in said.splitlines() if not line.startswith(LINK)
-            ).strip()
-            if said:
-                pairs.append(("assistant", said))
-        elif r.get("user") in askers and asks and asks.search(said):
-            pairs.append(("user", slack_thread.question_of(said, bot_user)))
-    # Not the questions after the last answer: one still pending (another
-    # replica's, say) would merge into this one and be answered twice.
-    answered = max((i for i, p in enumerate(pairs) if p[0] == "assistant"), default=-1)
-    return pairs[: answered + 1]
+            said.append(("assistant", text))
+        elif r.get("user") in bound and slack_thread.mentions_bot(text):
+            said.append(("user", mention.sub("", text)))
+    said = [s for s in said if s[1].strip()][-HISTORY:]
+    while said and said[0][0] == "assistant":  # a conversation opens on a question
+        said.pop(0)
+    return [*said, ("user", mention.sub("", question.get("text") or ""))]
 
 
-async def _reply(case_id: str, channel: str, thread_ts: str, question_ts: str) -> str:
-    """The text to publish: the answer, or a fixed line."""
-    from core.chat.turn import TurnRefused, assemble, merge_turns
-
-    data = await _call(
-        SLACK, "slack_thread_replies", {"channel": channel, "thread_ts": thread_ts}
+async def _answer(case_id: str, ref: str, thread_ts: str) -> str:
+    """The text to publish for the question at ``ref``: an answer, or a fixed line."""
+    channel, _, question_ts = ref.partition(":")
+    own = await slack_thread.bot_ids()
+    data = await slack_thread._call(
+        slack_thread.SLACK,
+        "slack_thread_replies",
+        {"channel": channel, "thread_ts": thread_ts},
     )
-    own = await slack_thread._bot_ids()
-    if data.get("error") or own is None:
-        raise RuntimeError(f"thread not read: {data.get('error') or 'auth.test'}")
+    if own is None or data.get("error"):
+        logger.warning("Slack question %s: thread not read: %s", ref, data.get("error"))
+        return RETRY
     replies = data.get("replies") or []
-    question = next((r for r in replies if r.get("ts") == question_ts), None)
-    if question is None:
+    question = next((r for r in replies if str(r.get("ts")) == question_ts), None)
+    if question is None:  # deleted since it was asked
         return REFUSED
-    user = await asyncio.to_thread(_person, question.get("user"))
-    if user is None:
+    asker = await asyncio.to_thread(_asker, question.get("user"), case_id)
+    if asker is None:
         return REFUSED
-    others = {r["user"] for r in replies if r.get("user") and r["user"] not in own}
-    askers = await asyncio.to_thread(_bound_users, others)
-    turns = merge_turns(_history(replies, own, askers, question_ts))[-HISTORY:]
-    while turns and turns[0]["role"] == "assistant":
-        turns.pop(0)
-    asked = slack_thread.question_of(question.get("text") or "", slack_thread._bot_user)
-    if not asked:  # edited down to a bare mention since
-        return REFUSED
-    turns = merge_turns([*((t["role"], t["content"]) for t in turns), ("user", asked)])
+    from core.llm.chat_layers import run_id_for
 
-    claims = Claims(
-        username=user.username,
-        person_id=user.principal_id or user.user_id,
-        agent_id=agent_principal_id(CHAT_PLUGIN_ID),
-        run_id=None,
-        origin="person",
-    )
-    # Everything read for the turn is read as the person who asked.
-    with bound_claims(claims):
+    turns = await asyncio.to_thread(_turns, replies, question, own)
+    if not turns[-1][1].strip():  # the mention alone asks nothing
+        return RETRY
+    # One ledger run per thread, never the person's console conversation.
+    ledger = f"slack:{channel}:{thread_ts}"
+    answer = await _turn(asker, case_id, ledger, turns)
+    if answer in (REFUSED, RETRY):
+        return answer
+    # Again, after the model's time: the case or the person may have changed.
+    later = await asyncio.to_thread(_asker, question.get("user"), case_id)
+    if later is None or later.user_id != asker.user_id:
+        return REFUSED
+    if later.hidden and not asker.hidden:
         try:
-            turn = await assemble(
-                user,
-                turns,
-                _registry(),
-                _workflows(),
-                case_id=case_id,
-                ledger=f"slack:{channel}:{thread_ts}",
-                read_only=True,
-                note=NOTE,
-            )
-        except TurnRefused as refused:
-            logger.info("Slack question on %s refused: %s", case_id, refused.detail)
-            return REFUSED
-        from core.cases.case_access import READ
-
-        if turn.access != READ:
-            return REFUSED
-        answer = await _run(turn.payload)
-        if not answer:
+            answer = await _hidden(answer, asker, case_id, run_id_for(ledger))
+        except Exception:  # noqa: BLE001 - never the raw answer
             return RETRY
-        if turn.hidden_known is not None:
-            from core.agents.projections import read_events
-            from core.auth.hidden_identities import call_results, hide
-
-            try:
-                events = await read_events(turn.payload["run_id"])
-                answer = await asyncio.to_thread(
-                    hide, answer, [*turn.hidden_known, *call_results(events)]
-                )
-            except Exception as exc:  # noqa: BLE001 - never the raw answer
-                logger.error("Slack answer left unchecked: %s", type(exc).__name__)
-                return RETRY
-        if not await asyncio.to_thread(
-            _still_may, question.get("user"), user.user_id, case_id
-        ):
-            return REFUSED
-    # Slack's control characters, so the answer pings nobody and hides no link.
+    # Slack's control characters, so the model's text pings nobody (<!channel>, <@U…>).
     answer = answer.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     link = slack_thread.case_link(case_id)
-    return f"{answer}\n\n{LINK}{link}" if link else answer
+    return f"{answer}\n\nOpen in Vigil: {link}" if link else answer
 
 
-def _still_may(slack_user: Optional[str], user_id: str, case_id: str) -> bool:
-    """Just before publishing: the binding stands, the account is active and
-    holds its permissions, and the case is readable, open and unrestricted."""
-    from core.cases.case_access import READ, case_access
-
-    with unit_of_work() as session:
-        user = slack_thread.bound(session, slack_user)
-        if user is None or user.user_id != user_id:
-            return False
-    if any(missing_permission(user_id, p) for p in ("ai_chat.use", "cases.read")):
-        return False
-    with builtin_reader(), unit_of_work() as session:
-        case = session.get(Case, case_id)
-        if case is None or case.status == "closed" or case_restricted(case):
-            return False
-    return case_access(case_id) == READ
-
-
-def _registry() -> Any:
-    # Empty: live_mcp_tools fills it from this process's tool client each turn.
-    from core.integrations.mcp.registry import MCPRegistry
-
-    return MCPRegistry()
-
-
-_service: Any = None
-
-
-def _workflows() -> Any:
-    global _service
-    if _service is None:
+def _services_once() -> tuple[Any, Any]:
+    global _services
+    if _services is None:
+        from core.integrations.mcp.registry import MCPRegistry
         from core.workflows.custom_workflow_service import CustomWorkflowService
         from core.workflows.workflows_service import WorkflowsService
 
-        _service = WorkflowsService(custom_workflows=CustomWorkflowService())
-    return _service
+        _services = (
+            MCPRegistry(),
+            WorkflowsService(custom_workflows=CustomWorkflowService()),
+        )
+    return _services
 
 
-async def _run(payload: dict) -> Optional[str]:
-    """The turn's text from agent-serve, or None on any failure or timeout."""
+async def _turn(asker, case_id: str, ledger: str, said: list[tuple]) -> str:
+    """One read-only Ask Vigil turn by ``asker``, collected whole and hidden once
+    for a person without entities.clear."""
     from core.agents.projections import agent_route
-    from core.chat.turn import agent_headers
+    from core.chat.turn import TurnRefused, agent_headers, build_turn, merge_turns
+    from core.integrations.mcp.surface import acting_as
 
-    said: list[str] = []
+    registry, workflows = _services_once()
+    try:
+        with acting_as(asker.username):
+            turn = await build_turn(
+                asker,
+                merge_turns(said),
+                registry=registry,
+                workflows=workflows,
+                ledger=ledger,
+                case_id=case_id,
+                read_only=True,
+            )
+        headers = agent_headers()
+    except TurnRefused as exc:
+        logger.warning("Slack question on %s refused: %s", case_id, exc.status)
+        return REFUSED if exc.status in (400, 403, 409) else RETRY
 
-    async def collect() -> bool:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(TURN_TIMEOUT)) as client:
+    async def collect() -> Optional[str]:
+        said: list[str] = []
+        async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream(
-                "POST",
-                agent_route("/chat/stream"),
-                json=payload,
-                headers=agent_headers(),
+                "POST", agent_route("/chat/stream"), json=turn.payload, headers=headers
             ) as upstream:
                 if upstream.status_code != 200:
-                    logger.warning("agent layer refused the Slack turn")
-                    return False
+                    return None
                 async for line in upstream.aiter_lines():
                     if not line.startswith("data: "):
                         continue
@@ -430,20 +330,47 @@ async def _run(payload: dict) -> Optional[str]:
                         event = json.loads(line[6:])
                     except ValueError:
                         continue
-                    if not isinstance(event, dict):
-                        continue
-                    # A read-only turn never parks; if it did, it did not answer.
-                    if event.get("error") or event.get("type") == "approval_required":
-                        logger.warning("Slack turn failed: %s", event.get("error"))
-                        return False
+                    if not isinstance(event, dict) or event.get("error"):
+                        return None
                     if event.get("type") == "text":
                         said.append(str(event.get("content") or ""))
-        return True
+        return "".join(said).strip() or None
 
     try:
-        if not await asyncio.wait_for(collect(), TURN_TIMEOUT):
-            return None
-    except Exception as exc:  # noqa: BLE001 - a timeout or a dropped stream
-        logger.warning("Slack turn failed: %s", type(exc).__name__)
-        return None
-    return "".join(said).strip() or None
+        answer = await asyncio.wait_for(collect(), TURN_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - a timeout or a lost agent layer
+        logger.warning(
+            "Slack question on %s: turn failed: %s", case_id, type(exc).__name__
+        )
+        return RETRY
+    if answer is None:
+        return RETRY
+    if turn.hidden_known is None:
+        return answer
+    try:
+        return await _hidden(
+            answer, asker, case_id, turn.payload["run_id"], turn.hidden_known
+        )
+    except Exception:  # noqa: BLE001 - never the raw answer
+        logger.exception("Slack answer on %s not hidden", case_id)
+        return RETRY
+
+
+async def _hidden(
+    answer: str, asker, case_id: str, run_id: str, known: Optional[list] = None
+) -> str:
+    """``answer`` with identities hidden, once and whole, over the case (``known``
+    when the turn read it) and the run's tool results."""
+    from core.agents.projections import read_events
+    from core.auth.hidden_identities import call_results, hide
+    from core.cases.case_brief import case_values
+    from core.integrations.mcp.surface import acting_as
+
+    if known is None:
+        run_content = all(
+            missing_permission(asker.user_id, p) is None for p in RUN_CONTENT_READ
+        )
+        with acting_as(asker.username):
+            known = await case_values(case_id, run_content)
+    known = [*known, *call_results(await read_events(run_id))]
+    return await asyncio.to_thread(hide, answer, known)

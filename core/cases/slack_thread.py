@@ -7,12 +7,10 @@ in ``default_channel`` and is kept as the case's ``slack`` row in
 it. Teams gets one card per notice. Every two minutes :func:`poll` reads the
 thread of each open, unrestricted case and turns new replies, other than the
 bot's own, into case comments marked ``source='slack'``; ``cursor`` is the ts
-of the last reply read.
-
-A reply that mentions the bot is also a question (#7103). From a Slack user
-bound to an active account it is kept as a ``slack_ask`` row
-(``<channel_id>:<reply ts>``), written with its comment, and answered by
-``core/cases/slack_ask.py``; anyone else gets :data:`UNBOUND` in the thread.
+of the last reply read. A reply that mentions the bot is a question
+(core/cases/slack_ask.py): from a person whose Slack user ID is bound to an
+active account it is kept as a ``slack_ask`` row in the same transaction;
+anyone else gets one fixed reply.
 """
 
 from __future__ import annotations
@@ -38,12 +36,6 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 SYSTEM = "slack"
-# A pending question to the bot (#7103); ``cursor`` is its "working" reply's ts.
-ASK = "slack_ask"
-UNBOUND = (
-    "Your Slack account isn't linked to a Vigil account, so Vigil can't answer "
-    "you here. A Vigil admin can link it."
-)
 SLACK = "slack"
 TEAMS = "microsoft-teams"
 CHATS = {SLACK: "Slack", TEAMS: "Microsoft Teams"}
@@ -57,8 +49,8 @@ _WAIT = ("ratelimited", "missing_scope")
 _logged: set[str] = set()
 # The bot's own user and bot IDs, from auth.test: its posts are not replies.
 _self_ids: Optional[set[str]] = None
-# The bot's user ID alone: a question mentions it as ``<@U…>``.
-_bot_user: Optional[str] = None
+# The bot's user ID alone: a reply holding <@it> asks Vigil a question.
+bot_user: Optional[str] = None
 # The link a rate limit stopped at: the next tick starts there, so later
 # threads are not starved by the ones before them.
 _resume_at = 0
@@ -312,7 +304,7 @@ def read_notice(
 
 
 def case_link(case_id: Optional[str]) -> Optional[str]:
-    """The case's console link, or None with no case or no VIGIL_FRONTEND_URL."""
+    """The case's page in the console, or None without VIGIL_FRONTEND_URL."""
     base = get_settings().vigil_frontend_url.strip().rstrip("/")
     return f"{base}/cases?case={quote(case_id, safe='')}" if base and case_id else None
 
@@ -430,27 +422,20 @@ def _open_links() -> list[tuple[int, str, Optional[str]]]:
         ]
 
 
-async def _bot_ids() -> Optional[set[str]]:
-    global _self_ids, _bot_user
+async def bot_ids() -> Optional[set[str]]:
+    global _self_ids, bot_user
     if _self_ids is None:
         data = await _call(SLACK, "slack_auth_test", {})
         if data.get("error"):
             _once("auth", "Slack read-back waits: auth.test failed: %s", data["error"])
             return None
+        bot_user = data.get("user_id") or None
         _self_ids = {i for i in (data.get("user_id"), data.get("bot_id")) if i}
-        _bot_user = data.get("user_id")
     return _self_ids
 
 
-def mention(bot_user: Optional[str]) -> Optional[re.Pattern]:
-    """``<@U…>`` or ``<@U…|name>`` for the bot, or None before auth.test."""
-    return re.compile(rf"<@{re.escape(bot_user)}(?:\|[^>]*)?>") if bot_user else None
-
-
-def question_of(text: str, bot_user: Optional[str]) -> str:
-    """The reply's text with the bot's mention taken out."""
-    pattern = mention(bot_user)
-    return pattern.sub("", text).strip() if pattern else text.strip()
+def mentions_bot(text: Optional[str]) -> bool:
+    return bool(bot_user) and f"<@{bot_user}" in (text or "")
 
 
 async def poll() -> int:
@@ -460,7 +445,7 @@ async def poll() -> int:
     links = await asyncio.to_thread(_open_links)
     if not links:
         return 0
-    own = await _bot_ids()
+    own = await bot_ids()
     if own is None:
         return 0
     global _resume_at
@@ -493,9 +478,10 @@ async def poll() -> int:
             if r.get("user") and r.get("user") not in own and r.get("bot_id") not in own
         ]
         try:
-            count, unbound = await asyncio.to_thread(
-                _apply, link_id, replies, data.get("replies") or [], _bot_user
+            done, unbound = await asyncio.to_thread(
+                _apply, link_id, replies, data.get("replies") or []
             )
+            written += done
         # One thread's failure is not the tick's.
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -504,26 +490,15 @@ async def poll() -> int:
                 exc,
             )
             continue
-        written += count
-        # After the commit, so a failed write never posts it twice. Not sent again.
+        # After the commit, so a retried tick does not answer twice.
+        from core.cases.slack_ask import UNBOUND, post
+
         for _ in unbound:
-            sent = await _call(
-                SLACK,
-                "slack_send_alert",
-                {
-                    "channel": channel,
-                    "thread_ts": thread_ts,
-                    "message": UNBOUND,
-                    "title": "Vigil",
-                    "severity": "low",
-                },
-            )
-            if sent.get("error"):
-                logger.warning("Unlinked-user reply not sent: %s", sent["error"])
+            await post(channel, thread_ts, UNBOUND)
     return written
 
 
-def bound(session, slack_user: Optional[str]):
+def bound_user(session, slack_user: Optional[str]):
     """The active account an admin bound to this Slack user (#7102), or None."""
     from core.storage.models import User
 
@@ -538,7 +513,7 @@ def _author(session, reply: dict) -> str:
     from core.storage.models import User
 
     # An account an admin bound to this Slack user wins (#7102).
-    user = bound(session, reply.get("user"))
+    user = bound_user(session, reply.get("user"))
     if user is not None:
         return user.username[:_NAME_MAX]
     email = (reply.get("email") or "").strip()
@@ -555,15 +530,17 @@ def _author(session, reply: dict) -> str:
 
 
 def _apply(
-    link_id: int, replies: list[dict], seen: list[dict], bot_user: Optional[str] = None
+    link_id: int, replies: list[dict], seen: list[dict]
 ) -> tuple[int, list[str]]:
     """Write the new replies, their questions and the cursor in one transaction.
-    Returns how many comments were written, and the ts of each mention from a
-    Slack user bound to no active account."""
+    Returns how many comments were written and the ts of each question from
+    someone with no bound account, to be answered after the commit."""
     from core.cases.case_collaboration_service import CaseCollaborationService
+    from core.cases.slack_ask import ASK
     from core.platform.notices import send_notices
 
     notices: list[int] = []
+    unbound: list[str] = []
     written = 0
     with builtin_reader(), unit_of_work() as session:
         # Another replica reading the same thread skips it this tick.
@@ -583,9 +560,6 @@ def _apply(
         # The comment's gate takes the Postgres case whatever the demo toggle.
         in_database(session)
         last = _ts(link.cursor)
-        channel = link.external_ref.partition(":")[0]
-        asks = mention(bot_user)
-        unbound: list[str] = []
         for reply in sorted(replies, key=lambda r: _ts(r.get("ts"))):
             if _ts(reply.get("ts")) <= last or not (reply.get("text") or "").strip():
                 continue
@@ -603,12 +577,12 @@ def _apply(
                     f"reply {reply.get('ts')} on {link.case_id} not written"
                 )
             written += 1
-            if not asks or not asks.search(reply["text"]):
-                continue
-            if bound(session, reply.get("user")) is None:
-                unbound.append(str(reply["ts"]))
-            # A bare mention asks nothing. The unique key keeps one row per reply.
-            elif question_of(reply["text"], bot_user):
+            if mentions_bot(reply["text"]):
+                if bound_user(session, reply.get("user")) is None:
+                    unbound.append(str(reply["ts"]))
+                    continue
+                channel = link.external_ref.partition(":")[0]
+                # The unique key: a question is kept once, whoever reads it.
                 session.execute(
                     insert(CaseExternalLink)
                     .values(

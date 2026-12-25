@@ -33,6 +33,8 @@ END_ACTS_INTERVAL = 60
 # A confirmed containment is read back from its tool about once an hour (#7014).
 CHECK_CONTAINMENTS_INTERVAL = 3600
 SLACK_READBACK_INTERVAL = 120
+# A run left going on a case closed after it started is stopped within a minute (#7150).
+CLOSED_CASE_RUNS_INTERVAL = 60
 # A handoff's hander is told within a minute of its acknowledgment falling due (#6750).
 HANDOFF_OVERDUE_INTERVAL = 60
 
@@ -187,6 +189,15 @@ class TaskScheduler:
                 name="check_containments",
                 func=self._run_check_containments,
                 interval=CHECK_CONTAINMENTS_INTERVAL,
+            )
+        )
+
+        # Runs left going on closed cases: a stop the close could not make (#7150).
+        self._tasks.append(
+            ScheduledTask(
+                name="stop_closed_case_runs",
+                func=self._run_stop_closed_case_runs,
+                interval=CLOSED_CASE_RUNS_INTERVAL,
             )
         )
 
@@ -616,6 +627,14 @@ class TaskScheduler:
         if read:
             logger.info("Checked %d confirmed containments with their tools", read)
 
+    async def _run_stop_closed_case_runs(self):
+        """Stop the runs still going on cases closed after they started (#7150)."""
+        from core.cases.close_stop import sweep
+
+        stopped = await asyncio.to_thread(sweep)
+        if stopped:
+            logger.info("Stopped %d runs left going on closed cases", stopped)
+
     async def _run_supervisory_check(self):
         """The supervisory model's check: hold and release, then run each check."""
         from core.supervisory import worker
@@ -765,16 +784,15 @@ class TaskScheduler:
 
     async def _run_slack_readback(self):
         """Turn replies in cases' Slack threads into case comments (#6224), then
-        answer the questions among them without waiting for it (#7103)."""
-        from core.cases.slack_ask import kick
+        answer the questions among them in the background (#7103): a model call
+        must not hold the loop."""
+        from core.cases import slack_ask
         from core.cases.slack_thread import poll
 
-        try:
-            written = await poll()
-            if written:
-                logger.info("Read back %d Slack repl(ies) as case comments", written)
-        finally:
-            kick()
+        written = await poll()
+        if written:
+            logger.info("Read back %d Slack repl(ies) as case comments", written)
+        slack_ask.kick()
 
     async def _run_breached_list(self):
         """Record, once per stale period, that the breached-password list is over 90 days old."""

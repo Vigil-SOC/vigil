@@ -32,6 +32,8 @@ export interface WorkflowTier {
   from_model?: string
   /** the model-change judgement's reason, naming both models */
   reason?: string
+  /** "not_sent" when Vigil lowered it and the notice to the SOC leads could not be sent */
+  notice?: 'not_sent'
 }
 
 export function workflowTier(ceiling: Ceiling | null | undefined, id: string | null | undefined): WorkflowTier | undefined {

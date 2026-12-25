@@ -1,17 +1,15 @@
-"""One Ask Vigil turn, assembled the same way for both of its callers: the
-console's stream (``POST /api/claude/chat/stream``) and a question asked in a
-case's Slack thread (#7103, ``core/cases/slack_ask.py``).
+"""One Ask Vigil turn, assembled for the agent layer (#7103).
 
-:func:`assemble` checks permissions, resolves the agent and model, builds the
-system prompt and this turn's case brief, and signs the person into the payload
-agent-serve runs. Streaming, hiding and history stay with each caller.
+The console's chat stream and the Slack responder both call :func:`build_turn`:
+the permission checks, agent and model, system prompt, case brief, operator
+instructions and the payload with the signed person. How the answer reaches
+its reader (streamed, hidden block by block, stored) stays with each caller.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,9 +58,9 @@ logger = logging.getLogger(__name__)
 
 
 class TurnRefused(Exception):
-    """Why a turn is not run; the router answers with ``status`` and ``detail``."""
+    """A turn that may not run. ``status`` and ``detail`` are the console's answer."""
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: Any) -> None:
         super().__init__(detail)
         self.status = status
         self.detail = detail
@@ -72,15 +70,15 @@ class TurnRefused(Exception):
 class Turn:
     payload: Dict[str, Any]
     model: str
-    session_id: str
     question: str  # the latest turn as asked, before its context block
-    access: str
-    # None for a reader holding entities.clear; else the values to hide with.
+    access: str  # case_access of the case, READ when there is none
+    # A hidden reader's known values, starting with the attached case's: its brief
+    # is in the prompt, not in a tool result. None for a reader with entities.clear.
     hidden_known: Optional[List[Any]]
 
 
 def agent_headers() -> Dict[str, str]:
-    """agent-serve's internal headers."""
+    """What a call to agent-serve carries: the internal token and the trace."""
     token = get_secret("AGENT_INTERNAL_TOKEN") or ""
     if not token:
         raise TurnRefused(503, "AGENT_INTERNAL_TOKEN is not configured")
@@ -91,12 +89,12 @@ def agent_headers() -> Dict[str, str]:
     }
 
 
-def merge_turns(pairs: Iterable[Tuple[str, str]]) -> List[Dict[str, str]]:
-    """(role, text) pairs as agent turns. Consecutive same-role turns are merged
-    rather than sent as two: the agent layer folds history and a doubled role
-    reads as a lost turn."""
+def merge_turns(said: Iterable[Tuple[str, str]]) -> List[Dict[str, str]]:
+    """``(role, text)`` pairs as the agent layer's turns. Consecutive same-role
+    turns are merged rather than sent as two: the agent layer folds history and a
+    doubled role reads as a lost turn."""
     turns: List[Dict[str, str]] = []
-    for role, text in pairs:
+    for role, text in said:
         text = (text or "").strip()
         if not text:
             continue
@@ -106,23 +104,6 @@ def merge_turns(pairs: Iterable[Tuple[str, str]]) -> List[Dict[str, str]]:
         else:
             turns.append({"role": role, "content": text})
     return turns
-
-
-def reads_only(names: Iterable[str]) -> set:
-    """The names among ``names`` that only read: Vigil's own tools gated by a read
-    permission, and outside tools whose stored class is a read."""
-    from core.agents.tool_registry import not_a_read
-    from core.response.ceiling import tool_classes
-
-    names = list(names)
-    classes = tool_classes(names)
-    return {n for n in names if not not_a_read(n, classes)}
-
-
-def _deny_unless(user_id: Optional[str], permission: str) -> None:
-    missing = missing_permission(user_id, permission)
-    if missing is not None:
-        raise TurnRefused(403, f"Permission denied: {missing} required")
 
 
 def _agent_for(agent_id: Optional[str]) -> Any:
@@ -138,7 +119,7 @@ def _agent_for(agent_id: Optional[str]) -> Any:
         return None
 
 
-def _resolve_provider_model(
+def _resolve_provider_model_for_request(
     agent: Any,
 ) -> Tuple[Optional[str], Optional[str], Optional[str], str]:
     """(provider id, model, the assignment's fallback, component). Every agent
@@ -146,7 +127,7 @@ def _resolve_provider_model(
     category = AGENT_COMPONENT if agent is not None else "chat_default"
     resolved = get_registry().resolve_model_for_component(category)
     if resolved is None:
-        # No model of our own: provider_for() refuses with no provider, else its default.
+        # No model of our own: provider_for() 503s with no provider, else its default.
         return (None, None, None, category)
     provider_id, assignment_model = resolved
     return (provider_id, assignment_model, component_fallback(category), category)
@@ -165,8 +146,7 @@ def _fenced(raw: Optional[str]) -> str:
 
 
 def _document_block(document: Any) -> str:
-    """The attached file's text (an object with ``name`` and ``text``), fenced
-    as data for the model."""
+    """The attached file's text, fenced as data for the model."""
     text = _fenced(document.text) if document else ""
     if not document or not text:
         return ""
@@ -273,31 +253,35 @@ def _hidden_guidance() -> str:
     return str(yaml.safe_load(_HIDDEN_GUIDANCE.read_text())["guidance"])
 
 
-async def assemble(
+def _deny_unless(user_id: Optional[str], permission: str) -> None:
+    missing = missing_permission(user_id, permission)
+    if missing is not None:
+        raise TurnRefused(403, f"Permission denied: {missing} required")
+
+
+async def build_turn(
     user: Any,
     turns: List[Dict[str, str]],
+    *,
     registry: Any,
     workflows: Any,
-    *,
-    agent_id: Optional[str] = None,
+    ledger: str,
     case_id: str = "",
+    agent_id: Optional[str] = None,
     parent_run_id: Optional[str] = None,
+    session_id: Optional[str] = None,
     page_context: Optional[str] = None,
     page_snapshot: Optional[str] = None,
     document: Any = None,
-    session_id: Optional[str] = None,
-    ledger: Optional[str] = None,
     sid: Optional[str] = None,
     read_only: bool = False,
-    note: str = "",
 ) -> Turn:
-    """One turn's payload for agent-serve, under ``user``. Raises TurnRefused.
+    """The agent layer's payload for one turn by ``user`` over ``turns``.
 
-    ``session_id`` is the console's conversation (a new one when None), which
-    keys the ledger run unless ``ledger`` names another key. ``read_only``
-    declares only tools that read, and signs the principal so the tool door
-    refuses anything else: such a turn never asks for an approval. ``note`` is
-    one more system-prompt paragraph.
+    ``ledger`` names the turn's ledger run (``run_id_for``) unless ``session_id``,
+    a console conversation, has a ledger key of its own. ``read_only`` keeps only
+    tools that read, so the turn can never wait on an approval. Raises
+    :class:`TurnRefused`.
     """
     user_id = getattr(user, "user_id", None)
 
@@ -326,8 +310,8 @@ async def assemble(
         agent = _agent_for(agent_id)
         # Resolved here because this is the side that knows what an agent is: the
         # harness is handed a prompt, a model and a tool list, never an agent id.
-        provider_id, resolved_model, fallback, component = _resolve_provider_model(
-            agent
+        provider_id, resolved_model, fallback, component = (
+            _resolve_provider_model_for_request(agent)
         )
         # An agent's needs as this deployment binds them, capabilities included. A
         # tool it names that is not here is left out before binding, which would
@@ -347,11 +331,14 @@ async def assemble(
         # one: the model finds and calls their tools on demand.
         mcp_tools = live_mcp_tools(registry) or None
         if read_only:
-            # Both lists the payload carries: the built-ins, and the catalogue
-            # find/call_integration_tool reach.
-            declared = tools if tools is not None else granted_ids(None)
-            reads = reads_only([*declared, *(t["name"] for t in mcp_tools or [])])
-            tools = [n for n in declared if n in reads]
+            # Both lists: a gated integration tool left in mcp_tools would still
+            # reach the turn through call_integration_tool.
+            from core.agents.tool_registry import read_tools
+
+            tools = granted_ids(None) if tools is None else tools
+            names = [*tools, *(t["name"] for t in mcp_tools or [])]
+            reads = read_tools(names)
+            tools = [t for t in tools if t in reads]
             mcp_tools = [t for t in mcp_tools or [] if t["name"] in reads] or None
 
         # Only what holds for the whole conversation, so the cache carries over.
@@ -365,7 +352,6 @@ async def assemble(
             system.append(_skills_section(granted_ids(tools), None))
         if hidden:
             system.append(_hidden_guidance())
-        system.append(note)
 
         active_provider = provider_for(provider_id)
         if active_provider is None:
@@ -420,16 +406,12 @@ async def assemble(
         )
         turns[-1]["content"] = f"{context}\n\n{question}"
 
-    stored = session_id
-    session_id = session_id or str(uuid.uuid4())
     # Read before the payload is built. Generation 0 (every row that exists
     # today, and a session with no row) keeps run_id_for(session_id). A
     # deleted conversation's later life uses a new run, so its old tool
     # reads are not loaded. A missing row is a new session.
-    if ledger is None:
-        ledger = session_id
-        if stored:
-            ledger = await asyncio.to_thread(conversation_service.ledger_key, stored)
+    if session_id:
+        ledger = await asyncio.to_thread(conversation_service.ledger_key, session_id)
     run_id = run_id_for(ledger)
     payload = {
         "run_id": run_id,
@@ -451,8 +433,8 @@ async def assemble(
         ),
         # So the tools this turn calls record the person driving it, the same
         # name the /mcp door binds. Signed here; the agent layer only carries it.
-        # A read-only turn is signed as a try is, so the door refuses its writes
-        # rather than parking on an approval (#5674).
+        # A read-only turn carries a try's claim, so the invoke door refuses any
+        # call that is not a read, whatever the model names.
         "principal": tool_principal.mint(
             user.username,
             person_id=getattr(user, "principal_id", None) or user_id,
@@ -475,8 +457,6 @@ async def assemble(
     if agent_id:
         payload["agent_id"] = agent_id
 
-    # A hidden reader's known values start with the attached case: its brief is
-    # in the prompt, not in a tool result.
     hidden_known: Optional[List[Any]] = None
     if hidden:
         hidden_known = (
@@ -484,4 +464,4 @@ async def assemble(
             if case_id and access == READ
             else []
         )
-    return Turn(payload, model, session_id, question, access, hidden_known)
+    return Turn(payload, model, question, access, hidden_known)

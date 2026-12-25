@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from datetime import datetime
 from typing import Iterable, Optional
 
 from sqlalchemy import text
@@ -40,11 +41,17 @@ def live_runs(sign_in_ids: Iterable[str]) -> dict[str, str]:
     return _tree("sign_in_id = ANY(:sids) AND ", {"sids": list(sign_in_ids)})
 
 
-def case_runs(case_id: str) -> dict[str, str]:
+def case_runs(case_id: str, before: Optional[datetime] = None) -> dict[str, str]:
     """As ``live_runs``, for the runs filed under this case, minus the ones already
     asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure).
+    ``before``: only runs started earlier (naive UTC), with their child runs.
     """
-    runs = _tree("trigger_context->>'case_id' = :case_id AND ", {"case_id": case_id})
+    seed = "trigger_context->>'case_id' = :case_id AND "
+    params: dict = {"case_id": case_id}
+    if before is not None:
+        seed += "started_at < :before AND "
+        params["before"] = before
+    runs = _tree(seed, params)
     if not runs:
         return runs
     from core.storage.connection import get_db_session

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import uuid
 from typing import Any, Dict, List, Optional, Union
 
 import httpx
@@ -16,7 +17,7 @@ from core.auth.hidden_identities import UNCHECKED, call_results, hide
 from core.auth.permissions import covered, permission_gate
 from core.cases.case_access import READ
 from core.chat import conversation_service
-from core.chat.turn import TurnRefused, agent_headers, assemble, merge_turns
+from core.chat.turn import TurnRefused, agent_headers, build_turn, merge_turns
 from core.deps import provide_agent_http, provide_mcp_registry, provide_workflows
 from core.documents.extract import MAX_DOCUMENT_CHARS
 from core.integrations.mcp.registry import MCPRegistry
@@ -190,35 +191,36 @@ async def chat_stream(
         raise HTTPException(
             status_code=403, detail="This conversation belongs to another user."
         )
+    session_id = request.session_id or str(uuid.uuid4())
     try:
-        turn = await assemble(
+        turn = await build_turn(
             current_user,
             _turns_of(request.messages),
-            registry,
-            workflows,
-            agent_id=request.agent_id,
+            registry=registry,
+            workflows=workflows,
+            ledger=session_id,
             case_id=(request.case_id or "").strip(),
+            agent_id=request.agent_id,
             parent_run_id=request.parent_run_id,
+            session_id=request.session_id,
             page_context=request.page_context,
             page_snapshot=request.page_snapshot,
             document=request.document,
-            session_id=request.session_id,
             sid=tool_principal.sid_of(http_request),
         )
-    except TurnRefused as refused:
-        raise HTTPException(status_code=refused.status, detail=refused.detail)
+    except TurnRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     return StreamingResponse(
         _relay(
             turn.payload,
             request,
             turn.model,
-            turn.session_id,
+            session_id,
             user_id,
             turn.question,
             agent_http,
             # Left as stored when the case can't be read.
             request.case_id if turn.access == READ else None,
-            # None streams as is.
             turn.hidden_known,
         ),
         media_type="text/event-stream",

@@ -30,9 +30,10 @@ SLACK = register_descriptor(
                 required=True,
                 placeholder="xoxb-your-bot-token",
                 help=(
-                    "Create a Slack app at https://api.slack.com/apps. Bot scopes: "
-                    "chat:write, channels:history, groups:history (private "
-                    "channels), users:read, users:read.email."
+                    "Create a Slack app at https://api.slack.com/apps with the bot "
+                    "scopes chat:write, channels:history, groups:history (private "
+                    "channels), users:read and users:read.email, install it, and "
+                    "invite the bot to the channel."
                 ),
             ),
             IntegrationField(
@@ -40,11 +41,12 @@ SLACK = register_descriptor(
                 label="Default Channel",
                 placeholder="#security-alerts",
                 help=(
-                    "Optional: Default channel for notifications. Each case gets a "
-                    "thread there, and a linked person can ask Vigil about the case "
-                    "by mentioning the bot in it (answered within about two "
-                    "minutes). Everyone in the channel sees the answers, so use a "
-                    "private channel."
+                    "Optional: the channel each case's thread opens in. Someone whose "
+                    "Slack user ID is linked to their Vigil account can mention the "
+                    "bot in a case's thread to ask about the case, and the answer "
+                    "goes to everyone in this channel: a private channel is "
+                    "recommended. Vigil reads the threads every 2 minutes, so a "
+                    "question waits up to 2 minutes before Vigil starts on it."
                 ),
             ),
         ),

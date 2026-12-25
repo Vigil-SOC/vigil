@@ -1538,21 +1538,7 @@ def _managers(
     """
     if not _table(session, "users"):
         return set()
-    active = "AND u.is_active" if active_only else ""
-    rows = session.execute(
-        text(f"""
-            SELECT u.principal_id
-            FROM public.users u
-            JOIN public.principals p ON p.principal_id = u.principal_id
-            JOIN public.roles r ON r.role_id = u.role_id
-            WHERE p.deleted_at IS NULL
-              AND p.kind = :person
-              {active}
-              AND (r.permissions -> :permission) = 'true'::jsonb
-            """),
-        {"person": principals.PERSON, "permission": permission},
-    ).scalars()
-    found = set(rows)
+    found = principals.holders(session, permission, active_only=active_only)
     if active_only:
         # Blanked on an earlier commit. Erasure deactivates the account, but
         # an admin may reactivate it; the erasure file is what records that

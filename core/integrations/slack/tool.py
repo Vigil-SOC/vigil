@@ -61,22 +61,6 @@ async def handle_list_tools():
             },
         ),
         types.Tool(
-            name="slack_update_message",
-            description=(
-                "Replace the text of a message the bot posted (chat.update), "
-                "addressed by its channel ID and ts."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "channel": {"type": "string", "description": "Channel ID"},
-                    "ts": {"type": "string"},
-                    "message": {"type": "string"},
-                },
-                "required": ["channel", "ts", "message"],
-            },
-        ),
-        types.Tool(
             name="slack_thread_replies",
             description=(
                 "Read the replies in a Slack thread (conversations.replies), newer "
@@ -93,17 +77,34 @@ async def handle_list_tools():
                 "required": ["channel", "thread_ts"],
             },
         ),
+        types.Tool(
+            name="slack_update_message",
+            description=(
+                "Replace the text of a message the bot posted (chat.update), by its "
+                "channel ID and ts."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "channel": {"type": "string", "description": "Channel ID"},
+                    "ts": {"type": "string"},
+                    "message": {"type": "string"},
+                },
+                "required": ["channel", "ts", "message"],
+            },
+        ),
     ]
 
 
-def _slack(token: str, method: str, **params) -> dict:
-    """A Slack Web API read; its JSON as given, ``error`` included."""
-    resp = httpx.get(
-        f"https://slack.com/api/{method}",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params,
-        timeout=15,
-    )
+def _slack(token: str, method: str, *, post: bool = False, **params) -> dict:
+    """A Slack Web API call, a read unless ``post``; its JSON as given, ``error``
+    included."""
+    url = f"https://slack.com/api/{method}"
+    headers = {"Authorization": f"Bearer {token}"}
+    if post:
+        resp = httpx.post(url, headers=headers, json=params, timeout=15)
+    else:
+        resp = httpx.get(url, headers=headers, params=params, timeout=15)
     if resp.status_code == 429:
         return {"ok": False, "error": "ratelimited"}
     return resp.json()
@@ -148,28 +149,6 @@ def _thread_replies(token: str, channel: str, thread_ts: str, oldest) -> dict:
         cursor = (data.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
             return {"channel": channel, "thread_ts": thread_ts, "replies": replies}
-
-
-def _delivered(resp: httpx.Response, channel: str) -> dict:
-    """A chat.postMessage or chat.update answer. "delivery" says whether the
-    message may have gone out: failed, it did not; unknown, it may have."""
-    try:
-        data = resp.json()
-    except ValueError:
-        data = None
-    if not isinstance(data, dict):
-        return {"error": "Slack's answer was not JSON", "delivery": "unknown"}
-    if data.get("ok"):
-        # Slack's channel ID, not the name given: a thread is addressed by it.
-        return {
-            "success": True,
-            "channel": data.get("channel") or channel,
-            "ts": data.get("ts"),
-        }
-    return {
-        "error": f"Slack refused the message: {data.get('error') or 'unknown error'}",
-        "delivery": "failed",
-    }
 
 
 async def handle_call_tool(name: str, arguments: dict | None):
@@ -243,32 +222,31 @@ async def handle_call_tool(name: str, arguments: dict | None):
             )
         except Exception as e:
             return result(unsent(e, "Slack"))
-        return result(_delivered(resp, channel))
-
-    if name == "slack_update_message":
-        if not args.get("channel") or not args.get("ts") or not args.get("message"):
-            return result(
-                {"error": "channel, ts and message required", "delivery": "failed"}
-            )
+        # "delivery" says whether the message may have gone out: failed, it did
+        # not; unknown, it may have.
         try:
-            # Plain text, the attachment cleared: the thread's history reads it.
-            resp = httpx.post(
-                "https://slack.com/api/chat.update",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "channel": args["channel"],
-                    "ts": args["ts"],
-                    "text": args["message"],
-                    "attachments": [],
-                },
-                timeout=30,
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return result(
+                {"error": "Slack's answer was not JSON", "delivery": "unknown"}
             )
-        except Exception as e:
-            return result(unsent(e, "Slack"))
-        return result(_delivered(resp, args["channel"]))
+        if data.get("ok"):
+            # Slack's channel ID, not the name given: a thread is addressed by it.
+            return result(
+                {
+                    "success": True,
+                    "channel": data.get("channel") or channel,
+                    "ts": data.get("ts"),
+                }
+            )
+        return result(
+            {
+                "error": f"Slack refused the message: {data.get('error') or 'unknown error'}",
+                "delivery": "failed",
+            }
+        )
 
     if name == "slack_thread_replies":
         if not args.get("channel") or not args.get("thread_ts"):
@@ -281,6 +259,39 @@ async def handle_call_tool(name: str, arguments: dict | None):
             )
         except Exception as e:
             return result({"error": str(e)})
+
+    if name == "slack_update_message":
+        if not (args.get("channel") and args.get("ts") and args.get("message")):
+            return result(
+                {"error": "channel, ts and message required", "delivery": "failed"}
+            )
+        try:
+            # The text replaces the message whole: the alert's attachment goes.
+            data = _slack(
+                token,
+                "chat.update",
+                post=True,
+                channel=args["channel"],
+                ts=args["ts"],
+                text=args["message"],
+                attachments=[],
+            )
+        except Exception as e:
+            return result(unsent(e, "Slack"))
+        if data.get("ok"):
+            return result(
+                {
+                    "success": True,
+                    "channel": data.get("channel") or args["channel"],
+                    "ts": data.get("ts") or args["ts"],
+                }
+            )
+        return result(
+            {
+                "error": f"Slack refused the update: {data.get('error') or 'unknown error'}",
+                "delivery": "failed",
+            }
+        )
 
     return result({"error": f"Unknown tool: {name}"})
 

@@ -1,10 +1,12 @@
-"""``slack_update_message`` is classed irreversible, as ``slack_send_alert`` is.
+"""Slack's update tool is classed irreversible, as its send is (#7103).
 
-The new Slack tool (#7103) edits a posted message with model-chosen text, which
-cannot be taken back. Seeded like ``0150_outbound_tools_irreversible``: the base
-row ``slack_slack_update_message``, and a copy for each Slack instance that has
-its own ``<instance>_slack_send_alert`` row. A row already there, whoever set
-it, is left. Each insert has its trail entry. Chains after ``0206_containment_review``.
+``slack_update_message`` replaces a message's text in Slack, outside Vigil,
+which cannot be taken back. Unclassed it would wait for a person; as a read it
+would be offered to chat. Seeded as ``0150`` raised ``slack_send_alert``: the
+base row (``slack_slack_update_message``) and a copy for each instance that
+holds a copy of the send (``<instance>_slack_update_message``). A row already
+there, a person's, stays as it is. Each row added has its trail entry. Chains
+after ``0206_containment_review``.
 """
 
 from alembic import op
@@ -13,8 +15,9 @@ from sqlalchemy import text
 revision = "0207_slack_update_irreversible"
 down_revision = "0206_containment_review"
 
-SEND = "_slack_send_alert"
-UPDATE = "_slack_update_message"
+BASE = "slack_slack_update_message"
+SEND = "slack_send_alert"
+TOOL = "slack_update_message"
 
 
 def seed(conn) -> list[str]:
@@ -26,10 +29,13 @@ def seed(conn) -> list[str]:
     ):
         return []
     ready = trail.in_use(conn)
-    rows = conn.execute(text("SELECT tool_name FROM public.tool_effect_classes"))
-    names = {"slack" + UPDATE} | {
-        n[: -len(SEND)] + UPDATE for n in rows.scalars() if n.endswith(SEND)
-    }
+    sends = conn.execute(
+        text(
+            "SELECT tool_name FROM public.tool_effect_classes WHERE tool_name LIKE :p"
+        ),
+        {"p": f"%\\_{SEND}"},
+    ).scalars()
+    names = {BASE} | {n[: -len(SEND)] + TOOL for n in sends if n != f"slack_{SEND}"}
     added = []
     for name in sorted(names):
         inserted = conn.execute(
@@ -50,7 +56,7 @@ def seed(conn) -> list[str]:
                     trail.ACTION: "autonomy.tool_classified",
                     trail.ACTOR: trail.SYSTEM,
                     "tool": name,
-                    "class_before": "unclassified",
+                    "class_before": None,
                     "class_after": "irreversible",
                 },
                 gated=False,
