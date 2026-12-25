@@ -177,6 +177,8 @@ DATA_SOURCE_SIEMS = ("elastic", "splunk", "wazuh")
 SiteRejected = IntentRejected  # same shape: file, line, reason
 
 _EMPTY_FRONT = re.compile(r"\A---[ \t]*\r?\n---[ \t]*(\r?\n|\Z)")
+# A role whose name marks operational technology: OTController, ot-plc, SCADA...
+OT_ROLE = re.compile(r"^OT[A-Z][a-z]|^ot[_\- ]|(?i:scada|plc)")
 
 
 def empty_items() -> Dict[str, List[Dict[str, Any]]]:
@@ -829,6 +831,56 @@ def crown_jewel(
             if selector:
                 return {
                     **jewel,
+                    "value": value,
+                    "matched_by": selector,
+                    "revision": row.get("revision"),
+                }
+    return None
+
+
+def ot_roles(row: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The declared roles whose name marks operational technology (#7205)."""
+    row = applied_site() if row is None else row
+    if not declared(row):
+        return []
+    roles = (row.get("items") or {}).get("roles") or []
+    return [r for r in roles if OT_ROLE.search(str(r.get("name") or ""))]
+
+
+def ot_role(
+    values: Iterable[str],
+    row: Optional[Dict[str, Any]] = None,
+    *,
+    exact: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """The first declared OT role one of ``values`` names, with its revision.
+
+    Matched as :func:`crown_jewel` matches, over :func:`ot_roles`' selectors.
+    """
+    row = applied_site() if row is None else row
+    roles = ot_roles(row)
+    for value in dict.fromkeys(str(v) for v in values if isinstance(v, str)):
+        keys, cidr = _value_keys(value)
+        for role in roles:
+            selectors = [
+                s for s in role.get("selectors") or [] if not (exact and "*" in s)
+            ]
+            selector = next(
+                (s for s in selectors for k in keys if k and selector_matches(s, k)),
+                None,
+            ) or next(
+                (
+                    s
+                    for s in selectors
+                    if cidr
+                    and s.startswith(("cidr:", "ip:"))
+                    and selectors_overlap(s, cidr)
+                ),
+                None,
+            )
+            if selector:
+                return {
+                    **role,
                     "value": value,
                     "matched_by": selector,
                     "revision": row.get("revision"),

@@ -40,6 +40,7 @@ from core.cases import (
     case_journal_service,
     case_readers,
     case_records_service,
+    case_trail,
     elastic_alert_sync,
     jira_readback,
 )
@@ -112,6 +113,7 @@ from core.storage.schemas import (
 from core.storage.schemas.case_api import (
     CLOSED_RESPONSE,
     CaseClosedResponse,
+    CaseCloseKeepOpenResponse,
     CaseCloseResponse,
     CaseCloseStopsResponse,
     CaseConflictResponse,
@@ -736,10 +738,11 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     case = dict(loaded)
     if session is None:
         investigations, closure, runs, steps, facts = [], None, [], {}, {}
+        found = None
     else:
-        investigations = case_records_service.list_case_investigations(session, case_id)
+        found = case_records_service.case_runs(session, case_id, withheld=True)
+        investigations, runs = found.investigations, found.runs
         closure = session.get(CaseClosureInfo, case_id)
-        runs = case_records_service.list_case_runs(session, case_id)
         steps = case_records_service.run_step_counts(
             session, [run.run_id for run in runs]
         )
@@ -747,7 +750,16 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
             session, run_ids(investigations, runs)
         )
     case.update(
-        detail_fields(case.get("status"), investigations, closure, runs, steps, facts)
+        detail_fields(
+            case.get("status"),
+            investigations,
+            closure,
+            runs,
+            steps,
+            facts,
+            found.origins if found else {},
+            found.withheld if found else (),
+        )
     )
     with_owner_state(session, [case])
     with_handoff(session, [case], utcnow())
@@ -1782,6 +1794,57 @@ def keep_jira_open(
             status_code=409, detail="No Jira issue on this case is resolved"
         )
     return {"success": True, "issue_keys": kept}
+
+
+@router.post(
+    "/{case_id}/close/keep-open",
+    dependencies=_CASES_WRITE,
+    response_model=CaseCloseKeepOpenResponse,
+)
+def keep_close_open(
+    case_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """A person's answer to an agent's waiting close: keep the case open (#7152).
+
+    Drops the waiting close, with its activity, and holds any later agent close
+    for a person until a new alert arrives (``close_check.kept_open_at``). Refused
+    with 409 when the case has no waiting close.
+    """
+    import contextvars
+
+    from core.cases.close_check import KEEP_OPEN_ACTION
+    from core.config import is_demo_mode
+    from core.workflows.run_bridge_router import _waiting_runs, settle_waiting
+
+    if is_demo_mode():
+        raise HTTPException(status_code=409, detail="Demo mode stores no answer")
+    # Read before the case is taken: nothing else opens while it is held.
+    waiting = [run_id for _c, run_id in _waiting_runs(case_id)]
+    # Its own transaction: the entry is committed before the hold reads it.
+    with unit_of_work() as session:
+        if case_for_write(session, case_id, write=EDIT) is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        if not waiting:
+            raise HTTPException(
+                status_code=409, detail="This case has no close waiting"
+            )
+        case_trail.append_or_legacy(
+            session,
+            action=KEEP_OPEN_ACTION,
+            signed_in=current_user.username,
+            case_id=case_id,
+            ids=lambda: {"run_ids": waiting},
+        )
+    # Dropped through the hold's own path, in a fresh context: the activity is the
+    # waiting close's, not this request's. The answer stands either way; the
+    # daemon's tick drops one not read now.
+    for run_id in waiting:
+        try:
+            contextvars.Context().run(settle_waiting, case_id, run_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Keep open: %s not dropped yet on %s", run_id, case_id)
+    return {"success": True, "run_ids": waiting}
 
 
 @router.post(

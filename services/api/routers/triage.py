@@ -1,5 +1,6 @@
 """Read-only Triage queue. Nothing on this router writes."""
 
+from datetime import date
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Query
@@ -28,6 +29,10 @@ def get_triage(
     source: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
     range: Literal["today", "24h", "all"] = Query("today"),
+    drawn: Optional[date] = Query(
+        None,
+        description="Only alerts whose dismissal was drawn for a check on this UTC day (#7061).",
+    ),
 ):
     """Intake rows, ranking inputs, and the strip. Polled.
 
@@ -42,6 +47,7 @@ def get_triage(
             source=source or None,
             state=state or None,
             range=range,
+            drawn=drawn,
         )
     )
 

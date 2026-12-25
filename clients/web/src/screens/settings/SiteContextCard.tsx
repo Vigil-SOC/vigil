@@ -815,6 +815,12 @@ export default function SiteContextCard({
               <>
                 from <span className="mono">{site.directory}</span>. Change it there, not here.
               </>
+            ) : site.revision?.startsWith('example:') ? (
+              <>
+                from Vigil&apos;s example files (
+                <span className="mono">data/site-examples/{site.revision.slice('example:'.length)}/</span>), with the
+                sample alerts. Clearing the sample alerts clears it.
+              </>
             ) : (
               'from the console, by applying the site proposal.'
             )}

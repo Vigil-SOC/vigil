@@ -30,6 +30,7 @@ from core.cases.closure import (
     ANSWER_NO_LONGER_HOLDS,
     CAUSE_CATEGORIES,
     CHANNEL_AGENT,
+    CHANNEL_COOKIE,
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
@@ -39,6 +40,7 @@ from core.cases.closure import (
     ConclusionStands,
     api_category,
     closed_by_person,
+    closure_says_real,
     conclusion_author,
     exact_outcome,
     false_positive_cause_value,
@@ -50,7 +52,8 @@ from core.cases.closure import (
 )
 from core.cases.closure_block import append_closure_block
 from core.exceptions import ChallengeAnswerRefused, NotFoundError
-from core.storage.models import Case, CaseTask, User
+from core.findings import dismissal_samples
+from core.storage.models import Case, CaseTask, User, case_findings
 from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
@@ -229,6 +232,118 @@ def _challenge_to_answer(closure, raised_at: Optional[str]) -> dict:
     return challenge
 
 
+def _seen_evidence(
+    current: Optional[dict],
+    closure,
+    finding_ids: List[str],
+    from_case: Optional[str] = None,
+) -> set:
+    """What answered challenges cited, raising ``no_new_evidence`` when this one
+    cites nothing else (D19, #7006). The case that raised an answered one counts
+    as cited, and so does this one's raising case (#7170, decision 8)."""
+    answered = (
+        closure.challenge
+        if current is None
+        and isinstance(closure.challenge, dict)
+        and closure.challenge.get("answered")
+        else None
+    )
+    if not answered:
+        return set()
+    seen = {
+        *(answered.get("finding_ids") or []),
+        *(answered.get("seen_ids") or []),
+        # Every case that raised it or added evidence to it.
+        *([answered["from_case"]] if answered.get("from_case") else []),
+        *(
+            piece["from_case"]
+            for piece in answered.get("evidence") or []
+            if isinstance(piece, dict) and piece.get("from_case")
+        ),
+    }
+    if not {*finding_ids, *([from_case] if from_case else [])} - seen:
+        raise ChallengeRefused(
+            "A person already answered a challenge to the conclusion on this "
+            "case. A new challenge must cite at least one alert or finding the "
+            "answered one did not, and none given here is new. Nothing was "
+            "changed.",
+            "no_new_evidence",
+        )
+    return seen
+
+
+def _raise(
+    session: Session,
+    case_id: str,
+    closure,
+    current: Optional[dict],
+    seen: set,
+    stood: dict,
+    *,
+    conclusion: ClosureCategory,
+    evidence: str,
+    finding_ids: List[str],
+    run_id: str,
+    reopened: bool,
+    from_case: Optional[str] = None,
+) -> dict:
+    """Raise a challenge on the locked closure row, or add this evidence to the
+    open one, with its ``case.challenge`` entry (#7005)."""
+    now = utcnow().isoformat() + "Z"
+    raised_from = {"from_case": from_case} if from_case else {}
+    piece = {
+        "text": evidence,
+        "finding_ids": finding_ids,
+        "run_id": run_id,
+        "conclusion": conclusion.value,
+        "at": now,
+        **raised_from,
+    }
+    if current is None:
+        raised = {
+            "conclusion": conclusion.value,
+            "run_id": run_id,
+            "raised_at": now,
+            # The conclusion as it stood; the closer as a principal only, so an
+            # erasure reaches the name through the closure row.
+            "stood": stood,
+            "reopened": reopened,
+            "evidence": [piece],
+            "finding_ids": finding_ids,
+            "runs": [run_id],
+            # The case that raised it, when not its own run (#7170).
+            **raised_from,
+            # What answered challenges cited, for the next one's new evidence.
+            **({"seen_ids": sorted(seen)} if seen else {}),
+        }
+    else:
+        raised = {
+            **current,
+            "evidence": [*(current.get("evidence") or []), piece],
+            "finding_ids": list(
+                dict.fromkeys([*(current.get("finding_ids") or []), *finding_ids])
+            ),
+            "runs": list(dict.fromkeys([*(current.get("runs") or []), run_id])),
+        }
+    closure.challenge = raised
+    # The evidence text beside the hash; the cited ids in it, for the next
+    # challenge to compare against.
+    case_trail.append_case(
+        session,
+        case_trail.CHALLENGE,
+        case_id,
+        operator_text=evidence,
+        event="raised" if current is None else "evidence",
+        conclusion=conclusion.value,
+        finding_ids=finding_ids,
+        run_id=run_id,
+        reopened=reopened,
+        **raised_from,
+        **({"stood": stood} if current is None else {}),
+    )
+    return raised
+
+
 class CaseWorkflowService:
     """Service for case lifecycle workflows."""
 
@@ -262,6 +377,7 @@ class CaseWorkflowService:
         authority: Optional[dict] = None,
         answers: Optional[str] = None,
         reopens: bool = False,
+        from_case: Optional[str] = None,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -361,6 +477,11 @@ class CaseWorkflowService:
         keeps working: the case is reopened in this transaction, so only the
         conclusion and its entry are written. Runs, asks, timed acts, the SLA,
         the owner and the alerts are left as an open case has them.
+
+        **A correction from another case** (#7170, ``from_case``) rewrites an
+        agent's conclusion on a case that stays closed: ``closed_at`` stays and
+        no run is stopped. It answers a challenge open over that conclusion; a
+        person's conclusion still refuses it.
         """
         if false_positive_cause is _CAUSE_OMITTED:
             stated_cause: object = _CAUSE_OMITTED
@@ -408,9 +529,24 @@ class CaseWorkflowService:
         if overridden and own_agent(run_id):
             raise ConclusionStands(closure.closure_category, conclusion_author(closure))
         # No agent closes while a challenge waits on a person (#7005), whatever it
-        # concludes. A merge's close (off the trail) and outside callers are not refused.
-        if on_trail and own_agent(run_id) and open_challenge(closure):
-            raise ChallengeOpen(closure.closure_category, conclusion_author(closure))
+        # concludes. A merge's close (off the trail) and outside callers are not
+        # refused. An authorized correction of an agent's conclusion answers it (#7170).
+        if on_trail and own_agent(run_id) and (current := open_challenge(closure)):
+            if from_case is None or person_concluded(session, closure):
+                raise ChallengeOpen(
+                    closure.closure_category, conclusion_author(closure)
+                )
+            self._answer(
+                session,
+                case_id,
+                closure,
+                current,
+                answer=ANSWER_CHANGE,
+                reason=_said(reason, closure_notes)
+                or f"Corrected from {from_case} by {run_id}",
+                category=category.value,
+                from_case=from_case,
+            )
         if (
             on_trail
             and closer_is_person()
@@ -546,6 +682,21 @@ class CaseWorkflowService:
             closure.evidence_opened = (
                 evidence_opened if closed_by_person(channel) else None
             )
+            # A console person's attack or no-attack conclusion answers the
+            # case's drawn dismissals; a close that takes neither side, none.
+            if channel == CHANNEL_COOKIE and (
+                (real := closure_says_real(category.value)) is not None
+            ):
+                dismissal_samples.answer(
+                    session,
+                    [
+                        row[0]
+                        for row in session.query(case_findings.c.finding_id).filter(
+                            case_findings.c.case_id == case_id
+                        )
+                    ],
+                    dismissal_samples.REAL if real else dismissal_samples.NOISE,
+                )
             # Only a false alarm (or the old word) takes a cause; expected
             # activity is its own outcome and stores none (#7007).
             if category not in CAUSE_CATEGORIES:
@@ -555,7 +706,8 @@ class CaseWorkflowService:
 
         # A kept conclusion keeps its close time too: the row is still the
         # person's close, and readers date their judgment by it (#7004).
-        if not kept:
+        # A correction leaves the case closed when it was (#7170).
+        if not kept and from_case is None:
             closure.closed_at = utcnow()
         # Stated fields only. None means this call had nothing to say about the
         # field, which is not the same as saying it is empty. A conclusion that
@@ -579,7 +731,8 @@ class CaseWorkflowService:
                 existing.rstrip("\n") + "\n\n" + added if existing.strip() else added
             )
 
-        if not reopens:
+        # A correction keeps the case's resolution time with its close time (#7170).
+        if not reopens and from_case is None:
             CaseSLAService().mark_resolution_complete(case_id, session)
         session.flush()
         reconcile_case_safely(session, case_id)
@@ -603,6 +756,7 @@ class CaseWorkflowService:
                 run_id=run_id,
                 no_conclusion=no_conclusion,
                 authority=authority if by_model else None,
+                from_case=from_case,
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
@@ -610,7 +764,7 @@ class CaseWorkflowService:
         # but the one that closed it, which finishes its report. Not a merge's.
         if reopens:
             return closure
-        if on_trail:
+        if on_trail and from_case is None:
             from core.cases import close_stop
             from core.cases.agent_closure import run_agent, stop_actor
 
@@ -798,28 +952,7 @@ class CaseWorkflowService:
                 "challenge names a different conclusion. Nothing was changed.",
                 "same_conclusion",
             )
-        # An answered challenge is raised again only on new evidence (D19, #7006):
-        # an alert or finding none of the answered ones cited.
-        answered = (
-            closure.challenge
-            if current is None
-            and isinstance(closure.challenge, dict)
-            and closure.challenge.get("answered")
-            else None
-        )
-        seen = (
-            {*(answered.get("finding_ids") or []), *(answered.get("seen_ids") or [])}
-            if answered
-            else set()
-        )
-        if answered and not set(finding_ids) - seen:
-            raise ChallengeRefused(
-                "A person already answered a challenge to the conclusion on this "
-                "case. A new challenge must cite at least one alert or finding the "
-                "answered one did not, and none given here is new. Nothing was "
-                "changed.",
-                "no_new_evidence",
-            )
+        seen = _seen_evidence(current, closure, finding_ids)
         stood = _stored_close(session, closure)
         reopened = case.status == "closed" and stands
         if reopened:
@@ -832,52 +965,18 @@ class CaseWorkflowService:
                 f"{conclusion.value.replace('_', ' ')}",
                 challenge=True,
             )
-        now = utcnow().isoformat() + "Z"
-        piece = {
-            "text": evidence,
-            "finding_ids": finding_ids,
-            "run_id": run_id,
-            "conclusion": conclusion.value,
-            "at": now,
-        }
-        if current is None:
-            raised = {
-                "conclusion": conclusion.value,
-                "run_id": run_id,
-                "raised_at": now,
-                # The person's conclusion as it stood; the closer as a principal
-                # only, so an erasure reaches the name through the closure row.
-                "stood": stood,
-                "reopened": reopened,
-                "evidence": [piece],
-                "finding_ids": finding_ids,
-                "runs": [run_id],
-                # What answered challenges cited, for the next one's new evidence.
-                **({"seen_ids": sorted(seen)} if seen else {}),
-            }
-        else:
-            raised = {
-                **current,
-                "evidence": [*(current.get("evidence") or []), piece],
-                "finding_ids": list(
-                    dict.fromkeys([*(current.get("finding_ids") or []), *finding_ids])
-                ),
-                "runs": list(dict.fromkeys([*(current.get("runs") or []), run_id])),
-            }
-        closure.challenge = raised
-        # The evidence text beside the hash; the cited ids in it, for the next
-        # challenge to compare against.
-        case_trail.append_case(
+        raised = _raise(
             session,
-            case_trail.CHALLENGE,
             case_id,
-            operator_text=evidence,
-            event="raised" if current is None else "evidence",
-            conclusion=conclusion.value,
+            closure,
+            current,
+            seen,
+            stood,
+            conclusion=conclusion,
+            evidence=evidence,
             finding_ids=finding_ids,
             run_id=run_id,
             reopened=reopened,
-            **({"stood": stood} if current is None else {}),
         )
         return {
             "challenge": raised,
@@ -885,6 +984,38 @@ class CaseWorkflowService:
             "reopened": reopened,
             "author": conclusion_author(closure),
         }
+
+    @staticmethod
+    def question(
+        session: Session,
+        case_id: str,
+        closure,
+        *,
+        conclusion: ClosureCategory,
+        evidence: str,
+        finding_ids: List[str],
+        run_id: str,
+        from_case: str,
+    ) -> dict:
+        """Put the standing conclusion of a closed case in question from another
+        case (#7170): any closer's, and the case is not reopened. The caller holds
+        the case's lock. Raises ``ChallengeRefused`` with no new evidence."""
+        current = open_challenge(closure)
+        seen = _seen_evidence(current, closure, finding_ids, from_case)
+        return _raise(
+            session,
+            case_id,
+            closure,
+            current,
+            seen,
+            _stored_close(session, closure),
+            conclusion=conclusion,
+            evidence=evidence,
+            finding_ids=finding_ids,
+            run_id=run_id,
+            reopened=False,
+            from_case=from_case,
+        )
 
     def _answer(
         self,
@@ -898,6 +1029,7 @@ class CaseWorkflowService:
         category: Optional[str] = None,
         closed: bool = False,
         reopened: bool = False,
+        from_case: Optional[str] = None,
     ) -> dict:
         """Mark ``current`` answered on the locked closure row, with its one
         ``case.challenge`` entry, the reason beside the hash (#7006). Before the
@@ -919,6 +1051,8 @@ class CaseWorkflowService:
                 if answer == ANSWER_NO_LONGER_HOLDS
                 else {}
             ),
+            # A correction from another case answered it (#7170).
+            **({"from_case": from_case} if from_case else {}),
         }
         closure.challenge = {**current, "answered": answered}
         # Flushed, so a close below that reads the row afresh sees it answered.
@@ -934,7 +1068,11 @@ class CaseWorkflowService:
             conclusion=current.get("conclusion"),
             closed=closed,
             reopened=reopened,
-            **{k: answered[k] for k in ("replaced", "category") if k in answered},
+            **{
+                k: answered[k]
+                for k in ("replaced", "category", "from_case")
+                if k in answered
+            },
         )
         return answered
 

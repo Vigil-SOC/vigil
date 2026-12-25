@@ -219,3 +219,94 @@ def case_finding_count(case_id: str) -> Optional[int]:
     except Exception:
         logger.warning("counting findings on %s failed", case_id, exc_info=True)
         return None
+
+
+def linked_closed_section(case_id: str) -> str:
+    """The brief's section on the closed cases intake linked to ``case_id`` (#7170).
+
+    Each one every reader of the new case can open: its id, title, standing
+    conclusion, who concluded it, when, and the standing reason. A restricted
+    case is listed only when its readers include all of the new case's. Empty
+    when there are none, or on any failure: the brief goes without it.
+    """
+    try:
+        from sqlalchemy import or_
+
+        from core.auth.permissions import builtin_reader
+        from core.cases.closure import conclusion_author, trust_word
+        from core.response.approval_service import _restricted_cases
+        from core.storage.models import Case, CaseClosureInfo, CaseRelationship
+        from core.storage.unit_of_work import unit_of_work
+
+        with builtin_reader(), unit_of_work() as session:
+            linked = {
+                a if b == case_id else b
+                for a, b in session.query(
+                    CaseRelationship.case_id, CaseRelationship.related_case_id
+                ).filter(
+                    or_(
+                        CaseRelationship.case_id == case_id,
+                        CaseRelationship.related_case_id == case_id,
+                    ),
+                    CaseRelationship.relationship_type == "related_to",
+                )
+            } - {case_id}
+            rows = (
+                session.query(Case, CaseClosureInfo)
+                .join(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+                .filter(Case.case_id.in_(linked), Case.status == "closed")
+                .order_by(CaseClosureInfo.closed_at.desc())
+                .all()
+                if linked
+                else []
+            )
+            if not rows:
+                return ""
+            _hidden, readers = _restricted_cases(
+                {case_id, *(c.case_id for c, _ in rows)}
+            )
+            own = set(readers.get(case_id) or [])
+            lines: List[str] = []
+            for case, closure in rows:
+                # Unrestricted, every reader opens it; restricted, only when the
+                # new case is too and all its readers are this one's.
+                if case.case_id in readers and (
+                    case_id not in readers or not own <= set(readers[case.case_id])
+                ):
+                    continue
+                when = (
+                    closure.closed_at.strftime("%Y-%m-%d %H:%M UTC")
+                    if closure.closed_at
+                    else "unknown"
+                )
+                lines.extend(
+                    [
+                        f"### {case.case_id}",
+                        f"conclusion: {closure.closure_category} "
+                        f"({trust_word(closure.close_channel)}: "
+                        f"{conclusion_author(closure)}), closed {when}",
+                        fenced(
+                            f"title: {redact_credentials(case.title or '')}\n"
+                            "reason: "
+                            + redact_credentials(
+                                closure.standing_reason or "none given"
+                            )[:500]
+                        ),
+                        "",
+                    ]
+                )
+    except Exception:  # noqa: BLE001 — the brief goes without the section
+        logger.warning("linked closed cases of %s not read", case_id, exc_info=True)
+        return ""
+    if not lines:
+        return ""
+    return "\n".join(
+        [
+            "## Linked Closed Cases",
+            "",
+            "Closed cases intake linked to this one. If your evidence shows one of "
+            "these conclusions was wrong, call challenge_conclusion on that case.",
+            "",
+            *lines,
+        ]
+    )

@@ -17,7 +17,7 @@ other existing callers) keep working.
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import (
     Any,
@@ -56,12 +56,13 @@ from core.response.config import (
 )
 from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
 from core.shared_facts import RUN_OUTCOMES
+from core.storage import case_merges as merges
+from core.storage.case_merges import naive as _naive
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
     Case,
     CaseClosureInfo,
-    CaseRelationship,
     Finding,
     Investigation,
     User,
@@ -2743,6 +2744,8 @@ _KIND_RANK = {
     "not_settled": 5,
     "held_benign": 6,
     "held_blocked": 7,
+    # An agent's waiting close, one decision for a person (#7152).
+    "ready_to_close": 7.5,
     "held_close": 8,
     # A containment with no end time, due for a person's review (#7015): last.
     "containment_review": 9,
@@ -2765,14 +2768,6 @@ LESSER_KINDS = frozenset(
         "hypothesis_proven",
     }
 )
-
-
-def _naive(value: Optional[datetime]) -> Optional[datetime]:
-    if value is None:
-        return None
-    if value.tzinfo is not None:
-        return value.astimezone(timezone.utc).replace(tzinfo=None)
-    return value
 
 
 def _ending_text(value: Any) -> str:
@@ -3039,6 +3034,14 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
     if not stored and score_reason not in (None, ""):
         stored = str(score_reason).strip()
     investigate = run.run_kind == _INVESTIGATE
+    # A waiting close is its case's Ready to close item, or nothing yet (#7152).
+    from core.workflows.run_bridge_router import KEPT_OPEN, _waiting
+
+    if _waiting(score):
+        return None
+    # A close a person answered with Keep open is not asked about again.
+    if check == "dropped" and stored == KEPT_OPEN:
+        return None
 
     def pack(kind: str, group: str, lead: str, detail: str) -> Dict[str, Any]:
         return {
@@ -3294,60 +3297,6 @@ class _GroupedRun:
     merged_at: Optional[datetime] = None
 
 
-def _merges() -> Dict[str, List[tuple[datetime, str]]]:
-    """Merges Vigil made, ``{source: [(when, target)]}`` in date order.
-
-    The audit trail's ``case.merge`` entry is one, and outlives a deleted source.
-    Without an entry, the ``merged_into`` link and the ``case_merged`` activity on
-    the target must name the same two cases: either alone can be added by hand.
-    """
-    stmt = text(
-        "SELECT payload->>'source_case_id', payload->>'case_id', occurred_at"
-        " FROM public.audit_trail WHERE payload->>'action' = :merge"
-    )
-    found: set[tuple[str, str, datetime]] = set()
-    with get_db_manager().session_scope() as session:
-        for source, target, occurred in session.execute(
-            stmt, {"merge": case_trail.MERGE}
-        ):
-            when = _naive(occurred)
-            if source and target and when is not None:
-                found.add((source, target, when))
-        logged = {(source, target) for source, target, _when in found}
-        links = [
-            (source, target)
-            for source, target in session.query(
-                CaseRelationship.case_id, CaseRelationship.related_case_id
-            ).filter(CaseRelationship.relationship_type == "merged_into")
-            if (source, target) not in logged
-        ]
-        for target, activities in session.query(Case.case_id, Case.activities).filter(
-            Case.case_id.in_({target for _source, target in links})
-        ):
-            for one in activities or []:
-                details = one.get("details") if isinstance(one, dict) else None
-                if not isinstance(details, dict):
-                    continue
-                pair = (details.get("source_case_id"), details.get("target_case_id"))
-                if one.get("activity_type") != "case_merged" or pair[1] != target:
-                    continue
-                if (pair[0], target) not in links:
-                    continue
-                try:
-                    when = _naive(
-                        datetime.fromisoformat(str(one.get("timestamp")).rstrip("Z"))
-                    )
-                except (ValueError, TypeError):
-                    continue
-                if when is not None:
-                    found.add((pair[0], target, when))
-    by_source: Dict[str, List[tuple[datetime, str]]] = {}
-    for source, target, when in sorted(found, key=lambda one: one[2]):
-        if source != target:
-            by_source.setdefault(source, []).append((when, target))
-    return by_source
-
-
 def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
     """Finished and live runs on open cases, one query, each filed under the
     open case its wait now belongs to.
@@ -3360,7 +3309,8 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
     Null delivery was written before that column and is already delivered.
     ``idx_workflow_runs_case_id`` is the case lookup.
     """
-    merges = _merges()
+    with get_db_manager().session_scope() as session:
+        edges = merges.edges(session)
     case_key = WorkflowRun.trigger_context["case_id"].astext
     kind_key = WorkflowRun.trigger_context["run_kind"].astext
     stmt = (
@@ -3386,18 +3336,12 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
         .outerjoin(Case, Case.case_id == case_key)
         .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
         .where(WorkflowRun.deleted_at.is_(None))
-        .where(or_(Case.status != CLOSED, case_key.in_(set(merges))))
+        .where(or_(Case.status != CLOSED, case_key.in_(set(edges))))
         .where(or_(WorkflowRun.delivery.is_(None), WorkflowRun.delivery != "pending"))
     )
     if wanted:
         # Every case whose runs could end up on it, by any date.
-        feeders, grew = {wanted}, True
-        while grew:
-            grew = False
-            for source, moves in merges.items():
-                if source not in feeders and any(to in feeders for _, to in moves):
-                    feeders.add(source)
-                    grew = True
+        feeders = merges.merged_into(edges, wanted) | {wanted}
         stmt = stmt.where(case_key.in_(feeders))
     db = get_db_manager()
     with db.session_scope() as session:
@@ -3407,13 +3351,7 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
             start, case_id = _naive(row.started_at) or datetime.min, _text_id(
                 row.case_id
             )
-            hops, current = [], case_id
-            while current:
-                move = next((m for m in merges.get(current, ()) if m[0] > start), None)
-                if move is None:
-                    break
-                hops.append((current, start, move[0]))
-                current, start = move[1], move[0]
+            hops, current = merges.follow(edges, case_id or "", start)
             moved.append((hops, current))
         # The cases a merge touched: where each run ended up, and every one on the way.
         touched = {c for hops, _ in moved for c, _s, _l in hops} | {
@@ -3812,15 +3750,8 @@ CHALLENGE_GROUP = "challenge"
 
 def merged_homes() -> Dict[str, str]:
     """Each merged case's surviving case: its last merge's target, followed on."""
-    merges = _merges()
-    homes: Dict[str, str] = {}
-    for source in merges:
-        current, seen = source, {source}
-        while current in merges and (to := merges[current][-1][1]) not in seen:
-            seen.add(to)
-            current = to
-        homes[source] = current
-    return homes
+    with get_db_manager().session_scope() as session:
+        return merges.homes(merges.edges(session))
 
 
 def _challenge_entries(
@@ -3861,7 +3792,9 @@ def _challenge_entries(
                     Case.case_id.in_(set(homes.values()))
                 )
             )
-    hidden, _readers = _restricted_cases(set(found) | set(homes.values()))
+    # The cases that raised them (#7170): one the caller can't read is not named.
+    raisers = {c["from_case"] for c, _t, _a in found.values() if c.get("from_case")}
+    hidden, _readers = _restricted_cases(set(found) | set(homes.values()) | raisers)
     items: List[Dict[str, Any]] = []
     hidden_ids: set[str] = set()
     for case_id, (challenge, title, author) in found.items():
@@ -3906,9 +3839,21 @@ def _challenge_entries(
         would = str(challenge.get("conclusion") or "").replace("_", " ")
         # Short enough for a Home card's two lines; the evidence is on the case.
         merged = f" on {case_id}, merged here" if home != case_id else ""
-        item["reason"] = (
-            f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
-        )
+        raised_from = challenge.get("from_case")
+        if raised_from:
+            named = raised_from
+            if raised_from in hidden:
+                # Its run is the restricted case's too.
+                named, item["run_id"] = "a restricted case", None
+            # The raising case last: a Home card cuts the third line.
+            item["reason"] = (
+                f"In question{merged}: {who}'s {was}. An agent would conclude "
+                f"{would}, from {named}"
+            )
+        else:
+            item["reason"] = (
+                f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
+            )
         items.append(item)
     return items, hidden_ids
 
@@ -4205,6 +4150,184 @@ def _jira_entries(
                     "look": why_no_look,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),
+            }
+        )
+    return items, unreadable
+
+
+# ---- An agent's waiting close, ready for a person (#7152) -------------------
+# One item per case: the agent's conclusion, what only a person can settle, and
+# Keep open. Held only by what Vigil is settling, it shows once this old.
+READY_AFTER = timedelta(hours=24)
+READY_GROUP = "ready_to_close"
+
+
+def _review_pending(case_id: str) -> bool:
+    """The case's review of unread alerts is still queued."""
+    from core.storage.models import IntakeTrigger
+
+    with get_db_manager().session_scope() as session:
+        return (
+            session.query(IntakeTrigger.id)
+            .filter(
+                IntakeTrigger.kind == "case_review",
+                IntakeTrigger.state == "queued",
+                IntakeTrigger.payload["case_id"].astext == case_id,
+            )
+            .first()
+            is not None
+        )
+
+
+def _person_settles(
+    case_id: str, score: Dict[str, Any], items: List[Dict[str, Any]]
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``items`` split into what only a person can settle and what Vigil is settling:
+    a person's own proposed step, containment the agent can't drop, Keep open, a
+    part not checked, and unread alerts once their review is no longer pending."""
+    from core.cases import close_check as cc
+
+    steps = [i["action_id"] for i in items if i["kind"] == cc.STEP]
+    rows: Dict[str, Any] = {}
+    alarmed = False
+    if steps:
+        with get_db_manager().session_scope() as session:
+            rows = {
+                r.action_id: r
+                for r in session.query(ApprovalActionRow).filter(
+                    ApprovalActionRow.action_id.in_(steps)
+                )
+            }
+            alarmed = (
+                session.query(Case.alarm).filter(Case.case_id == case_id).scalar()
+                is not None
+            )
+    live = any(i["kind"] == cc.RUN for i in items)
+    alerts_owed = (
+        bool(score.get("review_queued")) and not live and not _review_pending(case_id)
+    )
+    person, vigil = [], []
+    for item in items:
+        kind = item["kind"]
+        if kind == cc.STEP:
+            row = rows.get(item["action_id"])
+            agents = row is not None and (
+                (row.created_by_principal_id or "").startswith("agent:")
+                or row.created_by == "agent"
+            )
+            # A person's own step, or containment the agent could not drop.
+            mine = row is not None and (
+                not agents
+                or (
+                    alarmed
+                    and row.action_type in CONTAINMENT_TYPES
+                    and row.status == ActionStatus.PENDING.value
+                )
+            )
+        else:
+            mine = kind in (cc.KEEP_OPEN, cc.UNCHECKED) or (
+                kind == cc.ALERTS and alerts_owed
+            )
+        (person if mine else vigil).append(item)
+    return person, vigil
+
+
+def _ready_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One open_case item per open case with a waiting close that waits on a
+    person, or has waited ``READY_AFTER``; and the ids of those the caller can't
+    read, each a placeholder."""
+    from core.cases.close_check import said, unsettled
+    from core.workflows.run_bridge_router import (
+        CLOSES,
+        _category,
+        _concluded,
+        _hold_of,
+        _waiting_runs,
+    )
+
+    holds: Dict[str, List[tuple[str, Dict[str, Any]]]] = {}
+    for case_id, run_id in _waiting_runs(wanted):
+        if (hold := _hold_of(run_id)) is not None:
+            holds.setdefault(case_id, []).append((run_id, hold))
+    if not holds:
+        return [], set()
+    hidden, _readers = _restricted_cases(set(holds))
+    with get_db_manager().session_scope() as session:
+        titles = dict(
+            session.query(Case.case_id, Case.title).filter(Case.case_id.in_(holds))
+        )
+    now = utcnow()
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for case_id, waiting in holds.items():
+        shown = None
+        # The first waiting close on the case that waits on a person, or has waited long enough.
+        for run_id, hold in waiting:
+            score = hold["score"]
+            try:
+                left = unsettled(case_id, closing_run=run_id, agent=True)
+            except Exception:  # noqa: BLE001 - the stored list, as the hold said it
+                logger.exception("could not check the waiting close of %s", case_id)
+                left = score.get("unsettled") or []
+            person, vigil = _person_settles(case_id, score, left)
+            held_at = hold["held_at"]
+            due = held_at is not None and now - held_at >= READY_AFTER
+            if left and (person or due):
+                shown = (run_id, hold, person, vigil)
+                break
+        if shown is None:
+            continue
+        run_id, hold, person, vigil = shown
+        score, disposition, held_at = (
+            hold["score"],
+            hold["disposition"],
+            hold["held_at"],
+        )
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        created = _iso_utc(held_at) if held_at else ""
+        category = _category(disposition).value
+        reason_ = (
+            score.get("close_reason")
+            or (CLOSES[disposition][3] if disposition in CLOSES else None)
+            or hold["summary"]
+        )
+        lead = _concluded(disposition)
+        items.append(
+            {
+                "kind": "open_case",
+                "group": READY_GROUP,
+                "source_id": run_id,
+                "title": titles.get(case_id) or case_id,
+                "reason": f"Ready to close: {lead}. "
+                + (
+                    f"Waiting on you for: {said(person)}"
+                    if person
+                    else f"Still waiting after 24 hours for: {said(vigil)}"
+                ),
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": run_id,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "ready_to_close": {
+                    "run_id": run_id,
+                    "disposition": disposition,
+                    "conclusion": lead[0].upper() + lead[1:],
+                    "summary": hold["summary"],
+                    "held_at": created or None,
+                    "person": person,
+                    "vigil": vigil,
+                    "prepared": {"category": category, "reason": reason_},
+                    # The case's other items about the same steps, answered here.
+                    "steps": [],
+                },
+                "_ord": (_KIND_RANK[READY_GROUP], created or "\uffff", case_id),
             }
         )
     return items, unreadable
@@ -5087,6 +5210,17 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     resolved, hidden_jira = _jira_entries(wanted, every, blocked)
     items.extend(resolved)
     hidden_entries |= hidden_jira
+    # An agent's waiting close, ready for a person (#7152): it stands in for the
+    # case's other items about the same steps.
+    ready, hidden_ready = _ready_entries(wanted)
+    hidden_entries |= hidden_ready
+    covered = {
+        i["action_id"]
+        for r in ready
+        for i in r["ready_to_close"]["person"] + r["ready_to_close"]["vigil"]
+        if i.get("action_id")
+    }
+    items.extend(ready)
     # A containment with no end time that is due for review, on any case (#7015).
     reviews, hidden_reviews = _review_entries(wanted)
     items.extend(reviews)
@@ -5111,6 +5245,16 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         return {"count": 0, "items": []}
     else:
         items.extend(challenged)
+    # The case's items about the held steps are answered inside its Ready to close.
+    for r in ready:
+        r["ready_to_close"]["steps"] = [
+            {k: v for k, v in i.items() if k != "_ord"}
+            for i in items
+            if i is not r
+            and i.get("source_id") in covered
+            and r["case_id"] in (i.get("case_ids") or [])
+        ]
+    items = [i for i in items if i.get("source_id") not in covered]
     items.sort(key=lambda item: item["_ord"])
     for item in items:
         item.pop("_ord", None)

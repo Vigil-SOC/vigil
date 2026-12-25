@@ -41,7 +41,8 @@ act:
   # Two-person rule. On, nobody may approve an act proposed by their own account
   # or by a run acting for them. (#2932)
   four_eyes: false
-  # Hold a model's act on a declared crown jewel for a person. On is tighter; no
+  # Hold a model's act on a declared crown jewel, or on a machine under a declared
+  # OT role (OTController, ot-*, SCADA, PLC...), for a person. On is tighter; no
   # env setting moves it, and a declared false waits for a person's accept.
   hold_crown_jewels: true
   # Let Vigil apply a model card itself: same or nearer provider class, no Act
@@ -331,6 +332,16 @@ unchanged. The limits: a vendor device id is not read; a crown jewel declared
 only by name does not match a range, so declare its addresses too; a case whose
 findings name no crown jewel is not held; an exception keyed on no host,
 address or account is not read.
+
+A machine a declared role names is held the same way when the role's name marks
+operational technology: the shipped `OT*` names (`OTController`,
+`OTHumanMachineInterface`, `OTEngineeringWorkstation`, `OTSensor`,
+`OTActuator`...), an `ot-` or `ot_` prefix, or a name holding `scada` or `plc`.
+The role's selectors match as a crown jewel's do, and the act is held with the
+role, the matched value, file, line and revision. The declared role is the one
+statement that a machine is OT; there is no other flag, and a site that declares
+no OT role holds nothing more. An entity link joins only to a crown jewel, not to
+an OT role.
 
 An admin turns the hold off with `act.hold_crown_jewels: false`, the Settings
 switch beside Four-eyes, or `PUT /api/v1/autonomy`. Turning it off needs

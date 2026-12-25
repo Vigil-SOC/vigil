@@ -521,6 +521,9 @@ export const casesApi = {
   /** Keep the case open against Jira's resolution: clears its Jira entry in Needs you until Jira has a new resolution. */
   keepJiraOpen: (id: string) =>
     api.post<Schema<'CaseKeepOpenResponse'>>(`/cases/${encodeURIComponent(id)}/jira/keep-open`),
+  /** Keep open, against an agent's waiting close (#7152). */
+  keepCloseOpen: (id: string) =>
+    api.post<Schema<'CaseCloseKeepOpenResponse'>>(`/cases/${encodeURIComponent(id)}/close/keep-open`),
 
   /** A person's Keep or Change to an agent's challenge (#7006); a 409 carries the answer that stands. */
   answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
@@ -948,6 +951,11 @@ export const configApi = {
   
   getDemoMode: () => api.get('/config/demo-mode'),
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
+  /** Whether the site has a route to the internet, as an admin stated it (platform.read). */
+  getRouteOut: () => coalesce('route-out', () => api.get<Schema<'RouteOut'>>('/config/route-out')),
+  putRouteOut: (routeOut: boolean) =>
+    // the answer changes Home's setup steps too, so a read already in flight is not reused
+    afterWrite('setup-steps', afterWrite('route-out', api.put<Schema<'RouteOut'>>('/config/route-out', { route_out: routeOut }))),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
   /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
@@ -1340,12 +1348,15 @@ export const ingestionApi = {
   getJob: (jobId: string) => api.get<IngestionJob>(`/ingest/jobs/${jobId}`),
   // a fixed set of example alerts, stored as findings the daemon triages
   sampleAlerts: () => api.get<SampleAlertsStatus>('/ingest/sample-alerts'),
-  loadSampleAlerts: () => api.post<SampleAlertsStatus>('/ingest/sample-alerts'),
+  loadSampleAlerts: (kind: SampleKind = 'office') =>
+    api.post<SampleAlertsLoaded>('/ingest/sample-alerts', undefined, { params: { kind } }),
   clearSampleAlerts: () => api.delete<SampleAlertsCleared>('/ingest/sample-alerts'),
 }
 
 export type ConnectedHistorySource = Schema<'ConnectedHistoryRequest'>['source']
 export type SampleAlertsStatus = Schema<'SampleAlertsStatus'>
+export type SampleAlertsLoaded = Schema<'SampleAlertsLoaded'>
+export type SampleKind = NonNullable<SampleAlertsStatus['example_site']>
 export type SampleAlertsCleared = Schema<'SampleAlertsCleared'>
 
 export interface BudgetSettings {
