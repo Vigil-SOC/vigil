@@ -102,14 +102,20 @@ const NEAR_SLA_TIP = {
 }
 const CLOSED_TODAY_TIP = {
   source: 'Case closure records, and the fleet false-close tally over the last 30 days.',
-  calculation: 'Closures since midnight UTC. "By an agent alone" is the share of those closed by an agent rather than from the console. The 30-day figure is false closes over answered sampled dismissals, across every workflow.',
-  limit: 'The count is today only, and the team filter narrows whose cases count. Opening the card lists sampled dismissals still closed by the agent, not only today’s.',
+  calculation: 'Closures since midnight UTC. "By an agent alone" is the share of those closed by one of Vigil’s own runs; chat, API token, outside MCP and Jira closes are not in it. The 30-day figure is false closes over answered sampled dismissals, across every workflow.',
+  limit: 'The count is today only, and the team filter narrows whose cases count. Opening the card lists sampled dismissals still closed by an agent, not only today’s.',
 }
 const CLOSED_BY_LABEL: Record<ClosedByFilter, string> = {
   agent: 'Closed by an agent',
   person: 'Closed by a person',
   jira: 'Closed from Jira',
   draw: 'Sampled dismissal',
+  run: 'Closed by a Vigil run',
+  chat: 'Closed from chat',
+  api_token: 'Closed with an API token',
+  mcp: 'Closed by an outside MCP client',
+  local: 'Closed by the dev-mode account',
+  unrecorded: 'Closed by an agent, closer not recorded',
 }
 const STATE_WORDS = STATE_OPTIONS.filter((o) => o.value && o.value !== 'closed')
 const TONE_DOT: Record<PillTone, string> = {

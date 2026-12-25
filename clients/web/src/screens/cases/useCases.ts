@@ -116,7 +116,11 @@ export interface CaseLinkedFinding {
 /** Matches ``CaseRepository`` page size. */
 export const CASE_PAGE_LIMIT = 100
 
-export const CLOSED_BY_VALUES = ['agent', 'person', 'jira', 'draw'] as const
+// `agent` is a run's close, an agent-channel close that names no run, and a case with no closure row.
+// The rest are one kind each (core/cases/closer_filter.py).
+export const CLOSED_BY_VALUES = [
+  'agent', 'person', 'jira', 'draw', 'run', 'chat', 'api_token', 'mcp', 'local', 'unrecorded',
+] as const
 export type ClosedByFilter = (typeof CLOSED_BY_VALUES)[number]
 
 export function isClosedBy(value: string | null): value is ClosedByFilter {
@@ -131,7 +135,7 @@ export interface CaseFilters {
   working: boolean
   // the other open cases that do not need you
   idle: boolean
-  // with state 'closed': who closed it. `draw` is a sampled dismissal still on the agent channel.
+  // with state 'closed': who closed it. `draw` is a sampled dismissal still on the agent channel (a run's, or an older one that names no run).
   closedBy: '' | ClosedByFilter
   // cases holding an alert created in that span
   alertsFrom: '' | '24h' | 'today' | 'all'

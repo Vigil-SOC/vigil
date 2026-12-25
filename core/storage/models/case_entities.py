@@ -863,6 +863,9 @@ class CaseClosureInfo(Base):
     close_channel: Mapped[str] = mapped_column(
         String(16), nullable=False, default="agent", server_default="agent"
     )
+    # The Vigil workflow run that made the close, kept apart from the erasable
+    # ``closed_by_text``. Set only on the agent channel, never for chat (#7056).
+    closed_by_run_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     closure_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Timestamps
