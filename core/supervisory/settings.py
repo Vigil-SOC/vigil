@@ -18,8 +18,8 @@ from typing import Any
 from core.config import get_settings
 from core.daemon_config import DaemonConfig
 from core.intent import INTENT_FIELDS
-from core.llm.defaults import EFFORT_LEVELS
 from core.intent_report import effective_daemon_config
+from core.llm.defaults import EFFORT_LEVELS
 from core.response.ceiling import environment_locks_act, try_read_stored_ceiling
 from core.response.config import applied_intent
 from core.workflows.playbook_resolver import DEFAULT_RUNTIME

@@ -335,7 +335,8 @@ def _candidates(db: Session, candidates: list[Candidate]) -> list[LLMProviderCon
     for c in candidates:
         if c.effort is not None and c.effort not in EFFORT_LEVELS:
             raise HTTPException(
-                status_code=400, detail=f"effort must be one of {', '.join(EFFORT_LEVELS)}"
+                status_code=400,
+                detail=f"effort must be one of {', '.join(EFFORT_LEVELS)}",
             )
         key = (c.provider_id, c.model_id, c.effort)
         if key in seen:
