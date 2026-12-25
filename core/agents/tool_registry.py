@@ -25,7 +25,12 @@ from core.auth.permissions import (
 )
 from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
 from core.cases import person_edits
-from core.cases.agent_closure import actor, service_session, title_edited_activity
+from core.cases.agent_closure import (
+    actor,
+    closing_run,
+    service_session,
+    title_edited_activity,
+)
 from core.cases.assignee import OwnerNotReader, require_owner_reads
 from core.cases.case_handoff import (
     OwnerCannotWrite,
@@ -55,6 +60,7 @@ from core.cases.closure import (
     ClosureCategory,
     ConclusionStands,
     FalsePositiveCause,
+    MergeHeld,
     api_category,
     exact_outcome,
     false_positive_cause_value,
@@ -923,6 +929,19 @@ def challenge_refusal(case_id: str) -> Optional[Args]:
     return conclusion_stands(exc)
 
 
+# A run's close or rename refused after a merge (#7078). Read before anything is
+# written; close_case checks again under the lock.
+def merge_refusal(case_id: str) -> Optional[Args]:
+    from core.cases import merge_refusal as rule
+
+    run_id = closing_run()
+    if not run_id or not _data().is_using_database():
+        return None
+    with service_session() as session:
+        why = rule.refusal(session, case_id, run_id)
+    return {"error": str(MergeHeld(why)), "code": MergeHeld.code} if why else None
+
+
 def conclusion_stands(exc: ConclusionStands) -> Args:
     """The refusal as a tool answers it."""
     return {
@@ -1139,6 +1158,9 @@ def update_case(
     # No agent closes while a challenge is open (#7005).
     if change is StatusChange.CLOSE and (refusal := challenge_refusal(case_id)):
         return refusal
+    # No run from before a merge, or while one that came with it works (#7078).
+    if change is StatusChange.CLOSE and (refusal := merge_refusal(case_id)):
+        return refusal
     # Vigil's own agent (a run's or console chat's signed claims) says why it
     # reopens; an outside /mcp client may leave it out (#7003).
     if change is StatusChange.REOPEN and not reason and current_claims() is not None:
@@ -1296,6 +1318,8 @@ def update_case(
     except ConclusionStands as exc:
         # The reopen's lock found a person's conclusion: nothing was written.
         return conclusion_stands(exc)
+    except MergeHeld as exc:
+        return {"error": str(exc), "code": exc.code}
     if "error" in written:
         return written
     change = written.get("change")
