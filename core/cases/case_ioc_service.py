@@ -110,12 +110,22 @@ _ENTITY_TYPES = ("user", "process")
 
 # Dotted names and IPv4 addresses inside text, ``_`` counting as a separator
 # (file names); no TLD check, so an internal name (corp.example) counts.
-_NAME = re.compile(
-    r"(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?![a-z0-9-])", re.I
-)
+_NAME_RUN = re.compile(r"[a-z0-9.-]+", re.I)
+_LETTER = re.compile(r"[a-z]", re.I)
 _IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)")
 # Fields of an indicator that go out beside its value: emptied, not dropped.
 WITHHELD_FIELDS = ("context", "source", "tags", "threat_level")
+
+
+def _names(text: str) -> Iterable[str]:
+    """Each run's longest leading dotted name (two or more labels, the last
+    starting with a letter); split in Python so no regex backtracks."""
+    for m in _NAME_RUN.finditer(text):
+        labels = m.group(0).split(".")
+        n = next((i for i, label in enumerate(labels) if not label), len(labels))
+        k = next((k for k in range(n, 1, -1) if _LETTER.match(labels[k - 1])), 0)
+        if k:
+            yield ".".join(labels[:k])
 
 
 def _runs(name: str) -> List[str]:
@@ -153,7 +163,7 @@ def share_keys(text: Any, ioc_type: Optional[str] = None) -> List[str]:
         "ip:" + ".".join(str(int(o)) for o in m.group(0).split("."))
         for m in _IPV4.finditer(raw)
     ]
-    for name in dict.fromkeys(m.group(0).lower() for m in _NAME.finditer(raw)):
+    for name in dict.fromkeys(n.lower() for n in _names(raw)):
         keys.append(entity_key("host", name))
         keys += [entity_key("domain", d) for d in _runs(name)]
     return [k for k in dict.fromkeys(keys) if k]
