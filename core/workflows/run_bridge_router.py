@@ -1708,9 +1708,7 @@ def _note_after_close(
     if person is not None and run_says is not None and person != run_says:
         said = disposition.replace("_", " ")
         category = str(closure.closure_category).replace("_", " ")
-        lines.append(
-            f"This run found {said}; a person closed the case as {category}"
-        )
+        lines.append(f"This run found {said}; a person closed the case as {category}")
         disagrees = {
             "category": closure.closure_category,
             "closed_by": closure.closed_by,

@@ -15532,6 +15532,10 @@ export interface components {
             at: string;
             /** Chained */
             chained: boolean;
+            /** Disagrees */
+            disagrees?: {
+                [key: string]: unknown;
+            } | null;
             /** Id */
             id: string;
             /** Kind */
