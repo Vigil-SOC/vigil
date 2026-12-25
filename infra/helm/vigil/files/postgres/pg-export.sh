@@ -92,6 +92,28 @@ log "exporting Postgres $old_major from $OLD_PGDATA to $DUMP_FILE"
 trap 'as_pg pg_ctl -D "$OLD_PGDATA" -m fast -w stop >/dev/null 2>&1 || true' EXIT
 # Generous timeout: an old pod killed mid-write leaves crash recovery to do first.
 as_pg pg_ctl -D "$OLD_PGDATA" -w -t 3600 -o "-c listen_addresses='' -c unix_socket_directories=$sock" start
+# pg-load.sh loads each database in one transaction, which erases the xmin order
+# core.upgrade (adopt.restamped) reads to spot a pre-0.9 release's init path run
+# after the baseline stamp. Refuse such a database here, while the order is real.
+old_psql() { PGPASSWORD="${POSTGRES_PASSWORD:-}" as_pg psql -X -q -t -A -v ON_ERROR_STOP=1 -h "$sock" -U "$POSTGRES_USER" "$@"; }
+dbs=$(old_psql -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
+restamped=
+nl='
+'
+IFS=$nl; for db in $dbs; do unset IFS
+  has=$(export PGDATABASE="$db"; old_psql -c "SELECT to_regclass('public.system_config') IS NOT NULL
+    AND to_regclass('public.alembic_version') IS NOT NULL")
+  [ "$has" = t ] || continue
+  # adopt.restamped(): a pre-baseline (<= 0.8) stamp written after alembic_version.
+  v=$(export PGDATABASE="$db"; old_psql -c "SELECT s.value ->> 'version'
+    FROM public.system_config s, public.alembic_version a
+    WHERE s.key = 'schema_version' AND s.xmin <> a.xmin AND age(s.xmin) < age(a.xmin)
+      AND s.value ->> 'version' ~ '^0*0\.0*[0-8]\.'")
+  [ -z "$v" ] || { log "refusing: release $v ran its old init path against database $db after it" \
+    "was stamped: restore first, from the restore point taken before the upgrade. Old data is untouched."
+    restamped=1; }
+done; unset IFS
+[ -z "$restamped" ] || exit 1
 # Written under a temp name so a half-written dump is never loaded.
 PGPASSWORD="${POSTGRES_PASSWORD:-}" as_pg pg_dumpall -h "$sock" -U "$POSTGRES_USER" -f "$DUMP_FILE.partial"
 mv "$DUMP_FILE.partial" "$DUMP_FILE"
