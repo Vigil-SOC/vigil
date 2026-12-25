@@ -14943,10 +14943,17 @@ export interface components {
         CaseIOCExportResponse: {
             /** Content */
             content: unknown;
+            /** False Positives */
+            false_positives?: number | null;
             /** Format */
             format: string;
             /** Skipped */
             skipped?: number | null;
+            /**
+             * Withheld
+             * @default 0
+             */
+            withheld: number;
         };
         /** CaseIOCListResponse */
         CaseIOCListResponse: {
@@ -23379,6 +23386,8 @@ export interface components {
             declared: boolean;
             /** Directory */
             directory?: string | null;
+            /** Do Not Share */
+            do_not_share?: components["schemas"]["SiteDoNotShare"][];
             /** Files */
             files?: components["schemas"]["SiteFile"][];
             /** Grants Unread */
@@ -23441,6 +23450,21 @@ export interface components {
             why?: string | null;
             /** Zone */
             zone?: string | null;
+        };
+        /**
+         * SiteDoNotShare
+         * @description Values that must never leave Vigil (#6958): left out of the case
+         *     indicator exports; alerting, Jira, Slack/Teams and lookups are unaffected.
+         */
+        SiteDoNotShare: {
+            /** File */
+            file: string;
+            /** Line */
+            line: number;
+            /** Selectors */
+            selectors: string[];
+            /** Why */
+            why: string;
         };
         /** SiteEntrySet */
         SiteEntrySet: {
@@ -24819,6 +24843,8 @@ export interface components {
             cost_usd?: number | null;
             /** Disposition */
             disposition?: string | null;
+            /** Dropped Suggestions */
+            dropped_suggestions?: unknown[];
             /** Finished At */
             finished_at?: string | null;
             /** Grounded */

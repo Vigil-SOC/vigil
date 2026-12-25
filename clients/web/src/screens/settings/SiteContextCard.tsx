@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { refusalOf } from '../../shared/decisionOffer'
 import { configApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
+import { DO_NOT_SHARE_NOTE } from '../../shared/doNotShare'
 import { errorText } from '../../shared/errorText'
 import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -25,7 +26,7 @@ type Reach = Schema<'SiteAgentReach'>
 const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
 const PROPOSAL_COLOR: Record<string, string> = { open: 'var(--ac)', applied: 'var(--good)', outdated: 'var(--fair)', discarded: 'var(--tx3)' }
 const CHANGE_COLOR: Record<string, string> = { added: 'var(--good)', changed: 'var(--fair)', removed: 'var(--poor)' }
-const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents', roles: 'Roles' }
+const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents', roles: 'Roles', do_not_share: 'Do not share' }
 // Unobserved is never clean: it reads as a gap, not as good.
 const AGENT_COLOR: Record<string, string> = { seen: 'var(--good)', unobserved: 'var(--fair)', undeclared: 'var(--poor)' }
 const AGENT_TEXT: Record<string, string> = {
@@ -79,12 +80,25 @@ function Selectors({ selectors }: { selectors: string[] }) {
   return <span className="mono text-xs text-tx-2">{selectors.join(', ')}</span>
 }
 
-function Group({ title, count, empty = 'None declared.', children }: { title: string; count: number; empty?: string; children: ReactNode }) {
+function Group({
+  title,
+  count,
+  empty = 'None declared.',
+  note,
+  children,
+}: {
+  title: string
+  count: number
+  empty?: string
+  note?: string
+  children: ReactNode
+}) {
   return (
     <div className="mb-4">
       <h4 className="text-sm font-semibold text-tx mb-1.5">
         {title} <span className="text-tx-3 font-normal">{count}</span>
       </h4>
+      {note && <p className="text-xs text-tx-3 mb-1.5 [overflow-wrap:anywhere]">{note}</p>}
       {count ? (
         <ul className="list-none m-0 p-0 flex flex-col gap-2 [overflow-wrap:anywhere]">{children}</ul>
       ) : (
@@ -778,6 +792,7 @@ export default function SiteContextCard({
   const roles = site.roles ?? []
   const links = site.links ?? []
   const subjects = site.subjects ?? []
+  const doNotShare = site.do_not_share ?? []
   // A shipped name carries its D3FEND class; any other name is the operator's own.
   const d3fend = new Map((site.role_names ?? []).map((r) => [r.name, r.d3fend]))
   const files = site.files ?? []
@@ -919,6 +934,13 @@ export default function SiteContextCard({
                 {x.why && <span>{x.why}</span>}
                 <span>One subject: <Selectors selectors={x.selectors} /></span>
                 {!!x.not?.length && <span>Never linked to: <Selectors selectors={x.not} /></span>}
+              </Item>
+            ))}
+          </Group>
+          <Group title="Do not share" count={doNotShare.length} note={DO_NOT_SHARE_NOTE}>
+            {doNotShare.map((d) => (
+              <Item key={`${d.file}:${d.line}`} head={<span className="text-tx">{d.why}</span>} at={d}>
+                <Selectors selectors={d.selectors} />
               </Item>
             ))}
           </Group>
