@@ -332,7 +332,7 @@ def no_such(thing: str, ident: Any, own: Optional[str] = None) -> MCPFailure:
     return MCPFailure("not_found", f"no such {thing}: {ident}{hint}")
 
 
-# The case the calling run was started on, for a not_found's hint.
+# The case the calling run belongs to now, for a not_found's hint and the own-case check.
 def _own_case() -> Optional[str]:
     from core.memory.recall import _run_case
 

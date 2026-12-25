@@ -1924,9 +1924,8 @@ _releases: set = set()
 
 def _run_case_params(run_id: str) -> dict:
     from core.workflows.run_bridge_router import _origin_case
-    from core.workflows.workflow_run_service import WorkflowRunService
 
-    case_id = _origin_case(run_id, WorkflowRunService())
+    case_id = _origin_case(run_id)
     return {"run_id": run_id, **({"case_ids": [case_id]} if case_id else {})}
 
 

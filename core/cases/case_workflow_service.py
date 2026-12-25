@@ -141,6 +141,35 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     flag_modified(target, "activities")
 
 
+def _tell_moved_runs(source_case_id: str, target_case_id: str, actor: str) -> None:
+    """One ``note`` to each live run the merge moved: it carries on, on the
+    target (#7105). Never raises: a note not sent leaves the merge made."""
+    from core.agents.directives import enqueue_directive
+    from core.cases.case_access import live_run_homes
+
+    try:
+        with unit_of_work() as session:
+            moved = [
+                run_id
+                for run_id, home in live_run_homes(session).items()
+                if home.home == target_case_id and source_case_id in home.moved_from
+            ]
+    except Exception:
+        logger.exception("could not find the runs merging %s moved", source_case_id)
+        return
+    body = (
+        f"Case {source_case_id} was merged into {target_case_id}. Carry on: this "
+        f"run now works {target_case_id}, and a call naming {source_case_id} "
+        f"goes to {target_case_id}."
+    )
+    for run_id in moved:
+        try:
+            with unit_of_work() as session:
+                enqueue_directive(session, run_id, "note", body, actor)
+        except Exception:
+            logger.exception("run %s was not told of the merge", run_id)
+
+
 def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
     """What let this model close: the run's workflow tier, or the fleet's (#7003)."""
     from core.cases.agent_closure import run_agent
@@ -1414,4 +1443,6 @@ class CaseWorkflowService:
                     "findings_moved": moved_findings,
                 },
             )
-            return moved_findings
+        # After the commit, so a run told of the merge finds it made (#7105).
+        _tell_moved_runs(source_case_id, target_case_id, merged_by)
+        return moved_findings
