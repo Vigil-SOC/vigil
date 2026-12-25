@@ -322,6 +322,27 @@ function Cited({ ids }: { ids: string[] }) {
   )
 }
 
+/** The case that raised a question (#7170), or a placeholder when the reader can't open it (#7172). */
+function RaisedFrom({ challenge }: { challenge: ChallengeView }) {
+  if (challenge.from_case) {
+    return (
+      <span className="challenge-meta">
+        Raised from <Link className="mono text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(challenge.from_case)}`}>{challenge.from_case}</Link>
+      </span>
+    )
+  }
+  return challenge.from_case_hidden ? <span className="challenge-meta">Raised from a case you can’t open</span> : null
+}
+
+/** How a question ended with no answer (#7172). */
+function endedLine(challenge: ChallengeView): string {
+  if (challenge.ended?.reason === 'attack_gone') {
+    const raiser = challenge.from_case ?? (challenge.from_case_hidden ? 'the case that raised it' : 'its case')
+    return `Ended: the attack it rested on no longer stands, ${raiser} closed saying no attack`
+  }
+  return 'Withdrawn: the conclusion was reopened'
+}
+
 /** An agent's challenge beside the conclusion it questions (#7006): its conclusion, evidence and runs,
  *  and a person's Keep or Change, each with a reason. Once answered, the answer. */
 export function ChallengeCard({ caseId, challenge, standing, standingBy, closed, canAnswer, onAnswered }: {
@@ -374,15 +395,31 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
     }
   }
 
+  // Raised from another case, it is a question on a case that stayed closed (#7170).
+  const lead = challenge.from_case || challenge.from_case_hidden ? 'In question' : 'Challenge'
+
+  if (challenge.ended && !answered) {
+    return (
+      <section className="case-closed case-challenge" aria-label="Question ended">
+        <span className="case-closed-line">{lead} ended · an agent would have concluded {would || 'otherwise'}</span>
+        <p className="challenge-answer">
+          {endedLine(challenge)}{challenge.ended.at && <> · <UtcTime at={challenge.ended.at} utc /></>}
+        </p>
+        <RaisedFrom challenge={challenge} />
+      </section>
+    )
+  }
+
   if (answered) {
     return (
       <section className="case-closed case-challenge" aria-label="Challenge answered">
-        <span className="case-closed-line">Challenge answered · an agent would have concluded {would}</span>
+        <span className="case-closed-line">{lead} answered · an agent would have concluded {would}</span>
         {first && <p className="challenge-meta">Someone answered first, so your answer was not recorded.</p>}
         <p className="challenge-answer">
           {answerLine(answered)}{answered.at && <> · <UtcTime at={answered.at} utc /></>}
         </p>
         {answered.reason && <p className="challenge-text">{answered.reason}</p>}
+        <RaisedFrom challenge={challenge} />
       </section>
     )
   }
@@ -393,8 +430,9 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
 
   return (
     <section className="case-closed case-challenge" aria-label="Challenge">
-      <span className="case-closed-line">Challenge · to {was}, by {standingBy}</span>
+      <span className="case-closed-line">{lead} · {lead === 'Challenge' && 'to '}{was}, by {standingBy}</span>
       <p className="case-closed-verdict">An agent would conclude {would || 'otherwise'}</p>
+      <RaisedFrom challenge={challenge} />
       <ul className="challenge-evidence">
         {challenge.evidence.map((piece, i) => (
           <li key={`${piece.at}-${i}`}>
@@ -407,7 +445,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
                   Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(piece.run_id)}`}>{shortId(piece.run_id)}</Link>
                 </>
               )}
-              {piece.at && <> · <UtcTime at={piece.at} utc /></>}
+              {piece.at && <>{(piece.finding_ids.length > 0 || piece.run_id) && ' · '}<UtcTime at={piece.at} utc /></>}
             </span>
           </li>
         ))}

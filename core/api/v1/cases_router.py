@@ -772,12 +772,20 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     # Past the read check above: a case the caller can't read never gets here.
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if data_service.is_demo_mode():
-        from core.findings.demo_reads import demo_jira, linked_findings, load_demo
+        from core.findings.demo_reads import (
+            demo_challenge,
+            demo_jira,
+            linked_findings,
+            load_demo,
+        )
 
         findings, cases = load_demo()
         sample = demo_jira(cases)
         if sample and sample[0] == case_id:
             case["jira"] = sample[1]["issues"]
+        # The sample closed case in question from a linked case (#7172).
+        if question := demo_challenge(case_id, cases):
+            case["closure"] = question
         case["linked_findings"] = linked_findings(case.get("finding_ids"), findings)
     else:
         case["linked_findings"] = _linked_findings(session, case.get("finding_ids"))
@@ -1726,13 +1734,33 @@ def answer_challenge(
     """
     from core.cases.case_workflow_service import CaseWorkflowService
 
-    if data_service.is_demo_mode():
-        raise HTTPException(status_code=409, detail="Demo cases carry no challenge.")
     if data.answer == "change" and data.closure_category is None:
         raise HTTPException(
             status_code=422,
             detail="Choose the conclusion that replaces the one that stands.",
         )
+    if data_service.is_demo_mode():
+        # The sample question is answered in the demo data (#7172).
+        from core.findings.demo_reads import answer_demo_question
+
+        reason = (data.reason or "").strip()
+        if not reason:
+            raise HTTPException(status_code=422, detail="An answer needs a reason.")
+        answered = answer_demo_question(
+            case_id,
+            raised_at=data.raised_at,
+            answer=data.answer,
+            reason=reason,
+            by=current_user.username,
+            category=data.closure_category.value if data.closure_category else None,
+            close=data.close,
+        )
+        if answered is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This demo case carries no open challenge. Nothing was changed.",
+            )
+        return {"success": True, "answer": answered}
     # An answer that closes takes cases.close, as every other close does.
     if data.answer == "keep" or data.close:
         case = session.get(Case, case_id)

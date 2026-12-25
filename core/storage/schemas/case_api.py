@@ -107,10 +107,23 @@ class ChallengeEvidenceView(BaseModel):
     at: Optional[str] = None
 
 
+class ChallengeEndedView(BaseModel):
+    """How a challenge ended with no answer (#7172): its conclusion was
+    reopened, or the attack it rested on no longer stands."""
+
+    reason: Literal["reopened", "attack_gone"]
+    at: Optional[str] = None
+
+
 class ChallengeView(BaseModel):
     """An agent's challenge to a person's conclusion (#7005), and any answer."""
 
     conclusion: Optional[str] = None
+    # The case that raised it (#7170), when the caller may open it; else
+    # ``from_case_hidden`` (#7172).
+    from_case: Optional[str] = None
+    from_case_hidden: bool = False
+    ended: Optional[ChallengeEndedView] = None
     # Names the challenge an answer answers.
     raised_at: Optional[str] = None
     stood_category: Optional[str] = None
