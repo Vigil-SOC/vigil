@@ -29,6 +29,7 @@ from core.reporting.capped_recheck import (
 )
 from core.reporting.kev_hunts import (
     TRIGGER,
+    due_context,
     due_cves,
     enabled_by,
     host_key,
@@ -120,6 +121,9 @@ def _offer() -> int:
         raise _Stop("the gateway spend limit remainder is under a run's dollar limit")
 
     now = utcnow()
+    # A short read, closed before the coverage read and the queue's own commit:
+    # an outer transaction left idle across them could be ended by the server's
+    # idle-in-transaction timeout and fail on exit after the offer committed.
     with unit_of_work() as session:
         rows = kev_rows(session)
         if any(r.state == "queued" for r in rows):
@@ -127,17 +131,18 @@ def _offer() -> int:
         launched = _launched_since(session, now - DAY)
         if launched >= limit:
             raise _Stop(f"{launched} KEV hunts launched in the last day, the limit")
-        due = due_cves(session, pairs, rows, now)
-        if due.cves:
-            cve, hosts = due.cves[0]
-            return _queue(
-                cve,
-                {h: hosts[h] for h in list(hosts)[:MAX_HOSTS]},
-                _open_case(rows, due.invs, due.cases, cve),
-            )
-        if due.covered == due.total:
-            raise _Stop("a rule covers every CVE with a served host")
-        raise _Stop("nothing is due: each served pair is covered by a hunt or held")
+        context = due_context(session, rows)
+    due = due_cves(context, pairs, now)
+    if due.cves:
+        cve, hosts = due.cves[0]
+        return _queue(
+            cve,
+            {h: hosts[h] for h in list(hosts)[:MAX_HOSTS]},
+            _open_case(rows, due.invs, due.cases, cve),
+        )
+    if due.covered == due.total:
+        raise _Stop("a rule covers every CVE with a served host")
+    raise _Stop("nothing is due: each served pair is covered by a hunt or held")
 
 
 def orchestrator_on() -> bool:
@@ -294,7 +299,8 @@ def panel(with_pairs: bool) -> Dict[str, Any]:
             pairs["none"] = _why_no_pairs()
         else:
             with unit_of_work() as session:
-                due = due_cves(session, ranked, kev_rows(session), now)
+                context = due_context(session, kev_rows(session))
+            due = due_cves(context, ranked, now)
             pairs.update(
                 covered=due.covered,
                 total=due.total,

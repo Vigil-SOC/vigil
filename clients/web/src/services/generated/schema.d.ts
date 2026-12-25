@@ -2730,12 +2730,13 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Three kinds: a person reopened a Vigil run's close, a person closed a case on
-         *     the other side of what an agent concluded, and a run delivered after a person
-         *     closed the case the other way (the close stands until a person acts). Each is
+         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     the other side of what an agent concluded, a run delivered after a person
+         *     closed the case the other way, and a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts). Each is
          *     one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed, or when the late run finished. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -11859,12 +11860,13 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Three kinds: a person reopened a Vigil run's close, a person closed a case on
-         *     the other side of what an agent concluded, and a run delivered after a person
-         *     closed the case the other way (the close stands until a person acts). Each is
+         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     the other side of what an agent concluded, a run delivered after a person
+         *     closed the case the other way, and a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts). Each is
          *     one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed, or when the late run finished. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -15989,6 +15991,10 @@ export interface components {
             merged?: {
                 [key: string]: unknown;
             } | null;
+            /** Replaced Text */
+            replaced_text?: {
+                [key: string]: string | null;
+            }[] | null;
             /** Run Id */
             run_id?: string | null;
             /** Source */
@@ -18061,7 +18067,8 @@ export interface components {
         /**
          * DisagreementAgent
          * @description What the agent concluded: a run's close, an investigation's verdict where no run
-         *     closed, or a run that delivered after a person closed the case (``late_run``).
+         *     closed, a run that delivered after a person closed the case (``late_run``), or a run
+         *     whose close a person's standing conclusion refused (``refused``).
          */
         DisagreementAgent: {
             /**
@@ -18079,7 +18086,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "close" | "verdict" | "late_run";
+            kind: "close" | "verdict" | "late_run" | "refused";
             /** Outcome */
             outcome?: string | null;
             /** Run Id */
@@ -38310,7 +38317,7 @@ export interface operations {
         parameters: {
             query?: {
                 health?: ("attention" | "fails_to_run" | "data_silent" | "missing_field" | "never_fired" | "fires" | "disabled" | "no_fire_data") | null;
-                tool?: ("elastic" | "splunk" | "wazuh") | null;
+                tool?: ("elastic" | "splunk" | "wazuh" | "azure_sentinel" | "microsoft_defender") | null;
                 q?: string | null;
                 offset?: number;
                 sort?: "worst" | "most_fires" | "fewest_fires" | "name";

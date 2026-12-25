@@ -1,10 +1,17 @@
 # The root-cause plugin: trace a confirmed compromise backward to where it began.
-# The v3 graph loop (plugins/rootcause/v3) runs it and does not read this file: the
-# arch exists only to build the spec, so the lead holds no tools of its own.
+# The v3 graph loop (plugins/rootcause/v3) runs it. It reads `reads` below and the
+# system text; the arch exists only to build the spec, so the lead holds no tools.
 id: rootcause
 description: Trace a confirmed compromise backward, step by proved step, to its origin.
 
 needs: [telemetry_search]
+
+# The telemetry tools root cause can read, as the binding flattens them, each to the
+# server it reads. The one list: the v3 engine keys its source adapters on it and
+# refuses to load if they disagree, and a handoff starts no root-cause run unless one
+# of these is bound (core/workflows/playbook_resolver.py root_cause_reads).
+reads:
+  splunk-selfhosted_splunk_execute: splunk-selfhosted
 
 conclusion: prose
 

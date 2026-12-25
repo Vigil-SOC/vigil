@@ -149,7 +149,11 @@ from core.workflows.run_status import (
     write_investigation_status,
 )
 from core.workflows.workflow_run_service import WorkflowRunService
-from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
+from core.workflows.workflows_service import (
+    AGENT_RUN_PREFIX,
+    WorkflowsService,
+    is_hunt_like,
+)
 from services.daemon.plan_generator import (
     _infer_title,
     generate_initial_context,
@@ -2905,6 +2909,17 @@ class Orchestrator:
         state = generate_initial_state(inv_id, workflow_id, case_id, findings)
         self.workdir.write_state(inv_id, state)
 
+        # A run with no hypothesis board (anything not hunt-like) reads its goal
+        # only from the brief. An unknown workflow or kind keeps today's no-goal
+        # brief here; enqueue is where it is refused.
+        goal = None
+        if hypothesis:
+            try:
+                if not is_hunt_like(self._declared_run_kind(workflow_id)):
+                    goal = hypothesis
+            except ValueError:
+                pass
+
         self.workdir.write_file(
             inv_id,
             "context.md",
@@ -2912,8 +2927,7 @@ class Orchestrator:
                 findings,
                 case_id,
                 document,
-                # One agent on its own has no board; its goal rides in the brief.
-                goal=hypothesis if workflow_id.startswith(AGENT_RUN_PREFIX) else None,
+                goal=goal,
                 # A decoy read can be staged to draw a hunt: no description.
                 metadata_only=trigger_type == DECOY_TRIGGER,
             ),

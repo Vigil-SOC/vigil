@@ -100,6 +100,7 @@ from core.detections.inventory import (
     accurate,
     caught,
     defender,
+    defender_sees,
     kibana,
     quiet,
     readers,
@@ -941,8 +942,8 @@ def _remove_unconfigured(configured: List[str]) -> int:
 
 def sync_repos() -> List[Any]:
     """Read every configured repo, Wazuh, Kibana, Splunk, Sentinel and Defender, and sync each, checking
-    Wazuh, Kibana and Splunk rules' Quiet and Sees, then their Accurate and
-    Caught.
+    Wazuh, Kibana and Splunk rules' Quiet and Sees and Defender rules' Sees, then
+    their Accurate and Caught.
 
     One failing source skips only itself.
     """
@@ -976,7 +977,10 @@ def sync_repos() -> List[Any]:
             reports.append(splunk_sees.sweep(splunk_config))
         # A read-only copy of the workspace's analytics rules: no search sweeps.
         reports.append(_sync_azure_sentinel())
-        reports.append(_sync_microsoft_defender())
+        defender_report = _sync_microsoft_defender()
+        reports.append(defender_report)
+        if not (defender_report.error or defender_report.skipped):
+            reports.append(defender_sees.sweep())
         reports.append(accurate.sweep())
         # Verdicts at most once a day; each sync, a shadow copy not yet passing is
         # searched once per matching emulated step, from its SIEM's budget.
