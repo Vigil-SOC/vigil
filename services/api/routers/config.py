@@ -2986,6 +2986,8 @@ class SiteZone(BaseModel):
     name: str
     selectors: list[str]
     description: Optional[str] = None
+    # Purdue level (#7206): "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
     file: str
     line: int
     # The owners whose selectors overlap this zone's.
@@ -3070,6 +3072,8 @@ class SiteLink(BaseModel):
     to: str
     # A port, an admin-type service name, or "any".
     service: Union[int, str]
+    # False when people say the link should not be there (#7206); absent means expected.
+    expected: bool = True
     file: str
     line: int
 

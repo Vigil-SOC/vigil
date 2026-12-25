@@ -1292,6 +1292,9 @@ def traffic_section(
     items = row.get("items") or {}
     jewels = items.get("crown_jewels") or []
     declared = items.get("links") or []
+    # Links people say should not be there (#7206) are never cover.
+    not_expected = [link for link in declared if link.get("expected") is False]
+    cover = [link for link in declared if link.get("expected") is not False]
     expected_ports = {
         link["service"] for link in declared if isinstance(link["service"], int)
     }
@@ -1387,7 +1390,15 @@ def traffic_section(
             and link["to"] == b
             and not (admin and link["service"] == "any")
             and _service_matches(link["service"], service, expected_ports)
-            for link in declared
+            for link in cover
+        )
+
+    def unwanted(a: str, b: str, service: str) -> bool:
+        return any(
+            link["from"] == a
+            and link["to"] == b
+            and _service_matches(link["service"], service, expected_ports)
+            for link in not_expected
         )
 
     def change(key: tuple, source: str, seen: set[date]) -> tuple[str, Optional[date]]:
@@ -1418,9 +1429,13 @@ def traffic_section(
         line: dict[str, Any] = {"from": a, "to": b, "service": service}
         # Direction is not known only when no source could tell it on any day.
         known = any(p["known"] for p in per_source.values())
-        if a == f"administrators:{jewel_name}":
+        administrators = a == f"administrators:{jewel_name}"
+        is_covered = administrators or covered(a, b, service, admin)
+        if unwanted(a, b, service):
+            line["state"] = "not_expected"
+        elif administrators:
             line["state"] = "declared"
-        elif covered(a, b, service, admin):
+        elif is_covered:
             line["state"] = "expected"
         else:
             line["state"] = "undeclared"
@@ -1477,7 +1492,8 @@ def traffic_section(
             line.pop("change", None)
             blocked_lines.append(line)
             continue
-        if admin and line["state"] == "undeclared":
+        # site.admin_access keeps its meaning: not expected is not cover.
+        if admin and not is_covered:
             label = f"{jewel_name} from {a} over {service}"
             if not known:
                 line["fails"] = False
@@ -1500,6 +1516,15 @@ def traffic_section(
         lines.append(line)
 
     def rank(line: dict) -> tuple:
+        # Seen links people said should not be there come first of all.
+        if line["state"] == "not_expected":
+            return (
+                -1,
+                not line.get("fails"),
+                line["from"],
+                line["to"],
+                line["service"],
+            )
         group = {"undeclared": 0, "expected": 1, "declared": 2}[line["state"]]
         if group == 0:
             group = 0 if line.get("admin") else 1 if line.get("change") == "new" else 2
@@ -1541,8 +1566,7 @@ def traffic_section(
         merged.append(line)
 
     expected = [
-        _expected_state(link, links, state, days, row, expected_ports)
-        for link in declared
+        _expected_state(link, links, state, days, row, expected_ports) for link in cover
     ]
     section: dict[str, Any] = {
         "window": {
@@ -1554,6 +1578,11 @@ def traffic_section(
         "links": merged[:_LINK_LIMIT],
         "blocked": blocked_lines[:_LINK_LIMIT],
         "expected": expected,
+        # Declared not expected: "seen" is the notable state here.
+        "not_expected": [
+            _expected_state(link, links, state, days, row, expected_ports)
+            for link in not_expected
+        ],
         "checked_at": stamp,
     }
     if window_days > KEEP_DAYS:
@@ -1564,7 +1593,7 @@ def traffic_section(
         section["blocked_left_out"] = len(blocked_lines) - _LINK_LIMIT
     if not compared_before:
         section["nothing_to_compare"] = True
-    if not declared:
+    if not cover:
         section["no_expected"] = True
     if not sources:
         section["not_checked"] = "not checked: no source has read site traffic yet"
