@@ -566,7 +566,7 @@ def _deliver(
         late = None
         failed.append("case")
     if late:
-        step("after_close", _note_after_close, origin, run_id, update)
+        step("after_close", _after_close, origin, run_id, update)
     elif late is False and origin and not gone:
         step(
             "report",
@@ -634,7 +634,7 @@ def _deliver(
         settle_case(origin)
         # Closed after the read above: the one note a late run leaves, as if late.
         if sealed:
-            step("after_close", _note_after_close, origin, run_id, update)
+            step("after_close", _after_close, origin, run_id, update)
 
     # A threat hunt that proved a compromise tees up the backward root-cause run.
     # Computed once: an RCA's own handoff
@@ -879,7 +879,9 @@ def _closed_by(case_id: str) -> Optional[str]:
 
 # Both ways, once: link_cases skips a direction already there, so a second arrival
 # adds nothing. The built-in reader, as intake's own link: the case may be restricted.
-def _link_handoff_case(new_id: str, closed_id: str, run_id: str) -> bool:
+def _link_handoff_case(
+    new_id: str, closed_id: str, run_id: str, notes: Optional[str] = None
+) -> bool:
     from core.auth.permissions import builtin_reader
     from core.cases.case_records_service import link_cases
     from core.storage.service import OPEN, in_database
@@ -892,7 +894,7 @@ def _link_handoff_case(new_id: str, closed_id: str, run_id: str) -> bool:
                 closed_id,
                 relationship_type="related_to",
                 created_by=ORCHESTRATOR_ACTOR,
-                notes=f"Handed off by run {run_id} after this case was closed",
+                notes=notes or f"Handed off by run {run_id} after this case was closed",
                 wait=True,
                 write=OPEN,
             )
@@ -1642,7 +1644,13 @@ def _stopped_by(run_id: str, update: TerminalUpdate) -> Optional[str]:
 
 # What a run that delivers to a closed case leaves: one activity, once, and
 # nothing else on the case. Its report, proposals and cited alerts stay with the run.
-def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+def _note_after_close(
+    case_id: str,
+    run_id: str,
+    update: TerminalUpdate,
+    opened: Optional[str] = None,
+    decided: Optional[str] = None,
+) -> None:
     from core.storage.service import OPEN
 
     stopped_by = _stopped_by(run_id, update) if update.outcome != "completed" else None
@@ -1665,7 +1673,15 @@ def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None
             f"{n} proposed action{'s' if n != 1 else ''} not raised: the case is closed"
         )
     disposition = (update.disposition or "").strip().lower()
-    if disposition == "malicious" or titles:
+    if opened:
+        lines.append(
+            f"It ended in an alarm, raised on linked case {opened}"
+            + {
+                "corrected": "; this case's conclusion was corrected to attack confirmed",
+                "questioned": "; this case's conclusion is in question",
+            }.get(decided or "", "")
+        )
+    elif disposition == "malicious" or titles:
         lines.append(
             "It ended in an alarm and did not reopen the case: reopen it to act on this"
         )
@@ -1684,10 +1700,166 @@ def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None
             "handoffs": titles,
             "proposed_actions": len(update.proposed_actions),
             "run_link": link,
+            **({"opened_case": opened, "conclusion": decided} if opened else {}),
         },
         once=True,
         write=OPEN,  # Vigil's note about ending the work: never sealed (#6967)
     )
+
+
+# The case a late upheld attack opens (#7171), keyed on the run as a handoff's is.
+def _late_case_id(run_id: str, case_id: str) -> str:
+    return handoff_case_id(run_id, f"after-close:{case_id}")
+
+
+def _late_reading(case_id: str, run_id: str, new_id: str) -> Dict[str, Any]:
+    """What the late branch decides on: the closed case's standing conclusion,
+    readers and title, whether it was merged away, whether this run's note is
+    already on it, and whether ``new_id`` exists. Raises when unread: the
+    delivery retries."""
+    from core.cases.agent_closure import service_session
+    from core.storage.case_merges import edges
+    from core.storage.models import Case, CaseClosureInfo
+
+    with service_session() as session:
+        case = session.get(Case, case_id)
+        closure = session.get(CaseClosureInfo, case_id)
+        return {
+            "standing": closure.closure_category if closure else None,
+            "readers": list(case.reader_principal_ids or []) or None,
+            "reader_teams": list(case.reader_team_ids or []) or None,
+            "title": case.title,
+            # A merged-away case's survivor already holds its alerts.
+            "merged": case_id in edges(session),
+            "noted": any(
+                isinstance(a, dict)
+                and a.get("activity_type") == "agent_run_after_close"
+                and (a.get("details") or {}).get("run_id") == run_id
+                for a in case.activities or []
+            ),
+            "existed": session.get(Case, new_id) is not None,
+        }
+
+
+def _decided_from(case_id: str, new_id: str) -> Optional[str]:
+    """What an earlier delivery did to the closed case from ``new_id``, if anything."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import CaseClosureInfo
+
+    with service_session() as session:
+        if (
+            held_challenges._standing_close_entry(session, case_id).get("from_case")
+            == new_id
+        ):
+            return "corrected"
+        challenge = getattr(session.get(CaseClosureInfo, case_id), "challenge", None)
+    if isinstance(challenge, dict) and new_id in {
+        challenge.get("from_case"),
+        *(
+            p.get("from_case")
+            for p in challenge.get("evidence") or []
+            if isinstance(p, dict)
+        ),
+    }:
+        return "questioned"
+    return None
+
+
+def _cited_findings(run_id: str) -> List[str]:
+    """The alert ids the run's evidence rows cite, read on the app's loop."""
+    from functools import partial
+
+    from anyio import from_thread
+
+    from core.agents.projections import read_projection
+    from core.workflows.workflows_router import _cited_ids
+
+    # Every evidence row, not a hunt's usual newest ones.
+    folded = (
+        from_thread.run(
+            partial(read_projection, run_id, evidence_limit=10_000, strict=True)
+        )
+        or {}
+    )
+    rows = [r for r in folded.get("evidence") or [] if isinstance(r, dict)]
+    return list(dict.fromkeys(one for r in rows for one in _cited_ids(r)))
+
+
+# A run delivering to a closed case. An upheld attack the standing conclusion did
+# not say opens one linked case with the alarm, whoever closed the old one, and a
+# no-attack conclusion is corrected or put in question from it (#7171). An
+# attack_blocked close stays note-only: the run cannot say the attack succeeded.
+def _after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+    from core.cases.case_sla_service import case_title, open_case
+    from core.cases.closure import closure_says_real
+    from core.storage.database_data_service import DatabaseDataService
+
+    new_id = _late_case_id(run_id, case_id)
+    seen = _late_reading(case_id, run_id, new_id)
+    # The note is written last: once it is there, this delivery already finished.
+    if seen["noted"]:
+        return
+    data = DatabaseDataService()
+    existed = seen["existed"]
+    upheld = (
+        update.outcome == "completed"
+        and (update.disposition or "").strip().lower() == "malicious"
+        and review_of_run_id(run_id) == "upheld"
+    )
+    if not existed and not (
+        upheld
+        and closure_says_real(seen["standing"]) is not True
+        and not seen["merged"]
+    ):
+        _note_after_close(case_id, run_id, update)
+        return
+    cited = _cited_findings(run_id)
+    if not existed:
+        what = update.title or seen["title"]
+        opened = open_case(
+            data,
+            title=case_title(f"Attack found after {case_id} closed: {what}"),
+            # create_case links only the ids that name a finding.
+            finding_ids=cited,
+            priority="high",
+            description=(
+                f"{update.summary}\n\n_Run {run_id} upheld this attack after "
+                f"case {case_id} was closed as {seen['standing'] or 'unspecified'}._\n"
+            ),
+            case_id=new_id,
+            readers=seen["readers"],
+            reader_teams=seen["reader_teams"],
+        )
+        # Nothing back: a concurrent delivery won the insert, or it failed.
+        if not opened and not _case_exists(data, new_id):
+            raise RuntimeError(f"could not open {new_id} for run {run_id}")
+    if not _link_handoff_case(
+        new_id,
+        case_id,
+        run_id,
+        notes=f"Run {run_id} upheld an attack after {case_id} was closed",
+    ):
+        raise RuntimeError(f"could not link {new_id} to {case_id}")
+    try:
+        case_alarm.confirm(new_id, run_id, conclusion=case_alarm.INVESTIGATED)
+    except CaseClosed:
+        # A person closed the new case since: no alarm, the rest still lands.
+        logger.info("run %s: linked case %s is closed, no alarm", run_id, new_id)
+    # Only a no-attack conclusion is acted on; an undecided one is left alone.
+    decided = _decided_from(case_id, new_id)
+    if decided is None and closure_says_real(seen["standing"]) is False:
+        decided = held_challenges._decide(
+            run_id,
+            new_id,
+            held_challenges.held_call(
+                case_id,
+                ClosureCategory.ATTACK_CONFIRMED.value,
+                (update.summary or update.reason).strip(),
+                cited,
+                seen["standing"],
+            ),
+        )
+    _note_after_close(case_id, run_id, update, new_id, decided)
 
 
 def _already_closed(case_id: str) -> bool:
