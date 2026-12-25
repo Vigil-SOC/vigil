@@ -10,7 +10,7 @@ import logging
 import re
 import uuid
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, select
@@ -21,6 +21,8 @@ from core.cases.case_records_service import case_to_read, case_to_write
 from core.cases.linked_entities import LINKED_SOURCE
 from core.exceptions import NotFoundError
 from core.memory.case_distil import flag_mark
+from core.memory.entity_keys import entity_key, text_entity_keys
+from core.memory.recall_contract import ENTITY_KEY_TYPES
 from core.storage.case_indicators import context_indicators, intake_use
 from core.storage.defang import defang, trim_edges
 from core.storage.models import (
@@ -103,6 +105,108 @@ _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 # The entity list names these, not the IOC list.
 _ENTITY_TYPES = ("user", "process")
+
+# --- The do-not-share list (#6958) --------------------------------------------
+
+# Dotted names and IPv4 addresses inside text, ``_`` counting as a separator
+# (file names); no TLD check, so an internal name (corp.example) counts.
+_NAME = re.compile(
+    r"(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?![a-z0-9-])", re.I
+)
+_IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)")
+# Fields of an indicator that go out beside its value: emptied, not dropped.
+WITHHELD_FIELDS = ("context", "source", "tags", "threat_level")
+
+
+def _runs(name: str) -> List[str]:
+    """Every run of labels in a dotted name, so a name's parents and a name
+    inside a longer one (``vpn.corp.example.zip``) are both tested."""
+    labels = name.strip(".").lower().split(".")
+    n = len(labels)
+    return [".".join(labels[i:j]) for i in range(n) for j in range(i + 1, n + 1)]
+
+
+def share_keys(text: Any, ioc_type: Optional[str] = None) -> List[str]:
+    """The Entity Keys a value is tested as against the do-not-share list.
+
+    The value itself as its own type, the addresses, URLs, emails and hashes
+    in it, each URL's host and email's domain, and every dotted name in it
+    with each of its parent domains (any run of its labels).
+    """
+    raw = defang(trim_edges(str(text or "")))
+    if not raw:
+        return []
+    t = (ioc_type or "").lower()
+    keys = list(text_entity_keys(raw))
+    # A type with no Entity Key (hostname, other) may still name a host or user.
+    types = (t,) if t in ENTITY_KEY_TYPES else ("host", "user")
+    keys += [entity_key(kind, raw) for kind in types]
+    # The value itself and each URL's host may be a bare address.
+    for host in [raw] + [k[4:] for k in keys if k.startswith("url:")]:
+        try:
+            host = urlsplit(host).hostname or host if "://" in host else host
+            keys.append(f"ip:{ipaddress.ip_address(host.strip('[]'))}")
+        except ValueError:
+            pass
+    # Octets as numbers, so 203.0.113.007 is 203.0.113.7.
+    keys += [
+        "ip:" + ".".join(str(int(o)) for o in m.group(0).split("."))
+        for m in _IPV4.finditer(raw)
+    ]
+    for name in dict.fromkeys(m.group(0).lower() for m in _NAME.finditer(raw)):
+        keys.append(entity_key("host", name))
+        keys += [entity_key("domain", d) for d in _runs(name)]
+    return [k for k in dict.fromkeys(keys) if k]
+
+
+def do_not_share(row: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Every selector of the applied site's ``do_not_share`` list; [] with none.
+
+    A fresh read, strict: a site never read raises ``SiteUnreadable`` rather
+    than letting everything out.
+    """
+    from core import site
+
+    row = site.applied_site(fresh=True, strict=True) if row is None else row
+    if not site.declared(row):
+        return []
+    items = (row.get("items") or {}).get("do_not_share") or []
+    return [s for item in items for s in item.get("selectors") or []]
+
+
+def _listed(selectors: List[str], text: Any, ioc_type: Optional[str] = None) -> bool:
+    from core.site import selector_matches
+
+    keys = share_keys(text, ioc_type)
+    return any(selector_matches(s, k) for s in selectors for k in keys)
+
+
+def withhold(
+    rows: Iterable[Dict[str, Any]], selectors: Optional[List[str]] = None
+) -> Tuple[List[Dict[str, Any]], int]:
+    """The rows the do-not-share list lets out, and how many it left out.
+
+    Each row is a dict with ``type`` and ``value``. A row whose value matches a
+    selector is left out; a match in one of ``WITHHELD_FIELDS`` empties that
+    field (a list field when any of its entries matches) and the row stays.
+    The one check every outbound share of case indicators calls.
+    """
+    selectors = do_not_share() if selectors is None else selectors
+    rows = list(rows)
+    if not selectors:
+        return rows, 0
+    kept: List[Dict[str, Any]] = []
+    for row in rows:
+        if _listed(selectors, row.get("value"), row.get("type")):
+            continue
+        row = dict(row)
+        for field in WITHHELD_FIELDS:
+            value = row.get(field)
+            parts = value if isinstance(value, list) else [value]
+            if any(_listed(selectors, p) for p in parts if p):
+                row[field] = [] if isinstance(value, list) else None
+        kept.append(row)
+    return kept, len(rows) - len(kept)
 
 
 class CaseIOCService:
@@ -496,88 +600,102 @@ class CaseIOCService:
 
     def _export_rows(
         self, case_id: str, session: Session
-    ) -> List[Tuple[CaseIOC, bool]]:
-        """Each recorded IOC with whether a false-positive mark covers it (any spelling or IP role)."""
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """Each recorded IOC as a plain row with its false-positive mark (any
+        spelling or IP role), after the do-not-share list; and how many it left out."""
         iocs = self.get_case_iocs(case_id, session=session)
         marked = marked_keys(session, [case_id]).get(case_id, set())
-        return [(i, mark_key(i.ioc_type, i.value) in marked) for i in iocs]
+        iso = lambda d: d.isoformat() if d else None  # noqa: E731
+        return withhold(
+            {
+                "ioc_id": i.ioc_id,
+                "type": i.ioc_type,
+                "value": i.value,
+                "threat_level": i.threat_level,
+                "confidence": i.confidence,
+                "source": i.source,
+                "first_seen": iso(i.first_seen),
+                "last_seen": iso(i.last_seen),
+                "tags": i.tags,
+                "context": i.context,
+                "is_false_positive": mark_key(i.ioc_type, i.value) in marked,
+                "created_at": iso(i.created_at),
+                "updated_at": iso(i.updated_at),
+            }
+            for i in iocs
+        )
 
-    def export_iocs_json(self, case_id: str, session: Optional[Session] = None) -> str:
-        """Export case IOCs as JSON, each with its false-positive mark."""
+    def export_iocs_json(
+        self, case_id: str, session: Optional[Session] = None
+    ) -> Tuple[str, int]:
+        """Case IOCs as JSON, each with its false-positive mark; and how many
+        the do-not-share list left out."""
         with unit_of_work(session) as session:
-            ioc_list = [
-                {
-                    "type": ioc.ioc_type,
-                    "value": ioc.value,
-                    "threat_level": ioc.threat_level,
-                    "confidence": ioc.confidence,
-                    "source": ioc.source,
-                    "first_seen": (
-                        ioc.first_seen.isoformat() if ioc.first_seen else None
-                    ),
-                    "last_seen": ioc.last_seen.isoformat() if ioc.last_seen else None,
-                    "tags": ioc.tags,
-                    "context": ioc.context,
-                    "is_false_positive": fp,
-                }
-                for ioc, fp in self._export_rows(case_id, session)
+            rows, withheld = self._export_rows(case_id, session)
+            out = [
+                {k: r[k] for k in r if k not in ("ioc_id", "created_at", "updated_at")}
+                for r in rows
             ]
-            return json.dumps(ioc_list, indent=2)
+            return json.dumps(out, indent=2), withheld
 
-    def export_iocs_csv(self, case_id: str, session: Optional[Session] = None) -> str:
-        """Export case IOCs as CSV; the mark is the last column so earlier positions hold."""
+    def export_iocs_csv(
+        self, case_id: str, session: Optional[Session] = None
+    ) -> Tuple[str, int]:
+        """Case IOCs as CSV (the mark last, so earlier positions hold); and how
+        many the do-not-share list left out."""
         with unit_of_work(session) as session:
+            rows, withheld = self._export_rows(case_id, session)
             lines = [
                 "type,value,threat_level,confidence,source,first_seen,last_seen,"
                 "is_false_positive"
             ]
-            for ioc, fp in self._export_rows(case_id, session):
+            for r in rows:
                 lines.append(
-                    f'{ioc.ioc_type},{ioc.value},{ioc.threat_level or ""},'
-                    f'{ioc.confidence or ""},{ioc.source or ""},'
-                    f'{ioc.first_seen.isoformat() if ioc.first_seen else ""},'
-                    f'{ioc.last_seen.isoformat() if ioc.last_seen else ""},'
-                    f"{str(fp).lower()}"
+                    f'{r["type"]},{r["value"]},{r["threat_level"] or ""},'
+                    f'{r["confidence"] or ""},{r["source"] or ""},'
+                    f'{r["first_seen"] or ""},{r["last_seen"] or ""},'
+                    f'{str(r["is_false_positive"]).lower()}'
                 )
-            return "\n".join(lines)
+            return "\n".join(lines), withheld
 
     def export_iocs_stix(
         self, case_id: str, session: Optional[Session] = None
-    ) -> Tuple[Dict, int]:
-        """Export case IOCs as a STIX 2.1 bundle.
-
-        Returns the bundle and how many values it left out for having no valid
-        STIX pattern. False positives are left out too, but not counted.
-        """
+    ) -> Tuple[Dict, Dict[str, int]]:
+        """Case IOCs as a STIX 2.1 bundle, and what it left out: ``withheld`` by
+        the do-not-share list, ``false_positives``, and ``skipped`` for having
+        no valid STIX pattern."""
         with unit_of_work(session) as session:
             bundle = {
                 "type": "bundle",
                 "id": f"bundle--{uuid.uuid5(_STIX_NAMESPACE, f'case:{case_id}')}",
                 "objects": [],
             }
-            skipped = 0
-            for ioc, fp in self._export_rows(case_id, session):
-                if fp:
+            rows, withheld = self._export_rows(case_id, session)
+            left = {"withheld": withheld, "false_positives": 0, "skipped": 0}
+            for r in rows:
+                if r["is_false_positive"]:
+                    left["false_positives"] += 1
                     continue
-                pattern = self._map_ioc_to_stix_type(ioc.ioc_type, ioc.value)
+                pattern = self._map_ioc_to_stix_type(r["type"], r["value"])
                 if pattern is None:
-                    skipped += 1
+                    left["skipped"] += 1
                     continue
+                sid = uuid.uuid5(_STIX_NAMESPACE, f"ioc:{r['ioc_id']}")
                 # Naive UTC timestamps, so "Z" is the right suffix.
                 stix_obj = {
                     "type": "indicator",
                     "spec_version": "2.1",
-                    "id": f"indicator--{uuid.uuid5(_STIX_NAMESPACE, f'ioc:{ioc.ioc_id}')}",
-                    "created": ioc.created_at.isoformat() + "Z",
-                    "modified": ioc.updated_at.isoformat() + "Z",
+                    "id": f"indicator--{sid}",
+                    "created": r["created_at"] + "Z",
+                    "modified": r["updated_at"] + "Z",
                     "pattern": pattern,
                     "pattern_type": "stix",
-                    "valid_from": (ioc.first_seen or utcnow()).isoformat() + "Z",
+                    "valid_from": (r["first_seen"] or utcnow().isoformat()) + "Z",
                 }
-                if ioc.threat_level:
-                    stix_obj["labels"] = [ioc.threat_level]
+                if r["threat_level"]:
+                    stix_obj["labels"] = [r["threat_level"]]
                 bundle["objects"].append(stix_obj)
-            return bundle, skipped
+            return bundle, left
 
     @staticmethod
     def _map_ioc_to_stix_type(ioc_type: str, value: str) -> Optional[str]:
