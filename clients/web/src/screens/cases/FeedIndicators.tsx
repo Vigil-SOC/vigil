@@ -3,8 +3,8 @@ import { casesApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { UtcTime } from '../../shared/UtcTime'
 import { useAuth } from '../../contexts/AuthContext'
-import { SectionCard, useResource } from './CaseSections'
-import { errorDetail } from './caseFormat'
+import { EDIT_ACCESS, SectionCard, useResource } from './CaseSections'
+import { refusedText } from './caseFormat'
 import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
 
 type Listing = Schema<'CaseIndicatorConfirmationsResponse'>
@@ -49,7 +49,9 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
   const [busy, setBusy] = useState<string | null>(null)
   const [writeError, setWriteError] = useState<string | null>(null)
   const [refused, setRefused] = useState<Refused | null>(null)
-  const canWrite = useAuth().hasPermission('cases.write')
+  const { can, refreshUser } = useAuth()
+  // One rule for both: ticking is the PUT, unticking the DELETE.
+  const canTick = can('put /api/cases/{case_id}/indicator-confirmations/{stix_id}') && can('delete /api/cases/{case_id}/indicator-confirmations/{stix_id}')
   const items = data?.indicators || []
   if (!items.length) return null
 
@@ -62,7 +64,7 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
     } catch (e) {
       const shut = refusedBy(e, () => void toggle(item, seen))
       if (shut) setRefused(shut)
-      else setWriteError(errorDetail(e, 'Couldn’t save the confirmation'))
+      else setWriteError(refusedText(e, 'Couldn’t save the confirmation', refreshUser, reload))
       return
     } finally {
       setBusy(null)
@@ -74,7 +76,7 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
   const list = (
     <>
       <p className="muted feed-ind-note">
-        Tick one only if the evidence shows that indicator was really seen. Closing the case confirms nothing.
+        {canTick ? 'Tick one only if the evidence shows that indicator was really seen. Closing the case confirms nothing.' : EDIT_ACCESS}
       </p>
       {data?.restricted && <p className="muted feed-ind-note">This case is restricted, so its confirmations are not counted.</p>}
       {refused && <ClosedRefusal refused={refused} onDismiss={() => setRefused(null)} />}
@@ -82,16 +84,21 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
       <ul className="side-rows">
         {items.map((i) => (
           <li key={i.stix_id}>
-            <label className="feed-ind-check">
-              <input
-                type="checkbox"
-                aria-label={`${i.value}: this indicator was really seen`}
-                checked={i.confirmed}
-                disabled={!canWrite || busy !== null}
-                onChange={(e) => void toggle(i, e.target.checked)}
-              />
-              <span className="side-row-main mono" title={i.value || undefined}>{i.value}</span>
-            </label>
+            {canTick ? (
+              <label className="feed-ind-check">
+                <input
+                  type="checkbox"
+                  aria-label={`${i.value}: this indicator was really seen`}
+                  checked={i.confirmed}
+                  disabled={busy !== null}
+                  onChange={(e) => void toggle(i, e.target.checked)}
+                />
+                <span className="side-row-main mono" title={i.value || undefined}>{i.value}</span>
+              </label>
+            ) : (
+              // Read-only: the value, with "Confirmed by …" below saying whether it was ticked.
+              <div className="side-row-main mono" title={i.value || undefined}>{i.value}</div>
+            )}
             <div className="side-meta mono feed-ind-pattern" title={i.pattern || undefined}>{i.pattern || i.stix_id}</div>
             <div className="side-meta">
               {[(i.indicator_type || '').toUpperCase(), 'OpenCTI', i.offered ? '' : 'No longer matched on this case', i.confirmed ? `Confirmed by ${i.confirmed_by}${i.confirmed_by_kind === 'agent' ? ' (agent)' : ''}` : ''].filter(Boolean).join(' · ')}

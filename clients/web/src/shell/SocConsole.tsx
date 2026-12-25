@@ -48,8 +48,8 @@ import SupervisoryScreen from '../screens/supervisory/SupervisoryScreen'
 import HealthScreen from '../screens/health/HealthScreen'
 import HomeScreen from '../screens/home/HomeScreen'
 import ReportScreen from '../screens/report/ReportScreen'
-import ReviewScreen from '../screens/review/ReviewScreen'
 import SiteMapScreen from '../screens/sitemap/SiteMapScreen'
+import ReviewScreen from '../screens/review/ReviewScreen'
 import {
   HOME_SETUP_HREF,
   SETUP_HIDDEN_CHANGED,

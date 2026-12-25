@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type React
 import { Link, useSearchParams } from 'react-router-dom'
 import { DataTable, type ColumnDef } from '../../shared/DataTable'
 import { Icon } from '../../shared/icons'
-import { FilterChip } from '../../shared/FilterChip'
 import { usePageSnapshot } from '../../shell/pageSnapshot'
 import { InfoTip } from '../../shared/InfoTip'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -23,6 +22,7 @@ import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
 import { SavedViews } from '../../shared/SavedViews'
+import { FilterChip } from '../../shared/FilterChip'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
@@ -40,7 +40,7 @@ const PAGE_DESC_OFF =
   'Every incoming alert and what triage did with it. Agents pick alerts up only while AutoOps is on; check that grouping looks right.'
 
 type Phase = 'loading' | 'error' | 'ready'
-type FilterKey = 'kind' | 'source' | 'state'
+type FilterKey = 'kind' | 'source' | 'state' | 'zone'
 
 const DETECTION = 'detection'
 const QUEUED = 'queued'
@@ -163,7 +163,7 @@ function Filters({
   source: string
   state: string
   zone: string
-  setFilter: (key: FilterKey | 'zone', value: string) => void
+  setFilter: (key: FilterKey, value: string) => void
   clear: () => void
 }) {
   const { counts } = data
@@ -176,7 +176,7 @@ function Filters({
   const filtered = Boolean(kind || source || state || zone)
 
   // the first option is All; each option carries its count, zeros stay selectable
-  const menu = (key: FilterKey, options: { value: string; label: string; dot?: string; title?: string }[]) => [
+  const menu = (key: Exclude<FilterKey, 'zone'>, options: { value: string; label: string; dot?: string; title?: string }[]) => [
     { value: '', label: 'All', count: counts.total },
     ...options.map((o) => ({ ...o, dot: o.dot && `var(--${o.dot})`, count: counts[key][o.value] ?? 0 })),
   ]
@@ -200,7 +200,7 @@ function Filters({
           <InfoTip label={data.arrival_info} text={data.arrival_info} align="start" />
         </span>
         <Select name="What happened" value={state} options={menu('state', states)} onSelect={(v) => setFilter('state', v)} />
-        {/* set by a Site map link; the counts in the menus ignore it */}
+        {/* set by a Site map link */}
         {zone && (
           <FilterChip
             list
@@ -587,7 +587,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const loadedFilter = useRef('')
 
   // one URL update for any number of params, so none reads stale searchParams
-  const setFilters = (values: Partial<Record<FilterKey | 'zone', string>>) => {
+  const setFilters = (values: Partial<Record<FilterKey, string>>) => {
     const next = new URLSearchParams(searchParams)
     for (const [key, value] of Object.entries(values)) {
       if (value) next.set(key, value)
@@ -595,7 +595,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     }
     setSearchParams(next, { replace: true })
   }
-  const setFilter = (key: FilterKey | 'zone', value: string) => setFilters({ [key]: value })
+  const setFilter = (key: FilterKey, value: string) => setFilters({ [key]: value })
   const waitingOn = kind === DETECTION && state === QUEUED
   const toggleWaiting = () => setFilters(waitingOn ? { kind: '', state: '' } : { kind: DETECTION, state: QUEUED })
 
@@ -725,7 +725,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     },
   ], [openCase, openId, data, autoOpsOff])
 
-  const filtered = Boolean(kind || source || state || zone)
+  const filtered = Boolean(kind || source || state)
 
   return (
     <div className="tq-page">
@@ -747,14 +747,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
       {phase === 'loading' && <EmptyState loading icon="clock" title="Loading triage…" />}
       {phase === 'error' && refused && <EmptyState icon="lock" title="Triage not shown" body="Your role can’t read the triage queue." />}
       {phase === 'error' && !refused && (
-        <EmptyState
-          error
-          icon="alert"
-          title="Couldn’t load triage"
-          primary={{ label: 'Retry', onClick: load, icon: 'refresh' }}
-          // an undeclared zone is refused: the chip is not shown here, so this is the way out
-          secondary={zone ? { label: `Remove zone ${zone}`, onClick: () => setFilter('zone', ''), icon: 'close' } : undefined}
-        />
+        <EmptyState error icon="alert" title="Couldn’t load triage" primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />
       )}
       {phase === 'ready' && data && (
         <>

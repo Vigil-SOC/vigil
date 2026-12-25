@@ -1,8 +1,14 @@
 """OpenCTI MCP tool server.
 
-Read-only lookups over the OpenCTI GraphQL API: observables and their
-indicators, one indicator's detail, named entities (actors, malware, reports,
-...) and an entity's relationships, or the objects a report names.
+Lookups over the OpenCTI GraphQL API: observables and their indicators, one
+indicator's detail, named entities (actors, malware, reports, ...) and an
+entity's relationships, or the objects a report names.
+
+It also lists ``opencti_share_case`` (#6960), so the tool is offered, classed
+(irreversible) and gated as an outside tool. Vigil's backend answers it, after
+the gate, through the console's own send (``core.cases.opencti_send.share``):
+the send reads the case and the database, which this server, run in the MCP
+runner, never reaches.
 """
 
 import sys
@@ -22,7 +28,10 @@ import mcp.types as types
 
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.opencti.client import (
+    DEFAULT_MARKING,
     ENTITY_QUERIES,
+    MARKINGS,
+    SHARE_TOOL,
     OpenCTIError,
     configured_service,
 )
@@ -100,6 +109,36 @@ async def handle_list_tools():
             },
         ),
         types.Tool(
+            name=SHARE_TOOL,
+            description=(
+                "Send a case closed as resolved to OpenCTI as one report holding the "
+                "named indicators (the case's indicator ids: addresses, domains, URLs, "
+                "hashes), created by the configured organization. Irreversible, so it "
+                "may wait for approval. A later call adds to the same report, whose "
+                "title stays as first sent (default: the case title). A refusal "
+                "comes back as error with its reason."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string"},
+                    "ioc_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 1,
+                    },
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "marking": {
+                        "type": "string",
+                        "enum": list(MARKINGS),
+                        "default": DEFAULT_MARKING,
+                    },
+                },
+                "required": ["case_id", "ioc_ids"],
+            },
+        ),
+        types.Tool(
             name="opencti_get_related",
             description=(
                 "List an OpenCTI entity's relationships in both directions, each capped: "
@@ -128,6 +167,9 @@ async def handle_list_tools():
 
 
 async def handle_call_tool(name: str, arguments: dict | None):
+    if name == SHARE_TOOL:
+        # Never sent here: Vigil's backend answers it (see the module docstring).
+        return result({"error": f"{SHARE_TOOL} runs only through Vigil"})
     service, absent = get_service()
     if service is None:
         return result({"error": f"OpenCTI not configured: missing {', '.join(absent)}"})
