@@ -951,6 +951,11 @@ export const configApi = {
   
   getDemoMode: () => api.get('/config/demo-mode'),
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
+  /** Whether the site has a route to the internet, as an admin stated it (platform.read). */
+  getRouteOut: () => coalesce('route-out', () => api.get<Schema<'RouteOut'>>('/config/route-out')),
+  putRouteOut: (routeOut: boolean) =>
+    // the answer changes Home's setup steps too, so a read already in flight is not reused
+    afterWrite('setup-steps', afterWrite('route-out', api.put<Schema<'RouteOut'>>('/config/route-out', { route_out: routeOut }))),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
   /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
