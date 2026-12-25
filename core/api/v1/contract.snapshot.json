@@ -1595,6 +1595,17 @@
             "title": "Detail",
             "type": "string"
           },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
+          },
           "reopen": {
             "default": true,
             "title": "Reopen",
@@ -4931,6 +4942,17 @@
             ],
             "title": "After Close"
           },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
+          },
           "reason_note": {
             "anyOf": [
               {
@@ -6937,6 +6959,17 @@
             "default": "system",
             "title": "Merged By",
             "type": "string"
+          },
+          "reopen_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopen Reason"
           },
           "source_case_id": {
             "title": "Source Case Id",

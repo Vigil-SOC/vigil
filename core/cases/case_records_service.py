@@ -245,11 +245,24 @@ def run_liveness(session: Session, case_ids: Iterable[str]) -> Dict[str, bool]:
     ):
         live[case_id] = live.get(case_id, False) or status in RUN_CASE_STATE
     # A run still working on a case merged into one of these is working on that one.
-    edges = merges.edges(session)
+    for home in moved_working(session, ids):
+        live[home] = True
+    return live
+
+
+def moved_working(
+    session: Session, case_ids: Iterable[str], edges: Optional[merges.Edges] = None
+) -> Dict[str, Set[str]]:
+    """``{case_id: cases its still-working runs came from}``: runs a merge moved onto
+    the case, by the one merge rule. A case with none is absent."""
+    edges = merges.edges(session) if edges is None else edges
+    ids = list(case_ids)
     feeders = {one: merges.merged_into(edges, one) for one in ids}
     sources = set().union(*feeders.values())
+    found: Dict[str, Set[str]] = {}
     if not sources:
-        return live
+        return found
+    run_case = WorkflowRun.trigger_context["case_id"].astext
     working = [
         (i.case_id, i.created_at)
         for i in session.query(Investigation).filter(
@@ -269,8 +282,8 @@ def run_liveness(session: Session, case_ids: Iterable[str]) -> Dict[str, bool]:
             edges, origin, merges.naive(started) or datetime.min
         )
         if home in feeders and origin in feeders[home]:
-            live[home] = True
-    return live
+            found.setdefault(home, set()).add(origin)
+    return found
 
 
 def _merged_in_finding_ids(session: Session, case_id: str, since: datetime) -> Set[str]:

@@ -625,8 +625,13 @@ def _authority(payload: Mapping[str, Any]) -> Optional[str]:
     if payload.get("from_case"):
         return None
     said = payload.get("authority")
-    if not isinstance(said, Mapping):
-        return "Authority not recorded"
+    return (
+        authority_text(said) if isinstance(said, Mapping) else "Authority not recorded"
+    )
+
+
+def authority_text(said: Mapping[str, Any]) -> str:
+    """The stored authority of a model close, in a sentence."""
     run = f", run {said['run_id']}" if said.get("run_id") else ""
     if said.get("setting") == "workflow":
         tier = str(said.get("tier") or "").capitalize()
