@@ -50,6 +50,7 @@ const CONFLICT_NAME: Record<ConflictField, string> = {
   priority: 'The priority',
   assignee: 'The assignee',
   closed_at: 'The close',
+  unsettled: 'The open work',
 }
 
 export function conflictValue(field: ConflictField, value: string): string {

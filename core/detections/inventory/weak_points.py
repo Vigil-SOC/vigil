@@ -1013,7 +1013,10 @@ def _traffic(
             owners[("zone", frm)] = (
                 []
             )  # internet or undeclared: no file declares an owner
-        if line.get("state") != "undeclared":
+        # A link declared not expected (#7206) is no cover either; "fails" is
+        # set only on admin lines nothing covers.
+        state = line.get("state")
+        if state != "undeclared" and not (state == "not_expected" and "fails" in line):
             continue
         sources = line.get("sources") or []
         change = line.get("change")
@@ -1025,7 +1028,8 @@ def _traffic(
                 "entry": frm,
                 "to": line["to"],
                 "service": service,
-                "evidence": f"undeclared admin-type access from {frm} over {service}",
+                "evidence": f"{'not expected' if line['state'] == 'not_expected' else 'undeclared'} "
+                f"admin-type access from {frm} over {service}",
                 "source": "Day 1 site traffic",
                 "record_at": when,
                 # Each source's days and first and last seen, kept apart, never summed.

@@ -403,7 +403,10 @@ _Avoid_: visibility gap (that is a tool that could not answer), unknown, null re
 What the operator states about the site as files under change control:
 `site/*.md` in the declared directory (`VIGIL_INTENT_DIR`), beside `INTENT.md`.
 Four lists, each item by **Selector**: zones, crown jewels with the mission they
-serve, owners naming a Vigil team, and **Site Blind Spots**. The daemon applies
+serve, owners naming a Vigil team, and **Site Blind Spots**. A zone may state its
+Purdue `level` (0, 1, 2, 3, 3.5 the industrial DMZ, 4 or 5; a crown jewel's level
+is its zone's), and an expected link may say `expected: false`: people say it
+should not be there, only a person states it, and it is never cover (#7206). The daemon applies
 each revision on its own verdict (`site.applied`), refuses a broken one whole
 with file and line and keeps the last good one. It ranks and informs; it never
 closes, permits or acts. A crown jewel is held for a person (`crown_jewel_held`

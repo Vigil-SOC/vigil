@@ -2324,8 +2324,8 @@ export function CasePage({
     }
   }
 
-  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change.
-  const openChallenge = closure?.challenge && !closure.challenge.answered ? closure.challenge : null
+  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change; one ended (#7172) is not open.
+  const openChallenge = closure?.challenge && !closure.challenge.answered && !closure.challenge.ended ? closure.challenge : null
   const challengeCard = closure?.challenge ? (
     <ChallengeCard
       key={closure.challenge.raised_at ?? ''}

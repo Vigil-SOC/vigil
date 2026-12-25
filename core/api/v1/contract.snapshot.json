@@ -1932,6 +1932,31 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "unsettled": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnsettledItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled"
+          },
+          "unsettled_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled Fingerprint"
           }
         },
         "required": [
@@ -2624,7 +2649,7 @@
         "type": "object"
       },
       "CaseFieldConflict": {
-        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now.",
+        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now. ``unsettled`` is the\nfingerprint of the open work a person's close saw (#7151): the response\ncarries the list as it is now.",
         "properties": {
           "current": {
             "anyOf": [
@@ -2655,7 +2680,8 @@
               "status",
               "priority",
               "assignee",
-              "closed_at"
+              "closed_at",
+              "unsettled"
             ],
             "title": "Field",
             "type": "string"
@@ -4646,6 +4672,39 @@
         "title": "CaseUnresolvedFinding",
         "type": "object"
       },
+      "CaseUnsettledResponse": {
+        "description": "An API or outside MCP close refused over open work (#7151). Nothing was\nwritten. Sending ``field`` true closes over it, unless an item is ``unchecked``.",
+        "properties": {
+          "code": {
+            "const": "close_unsettled",
+            "default": "close_unsettled",
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "unsettled": {
+            "items": {
+              "$ref": "#/components/schemas/UnsettledItem"
+            },
+            "title": "Unsettled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "detail",
+          "field",
+          "unsettled"
+        ],
+        "title": "CaseUnsettledResponse",
+        "type": "object"
+      },
       "CaseUpdate": {
         "description": "Case update request.",
         "properties": {
@@ -4671,6 +4730,18 @@
               }
             ],
             "title": "Assignee"
+          },
+          "close_over_open_work": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an API token's or bearer session's close: close over the open work (live runs, open steps) the close would otherwise be refused over. Live runs stop and proposed steps become Not taken. Ignored for anyone else.",
+            "title": "Close Over Open Work"
           },
           "conclusion_no_longer_holds": {
             "anyOf": [
@@ -4765,6 +4836,18 @@
               }
             ],
             "title": "Title"
+          },
+          "unsettled_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a person's close: the ``unsettled_fingerprint`` from closure-dispositions they saw. A new run or step since is a 409 carrying the list now (#7151).",
+            "title": "Unsettled Fingerprint"
           }
         },
         "title": "CaseUpdate",
@@ -5256,6 +5339,35 @@
         "title": "ChallengeAnswerView",
         "type": "object"
       },
+      "ChallengeEndedView": {
+        "description": "How a challenge ended with no answer (#7172): its conclusion was\nreopened, or the attack it rested on no longer stands.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "reason": {
+            "enum": [
+              "reopened",
+              "attack_gone"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ChallengeEndedView",
+        "type": "object"
+      },
       "ChallengeEvidenceView": {
         "description": "One piece of an agent's evidence for its challenge.",
         "properties": {
@@ -5322,6 +5434,16 @@
             ],
             "title": "Conclusion"
           },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeEndedView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "evidence": {
             "default": [],
             "items": {
@@ -5337,6 +5459,22 @@
             },
             "title": "Finding Ids",
             "type": "array"
+          },
+          "from_case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Case"
+          },
+          "from_case_hidden": {
+            "default": false,
+            "title": "From Case Hidden",
+            "type": "boolean"
           },
           "raised_at": {
             "anyOf": [
@@ -5403,6 +5541,18 @@
               }
             ],
             "title": "Answers Challenge"
+          },
+          "close_over_open_work": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an API token's or bearer session's close: close over the open work (live runs, open steps) the close would otherwise be refused over. Live runs stop and proposed steps become Not taken. Ignored for anyone else.",
+            "title": "Close Over Open Work"
           },
           "closure_category": {
             "$ref": "#/components/schemas/ClosureCategory"
@@ -5529,6 +5679,18 @@
             "default": true,
             "title": "Take Ownership",
             "type": "boolean"
+          },
+          "unsettled_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a person's close: the ``unsettled_fingerprint`` from closure-dispositions they saw. A new run or step since is a 409 carrying the list now (#7151).",
+            "title": "Unsettled Fingerprint"
           }
         },
         "required": [
@@ -9902,6 +10064,26 @@
         "title": "UndoRequest",
         "type": "object"
       },
+      "UnsettledItem": {
+        "additionalProperties": true,
+        "description": "One thing a close would leave open (``core.cases.close_check``). Kinds\ngrow (#7190, #7194): read ``reason``; other keys are the kind's ids.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "UnsettledItem",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -13769,13 +13951,16 @@
                     },
                     {
                       "$ref": "#/components/schemas/CaseClosedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseUnsettledResponse"
                     }
                   ],
                   "title": "Response 409 Update Case Api V1 Cases  Case Id  Patch"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`)."
           },
           "422": {
             "content": {
@@ -13929,13 +14114,16 @@
                     },
                     {
                       "$ref": "#/components/schemas/CaseClosedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseUnsettledResponse"
                     }
                   ],
                   "title": "Response 409 Close Case Api V1 Cases  Case Id  Close Post"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`)."
           },
           "422": {
             "content": {
