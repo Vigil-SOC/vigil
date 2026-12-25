@@ -3,15 +3,17 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 
+from core.auth.current_user import get_current_user
 from core.auth.permissions import case_read_clause, permission_gate
 from core.cases.case_status import CLOSED
+from core.cases.run_reports import case_for_reader, reads_run_content
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.case_repository import CaseRepository
-from core.storage.models import Case, CaseSLA, SLAPolicy
+from core.storage.models import Case, CaseSLA, SLAPolicy, User
 from core.storage.schemas import CaseSchema, SLAPolicySchema
 from core.time import utcnow
 
@@ -426,6 +428,7 @@ def get_policy_cases(
     session: UnitOfWorkSession,
     status: Optional[str] = None,
     breached_only: bool = False,
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get all cases using a specific SLA policy.
@@ -457,10 +460,11 @@ def get_policy_cases(
         query = query.filter(CaseSLA.breached.is_(True))
 
     cases = query.all()
+    reads = reads_run_content(current_user.user_id, session)
 
     return {
         "policy_id": policy_id,
-        "cases": CaseSchema.dump_many(cases),
+        "cases": [case_for_reader(c, reads) for c in CaseSchema.dump_many(cases)],
         "total": len(cases),
         "restricted_not_counted": CaseRepository(session).hidden_count(),
     }
