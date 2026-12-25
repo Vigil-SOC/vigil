@@ -2949,6 +2949,16 @@ class SiteSubject(BaseModel):
     line: int
 
 
+class SiteDoNotShare(BaseModel):
+    """Values that must never leave Vigil (#6958): left out of the case
+    indicator exports; alerting, Jira, Slack/Teams and lookups are unaffected."""
+
+    selectors: list[str]
+    why: str
+    file: str
+    line: int
+
+
 class SiteLink(BaseModel):
     """An expected link (#6517): two ends and a service; it forbids nothing."""
 
@@ -3167,6 +3177,8 @@ class SiteContextResponse(BaseModel):
     repositories: list[SiteRepository] = Field(default_factory=list)
     # Keys declared to name one subject (#6581).
     subjects: list[SiteSubject] = Field(default_factory=list)
+    # Values left out of the case indicator exports (#6958).
+    do_not_share: list[SiteDoNotShare] = Field(default_factory=list)
     role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.

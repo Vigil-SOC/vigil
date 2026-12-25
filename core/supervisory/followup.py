@@ -134,7 +134,8 @@ _REAL = tuple(c.value for c in ClosureCategory if closure_says_real(c.value) is 
 _NOT_REAL = tuple(
     c.value for c in ClosureCategory if closure_says_real(c.value) is False
 )
-_DISMISSED = ("agent_run_closed", "agent_run_left_open")
+# A dismissal waiting to close (#7149) is one too.
+_DISMISSED = ("agent_run_closed", "agent_run_left_open", "agent_run_waiting_to_close")
 # Only a dismissal word is one: an agent closing a blocked attempt said it was real.
 _DISMISSAL_WORDS = ("benign", "false_positive")
 # A run that ends in a window can have started any time before it: a hunt can

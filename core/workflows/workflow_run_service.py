@@ -197,6 +197,18 @@ class WorkflowRunService:
             row.step_score = dict(step_score)
         return True
 
+    def update_held_score(self, run_id: str, changes: Mapping[str, Any]) -> bool:
+        """Change a waiting close's stored score (#7149): mark its review queued, or
+        end it with another ``check``. False when the score is no longer held."""
+        db = get_db_manager()
+        with db.session_scope() as session:
+            row = session.get(WorkflowRun, run_id, with_for_update=True)
+            score = row.step_score if row is not None else None
+            if not isinstance(score, dict) or score.get("check") != "held":
+                return False
+            row.step_score = {**score, **changes}
+        return True
+
     def close_held_score(self, run_id: str, bar: Any) -> bool:
         """Move a held score to closed, with the bar the close passed (#6153), at
         most once: a replayed or racing receipt finds it closed and does nothing."""
