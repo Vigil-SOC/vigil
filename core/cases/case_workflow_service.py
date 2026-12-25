@@ -1757,6 +1757,13 @@ class CaseWorkflowService:
                     write=OPEN,
                 )
 
+            # The source's queued requests follow to an open target (#7080). A
+            # closed target (an API merge) leaves them: the daemon drops them.
+            if target.status != "closed":
+                from core.storage.intake_queue import move_queued_requests
+
+                move_queued_requests(session, source_case_id, target_case_id)
+
             if alerts_move and source_finding_ids:
                 elastic_alert_sync.queue(
                     session,
