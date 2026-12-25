@@ -14,10 +14,11 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO
+from core.ingestion.sample_alerts import practice_action_sql
 from core.integrations.bindings import ever_carries, merged, shipped
 from core.memory.recall_contract import EPISODIC_PROSE_CAP, bounded_prose
 from core.response.containment import CEILING_APPROVER
@@ -361,6 +362,8 @@ def reversal_held(
                             else matched
                         ),
                         ApprovalActionRow.approved_at >= utcnow() - HOLD,
+                        # A decision on practice data holds nothing (#7216).
+                        text("NOT " + practice_action_sql()),
                     )
                     .order_by(ApprovalActionRow.approved_at.asc())
                 )

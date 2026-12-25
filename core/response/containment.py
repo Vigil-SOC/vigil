@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.integrations import bindings
 from core.response.approval_service import (
     CONTAINMENT_TYPES,
+    PRACTICE,
+    PRACTICE_WORDS,
     TIMED_OUT,
     ActionStatus,
     ApprovalService,
@@ -38,6 +40,7 @@ from core.response.approval_service import (
     _at,
     _when,
     case_ids_for,
+    practice_action,
     runs_here,
     screen_actions,
     stored_reversibility,
@@ -687,6 +690,12 @@ async def _carry_out(
     params = action.parameters or {}
     tool, args = params["tool"], _args_of(params)
     vendor, vendor_id = _vendor_of(params)
+    if not _undoes(action) and await asyncio.to_thread(practice_action, action):
+        # Practice data is never acted on: what Vigil would have run is recorded.
+        by = claims.username or CEILING_APPROVER
+        base = {"tool": tool, "args": args, "vendor": vendor, "vendor_id": vendor_id}
+        base.update(run_by=by, permitted=await _permitted(action, claims))
+        return await _practised(action, base, service) or action
     with bound_claims(claims), acting_as(claims.username):
         answer, error = await _call(
             registry, tool, args, action.action_id, _ACT_TIMEOUT_MS
@@ -712,6 +721,20 @@ async def _carry_out(
     record_execution(updated, by)
     await _settle(updated)
     return await read_state(updated, registry)
+
+
+async def _practised(
+    action: PendingAction, base: Dict[str, Any], service: ApprovalService
+) -> Optional[PendingAction]:
+    """End an act on practice data recorded and not run (#7216), said on its cases."""
+    from core.response.approval_decisions import record_execution
+
+    done = await asyncio.to_thread(
+        service.mark_practice, action.action_id, {**base, "outcome": PRACTICE_WORDS}
+    )
+    if done is not None:
+        await asyncio.to_thread(record_execution, done, base["run_by"])
+    return done
 
 
 async def _record_result(
@@ -810,6 +833,8 @@ def standing_of(action: PendingAction) -> Dict[str, Any]:
     kind, params = action.action_type, action.parameters or {}
     result, attempt = action.execution_result or {}, action.attempt or {}
     status = action.status
+    if result.get("state") == PRACTICE:
+        return _standing(DOESNT_APPLY, "Doesn't apply: not carried out (practice data)")
     if kind not in DONE_STATE or params.get("undoes"):
         return _standing(
             DOESNT_APPLY, "Doesn't apply: this step leaves nothing in force"
@@ -2014,6 +2039,49 @@ async def finish_direct(
             await asyncio.to_thread(record_execution, updated, by)
     except Exception:  # noqa: BLE001 — the call has been made either way
         logger.exception("result of direct call %s not recorded", action.action_id)
+
+
+def _practice_run(run_id: Optional[str]) -> bool:
+    from core.ingestion.sample_alerts import is_practice_run
+    from core.storage.connection import get_db_manager
+    from core.storage.models import WorkflowRun
+
+    if not run_id:
+        return False
+    with get_db_manager().session_scope() as session:
+        run = session.get(WorkflowRun, run_id)
+        return run is not None and is_practice_run(session, run.trigger_context)
+
+
+async def practice_direct(
+    action: Optional[PendingAction],
+    tool: str,
+    args: Dict[str, Any],
+    run_id: Optional[str],
+    by: str,
+) -> bool:
+    """Whether a run's own call of a gated tool (#7016, or a person's approved
+    checkpoint) is on practice data, so it is not made (#7216). ``action``, the
+    row the call is recorded on, ends recorded and not run."""
+    if action is not None and _undoes(action):
+        return False  # lifting an act already in force always goes ahead
+    practice = await asyncio.to_thread(
+        practice_action if action is not None else _practice_run,
+        action if action is not None else run_id,
+    )
+    if practice and action is not None:
+        params = action.parameters or {}
+        vendor, vendor_id = _vendor_of(params)
+        base = {
+            "tool": tool,
+            "args": args,
+            "vendor": vendor,
+            "vendor_id": vendor_id,
+            "run_by": by,
+            "permitted": params.get("permitted") or {},
+        }
+        await _practised(action, base, ApprovalService())
+    return practice
 
 
 def register() -> None:

@@ -26,7 +26,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from core.cases.closure import (
@@ -36,7 +36,7 @@ from core.cases.closure import (
     closure_says_real,
 )
 from core.detections.inventory.accurate import MIN_JUDGED, _closes, verdict_of
-from core.ingestion.sample_alerts import PRACTICE_SOURCES
+from core.ingestion.sample_alerts import PRACTICE_SOURCES, practice_action_sql
 from core.storage.models import Case, Finding
 from core.storage.models.auth import Principal
 from core.storage.models.base import case_findings
@@ -186,6 +186,8 @@ def _response(session: Session, start: datetime, end: datetime) -> int:
             ApprovalAction.approved_at < end,
             ApprovalAction.parameters["undoes"].astext.is_(None),
             ~person_proposed,
+            # An act on practice data teaches nothing (#7216).
+            text("NOT " + practice_action_sql()),
         )
     ).scalar_one()
 

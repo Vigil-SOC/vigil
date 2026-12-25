@@ -96,13 +96,14 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    text,
     true,
 )
 from sqlalchemy.orm import Session, aliased
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
 from core.detections.inventory.accurate import _closes, determination_of
-from core.ingestion.sample_alerts import PRACTICE_SOURCES
+from core.ingestion.sample_alerts import PRACTICE_SOURCES, practice_action_sql
 from core.storage.models import Case, Finding
 from core.storage.models.auth import Principal
 from core.storage.models.base import case_findings
@@ -758,6 +759,8 @@ def _response(
             ApprovalAction.approved_at <= _naive(cutoff),
             ApprovalAction.parameters["undoes"].astext.is_(None),
             ~person_proposed,
+            # An act on practice data teaches nothing (#7216).
+            text("NOT " + practice_action_sql()),
         )
     ).one()
     return Measure(labelled, 0, false_alarms)

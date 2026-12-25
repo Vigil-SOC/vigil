@@ -26,8 +26,8 @@ interface UndoableOpts {
   key: string
   text: string
   commit: () => Promise<unknown>
-  /** ok toast once the commit lands */
-  doneText: string
+  /** ok toast once the commit lands, or built from what the commit answered */
+  doneText: string | ((res: unknown) => string)
   /** error toast text when the commit rejects */
   failText: (err: unknown) => string
   /** runs once the commit has landed, never before */
@@ -108,9 +108,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           dismiss(id)
           o.commit()
             .then(
-              () => {
+              (res: unknown) => {
                 o.onDone?.()
-                notify('ok', o.doneText)
+                notify('ok', typeof o.doneText === 'string' ? o.doneText : o.doneText(res))
               },
               (err: unknown) => {
                 o.onFail?.()

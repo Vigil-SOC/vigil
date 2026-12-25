@@ -1,10 +1,13 @@
 """What follows an approval decision, for the HTTP route and the chat/MCP tool alike."""
 
 import asyncio
+import json
 import logging
 from typing import Any, Dict, Optional, Tuple
 
 from core.response.approval_service import (  # noqa: F401 (ActionNotFound re-exported)
+    PRACTICE,
+    PRACTICE_WORDS,
     TIMED_OUT,
     ActionNotFound,
     ApprovalService,
@@ -91,6 +94,13 @@ def record_execution(action: PendingAction, by: Optional[str]) -> None:
     summary += f", run by {by})" if by else ")"
     if state == "failed" and result.get("error"):
         summary += f": {str(result['error'])[:300]}"
+    if state == PRACTICE:
+        # Recorded and not run (#7216): what Vigil would have done, and why not.
+        args = json.dumps(result.get("args") or {}, sort_keys=True)[:300]
+        summary = (
+            f"{action.title}: {PRACTICE_WORDS}. Vigil would have run {tool} {args}"
+            + (f" (decided by {by})" if by else "")
+        )
     if state == TIMED_OUT:
         summary += (
             ": no answer within the act timeout; Vigil cannot tell whether it"
@@ -117,6 +127,7 @@ def record_execution(action: PendingAction, by: Optional[str]) -> None:
                     "vendor_id": result.get("vendor_id"),
                     "state": state,
                     **({"run_by": by} if by else {}),
+                    **({"args": result.get("args")} if state == PRACTICE else {}),
                 },
                 write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
