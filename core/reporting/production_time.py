@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from core.cases.case_status import CLOSED
 from core.cases.close_time import closed_at
 from core.detections.inventory.accurate import MIN_JUDGED
-from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE, is_practice_source
 from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import DAY1_TRIGGERS, _iso, _parse
 from core.reporting.history_sections import _duration, _percentile
@@ -50,7 +50,6 @@ NO_DAY1 = "not checked: no Day 1 Report"
 _BANDS = ("under an hour", "under a day", "longer")
 _HOUR = 3600
 _DAY = 86400
-_PROBE = "probe"
 
 
 def report(window: dict) -> dict[str, Any]:
@@ -186,10 +185,8 @@ def _restricted(session: Session, finding_ids: list[str]) -> set[str]:
 
 def _reason(data_source: str, restricted: bool) -> Optional[str]:
     """One reason, so a probe on a restricted case is counted once."""
-    if data_source == _PROBE:
-        return "probe"
-    if data_source == SAMPLE_DATA_SOURCE:
-        return "sample"
+    if is_practice_source(data_source):
+        return "sample" if data_source == SAMPLE_DATA_SOURCE else "probe"
     if restricted:
         return "restricted"
     return None

@@ -46,6 +46,8 @@ from typing import (
     Tuple,
 )
 
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
+
 Verdict = Literal["rule", "loglm", "both", "missed", "unknown"]
 
 # How late an event may be indexed and still be seen (rollout.LAG reads this).
@@ -789,13 +791,15 @@ def step_reason(
 
 def step_layers(step: Dict[str, Any]) -> List[str]:
     """The layers a scored step's citations name: each ``data_source``, LogLM its
-    own, a probe never one (#6787)."""
+    own, practice data (a probe, a sample) never one (#6787)."""
     sources = {
         cite.get("data_source")
         for cite in step.get("citations") or []
         if isinstance(cite, dict)
     }
-    return sorted(s for s in sources if isinstance(s, str) and s and s != "probe")
+    return sorted(
+        s for s in sources if isinstance(s, str) and s and s not in PRACTICE_SOURCES
+    )
 
 
 # The smallest number of variations read as a ratio; one reads as Caught does.

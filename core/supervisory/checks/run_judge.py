@@ -65,11 +65,12 @@ from typing import Any
 
 from sqlalchemy import String, and_, case, column, exists, func, or_, select, table
 
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.models import Finding
 from core.storage.models.base import case_findings
 from core.storage.models.workflow import Investigation, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory.feedback import _NOT_REAL_DATA, _naive
+from core.supervisory.feedback import _naive
 from core.supervisory.run_model import AGENT_ONLY as _AGENT_ONLY
 from core.supervisory.run_model import attributed
 from core.supervisory.run_model import events as _events
@@ -333,7 +334,7 @@ def _not_real_data():
         .where(
             case_findings.c.case_id == case_id,
             case_findings.c.finding_id == Finding.finding_id,
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         .correlate_except(case_findings, Finding)
     )
@@ -347,7 +348,7 @@ def _not_real_data():
                 Finding.finding_id.in_(trigger_ids),
                 Finding.finding_id == context["finding_id"].astext,
             ),
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         .correlate_except(Finding)
     )

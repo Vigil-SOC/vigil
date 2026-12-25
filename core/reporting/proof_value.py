@@ -23,13 +23,13 @@ from datetime import datetime
 from typing import Any, Optional
 
 from core.auth.permissions import missing_permission
-from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.ingestion.sample_alerts import PRACTICE_SOURCES, is_practice_source
 from core.reporting import parallel_run
 from core.reporting.analytics_service import get_calls_served
 from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import _parse
 from core.reporting.model_price import is_local, model_price
-from core.reporting.production_alerts import PROBE, _share, _span, classified
+from core.reporting.production_alerts import _share, _span, classified
 from core.reporting.production_spend import (
     _gather,
     _investigations,
@@ -296,9 +296,7 @@ def _synthetic(ids: list[str]) -> dict[str, bool]:
             rows = session.query(Finding.finding_id, Finding.data_source).filter(
                 Finding.finding_id.in_(ids[at : at + _CHUNK])
             )
-            found.update(
-                (fid, source in (SAMPLE_DATA_SOURCE, PROBE)) for fid, source in rows
-            )
+            found.update((fid, is_practice_source(source)) for fid, source in rows)
     return found
 
 
@@ -362,7 +360,7 @@ def _cost(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any
             .filter(
                 Finding.first_verdict_at >= start,
                 Finding.first_verdict_at <= end,
-                Finding.data_source.notin_([SAMPLE_DATA_SOURCE, PROBE]),
+                Finding.data_source.notin_(PRACTICE_SOURCES),
             )
             .count()
         )

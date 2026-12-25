@@ -19,6 +19,7 @@ from sqlalchemy.orm import aliased
 from core.auth.permissions import case_read_clause
 from core.cases.closure import CHANNEL_JIRA, closed_by_person
 from core.findings.arrival_counts import Window, is_evidence_finding
+from core.ingestion.sample_alerts import PROBE_DATA_SOURCE
 from core.response.approval_service import needs_you_case_ids
 from core.storage.case_repository import alertless_opened_exists, working_case_ids
 from core.storage.connection import get_db_manager
@@ -70,10 +71,10 @@ def alert_group():
             literal("on_case"),
         ),
         (
-            # probes are triaged despite exclusions (services/daemon/processor.py);
-            # "probe" is services.daemon.probes.PROBE_DATA_SOURCE, which core can't import
+            # Only probes are triaged despite exclusions (services/daemon/processor.py),
+            # so this stays probe-only, not the practice set.
             and_(
-                Finding.data_source.is_distinct_from("probe"),
+                Finding.data_source.is_distinct_from(PROBE_DATA_SOURCE),
                 exclusion_view_filter("only"),
             ),
             literal("excluded"),

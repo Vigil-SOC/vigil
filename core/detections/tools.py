@@ -41,7 +41,7 @@ from core.workflows.workflow_run_service import run_unreadable
 
 def _name_rules(report: Dict[str, Any], variations: bool = False) -> None:
     """Each step's rule-origin citations named by the version that fired them
-    (``catalog.resolve_findings``), as ``rules`` on the step; LogLM and probe
+    (``catalog.resolve_findings``), as ``rules`` on the step; LogLM and practice
     citations are never a rule. With ``variations`` (a run's stored emulator
     answers only), each technique row with labelled steps is counted by variation
     in the same session (``_count_variations``)."""

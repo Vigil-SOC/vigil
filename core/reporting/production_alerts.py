@@ -21,7 +21,7 @@ from core.detections.inventory.accurate import MIN_JUDGED
 from core.detections.inventory.catalog import SIEM_NAMES
 from core.federation.store import read_sources
 from core.findings.alert_outcomes import finding_states, ttl_expired_alerts
-from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE, is_practice_source
 from core.integrations.health import UNHEALTHY
 from core.integrations.health import collect as collect_health
 from core.integrations.health import health_id
@@ -46,7 +46,6 @@ from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
 
-PROBE = "probe"
 QUIET_HOURS = 24
 # 95% upper bound on a rate when nothing was seen and there is no denominator.
 _ZERO_BOUND = "at most 3 in this window"
@@ -150,10 +149,8 @@ def classified(
         left: dict[str, Counter] = defaultdict(Counter)
         for finding_id, data_source in rows:
             source = data_source or "unknown"
-            if source == SAMPLE_DATA_SOURCE:
-                left[source]["sample"] += 1
-            elif source == PROBE:
-                left[source]["probe"] += 1
+            if is_practice_source(source):
+                left[source]["sample" if source == SAMPLE_DATA_SOURCE else "probe"] += 1
             else:
                 kept[source].append(finding_id)
     pending = [

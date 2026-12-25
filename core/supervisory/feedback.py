@@ -36,7 +36,7 @@ from core.cases.closure import (
     closure_says_real,
 )
 from core.detections.inventory.accurate import MIN_JUDGED, _closes, verdict_of
-from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.models import Case, Finding
 from core.storage.models.auth import Principal
 from core.storage.models.base import case_findings
@@ -53,9 +53,6 @@ from core.workflows.workflows_service import (
 # The same floor the detection Accurate check and production tuning use.
 FLOOR = MIN_JUDGED
 WINDOW_DAYS = 30
-# core cannot import services.daemon.probes. The probe source is this string.
-_PROBE = "probe"
-_NOT_REAL_DATA = (SAMPLE_DATA_SOURCE, _PROBE)
 # A decision a person made: the row left pending either way. Not ``accepted``: a
 # recorded acceptance of a step Vigil cannot carry out says nothing of Vigil's act.
 _DECIDED = ("approved", "rejected", "executed", "failed")
@@ -115,7 +112,7 @@ def _triage(session: Session, start: datetime, end: datetime) -> int:
     where = (
         Finding.first_verdict_at >= start,
         Finding.first_verdict_at < end,
-        Finding.data_source.notin_(_NOT_REAL_DATA),
+        Finding.data_source.notin_(PRACTICE_SOURCES),
         # Only a noise mark, a rescue or a person's close is a person's determination.
         or_(
             Finding.noise_marked_at.isnot(None),
@@ -203,7 +200,7 @@ def _count_closes(session: Session, start: datetime, end: datetime, *extra) -> i
     sample = exists().where(
         case_findings.c.case_id == CaseClosureInfo.case_id,
         case_findings.c.finding_id == Finding.finding_id,
-        Finding.data_source.in_(_NOT_REAL_DATA),
+        Finding.data_source.in_(PRACTICE_SOURCES),
     )
     return session.execute(
         select(func.count(CaseClosureInfo.case_id)).where(
@@ -228,7 +225,7 @@ def _analyst_noise(session: Session, start: datetime, end: datetime) -> int:
             Finding.noise_marked_at >= start,
             Finding.noise_marked_at < end,
             Finding.noise_marked_by_kind == ClosedByKind.ANALYST.value,
-            Finding.data_source.notin_(_NOT_REAL_DATA),
+            Finding.data_source.notin_(PRACTICE_SOURCES),
         )
     ).scalar_one()
 

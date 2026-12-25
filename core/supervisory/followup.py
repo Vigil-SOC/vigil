@@ -102,6 +102,7 @@ from sqlalchemy.orm import Session, aliased
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
 from core.detections.inventory.accurate import _closes, determination_of
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.models import Case, Finding
 from core.storage.models.auth import Principal
 from core.storage.models.base import case_findings
@@ -110,7 +111,7 @@ from core.storage.models.supervisory import SupervisoryHistory, SupervisorySugge
 from core.storage.models.workflow import ApprovalAction, Investigation, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import medic_hold
-from core.supervisory.feedback import _DECIDED, _NOT_REAL_DATA, FLOOR
+from core.supervisory.feedback import _DECIDED, FLOOR
 from core.supervisory.run_model import attributed, ledger_of, run_model
 from core.supervisory.store import _lock
 
@@ -517,7 +518,7 @@ def triage_judged(
         Finding.first_verdict_at < _naive(end),
         said_at >= _naive(start),
         said_at < _naive(end),
-        Finding.data_source.notin_(_NOT_REAL_DATA),
+        Finding.data_source.notin_(PRACTICE_SOURCES),
         said.in_(_SAID_REAL + _SAID_NOT_REAL + ("undetermined",)),
         or_(
             Finding.noise_marked_at.isnot(None),
@@ -583,7 +584,7 @@ def _investigation(
         .where(
             case_findings.c.case_id == case_id,
             case_findings.c.finding_id == Finding.finding_id,
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         .correlate_except(case_findings, Finding)
     )

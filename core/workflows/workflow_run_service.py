@@ -136,6 +136,19 @@ def run_unreadable(run_id: str) -> bool:
         return run_hidden(session, run_id)
 
 
+def _with_practice(trigger_context: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The context with ``practice`` set by this run's start alone: true when demo
+    mode is on (core.ingestion.sample_alerts), since demo cases are not rows; a
+    caller's own value is dropped. Runs on stored sample cases are not stamped:
+    whether those are practice is read live from their findings."""
+    from core.storage.database_data_service import get_database_data_service
+
+    context = {k: v for k, v in (trigger_context or {}).items() if k != "practice"}
+    if get_database_data_service().is_demo_mode():
+        context["practice"] = True
+    return context
+
+
 class WorkflowRunService:
     """Persist and query workflow execution history."""
 
@@ -162,6 +175,7 @@ class WorkflowRunService:
         identified elsewhere, so one run carries one id everywhere.
         """
         run_id = run_id or generate_run_id()
+        trigger_context = _with_practice(trigger_context)
         try:
             db = get_db_manager()
             with db.session_scope() as session:
