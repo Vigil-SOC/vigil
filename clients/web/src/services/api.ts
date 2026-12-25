@@ -3971,6 +3971,8 @@ export const authApi = {
   /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
   markConsoleTourSeen: (userId?: string) =>
     api.post<void>('/auth/me/console-tour-seen', userId ? { user_id: userId } : undefined),
+  /** The screen `/` sends this account to; null follows the console's rule. */
+  setLandingScreen: (body: Schema<'LandingScreenRequest'>) => api.put<void>('/auth/me/landing-screen', body),
 }
 
 // Confirm it's you: opens the window the privileged changes read.

@@ -72,9 +72,18 @@ export function screenAllowed(
   return !route || !hidden || can(route)
 }
 
-/** Where `/` sends this person: Home and Overview as screenAllowed lets them open them. */
-export const landingOf = (hasPermission: (perm: string) => boolean, can: (route: RouteKey) => boolean) =>
-  landingScreen(hasPermission, (screen) => screenAllowed(screen, SCREEN_PERMS[screen], hasPermission, can))
+/** Where `/` sends this person, each candidate as screenAllowed lets them open it. */
+export const landingOf = (
+  hasPermission: (perm: string) => boolean,
+  can: (route: RouteKey) => boolean,
+  user: { landing_screen?: string | null; site_has_levels?: boolean } | null,
+) =>
+  landingScreen(
+    hasPermission,
+    (screen) => screenAllowed(screen, SCREEN_PERMS[screen], hasPermission, can),
+    user?.landing_screen,
+    user?.site_has_levels,
+  )
 
 /** Whether a console href's screen (`/triage?…`) opens for this person, so a link to it is offered only then. */
 export function useOpensScreen(): (href: string) => boolean {

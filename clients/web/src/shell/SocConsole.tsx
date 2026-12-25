@@ -151,8 +151,8 @@ function SocConsoleInner() {
   // while manifests load, a deep-linked extension tab shows loading rather than
   // flashing 404
   const valid = screen !== undefined && screen in screens
-  const landing = landingOf(hasPermission, can)
-  const landingLabel = landing === 'home' ? 'Home' : landing === 'overview' ? 'Overview' : 'your account'
+  const landing = landingOf(hasPermission, can, user)
+  const landingLabel = landing === 'settings' ? 'your account' : titles[landing][0]
   const current: string = valid ? (screen as string) : landing
   const resolvingExtension = !valid && screen !== undefined && extLoading
   const currentPerm = valid ? screenPerms[current] : undefined

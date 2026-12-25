@@ -68,8 +68,6 @@ interface SystemTabDef {
   devOnly?: boolean
   /** shown only to holders of this permission; absent, shown to everyone */
   perm?: string
-  /** shown only to a hidden-identity person */
-  hiddenOnly?: boolean
   /** left out for a hidden-identity person, whose own account page already holds it */
   notHidden?: boolean
   Component: (props: SectionProps) => JSX.Element
@@ -91,8 +89,8 @@ const SYSTEM_TAB_DEFS: SystemTabDef[] = [
   // everyone's own tokens: the routes need only a sign-in, so the tab is not behind Team & access
   { key: 'tokens', label: 'API tokens', notHidden: true, Component: TokensSection },
   { key: 'sessions', label: 'Sessions', perm: 'sessions.manage', Component: SessionsSection },
-  // a hidden-identity person's own account, where they land
-  { key: 'account', label: 'Your account', hiddenOnly: true, Component: AccountSection },
+  // everyone's own account and landing screen; a hidden-identity person lands here
+  { key: 'account', label: 'Your account', Component: AccountSection },
   // a person's own view of the console, not the platform's: ungated
   { key: 'appearance', label: 'Appearance', Component: NavigationSection },
 ]
@@ -105,7 +103,7 @@ const SYSTEM_KEYS = new Set<string>([...SYSTEM_TABS.map((tab) => tab.key), 'navi
 // route the server refuses them until it hides identities (#6993).
 function visibleTabs(hasPermission: (perm: string) => boolean) {
   const hidden = !hasPermission(ENTITIES_CLEAR)
-  return SYSTEM_TABS.filter((item) => (hidden ? !item.perm && !item.notHidden : !item.hiddenOnly && (!item.perm || hasPermission(item.perm))))
+  return SYSTEM_TABS.filter((item) => (hidden ? !item.perm && !item.notHidden : !item.perm || hasPermission(item.perm)))
 }
 
 function SystemTabs({ notify }: SectionProps) {

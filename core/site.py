@@ -838,6 +838,14 @@ def crown_jewel(
     return None
 
 
+def has_levels(row: Optional[Dict[str, Any]] = None) -> bool:
+    """A declared zone states a Purdue level: the site is OT, so ``/`` lands on
+    the Site map (#7209)."""
+    row = applied_site() if row is None else row
+    zones = ((row.get("items") or {}).get("zones") or []) if declared(row) else []
+    return any(z.get("level") for z in zones)
+
+
 def ot_roles(row: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """The declared roles whose name marks operational technology (#7205)."""
     row = applied_site() if row is None else row

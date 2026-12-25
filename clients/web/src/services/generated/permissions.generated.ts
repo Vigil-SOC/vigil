@@ -760,6 +760,7 @@ export const HIDDEN_IDENTITY_ROUTES: ReadonlySet<string> = new Set([
   "post /internal/tools/skill-bodies",
   "post /internal/tools/skill-reads",
   "put /api/auth/me",
+  "put /api/auth/me/landing-screen",
   "put /api/cases/{case_id}/comments/{comment_id}",
   "put /api/cases/{case_id}/indicator-confirmations/{stix_id}",
   "put /api/cases/{case_id}/iocs/false-positive",
