@@ -30,6 +30,7 @@ from core.cases.closure import (
     ANSWER_NO_LONGER_HOLDS,
     CAUSE_CATEGORIES,
     CHANNEL_AGENT,
+    CHANNEL_COOKIE,
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
