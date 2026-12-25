@@ -154,8 +154,16 @@ def _payload(action: str, principal: Optional[str], **fields: Any) -> dict[str, 
     return payload
 
 
-def _beside(actor_text: Optional[str], operator_text: Optional[str]) -> dict:
-    beside = {"actor_text": actor_text, "operator_text": operator_text}
+def _beside(
+    actor_text: Optional[str],
+    operator_text: Optional[str],
+    personal: Optional[dict] = None,
+) -> dict:
+    beside = {
+        "actor_text": actor_text,
+        "operator_text": operator_text,
+        "personal": personal,
+    }
     return {k: v for k, v in beside.items() if v is not None}
 
 
@@ -199,6 +207,7 @@ def append_or_legacy(
     case_id: Optional[str],
     legacy: Any = None,
     operator_text: Optional[str] = None,
+    personal: Optional[dict] = None,
     ids: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> None:
     """Append, or insert ``legacy`` when the trail is not in use.
@@ -225,7 +234,7 @@ def append_or_legacy(
             trail.append(
                 session,
                 _payload(action, principal, **fields),
-                **_beside(actor_text, operator_text),
+                **_beside(actor_text, operator_text, personal),
             )
     except trail.Paused:
         raise  # a restore's pause answers 503 with its retry time, not 500
@@ -241,6 +250,7 @@ def append_case(
     case_id: Optional[str],
     *,
     operator_text: Optional[str] = None,
+    personal: Optional[dict] = None,
     holders: Optional[Callable[[], dict[str, Any]]] = None,
     **fields: Any,
 ) -> None:
@@ -255,6 +265,7 @@ def append_case(
         signed_in=None,
         case_id=case_id,
         operator_text=operator_text,
+        personal=personal,
         ids=lambda: {
             **{k: v() if callable(v) else v for k, v in fields.items()},
             **(holders() if holders else {}),

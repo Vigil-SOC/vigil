@@ -412,6 +412,7 @@ def record_close(
     authority: Optional[dict] = None,
     closed_over: Optional[list] = None,
     from_case: Optional[str] = None,
+    replaced_text: Optional[dict] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -434,7 +435,9 @@ def record_close(
     of ``replaces``. ``closed_over`` is what a person's or outside caller's
     close went over (#7151), each item without its reason text. ``from_case``
     is the case whose run corrected the conclusion of this still-closed case
-    (#7170).
+    (#7170). ``replaced_text`` is the closure text this close overwrote or
+    cleared, by field: the payload names the fields, the text sits beside the
+    hash in ``personal``, where erasure blanks it and the feed never reads it.
     """
     from core.cases import case_alarm
 
@@ -486,10 +489,13 @@ def record_close(
             payload["local_account"] = True
     if from_case:
         payload["from_case"] = from_case
+    if replaced_text:
+        payload["replaced_fields"] = list(replaced_text)
     trail.append(
         session,
         payload,
         actor_text=actor_text or CALLER_UNAUTHENTICATED,
+        **({"personal": {"replaced": replaced_text}} if replaced_text else {}),
         **({"operator_text": reason} if reason else {}),
     )
 

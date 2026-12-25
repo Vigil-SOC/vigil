@@ -48,7 +48,7 @@ const SORTS: { key: Sort; label: string }[] = [
   { key: 'fewest_fires', label: 'Fewest fires' },
   { key: 'name', label: 'Name A–Z' },
 ]
-type Siem = 'elastic' | 'splunk' | 'wazuh'
+type Siem = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender'
 type EvidenceState = 'unable_to_fire' | 'has_evidence' | 'not_tested' | 'unknown' | 'no_evidence'
 /** Another rule cited on the same emulated steps: this rule's steps sit inside its, its sit inside this rule's, or they are the same. */
 interface Overlap {
@@ -242,7 +242,9 @@ const RELATION: Record<Overlap['relation'], string> = {
   contains: 'every step it caught, this rule caught too',
   same: 'they caught the same steps',
 }
-const SIEMS: Siem[] = ['elastic', 'splunk', 'wazuh']
+const SIEMS: Siem[] = ['elastic', 'splunk', 'wazuh', 'azure_sentinel', 'microsoft_defender']
+// Read-only provider inventories: listed and filtered, but Vigil runs no check against them.
+const PROVIDERS: Siem[] = ['azure_sentinel', 'microsoft_defender']
 const SIEM_NAME: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh', repo: 'Repo', overlay: 'Vigil', azure_sentinel: 'Sentinel', microsoft_defender: 'Defender' }
 
 const n = (v: number) => v.toLocaleString()
@@ -567,7 +569,8 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   }
 
   const days = report.fires_window_days
-  const siems = SIEMS.filter((s) => report.by_siem[s])
+  const listed = SIEMS.filter((s) => report.by_siem[s])
+  const siems = listed.filter((s) => !PROVIDERS.includes(s))
   const cantFire = siems.reduce((a, s) => a + (report.by_siem[s]?.cant_fire ?? 0), 0)
   const of = viewCount(report, view)
   const viewName = stage ? STAGE[stage].label : evidence ? EVIDENCE[evidence].label : overlapping ? 'Overlaps another rule' : excepted ? 'Has exceptions' : flag ? FLAG[flag].label : view === 'attention' ? 'Needs attention' : view === 'all' ? 'All rules' : HEALTH[view].label
@@ -661,8 +664,16 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
               <span><i className="good" />Can fire</span>
             </div>
           </div>
-          {siems.map((s) => {
+          {listed.map((s) => {
             const t = report.by_siem[s] as SiemTally
+            if (PROVIDERS.includes(s)) {
+              return (
+                <div key={s} className="de-siem">
+                  <div className="de-siem-head"><b>{SIEM_NAME[s]} <span>· {plural(t.rules, 'rule', 'rules')}</span></b></div>
+                  <div className="de-siem-note">Vigil reads {SIEM_NAME[s]} rules as an inventory and runs no Runs or Sees check against them.</div>
+                </div>
+              )
+            }
             const checked = t.cant_fire + t.can_fire
             const pct = (v: number) => `${(100 * v) / Math.max(t.rules, 1)}%`
             return (
@@ -732,7 +743,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
           </div>
           <div className="de-inv-tools">
             <div className="de-seg" role="group" aria-label="SIEM">
-              {(['all', ...siems] as const).map((s) => (
+              {(['all', ...listed] as const).map((s) => (
                 <button key={s} type="button" aria-pressed={siem === s} className={siem === s ? 'on' : ''} onClick={() => setSiem(s)}>
                   {s === 'all' ? 'All' : SIEM_NAME[s]}
                 </button>

@@ -93,6 +93,9 @@ export interface PluginManifest {
   // Needs held when bound and gone without otherwise, with no blind spot recorded:
   // an opt-in integration that is not connected is not a gap in visibility.
   optional?: string[];
+  // The tools, by bound id, a plugin that drives its own source can read, each to the
+  // server it reads. Only rootcause's v3 engine sets it (#7315).
+  reads?: Record<string, string>;
   skills: SkillSpec[];
   // Skills an operator's manifest names that the run could not read: missing or
   // held. Each is a blind spot in the run's declared gaps.

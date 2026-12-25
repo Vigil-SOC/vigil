@@ -182,7 +182,7 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
     gaps = await asyncio.to_thread(gap_run.gaps_in, report, alerts, before, intel)
     # Each CVE asked once, and only those with an exploitation technique to judge.
     named = await asyncio.to_thread(
-        gap_run.covered_cves, [c for c, m in mapped.items() if m.exploitation]
+        catalog.covered_cves, [c for c, m in mapped.items() if m.exploitation]
     )
     kev_found, kev_notes = gap_run.kev_gaps(
         served, report, named, await asyncio.to_thread(catalog.siem_rules_by_technique)
