@@ -219,6 +219,26 @@ def _host_recovery(row: dict) -> list[str]:
 # Actions whose text beside the hash is a person's or agent's reason.
 _REASONED = ("case.close", "case.reopen")
 _REASON_MAX = 500
+# A challenge's evidence and its answer's reason are never forwarded (#7309):
+# a sent copy can't be erased. Same string as core.cases.case_trail.CHALLENGE.
+_CHALLENGE = "case.challenge"
+
+
+def forwarded_text(row: dict) -> Optional[str]:
+    """The text beside the hash that ``row`` may send to a SIEM or webhook."""
+    said = row.get("operator_text")
+    if not said:
+        return said
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    action = payload.get(trail.ACTION)
+    if action == _CHALLENGE:
+        return None
+    said = str(said)
+    # A close's or reopen's reason goes shortened (#7003). A restricted
+    # case's never reaches here: narrow drops the text before sending.
+    if action in _REASONED and len(said) > _REASON_MAX:
+        said = said[: _REASON_MAX - 1] + "…"
+    return said
 
 
 def cef(row: dict) -> bytes:
@@ -248,12 +268,8 @@ def cef(row: dict) -> bytes:
         parts.append(f"outcome={_esc(str(outcome))}")
     if row.get("source_ip"):
         parts.append(f"src={_esc(str(row['source_ip']))}")
-    if row.get("operator_text"):
-        said = str(row["operator_text"])
-        # A close's or reopen's reason goes shortened (#7003). A restricted
-        # case's never reaches here: narrow drops the text before sending.
-        if action in _REASONED and len(said) > _REASON_MAX:
-            said = said[: _REASON_MAX - 1] + "…"
+    said = forwarded_text(row)
+    if said:
         parts.append(f"cs2={_esc(said)}")
         parts.append("cs2Label=operatorText")
     # Host recovery keeps the reason beside the hash, not in the payload.
@@ -968,6 +984,10 @@ def cloudevent(row: dict) -> dict:
     """One CloudEvents 1.0 event whose ``data`` is the trail entry as poll returns it."""
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
     action = str(payload.get(trail.ACTION) or "audit")
+    data = row
+    if "operator_text" in row:
+        # A copy, same shape: the caller still reads the row's seq after this.
+        data = {**row, "operator_text": forwarded_text(row)}
     return {
         "specversion": "1.0",
         "id": str(row["seq"]),
@@ -975,7 +995,7 @@ def cloudevent(row: dict) -> dict:
         "type": f"{EVENT_TYPE_PREFIX}.{action}",
         "time": row["occurred_at"],
         "datacontenttype": "application/json",
-        "data": row,
+        "data": data,
     }
 
 
