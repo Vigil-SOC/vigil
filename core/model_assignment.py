@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from core.llm.defaults import EFFORT_LEVELS
 from core.llm.providers.registry import (
     FALLBACK_KEY,
     FALLBACK_PROVIDER_KEY,
@@ -223,8 +224,10 @@ def assign_value(db: Any, component: str, value: str, actor: str) -> AIModelConf
         if k not in (FALLBACK_KEY, FALLBACK_PROVIDER_KEY)
     }
     if effort is not None:
-        if effort not in ("low", "medium", "high", NO_EFFORT):
-            raise AssignmentRefused(f"effort {effort} is not low, medium or high")
+        if effort not in (*EFFORT_LEVELS, NO_EFFORT):
+            raise AssignmentRefused(
+                f"effort {effort} is not one of {', '.join(EFFORT_LEVELS)}"
+            )
         kept.pop("effort", None)
         if effort != NO_EFFORT:
             kept["effort"] = effort

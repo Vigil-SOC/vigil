@@ -22,8 +22,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from core.intent import COMPARE_STORE, parse_window
+from core.llm.defaults import EFFORT_LEVELS
 from core.reporting.investigation_replay import (
-    EFFORTS,
     LIVE,
     Candidate,
     _mark_old,
@@ -188,7 +188,7 @@ def _baseline() -> Optional[Candidate]:
         return Candidate(
             row.provider_id,
             row.model_id,
-            effort if effort in EFFORTS else None,
+            effort if effort in EFFORT_LEVELS else None,
             baseline=True,
         )
     resolved = registry.resolve_model_for_component("investigation", assignments)

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from core.llm.defaults import EFFORT_LEVELS
 from core.llm.providers.discovery import is_embedding_model_id
 from core.llm.router.router import get_default_provider_spec
 from core.llm.target import blank_model
@@ -664,7 +665,7 @@ class ModelRegistry:
         a = assignments.get(component) or assignments.get("chat_default")
         effort = a.settings.get("effort") if a else None
         # Free-form JSON in the row; only a level the agent layer accepts leaves here.
-        return effort if effort in ("low", "medium", "high") else None
+        return effort if effort in EFFORT_LEVELS else None
 
     def fallback_for_component(
         self,

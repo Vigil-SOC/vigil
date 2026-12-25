@@ -23,11 +23,11 @@ import { RESIDENCY_LABEL, type ResidencyClass } from '../../shared/residency'
 import { utcDayClock } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
 import { readFailure, useWriteFailure } from './access'
+import { EFFORT_OPTIONS, EFFORTS, effortLabel, type Effort } from './effort'
 import { closureLabel } from '../cases/useCases'
 import { heldWord, outcomeOf, scenarioCost, took, written } from '../../shared/useCase'
 
 type Result = InvestigationReplayResponse
-type Effort = '' | 'low' | 'medium' | 'high'
 export interface Cand { providerId: string; modelId: string; effort: Effort; baseline: boolean }
 
 const POLL_MS = 2_000
@@ -39,17 +39,10 @@ const MAX_CANDIDATES = 8
 const LIVE = ['pending', 'running']
 // local first, unknown last (as the issue orders the picker)
 const CLASS_ORDER: ResidencyClass[] = ['local_by_address', 'your_cloud', 'hosted', 'unknown']
-const EFFORT_OPTIONS = [
-  { value: 'default', label: 'Model default' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-]
 
 const isLive = (r: Result) => LIVE.includes(r.status)
 const classLabel = (cls: string | null | undefined) =>
   cls && cls !== 'unknown' && cls in RESIDENCY_LABEL ? RESIDENCY_LABEL[cls as Exclude<ResidencyClass, 'unknown'>] : 'Class not known'
-const effortLabel = (e: string | null | undefined) => (e ? e.charAt(0).toUpperCase() + e.slice(1) : 'Model default')
 const pickKey = (p: Cand) => `${p.providerId}\u0000${p.modelId}\u0000${p.effort}`
 
 function httpStatus(e: unknown): number | undefined {
@@ -130,7 +123,7 @@ function Picker({ picks, setPicks, models, classOf, providerName, disabled }: {
     if (!m) return
     // a model already picked comes in again at the next free effort
     const used = picks.filter((p) => p.providerId === m.provider_id && p.modelId === m.model_id).map((p) => p.effort)
-    const effort = (['', 'low', 'medium', 'high'] as Effort[]).find((e) => !used.includes(e))
+    const effort = (['', ...EFFORTS] as Effort[]).find((e) => !used.includes(e))
     if (effort === undefined) return
     setPicks([...picks, { providerId: m.provider_id, modelId: m.model_id, effort, baseline: false }])
   }
