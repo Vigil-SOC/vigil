@@ -83,7 +83,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
 
@@ -94,7 +94,7 @@ from core.frontmatter import (
     split_frontmatter,
 )
 from core.intent import IntentRejected
-from core.memory.entity_keys import entity_key, normalise_key
+from core.memory.entity_keys import entity_key, finding_entity_keys, normalise_key
 from core.memory.recall_contract import ENTITY_KEY_TYPES
 
 logger = logging.getLogger(__name__)
@@ -1458,6 +1458,70 @@ def agents_read(
 # --- Zone hunts (#5212) ------------------------------------------------------
 
 
+class UnknownZone(ValueError):
+    """No declared zone has this name; the message names the declared zones."""
+
+
+def declared_zone(name: str, row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The declared zone named ``name``; :class:`UnknownZone` names the declared zones."""
+    row = applied_site(fresh=True) if row is None else row
+    if not declared(row):
+        raise UnknownZone(f"zone {name!r}: no site is declared, so no zone is")
+    zones = (row.get("items") or {}).get("zones") or []
+    zone = next((z for z in zones if z.get("name") == name), None)
+    if zone is None:
+        known = ", ".join(z["name"] for z in zones) or "none"
+        raise UnknownZone(
+            f"zone {name!r} is not declared in revision {row.get('revision')} "
+            f"(declared: {known})"
+        )
+    return zone
+
+
+# --- Placing work in zones (#7207) --------------------------------------------
+
+
+def target_keys(value: str) -> List[str]:
+    """The Entity Keys a bare value (a containment's target) is tried as."""
+    return _value_keys(value)[0]
+
+
+def place(
+    items: Iterable[Tuple[str, Iterable[str]]],
+    row: Optional[Dict[str, Any]] = None,
+) -> Dict[str, List[str]]:
+    """Each declared zone's ids, from ``(id, entity keys)`` pairs through :func:`match`.
+
+    The one placement the Site map read and the Cases and Triage ``zone=``
+    filters share: a case or an alert by its findings' entity keys, a contained
+    machine by its target's. An id in two zones is in each. Nothing is stored.
+    """
+    row = applied_site() if row is None else row
+    out: Dict[str, List[str]] = {
+        z["name"]: [] for z in (row.get("items") or {}).get("zones") or []
+    }
+    for item_id, keys in items:
+        names = {m["name"] for m in match(keys, row) if m["kind"] == "zones"}
+        for name in names:
+            out[name].append(item_id)
+    return out
+
+
+def finding_keys(entity_context: Any) -> List[str]:
+    """A finding's Entity Keys, from its stored entity context."""
+    return finding_entity_keys([{"entity_context": entity_context}])
+
+
+def zone_findings(name: str, read: Callable[[], Iterable[Tuple[str, Any]]]) -> set:
+    """The ids of the findings ``read`` returns, as (id, entity context), that
+    :func:`place` puts in zone ``name``: the Cases and Triage ``zone=`` filter.
+    :class:`UnknownZone` is raised before anything is read."""
+    row = applied_site(fresh=True)
+    declared_zone(name, row)
+    pairs = ((fid, finding_keys(context)) for fid, context in read())
+    return set(place(pairs, row)[name])
+
+
 def resolve_zone(name: str, row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The zone a hunt starts on, as its job request carries it.
 
@@ -1471,13 +1535,7 @@ def resolve_zone(name: str, row: Optional[Dict[str, Any]] = None) -> Dict[str, A
             f"zone {name!r}: no site is declared, so there is no zone to hunt on"
         )
     items = row.get("items") or {}
-    zone = next((z for z in items.get("zones") or [] if z.get("name") == name), None)
-    if zone is None:
-        known = ", ".join(z["name"] for z in items.get("zones") or []) or "none"
-        raise ValueError(
-            f"zone {name!r} is not declared in revision {row.get('revision')} "
-            f"(declared: {known})"
-        )
+    zone = declared_zone(name, row)
     selectors = list(zone.get("selectors") or [])
     revision = row.get("revision")
     blind = [

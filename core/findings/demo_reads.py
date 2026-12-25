@@ -446,8 +446,10 @@ def case_queue(
     alerts_from: Optional[str] = None,
     alerts_or_new_from: Optional[str] = None,
     teams: Optional[list[str]] = None,
+    finding_ids: Optional[set[str]] = None,
 ) -> dict:
-    """One page of demo cases, in the queue's shape.
+    """One page of demo cases, in the queue's shape. ``finding_ids`` keeps cases
+    holding one of those findings (a zone's, #7207).
 
     The strip follows ``alerts_from``, ``alerts_or_new_from`` and ``teams``, and ignores the other
     filters. ``waiting`` is open unowned cases: a demo case has no live run.
@@ -513,6 +515,12 @@ def case_queue(
             team_ids=team_ids,
         )
     ]
+    if finding_ids is not None:
+        matched = [
+            case
+            for case in matched
+            if finding_ids.intersection(_ids(case.get("finding_ids")))
+        ]
     matched.sort(
         key=lambda case: (
             0 if (case.get("case_id") or "") in needs else 1,

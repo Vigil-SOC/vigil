@@ -22,7 +22,7 @@ from typing import (
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from sqlalchemy import exists, select, text
@@ -3307,6 +3307,155 @@ def get_site_context(
     except Exception as exc:  # noqa: BLE001 - the answers still show, unlinked
         logger.error("site proposal answers not linked: %s", type(exc).__name__)
     return view
+
+
+# --- The Site map read (#7207) ------------------------------------------------
+
+
+class SiteMapCount(BaseModel):
+    """A number, or None with why it is not shown (never 0 for an unread count)."""
+
+    count: Optional[int] = None
+    # "not shown: needs cases.read", or "not read: ..." when the read failed.
+    not_shown: Optional[str] = None
+
+
+class SiteMapCounts(BaseModel):
+    open_cases: SiteMapCount
+    waiting_alerts: SiteMapCount
+    contained_machines: SiteMapCount
+
+
+class SiteMapCase(BaseModel):
+    case_id: str
+    title: str
+    priority: Optional[str] = None
+
+
+class SiteMapBlindSpot(BaseModel):
+    what: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+
+
+class SiteMapLineSource(BaseModel):
+    """One source's tally of a line over the window: no address, no machine name."""
+
+    source: str
+    days: int
+    connections: int
+    # The highest single day on each end, never a sum of days.
+    from_machines: int
+    to_machines: int
+    change: str
+    first_kept: Optional[str] = None
+    first_day: Optional[str] = None
+    other_ports: Optional[int] = None
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+
+
+class SiteMapLine(BaseModel):
+    """One (from, to, service) line of the kept totals, as the Day 1 Report
+    classifies it, with the skip-level mark."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: str = Field(alias="from")
+    to: str
+    service: str
+    # declared (a crown jewel's administrators), expected, not_expected, undeclared
+    state: Literal["declared", "expected", "not_expected", "undeclared"]
+    admin: bool = False
+    direction_known: bool = True
+    sources: list[SiteMapLineSource] = Field(default_factory=list)
+    may_overlap: bool = False
+    change: Optional[str] = None
+    blind_spots: list[str] = Field(default_factory=list)
+    fails: Optional[bool] = None
+    why: Optional[str] = None
+    # A blocked connection: attempted, refused.
+    blocked: bool = False
+    # Ends more than one band apart, or crossing 3.5 without ending in it.
+    skips_level: bool = False
+
+
+class SiteMapZone(BaseModel):
+    name: str
+    # "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
+    description: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+    owners: list[SiteOwnerRef] = Field(default_factory=list)
+    # Roles whose selectors overlap the zone's.
+    roles: list[str] = Field(default_factory=list)
+    crown_jewels: list[str] = Field(default_factory=list)
+    blind_spots: list[SiteMapBlindSpot] = Field(default_factory=list)
+    counts: SiteMapCounts
+    cases: list[SiteMapCase] = Field(default_factory=list)
+    cases_left_out: int = 0
+    alert_ids: list[str] = Field(default_factory=list)
+    alerts_left_out: int = 0
+    # Lines to or from a crown jewel in this zone, or its administrators.
+    jewel_links: list[SiteMapLine] = Field(default_factory=list)
+
+
+class SiteMapSourceDay(BaseModel):
+    day: str
+    # read, first_pass_only, not_read (with its reason), or no_read_yet
+    state: str
+    reason: Optional[str] = None
+
+
+class SiteMapSource(BaseModel):
+    source: str
+    read: int
+    of: int
+    first_pass_only: int
+    # Days not read in the window, by reason.
+    not_read: Dict[str, int] = Field(default_factory=dict)
+    by_day: list[SiteMapSourceDay] = Field(default_factory=list)
+
+
+class SiteMapWindow(BaseModel):
+    first: str
+    last: str
+    days: int
+    capped_from: Optional[int] = None
+    # Closed days the totals hold (at most 90), and the window choices from them.
+    kept_days: int
+    choices: list[int] = Field(default_factory=list)
+    last_read_at: Optional[str] = None
+
+
+class SiteMapResponse(BaseModel):
+    declared: bool
+    revision: Optional[str] = None
+    zones: list[SiteMapZone] = Field(default_factory=list)
+    links: list[SiteMapLine] = Field(default_factory=list)
+    blocked: list[SiteMapLine] = Field(default_factory=list)
+    # Lines to a crown jewel that declares no zone.
+    unzoned_jewel_links: list[SiteMapLine] = Field(default_factory=list)
+    window: Optional[SiteMapWindow] = None
+    sources: list[SiteMapSource] = Field(default_factory=list)
+    traffic_not_checked: Optional[str] = None
+    checked_at: str
+
+
+@router.get("/site/map", response_model=SiteMapResponse, dependencies=_PLATFORM_READ)
+def get_site_map(
+    days: int = Query(7, ge=1, le=90),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """What the Site map draws: each zone with its level, owners, roles, crown
+    jewels, blind spots and what is open in it (open cases, waiting alerts,
+    contained machines), and every line of the kept site traffic in the last
+    ``days`` closed days with its state and skip-level mark. A count the caller
+    may not read says so; it is never 0. Informs only."""
+    from services.api.site_map_read import site_map
+
+    return site_map(current_user.user_id, days)
 
 
 @router.get(

@@ -141,6 +141,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "get /api/config/setup-state": [["platform.read"]],
   "get /api/config/setup-steps": [["platform.read"]],
   "get /api/config/site": [["platform.read"]],
+  "get /api/config/site/map": [["platform.read"]],
   "get /api/config/site/proposal/archive": [["platform.read"]],
   "get /api/config/sources": [["integrations.read"]],
   "get /api/config/theme": [["platform.read"]],

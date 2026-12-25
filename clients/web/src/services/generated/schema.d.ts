@@ -2585,6 +2585,9 @@ export interface paths {
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
          *     adds cases with no owner (NULL or "").
+         *     ``zone`` keeps cases holding a finding the declared site places in that zone
+         *     (``core.site.place``, #7207); an undeclared zone answers 422 naming the
+         *     declared ones.
          *
          *     Restricted cases the caller may not read are left out of the page, the
          *     total and the strip; ``restricted_not_counted`` says how many there are,
@@ -4776,6 +4779,30 @@ export interface paths {
          *     site questions.
          */
         get: operations["get_api_config_site"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/site/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Site Map
+         * @description What the Site map draws: each zone with its level, owners, roles, crown
+         *     jewels, blind spots and what is open in it (open cases, waiting alerts,
+         *     contained machines), and every line of the kept site traffic in the last
+         *     ``days`` closed days with its state and skip-level mark. A count the caller
+         *     may not read says so; it is never 0. Informs only.
+         */
+        get: operations["get_api_config_site_map"];
         put?: never;
         post?: never;
         delete?: never;
@@ -11616,6 +11643,9 @@ export interface paths {
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
          *     adds cases with no owner (NULL or "").
+         *     ``zone`` keeps cases holding a finding the declared site places in that zone
+         *     (``core.site.place``, #7207); an undeclared zone answers 422 naming the
+         *     declared ones.
          *
          *     Restricted cases the caller may not read are left out of the page, the
          *     total and the strip; ``restricted_not_counted`` says how many there are,
@@ -24035,6 +24065,224 @@ export interface components {
             /** To */
             to: string;
         };
+        /** SiteMapBlindSpot */
+        SiteMapBlindSpot: {
+            /** File */
+            file?: string | null;
+            /** Line */
+            line?: number | null;
+            /** What */
+            what?: string | null;
+        };
+        /** SiteMapCase */
+        SiteMapCase: {
+            /** Case Id */
+            case_id: string;
+            /** Priority */
+            priority?: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * SiteMapCount
+         * @description A number, or None with why it is not shown (never 0 for an unread count).
+         */
+        SiteMapCount: {
+            /** Count */
+            count?: number | null;
+            /** Not Shown */
+            not_shown?: string | null;
+        };
+        /** SiteMapCounts */
+        SiteMapCounts: {
+            contained_machines: components["schemas"]["SiteMapCount"];
+            open_cases: components["schemas"]["SiteMapCount"];
+            waiting_alerts: components["schemas"]["SiteMapCount"];
+        };
+        /**
+         * SiteMapLine
+         * @description One (from, to, service) line of the kept totals, as the Day 1 Report
+         *     classifies it, with the skip-level mark.
+         */
+        SiteMapLine: {
+            /**
+             * Admin
+             * @default false
+             */
+            admin: boolean;
+            /** Blind Spots */
+            blind_spots?: string[];
+            /**
+             * Blocked
+             * @default false
+             */
+            blocked: boolean;
+            /** Change */
+            change?: string | null;
+            /**
+             * Direction Known
+             * @default true
+             */
+            direction_known: boolean;
+            /** Fails */
+            fails?: boolean | null;
+            /** From */
+            from: string;
+            /**
+             * May Overlap
+             * @default false
+             */
+            may_overlap: boolean;
+            /** Service */
+            service: string;
+            /**
+             * Skips Level
+             * @default false
+             */
+            skips_level: boolean;
+            /** Sources */
+            sources?: components["schemas"]["SiteMapLineSource"][];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "declared" | "expected" | "not_expected" | "undeclared";
+            /** To */
+            to: string;
+            /** Why */
+            why?: string | null;
+        };
+        /**
+         * SiteMapLineSource
+         * @description One source's tally of a line over the window: no address, no machine name.
+         */
+        SiteMapLineSource: {
+            /** Change */
+            change: string;
+            /** Connections */
+            connections: number;
+            /** Days */
+            days: number;
+            /** First Day */
+            first_day?: string | null;
+            /** First Kept */
+            first_kept?: string | null;
+            /** First Seen */
+            first_seen?: string | null;
+            /** From Machines */
+            from_machines: number;
+            /** Last Seen */
+            last_seen?: string | null;
+            /** Other Ports */
+            other_ports?: number | null;
+            /** Source */
+            source: string;
+            /** To Machines */
+            to_machines: number;
+        };
+        /** SiteMapResponse */
+        SiteMapResponse: {
+            /** Blocked */
+            blocked?: components["schemas"]["SiteMapLine"][];
+            /** Checked At */
+            checked_at: string;
+            /** Declared */
+            declared: boolean;
+            /** Links */
+            links?: components["schemas"]["SiteMapLine"][];
+            /** Revision */
+            revision?: string | null;
+            /** Sources */
+            sources?: components["schemas"]["SiteMapSource"][];
+            /** Traffic Not Checked */
+            traffic_not_checked?: string | null;
+            /** Unzoned Jewel Links */
+            unzoned_jewel_links?: components["schemas"]["SiteMapLine"][];
+            window?: components["schemas"]["SiteMapWindow"] | null;
+            /** Zones */
+            zones?: components["schemas"]["SiteMapZone"][];
+        };
+        /** SiteMapSource */
+        SiteMapSource: {
+            /** By Day */
+            by_day?: components["schemas"]["SiteMapSourceDay"][];
+            /** First Pass Only */
+            first_pass_only: number;
+            /** Not Read */
+            not_read?: {
+                [key: string]: number;
+            };
+            /** Of */
+            of: number;
+            /** Read */
+            read: number;
+            /** Source */
+            source: string;
+        };
+        /** SiteMapSourceDay */
+        SiteMapSourceDay: {
+            /** Day */
+            day: string;
+            /** Reason */
+            reason?: string | null;
+            /** State */
+            state: string;
+        };
+        /** SiteMapWindow */
+        SiteMapWindow: {
+            /** Capped From */
+            capped_from?: number | null;
+            /** Choices */
+            choices?: number[];
+            /** Days */
+            days: number;
+            /** First */
+            first: string;
+            /** Kept Days */
+            kept_days: number;
+            /** Last */
+            last: string;
+            /** Last Read At */
+            last_read_at?: string | null;
+        };
+        /** SiteMapZone */
+        SiteMapZone: {
+            /** Alert Ids */
+            alert_ids?: string[];
+            /**
+             * Alerts Left Out
+             * @default 0
+             */
+            alerts_left_out: number;
+            /** Blind Spots */
+            blind_spots?: components["schemas"]["SiteMapBlindSpot"][];
+            /** Cases */
+            cases?: components["schemas"]["SiteMapCase"][];
+            /**
+             * Cases Left Out
+             * @default 0
+             */
+            cases_left_out: number;
+            counts: components["schemas"]["SiteMapCounts"];
+            /** Crown Jewels */
+            crown_jewels?: string[];
+            /** Description */
+            description?: string | null;
+            /** File */
+            file?: string | null;
+            /** Jewel Links */
+            jewel_links?: components["schemas"]["SiteMapLine"][];
+            /** Level */
+            level?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Name */
+            name: string;
+            /** Owners */
+            owners?: components["schemas"]["SiteOwnerRef"][];
+            /** Roles */
+            roles?: string[];
+        };
         /**
          * SiteNotEvaluated
          * @description An outside tool the site agent holds that cannot run on this deployment.
@@ -30967,6 +31215,7 @@ export interface operations {
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
+                zone?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -34893,6 +35142,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiteContextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_config_site_map: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteMapResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44563,6 +44845,8 @@ export interface operations {
                 range?: "today" | "24h" | "all";
                 /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). */
                 drawn?: string | null;
+                /** @description Only alerts the declared site places in this zone (#7207). An undeclared zone answers 422. */
+                zone?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -47356,6 +47640,7 @@ export interface operations {
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
+                zone?: string | null;
                 limit?: number;
                 offset?: number;
             };

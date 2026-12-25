@@ -101,7 +101,7 @@ from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
 from core.response.approval_service import carried_challenges, needs_you
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
-from core.site import SiteUnreadable
+from core.site import SiteUnreadable, UnknownZone, zone_findings
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import Case, CaseClosureInfo, Finding, User, case_findings
@@ -482,6 +482,28 @@ def _empty_queue(limit: int, offset: int) -> dict:
     }
 
 
+def _zone_finding_ids(zone: Optional[str], findings: Optional[list] = None):
+    """The findings on any case that the site places in ``zone`` (#7207); None
+    without a zone. Demo passes its findings. An unknown zone answers 422."""
+    if zone is None:
+        return None
+
+    def read():
+        if findings is not None:
+            return [(f.get("finding_id"), f.get("entity_context")) for f in findings]
+        with unit_of_work() as session:
+            return session.execute(
+                select(Finding.finding_id, Finding.entity_context).where(
+                    Finding.finding_id.in_(select(case_findings.c.finding_id))
+                )
+            ).all()
+
+    try:
+        return zone_findings(zone, read)
+    except UnknownZone as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _know_cases(request: Request, case_ids: List[str]) -> None:
     """A hidden reader's page of cases: its alerts' values are known values for
     the reply edge, as a ``/{case_id}`` route's are (#6997)."""
@@ -514,6 +536,7 @@ def get_cases(
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
+    zone: Optional[str] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     workflows: WorkflowsService = Depends(provide_workflows),
@@ -544,6 +567,9 @@ def get_cases(
     the owning team's id, repeated for several; omitting it returns every
     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
     adds cases with no owner (NULL or "").
+    ``zone`` keeps cases holding a finding the declared site places in that zone
+    (``core.site.place``, #7207); an undeclared zone answers 422 naming the
+    declared ones.
 
     Restricted cases the caller may not read are left out of the page, the
     total and the strip; ``restricted_not_counted`` says how many there are,
@@ -555,6 +581,7 @@ def get_cases(
         from core.findings.demo_reads import case_queue, load_demo
 
         findings, cases = load_demo()
+        zone_ids = _zone_finding_ids(_blank(zone), findings)
         return case_queue(
             cases,
             findings,
@@ -577,9 +604,12 @@ def get_cases(
             workflow_constrained=bool(_blank(workflow) or _blank(kind)),
             data_source=_blank(data_source),
             teams=team_ids,
+            finding_ids=zone_ids,
         )
     if not data_service.is_using_database():
+        _zone_finding_ids(_blank(zone), [])  # an unknown zone still answers 422
         return _empty_queue(limit, offset)
+    zone_ids = _zone_finding_ids(_blank(zone))
 
     now = utcnow()
     # One read: the queue order, the id set, and each row's reason and group.
@@ -625,6 +655,7 @@ def get_cases(
             alerts_span=alerts_span,
             counted_span=counted_span,
             team_ids=team_ids,
+            finding_ids=zone_ids,
         )
         strip = repo.strip(
             now=now,
