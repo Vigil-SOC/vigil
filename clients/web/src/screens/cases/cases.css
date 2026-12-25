@@ -2389,6 +2389,8 @@
 }
 .reader-pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; color: var(--tx0); cursor: pointer; min-width: 0; }
 .reader-pick-row.synced { align-items: flex-start; flex-wrap: wrap; }
+.reader-pick-row.off { cursor: not-allowed; }
+.reader-pick-row.off .reader-pick-name { color: var(--tx2); }
 .reader-pick-row + .reader-pick-row { border-top: 1px solid var(--ln0); }
 .reader-pick-row:hover { background: var(--bg3); }
 .reader-pick-name { min-width: 0; overflow-wrap: anywhere; }
