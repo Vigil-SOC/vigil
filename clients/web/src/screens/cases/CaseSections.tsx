@@ -150,10 +150,10 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
     <SectionCard
       title={title}
       count={phase === 'ready' ? `${items.length} item${items.length === 1 ? '' : 's'}` : undefined}
-      action={canAdd && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
+      action={(canAdd || adding) && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
       {!canAdd && <ReadOnly />}
-      {canAdd && adding && (
+      {adding && (
         <div className="py-3 grid grid-cols-1 gap-2.5">
           <input className={inputCls} placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <select className={inputCls} value={form.evidence_type} onChange={(e) => setForm({ ...form, evidence_type: e.target.value })}>
@@ -272,14 +272,14 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
     <SectionCard
       title="Tasks"
       count={phase === 'ready' ? `${done}/${tasks.length} done` : undefined}
-      action={canAdd && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
+      action={(canAdd || adding) && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
       <div className="pt-2">
         <div className="h-1.5 bg-bg-3 rounded-full overflow-hidden">
           <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
         </div>
       </div>
-      {canAdd && adding && (
+      {adding && (
         <div className="py-2 grid grid-cols-2 gap-2.5">
           <input className={`${inputCls} col-span-2`} placeholder="Task title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
           <select className={inputCls} value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
@@ -601,10 +601,10 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
     <SectionCard
       title="Indicators of Compromise"
       count={phase === 'ready' ? `${iocs.length}` : undefined}
-      action={canAdd && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
+      action={(canAdd || adding) && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
       {!canAdd && !canMark && <ReadOnly />}
-      {canAdd && adding && (
+      {adding && (
         <div className="py-3 grid grid-cols-1 gap-2.5">
           <select className={inputCls} value={form.ioc_type} onChange={(e) => setForm({ ...form, ioc_type: e.target.value })}>
             {['ip', 'domain', 'hash', 'url', 'email', 'other'].map((t) => <option key={t} value={t}>{t}</option>)}

@@ -539,15 +539,19 @@ def _off_team(session: Session, case_id: str, team_name: str, user: User):
     )
 
 
-def claim_check(session: Session, case: Case, user: User) -> Optional[str]:
-    """Raise why ``user`` may not take ``case`` with Assign to me; else the
-    current owner it displaces, if any. ``claim_case`` and the case read
-    (``can_claim``) both ask this."""
+def _require_person(session: Session, user: User) -> None:
     if (
         user.service_account
         or owner_states(session, [user.username]).get(user.username) != CURRENT
     ):
         raise MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
+
+
+def claim_check(session: Session, case: Case, user: User) -> Optional[str]:
+    """Raise why ``user`` may not take ``case`` with Assign to me; else the
+    current owner it displaces, if any. ``claim_case`` and the case read
+    (``can_claim``) both ask this."""
+    _require_person(session, user)
     team_name = case.team.name if case.team is not None else case.team_id
     if not _member(session, user.username, case.team_id):
         raise _off_team(session, case.case_id, team_name, user)
@@ -564,9 +568,8 @@ def claim_check(session: Session, case: Case, user: User) -> Optional[str]:
 
 
 def may_claim(session: Session, case: Case, user: User) -> bool:
-    """The case read's answer to Assign to me: open, and ``claim_check`` passes."""
-    if case.status == CLOSED:
-        return False
+    """The case read's answer to Assign to me: ``claim_check`` passes. A closed
+    case still answers yes: its seal refusal offers "Reopen and save" (#6968)."""
     try:
         claim_check(session, case, user)
     except (SOCError, HTTPException):
@@ -577,6 +580,7 @@ def may_claim(session: Session, case: Case, user: User) -> bool:
 def claim_case(session: Session, case_id: str, user: User):
     """Assign to me: a current member takes an unowned or stale case, or, with
     cases.assign, one whose owner has not acknowledged its confirmed attack."""
+    _require_person(session, user)
     case = _taken(session, case_id)  # an owner change: sealed when closed
     displaced = claim_check(session, case, user)
     stored = _blank(case.assignee)
