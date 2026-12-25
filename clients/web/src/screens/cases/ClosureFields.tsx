@@ -7,7 +7,8 @@ import { inputCls } from './CaseSections'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
-import { caseConflicts, errorDetail } from './caseFormat'
+import { caseConflicts, errorDetail, refusedText } from './caseFormat'
+import { useAuth } from '../../contexts/AuthContext'
 import { API_CATEGORY, CLOSURE_CATEGORIES, closureLabel } from './useCases'
 import { UtcTime } from '../../shared/UtcTime'
 
@@ -248,6 +249,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   /** The case moved under this close: re-read it behind the dialog. */
   onStale?: () => void
 }) {
+  const { refreshUser } = useAuth()
   const [category, setCategory] = useState<ClosureChoice>('')
   const [reason, setReason] = useState('')
   const [cause, setCause] = useState('')
@@ -301,7 +303,8 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         onStale?.()
       } else {
         const first = challengeAnswered(e)
-        setErr(first ? `${answerLine(first)}. Your close was not recorded: reload the case to see it.` : errorDetail(e, 'Couldn’t close the case'))
+        // the typed reason stays: the dialog keeps it across a refusal
+        setErr(first ? `${answerLine(first)}. Your close was not recorded: reload the case to see it.` : refusedText(e, 'Couldn’t close the case', refreshUser, onStale))
       }
     } finally {
       setBusy(false)
