@@ -675,7 +675,7 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
             mark = after_close_mark(_parsed(standing().get("closed_at")))
             session.info.setdefault(LANDED_AFTER_CLOSE, {})[case_id] = mark
             # Merged away: the answer names where it went (#7104).
-            if home := merged_home(session, case_id):
+            if home := readable_home(session, merged_home(session, case_id)):
                 session.info.setdefault(LANDED_MERGED_INTO, {})[case_id] = home
         return
     if caller == "person" and write == DECISION:
@@ -684,7 +684,8 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
     # A person's comment on a merged-away case is refused, not marked.
     if caller == "person" and write == COMMENT and not home:
         return
-    raise closed_refusal(case_id, standing(), home)
+    # Refused either way; the answer names the case only to a reader of it.
+    raise closed_refusal(case_id, standing(), readable_home(session, home))
 
 
 def closed_refusal(
@@ -725,6 +726,15 @@ def merged_home(session, case_id: str) -> Optional[str]:
     if reopened is not None and case_merges.naive(reopened) > case_merges.naive(merged):
         return None
     return case_merges.homes(case_merges.edges(session)).get(case_id)
+
+
+def readable_home(session, home: Optional[str]) -> Optional[str]:
+    """``home`` if the caller may read that case, else None: a refusal never
+    names a case its reader cannot open (Vigil's own work reads them all)."""
+    if not home or session is None:
+        return home
+    case = session.get(Case, home)
+    return home if case is not None and case_read_hook.may_read(case) else None
 
 
 def seal_demo_case(case: Dict[str, Any], write: str = EDIT) -> None:
