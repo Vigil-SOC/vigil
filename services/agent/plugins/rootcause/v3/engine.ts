@@ -6,7 +6,7 @@ import { GatewayExhausted } from "../../../core/limiter.js";
 import type { Harness } from "../../../core/loop.js";
 import { stopCauseOf } from "../../../core/provider.js";
 import { personalDataMasking, redactCredentials } from "../../../core/security.js";
-import type { RunSpec } from "../../../core/spec.js";
+import { SpecError, type RunSpec } from "../../../core/spec.js";
 import { toolsFrom } from "../../../tools/remote.js";
 import { loadPlugin } from "../../index.js";
 import { ADDED_SKILLS, withAddedSkills } from "../../registry.js";
@@ -28,7 +28,21 @@ import type { Deps, ExitReason } from "./types.js";
 // run's pool, searches through the run's bound telemetry tool, and resumes from what it journaled. The kernel
 // does not drive it; the worker hands it the harness.
 
-const ADAPTERS: readonly SourceAdapter[] = [splunkAdapter];
+// The adapters keyed on the tools the plugin's manifest says root cause reads, the list the backend
+// checks before a handoff starts a run (#7315): a tool listed with no adapter, or an adapter whose tool is
+// not listed, fails here at load rather than drifting.
+export function adaptersFor(reads: Readonly<Record<string, string>>, adapters: readonly SourceAdapter[]): readonly SourceAdapter[] {
+  for (const [tool, backend] of Object.entries(reads)) {
+    const adapter = adapters.find((one) => one.tools.includes(tool));
+    if (adapter === undefined) throw new SpecError(`rootcause plugin.yaml reads ${tool}, which no source adapter calls`);
+    if (adapter.backend !== backend) throw new SpecError(`rootcause plugin.yaml reads ${tool} as ${backend}, but its adapter reads ${adapter.backend}`);
+  }
+  const unlisted = adapters.flatMap((one) => one.tools).filter((tool) => !(tool in reads));
+  if (unlisted.length > 0) throw new SpecError(`rootcause plugin.yaml does not list ${unlisted.join(", ")} under reads, which a source adapter calls`);
+  return adapters;
+}
+
+const ADAPTERS = adaptersFor(loadPlugin("rootcause").manifest.reads ?? {}, [splunkAdapter]);
 const DAY_MS = 86_400_000;
 // How often an operator's stop is looked for: a turn can sit on one call for minutes.
 const STOP_POLL_MS = 1_000;
