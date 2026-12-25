@@ -15,6 +15,7 @@ export type ConsoleScreenKey =
   | 'medic'
   | 'supervisory'
   | 'report'
+  | 'sitemap'
   | 'review'
   | 'settings'
 
@@ -22,9 +23,11 @@ export type ConsoleScreenKey =
 export interface NavGate {
   /** an integration id, matched against the enabled-integrations list */
   integration?: string
+  /** shown only when the applied site declares at least one zone */
+  zones?: true
 }
 
-/** Nothing is gated today. */
+/** Site map waits for a declared zone. */
 export const NAV: [IconName, string, ConsoleScreenKey, NavGate?][] = [
   ['home', 'Home', 'home'],
   ['graph', 'Overview', 'overview'],
@@ -37,6 +40,7 @@ export const NAV: [IconName, string, ConsoleScreenKey, NavGate?][] = [
   ['eye', 'Medic', 'medic'],
   ['sliders', 'Proposed calibrations', 'supervisory'],
   ['doc', 'Day 1 Report', 'report'],
+  ['layers', 'Site map', 'sitemap', { zones: true }],
   ['check', 'Review', 'review'],
   ['gear', 'Settings', 'settings'],
 ]
@@ -163,6 +167,7 @@ export const TITLES: Record<ConsoleScreenKey, [string, string]> = {
   medic: ['Medic', 'What Medic watches in this install, and the incidents it records'],
   supervisory: ['Proposed calibrations', 'Setting changes it suggests, and the evidence behind each. Nothing changes until a person acts, unless automatic model changes are on.'],
   report: ['Day 1 Report', 'What this install can see, and what to fix first'],
+  sitemap: ['Site map', 'The declared zones by level, what is open in each, and the links between them'],
   review: ['Review', 'Confirm a re-decision before a Case can open'],
   settings: ['Settings', 'Configure Vigil — AI, integrations, users and platform'],
 }

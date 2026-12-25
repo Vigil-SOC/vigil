@@ -245,6 +245,7 @@ const PARAMS = {
   state: 'state', needsYou: 'needs_you', working: 'working', idle: 'idle', closedBy: 'closed_by',
   alertsFrom: 'alerts_from', alertsOrNewFrom: 'alerts_or_new_from', assignee: 'owner', unassigned: 'unassigned',
   query: 'q', kind: 'kind', priority: 'priority', sla: 'sla', workflow: 'workflow', dataSource: 'source',
+  zone: 'zone',
 } as const satisfies Record<keyof Omit<CaseFilters, 'limit' | 'offset'>, string>
 
 /** Every CaseFilters field but the page, from the URL; a missing param is the default. */
@@ -269,6 +270,7 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     unassigned: get('unassigned') === '1',
     workflow: get('workflow'),
     dataSource: get('dataSource'),
+    zone: get('zone'),
   }
 }
 
@@ -489,7 +491,8 @@ function CasesTable({
     (filters.alertsFrom ? 1 : 0) +
     (filters.alertsOrNewFrom ? 1 : 0) +
     (filters.kind ? 1 : 0) +
-    (filters.sla ? 1 : 0)
+    (filters.sla ? 1 : 0) +
+    (filters.zone ? 1 : 0)
   const showingSearch = results !== null
   const display = showingSearch ? results : rows
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
@@ -520,6 +523,7 @@ function CasesTable({
       unassigned: false,
       workflow: '',
       dataSource: '',
+      zone: '',
     })
 
   // State: the needs-you, working and idle flags read as their own options; each makes its own call
@@ -713,6 +717,17 @@ function CasesTable({
                 count={<Icon name="close" size={11} />}
                 title="Remove this filter"
                 onClick={() => setFilters({ alertsOrNewFrom: '' })}
+              />
+            )}
+            {/* set by a Site map link */}
+            {filters.zone && (
+              <FilterChip
+                list
+                active
+                label={`In zone ${filters.zone}`}
+                count={<Icon name="close" size={11} />}
+                title="Remove this filter"
+                onClick={() => setFilters({ zone: '' })}
               />
             )}
           </div>
