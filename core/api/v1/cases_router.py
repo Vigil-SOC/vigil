@@ -150,6 +150,7 @@ from core.storage.service import (
     OPEN,
     case_for_write,
     landed_after_close,
+    landed_merged_into,
 )
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -404,6 +405,9 @@ class MergeRequest(BaseModel):
 
     source_case_id: str
     merged_by: str = "system"
+    # Reopens a closed target in the same save, recorded as any reopen (#7104).
+    # Ignored when the target is open.
+    reopen_reason: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
@@ -1342,6 +1346,7 @@ def update_case(
     result: dict = {
         "success": True,
         "after_close": landed_after_close(session, case_id),
+        "merged_into": landed_merged_into(session, case_id),
         **kept,
     }
     if reason and not change:
@@ -2094,7 +2099,11 @@ def merge_cases(
     # A missing case surfaces as NotFoundError, which the shared handler
     # renders as a 404 naming which of the two it was.
     moved_findings = CaseWorkflowService().merge_cases(
-        case_id, data.source_case_id, current_user.username, current_user
+        case_id,
+        data.source_case_id,
+        current_user.username,
+        current_user,
+        reopen_reason=data.reopen_reason,
     )
 
     result_case = _for(current_user, data_service.get_case(case_id))

@@ -1000,6 +1000,7 @@ async def invoke(
             code="case_closed",
             closed_by=exc.body.get("closed_by"),
             closed_at=exc.body.get("closed_at"),
+            merged_into=exc.body.get("merged_into"),
         )
     except TypeError as exc:
         # The arguments passed the agent's check against the schema, so a handler

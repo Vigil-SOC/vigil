@@ -1302,6 +1302,8 @@ def update_case(
     result: Args = {"success": True, "case_id": case_id, **(waiting or {})}
     if after_close := written.get("after_close"):
         result["after_close"] = after_close
+    if merged := written.get("merged_into"):
+        result["merged_into"] = merged
     if change is StatusChange.REOPEN and data.is_using_database():
         from core.cases.case_workflow_service import standing_conclusion
 
@@ -1556,6 +1558,8 @@ def closed_refusal(exc: Any) -> Args:
         "closed_at": body.get("closed_at"),
         "reopen": "Reopen the case first (status open); the reopen may carry "
         "the other edits.",
+        # Merged away (#7104): the case to work on instead.
+        **({"merged_into": into} if (into := body.get("merged_into")) else {}),
     }
 
 
@@ -1581,7 +1585,7 @@ def _write_case_update(
     """``update_case``'s write: ``{"change": ...}``, with ``after_close`` when
     it landed on a closed case, or an ``error``; ``held`` receives the fields a
     person's edit kept."""
-    from core.storage.service import EDIT, landed_after_close
+    from core.storage.service import EDIT, landed_after_close, landed_merged_into
 
     with service_session() if own_session else nullcontext() as session:
         if guarded and updates:
@@ -1630,9 +1634,12 @@ def _write_case_update(
                 closed_over=closed_over,
             )
         landed = landed_after_close(session, case_id) if session else None
+        into = landed_merged_into(session, case_id) if session else None
     written: Args = {"change": change}
     if landed:
         written["after_close"] = landed
+    if into:
+        written["merged_into"] = into
     return written
 
 

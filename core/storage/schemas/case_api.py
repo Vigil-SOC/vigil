@@ -35,6 +35,8 @@ class CaseSuccessResponse(BaseModel):
     # Set when an API token's write landed on a closed case (#6967): the time
     # of the close it followed, as its After-close mark.
     after_close: Optional[str] = None
+    # Set beside it when that case was merged away: the case it went into (#7104).
+    merged_into: Optional[str] = None
 
 
 class CaseClosedResponse(BaseModel):
@@ -48,6 +50,8 @@ class CaseClosedResponse(BaseModel):
     # person, agent, jira, ... as the closure banner names it.
     closed_by_kind: Optional[str] = None
     closed_at: Optional[str] = None
+    # Merged away (#7104): the case it went into, where additions go instead.
+    merged_into: Optional[str] = None
     reopen: bool = True
     trace_id: Optional[str] = None
 

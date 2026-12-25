@@ -63,11 +63,17 @@ class CaseClosed(SOCError):
         closed_by: "str | None" = None,
         closed_by_kind: "str | None" = None,
         closed_at: "str | None" = None,
+        merged_into: "str | None" = None,
     ):
         by = f" by {closed_by}" if closed_by else ""
         when = f" at {closed_at}" if closed_at else ""
+        # A merged-away case points to the case that holds its work now (#7104).
         super().__init__(
-            f"This case was closed{by}{when}. Reopen it to change it.",
+            (
+                f"This case was merged into {merged_into}. Add to {merged_into} instead."
+                if merged_into
+                else f"This case was closed{by}{when}. Reopen it to change it."
+            ),
             "CASE_CLOSED",
         )
         self.case_id = case_id
@@ -76,6 +82,7 @@ class CaseClosed(SOCError):
             "closed_by": closed_by,
             "closed_by_kind": closed_by_kind,
             "closed_at": closed_at,
+            "merged_into": merged_into,
             "reopen": True,
         }
 

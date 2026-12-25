@@ -14766,6 +14766,8 @@ export interface components {
             code: "CASE_CLOSED";
             /** Detail */
             detail: string;
+            /** Merged Into */
+            merged_into?: string | null;
             /**
              * Reopen
              * @default true
@@ -16194,6 +16196,8 @@ export interface components {
         CaseSuccessResponse: {
             /** After Close */
             after_close?: string | null;
+            /** Merged Into */
+            merged_into?: string | null;
             /** Success */
             success: boolean;
         };
@@ -16394,6 +16398,8 @@ export interface components {
         CaseUpdateResponse: {
             /** After Close */
             after_close?: string | null;
+            /** Merged Into */
+            merged_into?: string | null;
             /** Reason Note */
             reason_note?: string | null;
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
@@ -20561,6 +20567,8 @@ export interface components {
              * @default system
              */
             merged_by: string;
+            /** Reopen Reason */
+            reopen_reason?: string | null;
             /** Source Case Id */
             source_case_id: string;
         };

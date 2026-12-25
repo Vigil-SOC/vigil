@@ -40,7 +40,7 @@ from sqlalchemy.orm import lazyload, noload, selectinload
 
 from core.config import is_demo_mode
 from core.exceptions import CaseBusy, CaseClosed, TeamRefused, default_on_error
-from core.storage import case_read_hook, case_seal_hook, case_trail_hook
+from core.storage import case_merges, case_read_hook, case_seal_hook, case_trail_hook
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.case_insert import insert_case
 from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
@@ -53,6 +53,7 @@ from core.storage.models import (
     Case,
     CaseClosureInfo,
     CaseFindingRemoval,
+    CaseRelationship,
     Finding,
     FindingMitrePrediction,
     Investigation,
@@ -669,8 +670,14 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
         if write != DECISION and session is not None:
             mark = after_close_mark(_parsed(standing().get("closed_at")))
             session.info.setdefault(LANDED_AFTER_CLOSE, {})[case_id] = mark
+            if home := merged_home(session, case_id):
+                session.info.setdefault(LANDED_MERGED_INTO, {})[case_id] = home
         return
-    if caller == "person" and write in (COMMENT, DECISION):
+    if caller == "person" and write == DECISION:
+        return
+    home = merged_home(session, case_id)
+    # A merged-away case takes no comment either: it goes on the survivor (#7104).
+    if caller == "person" and write == COMMENT and not home:
         return
     close = standing()
     raise CaseClosed(
@@ -678,7 +685,42 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
         closed_by=close.get("closed_by") or None,
         closed_by_kind=close.get("closed_by_kind"),
         closed_at=after_close_mark(_parsed(close.get("closed_at"))),
+        merged_into=home,
     )
+
+
+# The trail action of a reopen (``case_trail.REOPEN``), here so storage need
+# not import core.cases.
+REOPEN_ACTION = "case.reopen"
+
+
+def merged_home(session, case_id: str) -> Optional[str]:
+    """The case a merged-away case's work lives on now, following later merges
+    (``case_merges.homes``). None when it has no ``merged_into`` row, when it
+    was reopened since its last merge (an ordinary case again, even closed
+    since), or in demo mode, which keeps no merges."""
+    if session is None or session.info.get("case_demo"):
+        return None
+    merged_at = session.scalar(
+        select(func.max(CaseRelationship.created_at)).where(
+            CaseRelationship.case_id == case_id,
+            CaseRelationship.relationship_type == case_merges.MERGED_INTO,
+        )
+    )
+    if merged_at is None:
+        return None
+    reopened = session.scalar(
+        text(
+            "SELECT max(occurred_at) FROM public.audit_trail"
+            " WHERE payload->>'action' = :reopen AND payload->>'case_id' = :case_id"
+        ),
+        {"reopen": REOPEN_ACTION, "case_id": case_id},
+    )
+    if reopened is not None and case_merges.naive(reopened) > case_merges.naive(
+        merged_at
+    ):
+        return None
+    return case_merges.homes(case_merges.edges(session)).get(case_id)
 
 
 def seal_demo_case(case: Dict[str, Any], write: str = EDIT) -> None:
@@ -703,6 +745,16 @@ LANDED_AFTER_CLOSE = "landed_after_close"
 def landed_after_close(session, case_id: str) -> Optional[str]:
     """The mark an outside caller's write to ``case_id`` landed with, if any."""
     return (session.info.get(LANDED_AFTER_CLOSE) or {}).get(case_id)
+
+
+# session.info: case id -> the case a merged-away case went into, for the
+# answer to an outside caller's write that landed on it (#7104).
+LANDED_MERGED_INTO = "landed_merged_into"
+
+
+def landed_merged_into(session, case_id: str) -> Optional[str]:
+    """Where the merged-away case an outside caller's write landed on went."""
+    return (session.info.get(LANDED_MERGED_INTO) or {}).get(case_id)
 
 
 def case_held(session, case: Case) -> Case:
