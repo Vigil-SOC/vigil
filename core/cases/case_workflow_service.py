@@ -377,6 +377,7 @@ class CaseWorkflowService:
         authority: Optional[dict] = None,
         answers: Optional[str] = None,
         reopens: bool = False,
+        closed_over: Optional[list] = None,
         from_case: Optional[str] = None,
     ):
         """Mark a case closed and record its closure metadata.
@@ -477,6 +478,10 @@ class CaseWorkflowService:
         keeps working: the case is reopened in this transaction, so only the
         conclusion and its entry are written. Runs, asks, timed acts, the SLA,
         the owner and the alerts are left as an open case has them.
+
+        ``closed_over`` is the ``close_check.unsettled`` list a person's or an
+        outside caller's close went over, read under the lock by the caller; it
+        goes on the close's trail entry (#7151).
 
         **A correction from another case** (#7170, ``from_case``) rewrites an
         agent's conclusion on a case that stays closed: ``closed_at`` stays and
@@ -756,6 +761,7 @@ class CaseWorkflowService:
                 run_id=run_id,
                 no_conclusion=no_conclusion,
                 authority=authority if by_model else None,
+                closed_over=closed_over,
                 from_case=from_case,
             )
             if determining and take_ownership and not reopens:
@@ -1141,6 +1147,12 @@ class CaseWorkflowService:
                 )
         keep = answer == ANSWER_KEEP
         reopens = not keep and not close
+        # A close of an open case records what it goes over, read under the lock (#7151).
+        closed_over = None
+        if not was_closed and (keep or close):
+            from core.cases.close_check import unsettled
+
+            closed_over = unsettled(case_id)
         answered = self._answer(
             session,
             case_id,
@@ -1159,6 +1171,7 @@ class CaseWorkflowService:
                 closure_category=ClosureCategory(standing),
                 closed_by=answered_by,
                 reason=reason,
+                closed_over=closed_over,
             )
         elif not keep:
             # The reason becomes the standing reason of the new conclusion.
@@ -1172,6 +1185,7 @@ class CaseWorkflowService:
                 false_positive_reason=reason if fp else None,
                 closure_notes=None if fp else reason,
                 reopens=reopens,
+                closed_over=closed_over,
             )
             if reopens:
                 append_to_case(session, case_id, {}, write=OPEN, status="open")

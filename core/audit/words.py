@@ -229,7 +229,8 @@ def _authority_words(said: Any) -> str:
 
 
 def _close(p: Mapping[str, Any]) -> str:
-    """A close, with what it concluded; a case created closed concluded nothing."""
+    """A close, with what it concluded and the open work it went over (#7151);
+    a case created closed concluded nothing."""
     if p.get("from_case"):
         # An agent's conclusion corrected from another case (#7170).
         run = p.get("run_id") or "its run"
@@ -240,9 +241,15 @@ def _close(p: Mapping[str, Any]) -> str:
     if p.get("no_conclusion"):
         return "Closed the case with no conclusion"
     category = p.get("category")
-    if category and category != "unspecified":
-        return f"Closed the case as {_word(category)}"
-    return "Closed the case"
+    line = (
+        f"Closed the case as {_word(category)}"
+        if category and category != "unspecified"
+        else "Closed the case"
+    )
+    over = held_words(p.get("closed_over") or [], CLOSED_OVER)
+    if over:
+        line += f", over {over}"
+    return line + (" (local account)" if p.get("local_account") else "")
 
 
 _ALARM_TOLD = {
@@ -357,10 +364,22 @@ _HELD_BY = {
 }
 
 
+# What a person's or outside caller's close went over: no run of its own (#7151).
+CLOSED_OVER = {**_HELD_BY, "run": "live runs"}
+
+
+def held_words(items: Any, words: Mapping[str, str] = _HELD_BY) -> str:
+    """Kinds, or items carrying a ``kind``, as "other runs, open steps and unread alerts"."""
+    kinds = sorted(
+        {i.get("kind") if isinstance(i, Mapping) else i for i in items} - {None}
+    )
+    held = [words.get(k, _word(str(k))) for k in kinds]
+    return ", ".join(held[:-1]) + f" and {held[-1]}" if len(held) > 1 else "".join(held)
+
+
 def _close_held(p: Mapping[str, Any]) -> str:
     """An agent's close held as waiting (#7149); what held it is beside the hash."""
-    held = [_HELD_BY.get(k, _word(str(k))) for k in p.get("held_by") or []]
-    said = ", ".join(held[:-1]) + f" and {held[-1]}" if len(held) > 1 else "".join(held)
+    said = held_words(p.get("held_by") or [])
     return "Waiting to close" + (f": held by {said}" if said else "")
 
 

@@ -74,23 +74,87 @@ function DispositionText({ text }: { text: string }) {
   return <div className="closure-dispositions">{parts}</div>
 }
 
-/** What closing now would record, above the buttons. Empty when there is nothing to record.
- *  Not a value of the reason field. */
-export function ClosureDispositionNote({ caseId, active }: { caseId: string; active: boolean }) {
-  const [text, setText] = useState('')
+type Unsettled = Schema<'UnsettledItem'> & { run_id?: string; action_id?: string }
 
+/** What a close now would record and go over, from one read (#7151): the disposition text,
+ *  the open work (`close_check.unsettled` on the server) and its fingerprint, which a person's
+ *  close sends back. On a closed case, also what its latest close went over. Null while it loads. */
+export type ClosePreview = { text: string; unsettled: Unsettled[]; fingerprint: string; closedOver: string | null; failed?: boolean }
+
+const UNREAD: ClosePreview = { text: '', unsettled: [], fingerprint: '', closedOver: null, failed: true }
+
+export function useClosePreview(caseId: string, active: boolean) {
+  const [preview, setPreview] = useState<ClosePreview | null>(null)
   useEffect(() => {
     if (!active || !caseId) {
-      setText('')
+      setPreview(null)
       return
     }
     let cancelled = false
     casesApi.closureDispositions(caseId)
-      .then((res) => { if (!cancelled) setText(res.data.text || '') })
-      .catch(() => { if (!cancelled) setText('') })
+      .then(({ data }) => {
+        if (!cancelled) setPreview({ text: data.text || '', unsettled: data.unsettled ?? [], fingerprint: data.unsettled_fingerprint ?? '', closedOver: data.closed_over ?? null })
+      })
+      .catch(() => { if (!cancelled) setPreview(UNREAD) })
     return () => { cancelled = true }
   }, [caseId, active])
+  return [preview, setPreview] as const
+}
 
+/** The open work as it is now, from a 409 refusing a person's close: a run or step appeared after they looked. */
+export function unsettledMoved(error: unknown): { unsettled: Unsettled[]; fingerprint: string } | null {
+  const data = (error as { response?: { status?: number; data?: Partial<Schema<'CaseConflictResponse'>> } })?.response?.data
+  return data?.unsettled && data.conflicts?.some((one) => one.field === 'unsettled')
+    ? { unsettled: data.unsettled, fingerprint: data.unsettled_fingerprint ?? '' }
+    : null
+}
+
+/** The fingerprint a person's close sends, so a run or step started since is caught. */
+export const seenUnsettled = (preview: ClosePreview | null) => (preview?.fingerprint ? { unsettled_fingerprint: preview.fingerprint } : {})
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+/** What a close goes over, each item in the server's words, whatever its kind; a run links to where it is
+ *  stopped and a step to where it is answered. `moved`: a close was refused because the list changed. */
+export function UnsettledList({ preview, caseId, moved = false }: { preview: ClosePreview | null; caseId: string; moved?: boolean }) {
+  // Tailwind, not the case page's classes: the close dialog renders outside it.
+  const note = 'm-0 text-[12px] leading-[1.45] text-tx-2 [overflow-wrap:anywhere]'
+  if (!preview) return <p className={note}>Checking what is still open on the case…</p>
+  const intro = preview.failed
+    ? <p className={note} style={{ color: 'var(--high)' }}>Couldn’t check what is still open on the case. Closing it goes over whatever is.</p>
+    : preview.closedOver
+      ? <p className={note}>Its last close went over {preview.closedOver}. Closing it again is not checked.</p>
+      : null
+  if (!preview.unsettled.length) return intro ?? <p className={note}>Nothing is left open on the case, so closing it stops no run and settles no step.</p>
+  const link = 'text-accent-2 hover:underline whitespace-nowrap'
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="text-xs font-semibold uppercase tracking-wide text-tx-3">Still open</span>
+      {intro}
+      {moved && (
+        <p className="m-0 text-[12.5px] leading-[1.45]" style={{ color: 'var(--high)' }}>
+          This changed after you looked, so the case was not closed. This is the list now, and what you typed is still here.
+        </p>
+      )}
+      <ul className="m-0 flex list-none flex-col gap-1 p-0">
+        {preview.unsettled.map((item, i) => (
+          <li key={`${item.kind}-${item.run_id ?? item.action_id ?? i}`} className={note} style={item.kind === 'unchecked' ? { color: 'var(--high)' } : undefined}>
+            {item.kind === 'unchecked' ? `Couldn’t check: ${item.reason}` : sentence(item.reason)}
+            {item.run_id && <> · <Link className={link} to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>Open run</Link></>}
+            {item.action_id && <> · <Link className={link} to={`/cases?case=${encodeURIComponent(caseId)}`}>Answer on the case</Link></>}
+          </li>
+        ))}
+      </ul>
+      <span className="text-[11.5px] leading-[1.45] text-tx-3">
+        Settle them first, or close over them: live runs stop, proposed steps become Not taken by the closer, and the Record lists what the close went over.
+      </span>
+    </div>
+  )
+}
+
+/** What closing now would record, above the buttons. Empty when there is nothing to record.
+ *  Not a value of the reason field. */
+export function ClosureDispositionNote({ text }: { text: string }) {
   if (!text) return null
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
@@ -190,6 +254,8 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [conflicts, setConflicts] = useState<CaseConflict[]>([])
+  const [preview, setPreview] = useClosePreview(id, open)
+  const [workMoved, setWorkMoved] = useState(false)
 
   useEffect(() => {
     if (open) {
@@ -198,6 +264,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
       setCause('')
       setErr('')
       setConflicts([])
+      setWorkMoved(false)
     }
     // Read when the dialog opens, not when the prepared close changes under it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -211,19 +278,26 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
     setBusy(true)
     setErr('')
     setConflicts([])
+    setWorkMoved(false)
     try {
       await casesApi.closeCase(id, {
         ...closurePayload(category, reason, cause),
         ...(evidenceOpened === undefined ? {} : { evidence_opened: evidenceOpened }),
         ...(compare && expected ? { expected } : {}),
+        ...seenUnsettled(preview),
         ...(challenge?.raised_at ? { answers_challenge: challenge.raised_at, reason: reason.trim() } : {}),
       })
       onClosed()
       onClose()
     } catch (e) {
       const moved = caseConflicts(e)
+      const work = unsettledMoved(e)
+      if (work && preview) {
+        setPreview({ ...preview, ...work })
+        setWorkMoved(true)
+      }
       if (moved) {
-        setConflicts(moved)
+        setConflicts(moved.filter((one) => one.field !== 'unsettled'))
         onStale?.()
       } else {
         const first = challengeAnswered(e)
@@ -243,7 +317,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
             An agent’s challenge to {categoryLabel(standing) || 'the conclusion'} is open. Closing answers it: Keep if you choose {categoryLabel(standing) || 'the same conclusion'}, Change if you choose another. Say why in the reason.
           </p>
         )}
-        {open && challenge && <CloseStops caseId={id} />}
+        {open && <UnsettledList preview={preview} caseId={id} moved={workMoved} />}
         {conflicts.length > 0 && (
           <CaseConflicts conflicts={conflicts} lead="This case changed after you looked. Nothing was saved, and what you typed is still here.">
             <button className="btn" onClick={() => void submit(false)} disabled={busy}>Go ahead anyway</button>
@@ -251,10 +325,10 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         )}
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
         {open && <FeedIndicators caseId={id} variant="dialog" onWritten={onIndicatorsWritten} />}
-        <ClosureDispositionNote caseId={id} active={open} />
+        <ClosureDispositionNote text={preview?.text ?? ''} />
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={() => void submit(true)} disabled={busy || !category || conflicts.length > 0}>{busy ? 'Closing…' : 'Close case'}</button>
+          <button className="btn primary" onClick={() => void submit(true)} disabled={busy || !category || conflicts.length > 0 || !preview}>{busy ? 'Closing…' : 'Close case'}</button>
         </div>
       </div>
     </Popup>
@@ -282,33 +356,6 @@ function challengeAnswered(error: unknown): ChallengeAnswer | null {
 }
 
 const shortId = (id: string) => (id.length > 12 ? id.slice(0, 8) : id)
-
-/** The runs a close of the case would stop, from the read the close itself makes. */
-function CloseStops({ caseId }: { caseId: string }) {
-  const [runs, setRuns] = useState<Schema<'CaseCloseStop'>[] | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    casesApi.closeStops(caseId)
-      .then((res) => { if (!cancelled) setRuns(res.data.runs) })
-      .catch(() => { if (!cancelled) setRuns(null) })
-    return () => { cancelled = true }
-  }, [caseId])
-  if (runs === null) return null
-  // Tailwind, not the case page's classes: the close dialog renders outside it.
-  const cls = 'm-0 text-[12px] leading-[1.45] text-tx-2 [overflow-wrap:anywhere]'
-  if (runs.length === 0) return <p className={cls}>No run is working the case, so closing it stops none.</p>
-  return (
-    <div className={cls}>
-      Closing stops {runs.length === 1 ? 'this run' : `these ${runs.length} runs`}:{' '}
-      {runs.map((run, i) => (
-        <span key={run.run_id}>
-          {i > 0 && ', '}
-          <Link className="text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>{run.label || shortId(run.run_id)}</Link>
-        </span>
-      ))}
-    </div>
-  )
-}
 
 function Cited({ ids }: { ids: string[] }) {
   if (!ids.length) return null
@@ -347,6 +394,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
   const was = categoryLabel(challenge.stood_category) || categoryLabel(standing) || 'the conclusion'
   // Every answer that closes, or re-closes a closed case with a new conclusion, stops the case's runs.
   const closes = (mode === 'keep' && !closed) || (mode === 'change' && close)
+  const [preview] = useClosePreview(caseId, closes)
 
   const reset = () => { setMode(null); setReason(''); setCategory(''); setClose(true); setErr('') }
 
@@ -448,7 +496,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
               <label><input type="radio" checked={!close} onChange={() => setClose(false)} disabled={busy} /> {closed ? 'Reopen it, the new conclusion standing' : 'Keep working: it stays open, the new conclusion standing'}</label>
             </fieldset>
           )}
-          {closes && <CloseStops caseId={caseId} />}
+          {closes && <UnsettledList preview={preview} caseId={caseId} />}
           {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
           <div className="case-actions challenge-buttons">
             <button type="button" className="btn ghost" onClick={reset} disabled={busy}>Cancel</button>
