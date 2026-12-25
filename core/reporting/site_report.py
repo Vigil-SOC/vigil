@@ -1279,12 +1279,21 @@ def _admin_verdict(jewel: Optional[dict]) -> Optional[str]:
 
 
 def traffic_section(
-    row: dict, window_days: int, now: datetime
+    row: dict,
+    window_days: int,
+    now: datetime,
+    *,
+    limit: Optional[int] = _LINK_LIMIT,
+    fan_out: bool = True,
+    day_states: bool = False,
 ) -> tuple[dict, dict[str, Any]]:
     """The ``site.admin_access`` check and the links section, from kept totals.
 
     A link is one (from end, to end, service, blocked) with each source's counts
     kept apart. No address or machine name is read here: the store holds none.
+    The Site map read (#7207) passes ``limit=None`` (every line), ``fan_out=False``
+    (no merged fan-out lines) and ``day_states=True`` (each source's state and
+    reason per day); the Day 1 Report keeps the defaults.
     """
     stamp = _stamp(now)
     days = _window(window_days, now)
@@ -1318,17 +1327,28 @@ def traffic_section(
         missing = len(days) - len(got) - sum(unread.values())
         if missing:
             unread["no_read_yet"] = missing
-        sources.append(
-            {
-                "source": name,
-                "read": len(got),
-                "of": len(days),
-                "first_pass_only": sum(
-                    1 for d in days if mine.get(d) == "first_pass_only"
-                ),
-                "not_read": unread,
-            }
-        )
+        entry = {
+            "source": name,
+            "read": len(got),
+            "of": len(days),
+            "first_pass_only": sum(1 for d in days if mine.get(d) == "first_pass_only"),
+            "not_read": unread,
+        }
+        if day_states:
+            why = {r.day: r.reason for r in reads if r.source == name}
+            entry["by_day"] = [
+                {
+                    "day": d.isoformat(),
+                    "state": mine.get(d, "no_read_yet"),
+                    **(
+                        {"reason": why.get(d) or "not_read"}
+                        if mine.get(d) == "not_read"
+                        else {}
+                    ),
+                }
+                for d in days
+            ]
+        sources.append(entry)
     any_read = any(s["read"] for s in sources)
     compared_before = any(d < first for mine in state.values() for d in mine)
 
@@ -1548,7 +1568,7 @@ def traffic_section(
         if id(line) in done:
             continue
         group = fans.get(line["from"]) if line in fans.get(line["from"], []) else None
-        if group and len({g["to"] for g in group}) >= _FAN_OUT:
+        if fan_out and group and len({g["to"] for g in group}) >= _FAN_OUT:
             done.update(id(g) for g in group)
             merged.append(
                 {
@@ -1575,8 +1595,8 @@ def traffic_section(
             "days": len(days),
         },
         "sources": sources,
-        "links": merged[:_LINK_LIMIT],
-        "blocked": blocked_lines[:_LINK_LIMIT],
+        "links": merged[:limit],
+        "blocked": blocked_lines[:limit],
         "expected": expected,
         # Declared not expected: "seen" is the notable state here.
         "not_expected": [
@@ -1587,10 +1607,10 @@ def traffic_section(
     }
     if window_days > KEEP_DAYS:
         section["window"]["capped_from"] = window_days
-    if len(merged) > _LINK_LIMIT:
-        section["left_out"] = len(merged) - _LINK_LIMIT
-    if len(blocked_lines) > _LINK_LIMIT:
-        section["blocked_left_out"] = len(blocked_lines) - _LINK_LIMIT
+    if limit is not None and len(merged) > limit:
+        section["left_out"] = len(merged) - limit
+    if limit is not None and len(blocked_lines) > limit:
+        section["blocked_left_out"] = len(blocked_lines) - limit
     if not compared_before:
         section["nothing_to_compare"] = True
     if not cover:
