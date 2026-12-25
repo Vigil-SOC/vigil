@@ -2998,6 +2998,7 @@ export function CasePage({
                         <span className={`rec-type ${type}`}>{type[0].toUpperCase() + type.slice(1)}</span>
                         <span className="rec-text" title={row.text}>
                           {row.after_close && <span className="after-close">After close</span>}
+                          {row.disagrees && !row.disagrees.answered && <span className="after-close disagrees">Disagrees, not answered</span>}
                           {runLabel && <span className="rec-run">{runLabel}</span>}
                           {row.text || row.kind}
                           {row.chained && <span className="rec-chained">chained</span>}

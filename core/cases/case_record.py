@@ -15,7 +15,7 @@ import json
 import re
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
@@ -597,6 +597,13 @@ def _journaled(entry: Mapping[str, Any], activities: Sequence[Any]) -> Optional[
     return None
 
 
+# A late run's note that contradicts a person's conclusion carries it onto its row.
+def _disagrees(activity: Mapping[str, Any]) -> Dict[str, Any]:
+    details = activity.get("details")
+    found = details.get("disagrees") if isinstance(details, Mapping) else None
+    return {"disagrees": dict(found)} if isinstance(found, Mapping) else {}
+
+
 _CLOSING = ("case.close", "case.reopen")
 
 
@@ -829,6 +836,7 @@ def merge_record(
                 kind = "agent"
         index = _journaled(entry, activities)
         mark = payload.get("after_close")
+        disagrees: Dict[str, Any] = {}
         if index is None:
             text = _detail(entry, _trail_text(entry))
         else:
@@ -836,6 +844,7 @@ def merge_record(
             words = combined.words(str(activities[index].get("description") or ""))
             text = _join(_trail_text(entry), _plain(words))
             mark = mark or activities[index].get("after_close")
+            disagrees = _disagrees(activities[index])
         rows.append(
             {
                 "id": f"trail:{entry['seq']}",
@@ -845,6 +854,7 @@ def merge_record(
                 "chained": False,
                 "text": text,
                 "after_close": mark,
+                **disagrees,
                 "_seq": 0,
             }
         )
@@ -884,6 +894,7 @@ def merge_record(
                 "text": _plain(combined.words(str(activity.get("description") or "")))
                 or kind,
                 "after_close": activity.get("after_close"),
+                **_disagrees(activity),
                 "_seq": 0,
             }
         )

@@ -503,6 +503,9 @@ class CaseRecordRow(BaseModel):
     run_id: Optional[str] = None
     # Added to a closed case: the time of the close it followed (#6965).
     after_close: Optional[str] = None
+    # A late run's note that contradicts a person's conclusion (``answered`` false
+    # until a person answers it).
+    disagrees: Optional[dict[str, Any]] = None
 
 
 class CaseRecordResponse(BaseModel):

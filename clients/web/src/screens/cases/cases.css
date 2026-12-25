@@ -1451,6 +1451,8 @@
   line-height: 18px;
   white-space: nowrap;
 }
+/* A late run that contradicts a person's conclusion: the chip above in the Poor tint. */
+.after-close.disagrees { background: var(--poor-bg); color: var(--poor); }
 
 .case-page .rec-why {
   height: 24px;
