@@ -89,6 +89,7 @@ from sqlalchemy import or_, select, tuple_
 from core.detections import exceptions, gaps
 from core.detections.inventory import catalog, readers, sees
 from core.detections.reconstruction import _LOG_LM
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion, Finding
 from core.threat_intel.mitre_lookup import technique_parent
@@ -103,7 +104,8 @@ logger = logging.getLogger(__name__)
 CHECK = "caught"
 LOOKBACK_DAYS = 30
 HOLD_SECONDS = 24 * 3600.0
-_SKIPPED = (_LOG_LM, "probe")
+# Sources that cannot prove a rule caught: LogLM and practice data.
+_SKIPPED = (_LOG_LM, *PRACTICE_SOURCES)
 
 RUNS_WINDOW = timedelta(days=1)
 

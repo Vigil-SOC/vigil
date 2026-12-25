@@ -726,11 +726,11 @@ def _counts(session: Any, kind: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _title_counts(session: Any, source: str, title: Optional[str]) -> Dict[str, Any]:
     from core.detections.inventory import catalog
     from core.detections.inventory.accurate import _closes, _findings
-    from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
-    from core.reporting.production_tuning import PROBE, _groups
+    from core.ingestion.sample_alerts import is_practice_source
+    from core.reporting.production_tuning import _groups
     from core.storage.models import Finding
 
-    if source in (SAMPLE_DATA_SOURCE, PROBE):
+    if is_practice_source(source):
         return {"analyst": 0, "false_person": 0}
     where = [
         Finding.data_source == source,
