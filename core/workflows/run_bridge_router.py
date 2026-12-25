@@ -558,15 +558,25 @@ def _deliver(
         )
     keys = handoff_keys(update.handoffs)
     # A case closed before the run delivered keeps one note of it and nothing
-    # else; one reopened since takes the delivery as ever (#6966).
+    # else, but an upheld attack it did not hold opens a linked case (#7171);
+    # one reopened since takes the delivery as ever (#6966).
     try:
-        late = bool(origin) and not gone and _closed(origin, run_id)
+        # A closed case this run already opened its late case for stays late, though
+        # the run's own correction now names it as the closer.
+        late = (
+            bool(origin)
+            and not gone
+            and (
+                _closed(origin, run_id)
+                or (_closed(origin) and _case_there(_late_case_id(origin, run_id)))
+            )
+        )
     except Exception:  # noqa: BLE001 - unread: nothing filed, left for a retry
         logger.exception("run %s: could not read case %s", run_id, origin)
         late = None
         failed.append("case")
     if late:
-        step("after_close", _note_after_close, origin, run_id, update)
+        step("after_close", _after_close, origin, run_id, update)
     elif late is False and origin and not gone:
         step(
             "report",
@@ -634,7 +644,7 @@ def _deliver(
         settle_case(origin)
         # Closed after the read above: the one note a late run leaves, as if late.
         if sealed:
-            step("after_close", _note_after_close, origin, run_id, update)
+            step("after_close", _after_close, origin, run_id, update)
 
     # A threat hunt that proved a compromise tees up the backward root-cause run.
     # Computed once: an RCA's own handoff
@@ -879,7 +889,9 @@ def _closed_by(case_id: str) -> Optional[str]:
 
 # Both ways, once: link_cases skips a direction already there, so a second arrival
 # adds nothing. The built-in reader, as intake's own link: the case may be restricted.
-def _link_handoff_case(new_id: str, closed_id: str, run_id: str) -> bool:
+def _link_handoff_case(
+    new_id: str, closed_id: str, run_id: str, notes: Optional[str] = None
+) -> bool:
     from core.auth.permissions import builtin_reader
     from core.cases.case_records_service import link_cases
     from core.storage.service import OPEN, in_database
@@ -892,7 +904,7 @@ def _link_handoff_case(new_id: str, closed_id: str, run_id: str) -> bool:
                 closed_id,
                 relationship_type="related_to",
                 created_by=ORCHESTRATOR_ACTOR,
-                notes=f"Handed off by run {run_id} after this case was closed",
+                notes=notes or f"Handed off by run {run_id} after this case was closed",
                 wait=True,
                 write=OPEN,
             )
@@ -1642,7 +1654,14 @@ def _stopped_by(run_id: str, update: TerminalUpdate) -> Optional[str]:
 
 # What a run that delivers to a closed case leaves: one activity, once, and
 # nothing else on the case. Its report, proposals and cited alerts stay with the run.
-def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+def _note_after_close(
+    case_id: str,
+    run_id: str,
+    update: TerminalUpdate,
+    opened: Optional[Tuple[str, Optional[str]]] = None,
+) -> None:
+    """``opened``: the case the run's late attack opened, and what became of this
+    case's conclusion (``_late_case``)."""
     from core.storage.service import OPEN
 
     stopped_by = _stopped_by(run_id, update) if update.outcome != "completed" else None
@@ -1665,7 +1684,20 @@ def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None
             f"{n} proposed action{'s' if n != 1 else ''} not raised: the case is closed"
         )
     disposition = (update.disposition or "").strip().lower()
-    if disposition == "malicious" or titles:
+    if opened:
+        new_id, decision = opened
+        said = [
+            f"It ended in an alarm and opened case {new_id}, linked to this one, to act on it"
+        ]
+        if decision == QUESTIONED:
+            said.append("This case's conclusion is in question")
+        elif decision:
+            said.append(
+                f"This case's conclusion was corrected to {decision.replace('_', ' ')}"
+            )
+        # Next to the first line: the Record clamps a long note to its start.
+        lines[1:1] = said
+    elif disposition == "malicious" or titles:
         lines.append(
             "It ended in an alarm and did not reopen the case: reopen it to act on this"
         )
@@ -1684,10 +1716,157 @@ def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None
             "handoffs": titles,
             "proposed_actions": len(update.proposed_actions),
             "run_link": link,
+            **({"opened_case": opened[0], "conclusion": opened[1]} if opened else {}),
         },
         once=True,
         write=OPEN,  # Vigil's note about ending the work: never sealed (#6967)
     )
+
+
+QUESTIONED = "questioned"
+
+
+# The late branch: a run that finished after its case closed (#6966). An upheld
+# attack the closed conclusion did not already hold opens a linked case with the
+# alarm, and a "no attack" conclusion is corrected or put in question (#7171).
+def _after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+    _note_after_close(case_id, run_id, update, _late_case(case_id, run_id, update))
+
+
+def _late_case(
+    case_id: str, run_id: str, update: TerminalUpdate
+) -> Optional[Tuple[str, Optional[str]]]:
+    """``(new case, decision)`` when the run's attack opened (or had opened) a
+    case, else None. Idempotent: the case's id is minted from the run, and a
+    decision already recorded on the closed case is not made again. Raises on a
+    failed write, so the delivery stays pending and finishes on retry."""
+    from core.cases.agent_closure import service_session
+    from core.cases.case_sla_service import case_title, open_case
+    from core.cases.closure import closure_says_real
+    from core.storage import case_merges
+    from core.storage.database_data_service import DatabaseDataService
+    from core.storage.models import Case, CaseClosureInfo
+
+    if not (
+        update.outcome == "completed"
+        and (update.disposition or "").strip().lower() == "malicious"
+        and review_of_run_id(run_id) == "upheld"
+    ):
+        return None
+    new_id = _late_case_id(case_id, run_id)
+    with service_session() as session:
+        old = session.get(Case, case_id)
+        closure = session.get(CaseClosureInfo, case_id)
+        if old is None:
+            return None
+        standing = closure.closure_category if closure else None
+        readers, teams = old.reader_principal_ids, old.reader_team_ids
+        existed = session.get(Case, new_id) is not None
+        # Said attack already (blocked included: the run cannot say it succeeded),
+        # or merged away: its survivor already holds its alerts.
+        if not existed and (
+            closure_says_real(standing) or case_id in case_merges.edges(session)
+        ):
+            return None
+    evidence = (update.summary or update.reason or "").strip()
+    if not existed:
+        title = (update.title or "").strip() or f"Attack found by run {run_id}"
+        # Only ids naming a finding are linked: create_case selects the ones that exist.
+        opened = open_case(
+            DatabaseDataService(),
+            title=case_title(f"{title} (after {case_id} closed)"),
+            finding_ids=_cited_by(run_id),
+            priority="high",
+            description=(
+                f"{evidence}\n\n_Opened by run {run_id}, which found an attack "
+                f"after case {case_id} was closed._\n"
+            ),
+            case_id=new_id,
+            readers=readers,
+            reader_teams=teams,
+        )
+        if not opened and not _case_exists(DatabaseDataService(), new_id):
+            raise RuntimeError(f"could not open {new_id} for run {run_id}")
+    if not _link_handoff_case(
+        new_id,
+        case_id,
+        run_id,
+        notes=f"Run {run_id} found an attack after this case was closed",
+    ):
+        raise RuntimeError(f"could not link {new_id} to {case_id}")
+    case_alarm.confirm(new_id, run_id, conclusion=case_alarm.INVESTIGATED)
+    decision = _decision_on(case_id, new_id)
+    # Only a conclusion that said no attack is acted on; one that said neither stands.
+    if decision is None and closure_says_real(standing) is False:
+        with service_session() as session:
+            cited = [
+                f.finding_id for f in getattr(session.get(Case, new_id), "findings", [])
+            ]
+        held_challenges._decide(
+            run_id,
+            new_id,
+            held_challenges.held_call(
+                case_id,
+                ClosureCategory.ATTACK_CONFIRMED.value,
+                evidence,
+                cited,
+                standing,
+            ),
+        )
+        decision = _decision_on(case_id, new_id)
+    return new_id, decision
+
+
+def _late_case_id(case_id: str, run_id: str) -> str:
+    return handoff_case_id(run_id, f"after-close:{case_id}")
+
+
+def _case_there(case_id: str) -> bool:
+    """Raises when unread: the delivery retries."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case
+
+    with service_session() as session:
+        return session.get(Case, case_id) is not None
+
+
+def _cited_by(run_id: str) -> List[str]:
+    """The alert ids the run's evidence rows cite. Raises when the agent layer
+    could not be read: the case is not opened without them."""
+    from core.agents.projections import read_projection
+    from core.workflows.workflows_router import _cited_ids
+
+    folded = asyncio.run(read_projection(run_id, 100_000, strict=True)) or {}
+    rows = [
+        row
+        for row in folded.get("evidence") or []
+        if isinstance(row, dict) and not row.get("is_gap")
+    ]
+    return list(dict.fromkeys(one for row in rows for one in _cited_ids(row)))
+
+
+def _decision_on(case_id: str, from_case: str) -> Optional[str]:
+    """What ``from_case`` already did to the closed case's conclusion: the
+    category it corrected it to, ``QUESTIONED``, or None."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import CaseClosureInfo
+
+    with service_session() as session:
+        entry = held_challenges._standing_close_entry(session, case_id)
+        if entry.get("from_case") == from_case:
+            return entry.get("category")
+        closure = session.get(CaseClosureInfo, case_id)
+        challenge = getattr(closure, "challenge", None)
+    if isinstance(challenge, dict) and from_case in {
+        challenge.get("from_case"),
+        *(
+            piece.get("from_case")
+            for piece in challenge.get("evidence") or []
+            if isinstance(piece, dict)
+        ),
+    }:
+        return QUESTIONED
+    return None
 
 
 def _already_closed(case_id: str) -> bool:
