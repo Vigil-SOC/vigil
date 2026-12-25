@@ -206,7 +206,7 @@ HAYSTACK = (
     + cast(DetectionRuleVersion.content, Text)
 )
 NOT_DEPLOYED = "not deployed"
-SEES_TOOLS = ("elastic", "wazuh", "splunk")
+SEES_TOOLS = ("elastic", "wazuh", "splunk", "microsoft_defender")
 # The tools whose findings resolve to a rule version (rule_for_finding):
 # Accurate and Caught run there. Accurate also grades PROVIDER_SOURCES.
 RESOLVES = ("elastic", "wazuh", "splunk")
@@ -2579,7 +2579,8 @@ def health_listing(
             "(Quiet) still fires; with neither, and a Silent check that saw no alert, it "
             "never fired; with no count at all it reads No fire data. Never fired "
             "counts rules once, however many copies. Runs and Sees results exist only "
-            "for rules Vigil reads from Kibana, Wazuh and Splunk. Evidence reads "
+            "for rules Vigil reads from Kibana, Wazuh and Splunk, and Sees for "
+            "Defender rules reading one table. Evidence reads "
             f"stored facts over the {max_days}-day proof age: unknown, never no "
             "evidence, while the version or its last-alert or last-hit count is "
             "younger than that, and for Sentinel, Defender and repo rules, whose "
