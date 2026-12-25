@@ -61,6 +61,10 @@ interface User {
   /** True once this account has been shown the console tour, on any browser.
    *  Logout clears this browser's storage, so the local flag alone can't hold it. */
   console_tour_seen?: boolean;
+  /** The screen this person chose to land on; absent or null follows the rule (#7209). */
+  landing_screen?: 'sitemap' | 'home' | 'overview' | null;
+  /** A zone in the applied site declares a Purdue level: `/` lands on the Site map. */
+  site_has_levels?: boolean;
 }
 
 /** A key's answer to the sign-in challenge, sent beside the password on the second call. */

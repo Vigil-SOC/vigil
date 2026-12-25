@@ -1693,6 +1693,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/me/landing-screen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Landing Screen
+         * @description Set the screen ``/`` sends this account to, or clear it with ``null``.
+         *
+         *     ``landing_screen`` on ``GET /me`` (and the sign-in payload) reads it back.
+         *     The console uses it only when the person may open that screen. When
+         *     ``user_id`` is supplied, the write is refused if the signed-in session now
+         *     belongs to another account.
+         */
+        put: operations["put_api_auth_me_landing-screen"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/mfa": {
         parameters: {
             query?: never;
@@ -20159,6 +20184,13 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /** LandingScreenRequest */
+        LandingScreenRequest: {
+            /** Screen */
+            screen?: ("sitemap" | "home" | "overview") | null;
+            /** User Id */
+            user_id?: string | null;
+        };
         /** LastWindow */
         LastWindow: {
             /** At */
@@ -29800,6 +29832,39 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["ConsoleTourSeenRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_auth_me_landing-screen": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LandingScreenRequest"];
             };
         };
         responses: {
