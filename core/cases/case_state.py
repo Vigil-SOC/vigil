@@ -27,6 +27,7 @@ from core.cases.combined_state import combined_state as _combined_state
 from core.storage.models import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
+    Case,
     CaseClosureInfo,
     Investigation,
     Principal,
@@ -175,28 +176,66 @@ def answer_view(session, answered: Optional[Mapping]) -> Optional[dict]:
     }
 
 
+def _may_open(session, case_id: Optional[str]) -> bool:
+    """Whether the caller may open ``case_id``; a demo session has no row."""
+    if not case_id:
+        return False
+    if session is None:
+        return True
+    from core.auth.permissions import may_read_case
+
+    case = session.get(Case, case_id)
+    return case is not None and may_read_case(case)
+
+
 def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
     """What the case page shows of a challenge: the agent's conclusion, its
     evidence and runs, the conclusion it questions, and any answer."""
     if not isinstance(challenge, Mapping):
         return None
     stood = challenge.get("stood")
+    raised_from = challenge.get("from_case")
+    ended = challenge.get("ended")
+    readable = _may_open(session, raised_from)
+    pieces = [
+        one for one in challenge.get("evidence") or [] if isinstance(one, Mapping)
+    ]
+    # A run of a case the caller can't open is that case's too: not shown.
+    opens = {
+        c: _may_open(session, c) for c in {p.get("from_case") for p in pieces} if c
+    }
+    hidden_runs = {
+        p.get("run_id")
+        for p in pieces
+        if p.get("from_case") and not opens[p["from_case"]]
+    }
     return {
         "conclusion": challenge.get("conclusion"),
+        # The case that raised it (#7170), and whether the caller may open it:
+        # one they can't is not named (#7172), as Needs you does.
+        "from_case": raised_from if readable else None,
+        "from_case_hidden": bool(raised_from) and not readable,
+        # How it ended with no answer (#7172).
+        "ended": (
+            {"reason": ended.get("reason"), "at": ended.get("at")}
+            if isinstance(ended, Mapping)
+            else None
+        ),
         "raised_at": challenge.get("raised_at"),
         "stood_category": stood.get("category") if isinstance(stood, Mapping) else None,
         "evidence": [
             {
                 "text": one.get("text") or "",
                 "finding_ids": list(one.get("finding_ids") or []),
-                "run_id": one.get("run_id"),
+                "run_id": (
+                    None if one.get("run_id") in hidden_runs else one.get("run_id")
+                ),
                 "at": one.get("at"),
             }
-            for one in challenge.get("evidence") or []
-            if isinstance(one, Mapping)
+            for one in pieces
         ],
         "finding_ids": list(challenge.get("finding_ids") or []),
-        "runs": list(challenge.get("runs") or []),
+        "runs": [r for r in challenge.get("runs") or [] if r not in hidden_runs],
         "answered": answer_view(session, challenge.get("answered")),
     }
 

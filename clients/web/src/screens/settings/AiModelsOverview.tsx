@@ -32,6 +32,7 @@ import {
   type ResidencyClass,
   type SelfHostedBy,
 } from '../../shared/residency'
+import { NO_ROUTE_NOTE, needsRouteOut, useNoRouteOut } from '../../shared/routeOut'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../shell/toast'
 import { useBifrostProviders, gatewayFailure } from './useBifrost'
@@ -108,6 +109,7 @@ export default function AiModelsOverview({ notify, onManageKeys }: SectionProps 
   const ma = useModelAssignment()
   const bf = useBifrostProviders(manage)
   const pr = useProviderRows()
+  const noRoute = useNoRouteOut()
   // A write in the Keys panel below (its own hook) can change a provider's class.
   const { reload } = bf
   const { reload: reloadRows } = pr
@@ -175,6 +177,7 @@ export default function AiModelsOverview({ notify, onManageKeys }: SectionProps 
                 keyCount={(bf.keys[provider.name] || []).length}
                 residency={residencyOf(bf.verdicts?.residency?.[provider.name])}
                 selfHosted={selfHostedOf(statementRow(pr.rows, provider.name))}
+                noRoute={noRoute}
                 isDefault={provider.name === defaultName}
                 // null verdicts is "could not ask" — no badge, never Poor
                 routable={bf.verdicts ? !!bf.verdicts.providers?.[provider.name] : null}
@@ -258,11 +261,13 @@ function hostOf(url: string | undefined): string | null {
   }
 }
 
-function ProviderCard({ provider, keyCount, residency, selfHosted, isDefault, routable, onStatements, onManageKeys }: {
+function ProviderCard({ provider, keyCount, residency, selfHosted, noRoute, isDefault, routable, onStatements, onManageKeys }: {
   provider: BifrostProvider
   keyCount: number
   residency: Residency
   selfHosted: SelfHostedBy | null
+  /** the site is stated to have no route out */
+  noRoute: boolean
   isDefault: boolean
   routable: boolean | null
   onStatements?: () => void
@@ -303,6 +308,9 @@ function ProviderCard({ provider, keyCount, residency, selfHosted, isDefault, ro
       <span className={`aim-card-where ${selfHosted ? 'self_hosted' : residency.class}`}>
         {residencyLabel(residency, selfHosted)}
       </span>
+      {noRoute && !selfHosted && needsRouteOut(residency.class) && (
+        <span className="aim-card-where unknown">{NO_ROUTE_NOTE}</span>
+      )}
       {onStatements && (
         <button type="button" className="btn ghost aim-card-statements" onClick={onStatements}>
           <Icon name="edit" size={14} /> Statements

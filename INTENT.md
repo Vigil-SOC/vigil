@@ -247,6 +247,7 @@ zones:
   - name: core                      # unique across all files
     selectors: ["cidr:10.1.0.0/16"]
     description: Payment systems    # optional
+    level: 3                        # optional Purdue level: 0, 1, 2, 3, 3.5, 4 or 5
 crown_jewels:
   - name: payments-db
     mission: Take card payments
@@ -263,6 +264,7 @@ links:                              # expected links (#6517); they forbid nothin
   - from: zone:office               # zone:<name>, crown_jewel:<name>,
     to: zone:core                   # administrators:<crown jewel> or internet
     service: rdp                    # rdp, ssh, smb, winrm, rpc, vnc, a port, or any
+    expected: true                  # optional; false: people say it should not be there
 subjects:                           # keys naming one subject (#6581)
   - name: dc01                      # unique across all files
     selectors: ["host:dc01", "host:dc01.corp.example", "ip:10.1.2.4"]
