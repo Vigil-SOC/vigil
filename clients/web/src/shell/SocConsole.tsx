@@ -878,7 +878,7 @@ function SocConsoleInner() {
         <div className={mainClass}>
           {demoOn && (
             <div className="demo-banner" role="status">
-              The data on screen is demo data.
+              The data on screen is demo data. Vigil does not learn from it.
             </div>
           )}
           {/* the server answers 409 while demo mode is on, so the two never show together */}

@@ -34,16 +34,19 @@ import {
   type KafkaConfig,
 } from './useSettings'
 import {
-  EXAMPLE_CLEAR_BODY,
   ExampleLoadDialog,
   LOOK_AROUND,
   LOOK_AROUND_TEXT,
+  PRACTICE_DOC,
+  PRACTICE_SENTENCE,
   SAMPLE_CLEAR_NEEDS,
   WATCH_VIGIL_WORK,
   WATCH_VIGIL_WORK_TEXT,
   clearedText,
   errorDetail,
+  exampleClearBody,
   examplesLoaded,
+  learnedText,
   useExampleStatus,
 } from './example'
 import { turnOnDemoMode, DEMO_ENV_NOTICE } from '../setup/demoMode'
@@ -220,6 +223,8 @@ export function SampleAlertsCard({ notify, title = WATCH_VIGIL_WORK }: SectionPr
   // a refused read shows nothing; demo mode shows the server's reason instead of the controls
   if (!status && !blocked) return null
   const loaded = status?.loaded ?? 0
+  // memory rows practice wrote: a clear removes them even with no sample stored (epic #7196, decision 7)
+  const learned = status?.learned ?? 0
 
   const done = (ok: boolean, text: string, after?: number) => {
     setReport({ ok, text, loaded: after })
@@ -240,7 +245,17 @@ export function SampleAlertsCard({ notify, title = WATCH_VIGIL_WORK }: SectionPr
   }
 
   return (
-    <SettingsCard title={title} desc={WATCH_VIGIL_WORK_TEXT}>
+    <SettingsCard
+      title={title}
+      desc={
+        <>
+          {WATCH_VIGIL_WORK_TEXT} {PRACTICE_SENTENCE}{' '}
+          <a className="text-[var(--ac)] underline-offset-2 hover:underline" href={PRACTICE_DOC} target="_blank" rel="noreferrer">
+            How Vigil treats practice data
+          </a>
+        </>
+      }
+    >
       {blocked ? (
         <p className="text-xs text-tx-3">{blocked}</p>
       ) : (
@@ -250,9 +265,9 @@ export function SampleAlertsCard({ notify, title = WATCH_VIGIL_WORK }: SectionPr
               {loaded ? 'Load another example' : 'Load an example'}
             </button>
           )}
-          {canClear && loaded > 0 && (
+          {canClear && (loaded > 0 || learned > 0) && (
             <button className="btn ghost" onClick={() => setConfirmClear(true)} disabled={busy}>
-              Clear the example
+              {loaded ? 'Clear the example' : 'Clear what practice left'}
             </button>
           )}
           <span className="text-xs text-tx-3">
@@ -260,6 +275,7 @@ export function SampleAlertsCard({ notify, title = WATCH_VIGIL_WORK }: SectionPr
               ? `${examplesLoaded(status.kinds)}: ${loaded} alerts` +
                 (status.example_site ? `, and the ${status.example_site} example site.` : '. No example site is applied.')
               : 'No example is loaded.'}
+            {learned > 0 && ` Clearing ${loaded ? 'also ' : ''}removes the ${learnedText(learned)}.`}
           </span>
           {canLoad && !canClear && <span className="text-xs text-tx-3 w-full">{SAMPLE_CLEAR_NEEDS}</span>}
           {!canLoad && <span className="text-xs text-tx-3 w-full">Loading an example takes access to add findings.</span>}
@@ -274,8 +290,8 @@ export function SampleAlertsCard({ notify, title = WATCH_VIGIL_WORK }: SectionPr
       <ExampleLoadDialog open={picking} onClose={() => setPicking(false)} onDone={done} />
       <ConfirmDialog
         open={confirmClear}
-        title="Clear the example"
-        body={EXAMPLE_CLEAR_BODY}
+        title={loaded ? 'Clear the example' : 'Clear what practice left'}
+        body={exampleClearBody(learned, loaded)}
         confirmLabel="Clear"
         busy={busy}
         onConfirm={clear}

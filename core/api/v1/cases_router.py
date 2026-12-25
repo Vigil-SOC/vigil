@@ -101,6 +101,7 @@ from core.detections.inventory import catalog
 from core.findings.arrival_counts import range_window
 from core.findings.source_evidence import stored_rule_guide
 from core.findings.source_link import resolve_source_link
+from core.ingestion.sample_alerts import is_practice_case, practice_case_sql
 from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
 from core.response.approval_service import carried_challenges, needs_you
@@ -660,6 +661,7 @@ def get_cases(
             counted_span=counted_span,
             team_ids=team_ids,
             finding_ids=zone_ids,
+            practice_sql=practice_case_sql("cases.case_id"),
         )
         strip = repo.strip(
             now=now,
@@ -851,6 +853,7 @@ def get_case(
             session, name, row.team_id, user_id=user_id
         )
         case["can_claim"] = may_claim(session, row, current_user)
+        case["practice"] = is_practice_case(session, case_id)
     if data_service.is_demo_mode():
         from core.findings.demo_reads import (
             demo_challenge,

@@ -138,6 +138,7 @@ class QueueItem:
     restricted: bool = False
     readers: list = field(default_factory=list)
     reader_teams: list = field(default_factory=list)
+    practice: bool = False
 
 
 def queue_item(
@@ -195,4 +196,5 @@ def queue_item(
         restricted=row.restricted,
         readers=list(row.readers),
         reader_teams=list(row.reader_teams),
+        practice=row.practice,
     )

@@ -20,6 +20,7 @@ from sqlalchemy import (
     exists,
     false,
     func,
+    literal_column,
     or_,
     select,
     union_all,
@@ -503,6 +504,8 @@ class CaseQueueRow:
     readers: Tuple[str, ...] = ()
     reader_teams: Tuple[str, ...] = ()
     restricted: bool = False
+    # Every finding on it is practice data (epic #7196).
+    practice: bool = False
 
 
 @dataclass(frozen=True)
@@ -857,6 +860,9 @@ class CaseRepository:
         counted_span: Optional[AlertSpan] = None,
         team_ids: Optional[Sequence[str]] = None,
         finding_ids: Optional[set[str]] = None,
+        # SQL true when the row's case is practice (``core.ingestion``, which
+        # storage may not import, builds it over ``cases.case_id``).
+        practice_sql: Optional[str] = None,
     ) -> Tuple[List[CaseQueueRow], int, int]:
         """One page of the queue, its total, and how many restricted cases the
         reader may not read were left out (``hidden_count``, never filtered).
@@ -937,6 +943,9 @@ class CaseRepository:
                 last_activity.label("last_activity"),
                 Case.reader_principal_ids,
                 Case.reader_team_ids,
+                (literal_column(practice_sql) if practice_sql else false()).label(
+                    "practice"
+                ),
             )
             .select_from(Case)
             .outerjoin(Team, Team.team_id == Case.team_id)
@@ -1067,6 +1076,7 @@ class CaseRepository:
                     restricted=bool(
                         record["reader_principal_ids"] or record["reader_team_ids"]
                     ),
+                    practice=bool(record["practice"]),
                 )
             )
         return rows, int(total), self.hidden_count()
