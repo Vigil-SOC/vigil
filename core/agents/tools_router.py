@@ -985,7 +985,9 @@ async def invoke(
     except MCPFailure as exc:
         if exc.kind == "timeout":
             return _failure(
-                "timeout", source=tried.get("source"), timeoutMs=body.bounds.timeout_ms
+                "timeout",
+                source=tried.get("source"),
+                timeoutMs=exc.timeout_ms or body.bounds.timeout_ms,
             )
         return _failure(
             exc.kind, owner=exc.owner, source=tried.get("source"), detail=exc.detail
