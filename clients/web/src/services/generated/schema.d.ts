@@ -15925,6 +15925,10 @@ export interface components {
             merged?: {
                 [key: string]: unknown;
             } | null;
+            /** Replaced Text */
+            replaced_text?: {
+                [key: string]: string | null;
+            }[] | null;
             /** Run Id */
             run_id?: string | null;
             /** Source */

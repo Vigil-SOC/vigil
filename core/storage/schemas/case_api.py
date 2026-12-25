@@ -693,6 +693,9 @@ class CaseRecordRow(BaseModel):
     # A merge row's moved item ids: ``source_case_id``, ``finding_ids``, ``ioc_ids``,
     # ``evidence_ids``, ``task_ids``, ``comment_ids`` and ``notes_moved``.
     merged: Optional[dict[str, Any]] = None
+    # The closure text a close or reopen replaced, per field; ``text`` is null
+    # once erased. Absent on an entry that names no replaced fields.
+    replaced_text: Optional[list[dict[str, Optional[str]]]] = None
 
 
 class CaseRecordResponse(BaseModel):
