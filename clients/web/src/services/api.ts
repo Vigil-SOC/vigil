@@ -521,6 +521,9 @@ export const casesApi = {
   /** Keep the case open against Jira's resolution: clears its Jira entry in Needs you until Jira has a new resolution. */
   keepJiraOpen: (id: string) =>
     api.post<Schema<'CaseKeepOpenResponse'>>(`/cases/${encodeURIComponent(id)}/jira/keep-open`),
+  /** Keep open, against an agent's waiting close (#7152). */
+  keepCloseOpen: (id: string) =>
+    api.post<Schema<'CaseCloseKeepOpenResponse'>>(`/cases/${encodeURIComponent(id)}/close/keep-open`),
 
   /** A person's Keep or Change to an agent's challenge (#7006); a 409 carries the answer that stands. */
   answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
