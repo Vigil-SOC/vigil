@@ -2695,6 +2695,8 @@ export function CasePage({
             )}
             <div className="case-state-line">
               <SeverityMark level={c.prio} />
+              {/* Open or Closed, with the work state beside it (#7153); the Closed pill says Closed itself */}
+              {!closed && <span className="case-status-word">Open</span>}
               <StatePill state={pillState} needs={needsShown > 0} label={stopped?.word} />
               {reason && !sameAsWaiting && <span className="case-reason clamp2" title={reason}>{reason}</span>}
               {waitingFor !== null && (

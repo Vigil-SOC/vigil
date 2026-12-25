@@ -1525,6 +1525,8 @@ export interface AnalyticsPayload {
 }
 
 export const analyticsApi = {
+  /** GET /analytics/close-counts: agent closes held, and closes over open work, in the last 30 days (#7153). */
+  getCloseCounts: () => api.get<Schema<'CloseCountsResponse'>>('/analytics/close-counts'),
   getAnalytics: (timeRange: AnalyticsRange, signal?: AbortSignal) =>
     api.get<AnalyticsPayload>('/analytics', { params: { time_range: timeRange }, signal }),
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */

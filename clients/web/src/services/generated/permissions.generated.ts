@@ -67,6 +67,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "get /api/analytics/agreement": [["platform.read"]],
   "get /api/analytics/budget": [["platform.read"]],
   "get /api/analytics/budget/quota": [["platform.read"]],
+  "get /api/analytics/close-counts": [["cases.read"]],
   "get /api/analytics/cost": [["platform.read"]],
   "get /api/analytics/cost/calls": [["platform.read"]],
   "get /api/approvals": [["ai_decisions.read"]],

@@ -36,10 +36,11 @@ import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
-import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue } from './CaseConflicts'
+import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue, statusWord } from './CaseConflicts'
 import { ClosedRefusal, closeRefused, refusedBy, type Refused } from './ClosedRefusal'
 import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
 import { FeedIndicators } from './FeedIndicators'
+import { CloseCounts } from './CloseCounts'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -55,16 +56,17 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
 const RATED_PRIO_OPTIONS = CASE_PRIO_OPTIONS.filter((o) => o.value !== 'unknown')
 
+// The console's two status words: new, open and investigating all read as Open (#7153).
+// The API keeps all four (core/cases/case_status.py).
 const STATE_OPTIONS = [
-  { value: '', label: 'Open queue' },
-  { value: 'new', label: 'New' },
-  { value: 'open', label: 'Open' },
-  { value: 'investigating', label: 'Investigating' },
-  { value: 'assigned', label: 'Assigned' },
-  { value: 'executing', label: 'Executing' },
+  { value: '', label: 'Open' },
   { value: 'waiting_approval', label: 'Waiting approval' },
   { value: 'closed', label: 'Closed' },
 ]
+// Stored words that are Open on screen: never offered as a filter of their own.
+const OPEN_WORDS = new Set(['new', 'open', 'investigating'])
+// Open, as a search's status list.
+const OPEN_STATUSES = [...OPEN_WORDS]
 
 /** "4 alerts · step 9 · active 3h ago · age 2d": one line, the description is on hover. */
 function metaLine(c: CaseRow): string {
@@ -255,7 +257,8 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
   return {
     query: get('query'),
     // a closed_by link is about closed cases, whatever ?state says
-    state: isClosedBy(closedBy) ? 'closed' : /^[a-z_]+$/.test(state) ? state : '',
+    // an old link or saved view on new, open or investigating reads as Open
+    state: isClosedBy(closedBy) ? 'closed' : OPEN_WORDS.has(state) ? '' : /^[a-z_]+$/.test(state) ? state : '',
     needsYou: get('needsYou') === '1',
     working: get('working') === '1',
     idle: get('idle') === '1',
@@ -495,7 +498,8 @@ function CasesTable({
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
   const stateKeys = [
     ...STATE_WORDS.map((o) => o.value),
-    ...Object.keys(strip.by_state).filter((k) => k !== 'closed' && !STATE_WORDS.some((o) => o.value === k)),
+    // a run state the list counts (assigned, executing…) keeps its option; a stored status word does not
+    ...Object.keys(strip.by_state).filter((k) => k !== 'closed' && !OPEN_WORDS.has(k) && !STATE_WORDS.some((o) => o.value === k)),
   ].filter((k) => (strip.by_state[k] ?? 0) > 0 || k === filters.state)
   const pageStart = total === 0 ? 0 : filters.offset + 1
   const pageEnd = Math.min(filters.offset + rows.length, total)
@@ -533,7 +537,7 @@ function CasesTable({
         : { ...allOpen, state: v },
     )
   const stateOptions = [
-    { value: '', label: 'All open', count: openCount },
+    { value: '', label: 'Open', count: openCount },
     { value: NEEDS_YOU, label: 'Needs you', count: strip.needs_you, dot: TONE_DOT.needs },
     { value: WORKING, label: 'Still working', count: strip.working ?? 0, dot: 'var(--ac)' },
     { value: IDLE, label: 'Idle', count: strip.idle ?? 0, dot: TONE_DOT.idle },
@@ -728,6 +732,7 @@ function CasesTable({
           )}
         </div>
       </div>
+      {filters.state === 'closed' && !showingSearch && <CloseCounts onOpen={onSelect} />}
       {showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} clear={clear} />}
       {results && (
         <div className="adv-results-bar">
@@ -961,7 +966,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
     const filters: Partial<Schema<'SearchRequest'>> = {}
     if (query.trim()) filters.query_text = query.trim()
     if (priority) filters.priority = [priority]
-    if (status) filters.status = [status]
+    if (status) filters.status = status === 'open' ? OPEN_STATUSES : [status]
     const owner = ownerPick(assignee, me)
     if (owner?.assignee) filters.assignee = [owner.assignee]
     if (owner?.unassigned) filters.unassigned = true
@@ -1044,9 +1049,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
           placeholder="Any"
           options={[
             { value: '', label: 'Any' },
-            { value: 'open', label: 'Open' },
-            { value: 'investigating', label: 'Investigating' },
-            { value: 'closed', label: 'Closed' },
+            ...CASE_STATUS_OPTIONS,
           ]}
         />
       </label>
@@ -1142,11 +1145,7 @@ function NewCaseDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
             <Select
               value={status}
               onSelect={(v) => isCaseStatus(v) && setStatus(v)}
-              options={[
-                { value: 'open', label: 'Open' },
-                { value: 'investigating', label: 'Investigating' },
-                ...(canClose ? [{ value: 'closed', label: 'Closed' }] : []),
-              ]}
+              options={canClose ? CASE_STATUS_OPTIONS : CASE_STATUS_OPTIONS.filter((o) => o.value !== 'closed')}
             />
           </label>
         </div>
@@ -1363,7 +1362,9 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
   const answer = (conflict: CaseConflict, take: 'current' | 'mine') => {
     const current = conflict.current ?? ''
     const nextSeen = { ...seen, [conflict.field]: current }
-    const nextValues = take === 'current' ? { ...values, [conflict.field]: current } : values
+    // Mine on a status that reads the same (Open over a stored investigating) keeps the stored word
+    const same = conflict.field === 'status' && statusWord(current) === statusWord(values.status)
+    const nextValues = take === 'current' || same ? { ...values, [conflict.field]: current } : values
     const left = conflicts.filter((other) => other.field !== conflict.field)
     setSeen(nextSeen)
     setValues(nextValues)
@@ -1384,7 +1385,12 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         </label>
         <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
           <span>Status</span>
-          <Select value={values.status} onSelect={set('status')} options={withStored(statusOptions, values.status)} />
+          <Select
+            value={statusWord(values.status)}
+            // Open keeps a new or investigating case's stored word, so the save sends no status
+            onSelect={(v) => set('status')(v === 'closed' ? 'closed' : seen.status !== 'closed' ? seen.status : 'open')}
+            options={statusOptions}
+          />
         </label>
       </div>
       {closing && <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />}

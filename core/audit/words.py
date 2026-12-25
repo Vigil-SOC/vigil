@@ -387,6 +387,9 @@ _HELD_BY = {
 }
 
 
+# Public, for the counts on the Cases screen (core/cases/close_counts.py).
+HELD_BY = _HELD_BY
+
 # What a person's or outside caller's close went over: no run of its own (#7151).
 CLOSED_OVER = {**_HELD_BY, "run": "live runs"}
 

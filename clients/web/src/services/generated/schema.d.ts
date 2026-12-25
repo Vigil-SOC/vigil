@@ -796,6 +796,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/close-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Close Counts
+         * @description Agent closes held by the close check, by what held them, and closes made
+         *     over open work, over the last 30 days, each with its cases (#7153).
+         *
+         *     From ``audit_trail`` alone. A case the caller can't read is counted but
+         *     shown with no id, title or kinds. The dev-mode local account's closes are
+         *     left out. In demo mode, worked out from the demo cases.
+         */
+        get: operations["get_api_analytics_close-counts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/analytics/cost": {
         parameters: {
             query?: never;
@@ -16683,6 +16708,52 @@ export interface components {
             finding_ids?: string[];
         };
         /**
+         * CloseCountCase
+         * @description A case's entries; a case the caller can't read has only ``restricted`` and ``count``.
+         */
+        CloseCountCase: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Count */
+            count: number;
+            /** Kinds */
+            kinds?: string[] | null;
+            /**
+             * Restricted
+             * @default false
+             */
+            restricted: boolean;
+            /** Title */
+            title?: string | null;
+            /** Words */
+            words?: string | null;
+        };
+        /** CloseCountKind */
+        CloseCountKind: {
+            /** Count */
+            count: number;
+            /** Kind */
+            kind: string;
+            /** Word */
+            word: string;
+        };
+        /** CloseCountTally */
+        CloseCountTally: {
+            /** By Kind */
+            by_kind: components["schemas"]["CloseCountKind"][];
+            /** Cases */
+            cases: components["schemas"]["CloseCountCase"][];
+            /** Total */
+            total: number;
+        };
+        /** CloseCountsResponse */
+        CloseCountsResponse: {
+            closed_over: components["schemas"]["CloseCountTally"];
+            /** Days */
+            days: number;
+            held: components["schemas"]["CloseCountTally"];
+        };
+        /**
          * ClosureCategory
          * @description What closing the Case determined.
          *
@@ -28247,6 +28318,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_analytics_close-counts": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloseCountsResponse"];
                 };
             };
             /** @description Validation Error */
