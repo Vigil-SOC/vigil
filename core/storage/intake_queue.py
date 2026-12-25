@@ -135,6 +135,45 @@ def queue_case_review(
     return True, notes
 
 
+REQUEST_KINDS = ("case_review", "human_ask", "schedule")
+
+
+def move_queued_requests(
+    session: Session,
+    source_case_id: str,
+    target_case_id: str,
+    trigger_id: Optional[int] = None,
+) -> List[IntakeTrigger]:
+    """Move the queued requests that name a merged-away Case onto its survivor
+    (#7080), or just the one ``trigger_id``. A ``case_review`` joins the survivor's
+    queued review as ``queue_case_review`` adds to one, and is itself decided; a
+    ``human_ask`` or ``schedule`` only changes the Case it names. Returns the rows
+    moved (a joined review included, as decided). Joins the caller's session and
+    does not commit it. The caller moves only onto an open survivor."""
+    query = session.query(IntakeTrigger).filter(
+        IntakeTrigger.state == "queued",
+        IntakeTrigger.kind.in_(REQUEST_KINDS),
+        IntakeTrigger.payload["case_id"].astext == source_case_id,
+    )
+    if trigger_id is not None:
+        query = query.filter(IntakeTrigger.id == trigger_id)
+    moved = []
+    for row in query.order_by(IntakeTrigger.id).with_for_update():
+        payload = dict(row.payload or {})
+        if row.kind == "case_review":
+            queue_case_review(
+                session, target_case_id, payload.get("finding_ids") or [], row.priority
+            )
+            row.state = "merged"
+            row.reason = f"Joined the review queued on {target_case_id} (merged)"
+            row.decided_at = utcnow()
+        else:
+            # A new dict, so SQLAlchemy sees the change.
+            row.payload = {**payload, "case_id": target_case_id}
+        moved.append(row)
+    return moved
+
+
 def finding_has_intake_row(finding_id: str) -> bool:
     """Whether the Triage ledger already holds any row, in any state, for this finding."""
     with get_db_manager().session_scope() as session:

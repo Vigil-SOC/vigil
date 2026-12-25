@@ -14875,6 +14875,12 @@ export interface components {
             recurrence_prevention?: string | null;
             /** Root Cause */
             root_cause?: string | null;
+            /** Sample Answer */
+            sample_answer?: string | null;
+            /** Sample Answered At */
+            sample_answered_at?: string | null;
+            /** Sample Answered By */
+            sample_answered_by?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
             /** Standing Reason */
@@ -14902,6 +14908,8 @@ export interface components {
             closer_kind?: ("person" | "run" | "chat" | "api_token" | "mcp" | "jira" | "local" | "unrecorded") | null;
             /** Closure Category */
             closure_category: string;
+            /** Concluded At */
+            concluded_at?: string | null;
             /** False Positive Cause */
             false_positive_cause?: string | null;
             /** Outcome */
@@ -15233,14 +15241,19 @@ export interface components {
          *     refuse every edit made during a run.
          *
          *     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
-         *     case read). It is compared as a time with the standing close, so a second
-         *     close of a closed case, or a reopen, is caught where the status alone is not.
+         *     case read). It is compared as a time with the standing close, so a reopen is
+         *     caught where the status alone is not. ``concluded_at`` names the conclusion
+         *     the caller saw (``closure.concluded_at``): it moves on every close that
+         *     determines, so a second close of a closed case and an Agree are caught too
+         *     (#7079).
          */
         CaseExpected: {
             /** Assignee */
             assignee?: string | null;
             /** Closed At */
             closed_at?: string | null;
+            /** Concluded At */
+            concluded_at?: string | null;
             /** Description */
             description?: string | null;
             /** Priority */
@@ -15254,8 +15267,9 @@ export interface components {
          * CaseFieldConflict
          * @description One field whose stored value is not what the caller last saw.
          *
-         *     ``closed_at`` is the close the caller saw: ``current`` is the standing
-         *     close's time, or ``reopened`` when the case is no longer closed.
+         *     ``closed_at`` is the close the caller saw and ``concluded_at`` the conclusion
+         *     (#7079): ``current`` is the standing one's time, or ``reopened`` when the
+         *     case is no longer closed.
          *     ``standing_close`` is who decided what and when, on a closure conflict and
          *     on a status conflict over a case that is closed now. ``unsettled`` is the
          *     fingerprint of the open work a person's close saw (#7151): the response
@@ -15270,7 +15284,7 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at" | "unsettled";
+            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at" | "concluded_at" | "unsettled";
             standing_close?: components["schemas"]["CaseClosureView"] | null;
         };
         /**

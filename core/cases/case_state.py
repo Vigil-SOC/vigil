@@ -158,6 +158,9 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         "closed_by_kind": kind,
         "closer_kind": closer,
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
+        "concluded_at": (
+            closure.concluded_at.isoformat() if closure.concluded_at else None
+        ),
         # An agent's note is its whole report, shown below; the banner gets its first sentence.
         # A token's, chat's or outside client's reason has no report below it (#7154).
         "verdict": headline(verdict) if closer in AGENT_KINDS else verdict,

@@ -221,7 +221,7 @@ def _closes(
             case_findings.c.finding_id,
             CaseClosureInfo.closure_category,
             CaseClosureInfo.close_channel,
-            CaseClosureInfo.closed_at,
+            CaseClosureInfo.concluded_at,  # when the determination was made (#7079)
             CaseClosureInfo.standing_reason,
             CaseClosureInfo.false_positive_cause,
         )

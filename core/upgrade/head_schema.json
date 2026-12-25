@@ -944,6 +944,11 @@
   "nullable": true,
   "type": "text"
  },
+ "column case_closure_info.concluded_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
  "column case_closure_info.contributing_factors": {
   "default": null,
   "nullable": true,
@@ -3020,6 +3025,11 @@
   "default": null,
   "nullable": false,
   "type": "text"
+ },
+ "column episodic_distil_markers.case_updated_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
  },
  "column episodic_distil_markers.concluded_at": {
   "default": null,

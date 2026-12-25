@@ -45,6 +45,8 @@ export interface CaseClosureView {
   /** Who closed it, in full: person, run, chat, api_token, mcp, jira, local or unrecorded (#7154). '' when not given. */
   closer_kind: string
   closed_at: string | null
+  /** When the standing conclusion was made: an Agree moves it, closed_at stays (#7079). */
+  concluded_at: string | null
   verdict: string
   /** Who gave the standing reason; empty when unknown. */
   verdict_by: string
@@ -382,6 +384,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
     closed_by_kind: typeof o.closed_by_kind === 'string' ? o.closed_by_kind : '',
     closer_kind: typeof o.closer_kind === 'string' ? o.closer_kind : '',
     closed_at: typeof o.closed_at === 'string' && o.closed_at ? o.closed_at : null,
+    concluded_at: typeof o.concluded_at === 'string' && o.concluded_at ? o.concluded_at : null,
     verdict: typeof o.verdict === 'string' ? o.verdict : '',
     verdict_by: typeof o.verdict_by === 'string' ? o.verdict_by : '',
     verdict_state: typeof o.verdict_state === 'string' ? o.verdict_state : 'none',

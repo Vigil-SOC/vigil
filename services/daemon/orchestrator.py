@@ -1248,9 +1248,15 @@ def _record_failure(case_id: str, description: str, details: Dict) -> None:
         logger.exception("Could not record on case %s: %s", case_id, description)
 
 
-def _record_not_run(case_id: str, kind: Optional[str], finding_ids: List[str]) -> None:
+def _record_not_run(
+    case_id: str,
+    kind: Optional[str],
+    finding_ids: List[str],
+    merged_into: Optional[str] = None,
+) -> None:
     """Note on the Case that a request queued before its close was not run, naming
-    the alerts it did not review. Never raises: a failed note is a failure note."""
+    the alerts it did not review; or, with ``merged_into``, one that followed a merge
+    to a closed Case. Never raises: a failed note is a failure note."""
     names = []
     for finding_id in finding_ids[:NOT_RUN_ALERTS_NAMED]:
         title = (_load_finding(finding_id) or {}).get("title")
@@ -1264,10 +1270,17 @@ def _record_not_run(case_id: str, kind: Optional[str], finding_ids: List[str]) -
         else ""
     )
     what = _NOT_RUN_KINDS.get(kind or "", "A request")
-    description = (
-        f"{what} queued before this case was closed did not run, because the "
-        f"case closed first{alerts}. Start a run on the case if they matter."
-    )
+    if merged_into:
+        description = (
+            f"{what} for this case did not run, because the case was merged into "
+            f"{merged_into}, which is closed{alerts}. Start a run on that case if "
+            "they matter."
+        )
+    else:
+        description = (
+            f"{what} queued before this case was closed did not run, because the "
+            f"case closed first{alerts}. Start a run on the case if they matter."
+        )
     details = {"kind": kind, "finding_ids": finding_ids}
     try:
         _record_case_activity(case_id, "request_not_run", description, details)
@@ -1813,16 +1826,62 @@ class Orchestrator:
             )
         return closed_at is not None and queued_at is not None and queued_at < closed_at
 
+    def _merged_away(self, case_id: str) -> Optional[Tuple[str, bool]]:
+        """``(survivor, survivor is open)`` for a Case that is closed and was merged
+        into another (#7080); None for any other Case, a reopened one included.
+        A survivor that is gone counts as closed. Raises when unread."""
+        from core.auth.permissions import builtin_reader
+        from core.storage import case_merges
+        from core.storage.models import Case
+        from core.storage.service import in_database
+
+        with builtin_reader(), get_db_manager().session_scope() as session:
+            in_database(session)
+            status = session.query(Case.status).filter(Case.case_id == case_id).scalar()
+            if status != "closed":
+                return None
+            home = case_merges.homes(case_merges.edges(session)).get(case_id)
+            if home is None:
+                return None
+            survivor = session.query(Case.status).filter(Case.case_id == home).scalar()
+            return home, survivor is not None and survivor != "closed"
+
+    def _move_request(self, trigger_id: Optional[int], case_id: str, home: str):
+        """Move one queued request off a merged-away Case onto its open survivor.
+        Returns the row's payload as it stands, or None when it is no longer queued."""
+        from core.storage.intake_queue import move_queued_requests
+
+        with get_db_manager().session_scope() as session:
+            moved = move_queued_requests(session, case_id, home, trigger_id)
+            return dict(moved[0].payload or {}) if moved else None
+
     async def _dropped_for_closed_case(self, row: Dict) -> bool:
         """Decide a queued request that names a Case closed since it was queued, and
         note the alerts it did not review on the Case once. A request made after the
-        close, or a Case reopened since, starts as before. Unread stays queued."""
+        close, or a Case reopened since, starts as before. Unread stays queued.
+
+        A request that names a merged-away Case follows the merge, whenever it was
+        made: it moves to the survivor when that is open, and is dropped with a note
+        when it is closed (#7080)."""
         trigger_id = row.get("id")
         case_id = (row.get("payload") or {}).get("case_id")
         if not case_id:
             return False
+        merged_into = None
         try:
-            closed = await asyncio.to_thread(
+            merged = await asyncio.to_thread(self._merged_away, case_id)
+            if merged is not None and merged[1]:
+                moved = await asyncio.to_thread(
+                    self._move_request, trigger_id, case_id, merged[0]
+                )
+                # A review joined the survivor's own; an ask or a schedule runs there.
+                if moved is None or row.get("kind") == "case_review":
+                    return True
+                row["payload"] = moved
+                return False
+            if merged is not None:
+                merged_into = merged[0]
+            closed = merged is not None or await asyncio.to_thread(
                 self._closed_after_queued, trigger_id, case_id
             )
         except Exception:
@@ -1847,6 +1906,7 @@ class Orchestrator:
                 case_id,
                 row.get("kind"),
                 payload.get("finding_ids") or [],
+                merged_into,
             )
         return True
 

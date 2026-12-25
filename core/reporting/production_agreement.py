@@ -102,6 +102,9 @@ _ABSTAINED = (
 )
 _ALONE = "share of closures Vigil closed alone"
 _UNCHECKED = "share of agreements where the evidence was not opened"
+_UNKNOWN = (
+    "share of agreements where Vigil does not know whether the evidence was opened"
+)
 _FALSE = "sampled false closes among draws a person answered"
 _SINCE = "share of cases closed in the window with a finding from this source"
 _LEVEL_SHARE = "share of scored closures at this confidence"
@@ -179,10 +182,11 @@ def _figures(overall: dict[str, Any], start: datetime, end: datetime) -> list[di
     disagreed = int(overall["disagreed"])
     abstained = int(overall["abstained"])
     unchecked = int(overall["agreed_unchecked"])
+    unknown = int(overall["agreed_unknown"])
     alone = int(overall["closed_by_agent_alone"])
     undetermined = int(overall["closed_without_determination"])
     scored = agreed + disagreed
-    person = scored + abstained + unchecked + undetermined
+    person = scored + abstained + unchecked + unknown + undetermined
     return [
         _figure("Agreed", agreed, scored, _SAME_SIDE, start, end),
         _figure("Disagreed", disagreed, scored, _OPPOSITE, start, end),
@@ -191,8 +195,16 @@ def _figures(overall: dict[str, Any], start: datetime, end: datetime) -> list[di
         _figure(
             "Agreed without the evidence opened",
             unchecked,
-            agreed + unchecked,
+            agreed + unchecked + unknown,
             _UNCHECKED,
+            start,
+            end,
+        ),
+        _figure(
+            "Agreed, evidence not known",
+            unknown,
+            agreed + unchecked + unknown,
+            _UNKNOWN,
             start,
             end,
         ),

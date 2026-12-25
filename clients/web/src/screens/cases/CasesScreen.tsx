@@ -1406,7 +1406,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
       if (shut) {
         setRefused(shut)
       } else if (moved) {
-        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at' && one.field !== 'unsettled'))
+        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at' && one.field !== 'concluded_at' && one.field !== 'unsettled'))
         onStale()
       } else if (isOwnerNotCurrent(e)) {
         setStaleOwner(stored.assignee)

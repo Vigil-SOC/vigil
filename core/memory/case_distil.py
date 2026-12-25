@@ -130,12 +130,14 @@ _MARKED_VERDICTS = frozenset(
 # compared across the two -- an implicit cast reads a naive value in the
 # server's zone and silently shifts the comparison.
 #
-# The later of the two, not the closure's alone: what a Verdict says about a
-# Case is drawn from the Case's Findings as much as from its closure, and a
-# merge moves Findings across without touching either closure. Keyed on
-# ``closed_at`` where one exists, that edit is unreachable and both Cases keep
-# a window their Findings no longer support. ``GREATEST`` ignores nulls here,
-# so a Case with no closure row still falls back to ``updated_at``.
+# Two signals, not one date (#7079). A Verdict is dated by ``concluded_at``, when
+# the conclusion was made, so an edit to an old conclusion does not make it look
+# new and an Agree does re-date it. But what a Verdict says about a Case is drawn
+# from the Case's Findings as much as from its closure, and a merge moves Findings
+# across without touching either closure, so any edit (``updated_at``) must still
+# make the Case be read again. The marker records the edit it saw in its own
+# ``case_updated_at``, apart from the date it carries. A Case with no closure row
+# is dated by ``updated_at``. ``GREATEST`` ignores nulls in the terms below.
 #
 # The failure join is the hunt poll's, against this table -- see
 # ``core/memory/distil.py`` for what it is for. Two things are this poll's own.
@@ -176,7 +178,9 @@ _CANDIDATES = text("""
           AND f.failure_key = c.case_id
           AND f.distil_version = :version
           AND f.last_failed_at >= (
-                GREATEST(i.closed_at, c.updated_at, c.ioc_marks_at) AT TIME ZONE 'UTC'
+                GREATEST(
+                  i.closed_at, i.concluded_at, c.updated_at, c.ioc_marks_at
+                ) AT TIME ZONE 'UTC'
               )
     WHERE (f.failure_key IS NULL OR f.next_attempt_at <= now())
       AND (
@@ -202,7 +206,11 @@ _CANDIDATES = text("""
           AND (
             m.investigation_id IS NULL
             OR m.distil_version <> :version
-            OR m.concluded_at < (GREATEST(i.closed_at, c.updated_at) AT TIME ZONE 'UTC')
+            OR m.concluded_at < (
+              COALESCE(i.concluded_at, c.updated_at) AT TIME ZONE 'UTC'
+            )
+            OR m.case_updated_at IS NULL
+            OR m.case_updated_at < c.updated_at
             OR (
               c.ioc_marks_at IS NOT NULL
               AND m.ioc_marks_at IS DISTINCT FROM c.ioc_marks_at
@@ -211,7 +219,9 @@ _CANDIDATES = text("""
         )
         OR (c.status <> 'closed' AND m.investigation_id IS NOT NULL)
       )
-    ORDER BY GREATEST(i.closed_at, c.updated_at, c.ioc_marks_at) DESC, c.case_id
+    ORDER BY GREATEST(
+      i.closed_at, i.concluded_at, c.updated_at, c.ioc_marks_at
+    ) DESC, c.case_id
     LIMIT :limit
     """)
 
@@ -536,16 +546,15 @@ def _accept(session: Session, case: Case) -> ClosedCase:
 
     Only the instant is required: a Case closed without a closure row is a Case
     closed with no determination stated, which ``ClosedCase.category`` maps.
-    ``concluded_at`` is the later of ``closure.closed_at`` and ``case.updated_at``
-    so the marker matches ``GREATEST(i.closed_at, c.updated_at)`` in
-    ``_CANDIDATES`` (#3662).
+    ``concluded_at`` is ``closure.concluded_at``, when the standing conclusion was
+    made, matching ``COALESCE(i.concluded_at, c.updated_at)`` in ``_CANDIDATES``;
+    a Case with no closure row is dated by its last edit (#7079).
     """
     case_id = case.case_id
     closure = session.get(CaseClosureInfo, case_id)
-    closed_at = _utc(closure.closed_at if closure is not None else None)
-    updated_at = _utc(case.updated_at)
-    stamps = [ts for ts in (closed_at, updated_at) if ts is not None]
-    concluded_at = max(stamps) if stamps else None
+    concluded_at = _utc(
+        closure.concluded_at if closure is not None else case.updated_at
+    )
     if concluded_at is None:
         raise CaseDistilRefused(
             f"{case_id} is closed but records no instant it closed at"
@@ -615,6 +624,7 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
             counts=counts,
             concluded_at=closed.concluded_at,
             ioc_marks_at=case.ioc_marks_at,
+            case_updated_at=case.updated_at,
         )
         return counts | {"derived": 1, "withdrawn": 0}
 
@@ -681,6 +691,7 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
         counts=counts,
         concluded_at=closed.concluded_at,
         ioc_marks_at=case.ioc_marks_at,
+        case_updated_at=case.updated_at,
     )
     return counts | {"derived": 1, "withdrawn": 0}
 
