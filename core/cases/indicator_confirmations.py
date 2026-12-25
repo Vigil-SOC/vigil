@@ -4,8 +4,9 @@ A confirmation is one explicit act on one indicator in one case, by a person
 on the case page or an agent through ``confirm_case_indicator``: never a
 case's outcome. Only the OpenCTI feed's indicators are offered, as only it
 will have a writer. ``figures`` is the one place the totals are worked out;
-the case page reads it, and so will the sighting writer, so it takes no
-request or console arguments.
+the case page reads it, and so does the sighting writer
+(``core/cases/opencti_sightings.py``), so it takes no request or console
+arguments.
 """
 
 from __future__ import annotations
@@ -18,11 +19,13 @@ from sqlalchemy.orm import Session
 
 from core.cases import case_trail
 from core.cases.case_records_service import case_to_read, case_to_write
+from core.cases.opencti_send import write_as
 from core.memory.offered import _RESTRICTED_CASE
 from core.storage.models import (
     Case,
     CaseIndicatorConfirmation,
     Finding,
+    OpenCTISighting,
     case_findings,
 )
 from core.storage.unit_of_work import unit_of_work
@@ -245,6 +248,40 @@ def figures(
     return out
 
 
+# Why a sighting was not written, by the error kind its row stores (#7247).
+# The one place they are worded; upstream text is never shown.
+NOT_WRITTEN = {
+    "auth": "OpenCTI refused the write: the token's role needs Create / Update "
+    "knowledge (KNOWLEDGE_KNUPDATE), and Delete knowledge "
+    "(KNOWLEDGE_KNUPDATE_KNDELETE) to remove one",
+    "network": "OpenCTI did not answer",
+    "upstream": "OpenCTI failed while writing it",
+    "quota": "OpenCTI asked Vigil to slow down",
+    "config": "the OpenCTI connection is not set up correctly",
+    "missing": "not on the configured server",
+    "unrecorded": "the audit trail would not take the entry, so nothing was sent",
+}
+
+
+def _sighting(
+    row: Optional[OpenCTISighting], org: str, counted: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """The sighting state the case page shows; None when there is nothing to say."""
+    if row is not None and row.organization == org:
+        if row.error:
+            reason = NOT_WRITTEN.get(row.error, "OpenCTI did not take the write")
+            return {"state": "not_written", "reason": reason}
+        if row.sighting_id:
+            return {
+                "state": "written",
+                "count": row.count,
+                "written_at": _iso(row.written_at),
+            }
+    if counted and counted["count"] > 0:
+        return {"state": "pending"}
+    return None
+
+
 def listing(session: Session, case_id: str) -> Dict[str, Any]:
     """What the case page and close dialog show: each offered indicator, plus any
     confirmation whose match has left the case, with its state and figures."""
@@ -271,6 +308,18 @@ def listing(session: Session, case_id: str) -> Dict[str, Any]:
             },
         )
     counted = figures(held, session)
+    # Shown only while Vigil writes: blank write_as, nothing.
+    org = write_as()
+    rows = (
+        {
+            r.stix_id: r
+            for r in session.execute(
+                select(OpenCTISighting).where(OpenCTISighting.stix_id.in_(list(items)))
+            ).scalars()
+        }
+        if org and items
+        else {}
+    )
     for stix_id, item in items.items():
         r = held.get(stix_id)
         item.update(
@@ -279,6 +328,11 @@ def listing(session: Session, case_id: str) -> Dict[str, Any]:
             confirmed_by_kind=r.confirmed_by_kind if r else None,
             confirmed_at=_iso(r.confirmed_at) if r else None,
             figures=counted.get(stix_id),
+            sighting=(
+                _sighting(rows.get(stix_id), org, counted.get(stix_id))
+                if org and (r is not None or stix_id in rows)
+                else None
+            ),
         )
     return {
         "restricted": restricted(case),

@@ -52,6 +52,7 @@ from core.storage.models.case_entities import (
     CaseTask,
     CaseTemplate,
     CaseWatcher,
+    OpenCTISighting,
     SLAPolicy,
 )
 from core.storage.models.config import (
@@ -167,6 +168,7 @@ __all__ = [
     "CaseEvidence",
     "CaseFindingRemoval",
     "CaseIndicatorConfirmation",
+    "OpenCTISighting",
     "CaseIOC",
     "CaseMetrics",
     "CaseNotification",

@@ -33,6 +33,8 @@ END_ACTS_INTERVAL = 60
 # A confirmed containment is read back from its tool about once an hour (#7014).
 CHECK_CONTAINMENTS_INTERVAL = 3600
 SLACK_READBACK_INTERVAL = 120
+# Each confirmed indicator's sighting in OpenCTI (#7247). Fixed, no setting.
+OPENCTI_SIGHTINGS_INTERVAL = 300
 # A run left going on a case closed after it started is stopped within a minute (#7150).
 CLOSED_CASE_RUNS_INTERVAL = 60
 # A handoff's hander is told within a minute of its acknowledgment falling due (#6750).
@@ -330,6 +332,15 @@ class TaskScheduler:
                 name="slack_readback",
                 func=self._run_slack_readback,
                 interval=SLACK_READBACK_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#7247): each tick returns at once with write_as blank.
+        self._tasks.append(
+            ScheduledTask(
+                name="opencti_sightings",
+                func=self._run_opencti_sightings,
+                interval=OPENCTI_SIGHTINGS_INTERVAL,
             )
         )
 
@@ -799,6 +810,14 @@ class TaskScheduler:
         changed = await asyncio.to_thread(confirm, asyncio.get_running_loop())
         if changed:
             logger.info("Recorded %d cloud fix outcome(s)", changed)
+
+    async def _run_opencti_sightings(self):
+        """Keep each confirmed indicator's OpenCTI sighting on Vigil's totals (#7247)."""
+        from core.cases.opencti_sightings import reconcile
+
+        acted = await asyncio.to_thread(reconcile)
+        if acted:
+            logger.info("Reconciled %d OpenCTI sighting(s)", acted)
 
     async def _run_slack_readback(self):
         """Turn replies in cases' Slack threads into case comments (#6224), then

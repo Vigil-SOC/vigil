@@ -194,6 +194,28 @@ def _opencti_send(p: Mapping[str, Any]) -> str:
     return f"Sent the case to OpenCTI{count}{marking}"
 
 
+_SIGHTING_OP = {
+    "create": ("create", "Created"),
+    "patch": ("update", "Updated"),
+    "delete": ("remove", "Removed"),
+}
+
+
+def _sighting(p: Mapping[str, Any], done: bool) -> str:
+    verb, past = _SIGHTING_OP.get(str(p.get("op")), ("write", "Wrote"))
+    of = f" of {p['stix_id']}" if p.get("stix_id") else ""
+    n = p.get("count")
+    count = f" (count {n})" if isinstance(n, int) and p.get("op") != "delete" else ""
+    if not done:
+        return f"Asked to {verb} the OpenCTI sighting{of}{count}"
+    outcome = p.get(trail.OUTCOME)
+    if outcome == trail.OUTCOME_DONE:
+        return f"{past} the OpenCTI sighting{of}{count}"
+    # Starts with a verb: the Record puts the actor in front.
+    why = ": OpenCTI refused it" if outcome == "refused remotely" else ""
+    return f"Could not {verb} the OpenCTI sighting{of}{why}"
+
+
 def _elastic_intent(p: Mapping[str, Any]) -> str:
     status = _word(p.get("status"))
     if status:
@@ -1011,6 +1033,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.opencti.intent": _opencti_intent,
     "case.opencti.outcome": _opencti_outcome,
     "case.opencti.send": _opencti_send,
+    "opencti.sighting.intent": lambda p: _sighting(p, False),
+    "opencti.sighting.outcome": lambda p: _sighting(p, True),
     "elastic.alert.intent": _elastic_intent,
     "elastic.alert.outcome": _elastic_outcome,
     "case.delete": "Deleted the case",

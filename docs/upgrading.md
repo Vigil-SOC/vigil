@@ -628,6 +628,14 @@ The row is its own record, not a noise mark, so `finding_precedent` never reads 
 
 To roll back, restore as for any revision. An older release never reads the table.
 
+## A confirmed indicator's sighting is written to OpenCTI
+
+With **Write As** set on the OpenCTI integration, a daemon task now keeps one sighting in OpenCTI for each indicator confirmed as seen on a case: from the indicator to that organization, created by it, with Vigil's count, first seen and last seen. It checks every five minutes and calls OpenCTI only for an indicator whose figures changed or whose last write failed. When the count falls to zero it removes the sighting, which needs Delete knowledge (`KNOWLEDGE_KNUPDATE_KNDELETE`) on the token's role. Each create, update and removal has an intent and an outcome on the audit trail. With Write As blank it writes nothing.
+
+Revision `0210_opencti_sightings` adds the `opencti_sightings` table: one row per indicator, holding the organization it was written as, OpenCTI's sighting id, the figures last written and when, and the last attempt's error kind. Nothing is filled; the first tick after the upgrade writes the sightings for indicators already confirmed.
+
+To roll back, restore as for any revision. An older release never reads the table, and the sightings already written stay in OpenCTI.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.
