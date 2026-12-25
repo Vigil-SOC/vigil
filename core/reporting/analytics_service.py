@@ -1013,21 +1013,20 @@ def _call_row(r: Any) -> Dict[str, Any]:
 
 # Agent agreement: the investigation's verdict scored against the closure.
 #
-# Each Case closed in the window, with the newest investigate-kind terminal of a
-# run started on it (trigger_context.case_id, not deleted) that carries a disposition and was
-# sealed at or before the close. ``closed_at`` is naive UTC and ``ts`` timestamptz,
-# so the close is cast rather than read in the server's zone. A run id that is not
-# a uuid has no ledger rows, and is cast to NULL rather than failing the query.
-# A Case opened from a re-check carries cases.recheck_mark and is left out, and so
-# is a practice Case (core.ingestion.sample_alerts), so sample closes never move
-# the autonomy record.
-_CLOSURE_VERDICTS = text(f"""
-    SELECT ci.case_id, ci.closure_category, ci.close_channel, ci.closed_by_run_id,
-           ci.closed_at, ci.sampled_at, ci.evidence_opened,
-           t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
-    FROM case_closure_info ci
-    JOIN cases c ON c.case_id = ci.case_id AND c.status = 'closed'
-    JOIN LATERAL (
+# Each Case with a closure row, and two investigation verdicts, each the newest
+# investigate-kind terminal of a run started on it (trigger_context.case_id, not
+# deleted) that carries a disposition: ``t``, sealed at or before the close, is what a
+# person agreed with or overruled; ``s``, sealed at or before the draw, is what the
+# agent concluded when its close was drawn, so a later run that gets it right does not
+# turn that error into an agreement. ``closed_at`` and ``sampled_at`` are naive UTC and
+# ``ts`` timestamptz, so each is cast rather than read in the server's zone. A run id
+# that is not a uuid has no ledger rows, and is cast to NULL rather than failing the
+# query. An open case stays in, for its draw: a reopen does not clear it. A Case opened
+# from a re-check carries cases.recheck_mark and is left out, and so is a practice Case
+# (core.ingestion.sample_alerts), so sample closes never move the autonomy record.
+def _verdict_at(alias: str, moment: str) -> str:
+    return f"""
+    LEFT JOIN LATERAL (
         SELECT r.run_id, r.workflow_id, r.step_score,
                e.payload->>'disposition' AS disposition,
                e.payload->>'confidence' AS confidence
@@ -1041,17 +1040,33 @@ _CLOSURE_VERDICTS = text(f"""
           AND {FIRST_TERMINAL}
           AND e.run_kind = 'investigate'
           AND coalesce(e.payload->>'disposition', '') <> ''
-          AND e.ts <= (ci.closed_at AT TIME ZONE 'UTC')
+          AND e.ts <= ({moment} AT TIME ZONE 'UTC')
         ORDER BY e.ts DESC, e.seq DESC
         LIMIT 1
-    ) t ON true
+    ) {alias} ON true"""
+
+
+_CLOSURE_VERDICTS = text(f"""
+    SELECT ci.case_id, c.status, ci.closure_category, ci.close_channel,
+           ci.closed_by_run_id, ci.closed_at, ci.sampled_at, ci.evidence_opened,
+           ci.sample_answer, ci.sample_answered_at,
+           t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score,
+           s.run_id AS s_run_id, s.workflow_id AS s_workflow_id,
+           s.disposition AS s_disposition
+    FROM case_closure_info ci
+    JOIN cases c ON c.case_id = ci.case_id
+    {_verdict_at("t", "ci.closed_at")}
+    {_verdict_at("s", "ci.sampled_at")}
     WHERE c.recheck_mark IS NULL
       AND NOT {practice_case_sql("ci.case_id")}
       AND (
-        (ci.closed_at >= :start AND ci.closed_at <= :end)
+        (c.status = 'closed' AND ci.closed_at >= :start AND ci.closed_at <= :end)
         OR (ci.sampled_at >= :start AND ci.sampled_at <= :end)
       )
     """)
+
+# The system_config key the upgrade stores its time under (migration 0214).
+RULES_FROM_KEY = "autonomy.agreement_rules_from"
 
 # 95% two-sided Wilson interval. z is the standard normal 0.975 quantile.
 _WILSON_Z = 1.959963984540054
@@ -1110,8 +1125,13 @@ def _agreement_tally() -> Dict[str, Any]:
         "closed_by_mcp": 0,
         "closed_by_unrecorded": 0,
         "agreed_unchecked": 0,
+        # Agreed where Vigil does not know whether the person opened the evidence.
+        # Out of the rate, as ``agreed_unchecked`` is.
+        "agreed_unknown": 0,
         "draws": 0,
         "answered": 0,
+        # Draws no person has answered, on an open case or a closed one.
+        "not_checked_yet": 0,
         "false_closes": 0,
         "false_close_rate": None,
         "wilson_low": None,
@@ -1289,6 +1309,20 @@ def step_score_tally(
     return out
 
 
+def _rules_from(db: Session) -> Optional[datetime]:
+    """When these agreement rules began (stored once by the upgrade); None if absent."""
+    stored = db.execute(
+        text("SELECT value #>> '{}' FROM system_config WHERE key = :k"),
+        {"k": RULES_FROM_KEY},
+    ).scalar()
+    try:
+        return datetime.fromisoformat(str(stored).replace("Z", "+00:00")).replace(
+            tzinfo=None
+        )
+    except ValueError:
+        return None
+
+
 def agent_agreement(
     db: Session,
     start_time: datetime,
@@ -1298,20 +1332,27 @@ def agent_agreement(
 ) -> Dict[str, Any]:
     """How often the investigation's verdict matched the closure, overall and per workflow.
 
-    Only closures of a Case with a dispositioned investigation count. A person's
-    closure is scored: agreed or disagreed when both sides took a side, abstained
-    when the agent said inconclusive or needs_review, closed without a
-    determination when the closure was neither resolved nor false_positive.
-    An agreement with ``evidence_opened`` false is ``agreed_unchecked`` and stays
-    out of ``agreed`` and out of the rate. A Vigil run's close is
+    Only closures of a Case with a dispositioned investigation count, and only a
+    closed Case. A person's closure is scored against the verdict sealed before it:
+    agreed or disagreed when both sides took a side, abstained when the agent said
+    inconclusive or needs_review, closed without a determination when the closure
+    was neither real nor not real (a duplicate included). An agreement with
+    ``evidence_opened`` false is ``agreed_unchecked``, and one with it null (Vigil
+    does not know) is ``agreed_unknown``; both stay out of ``agreed`` and the rate.
+    Before this release the second counted as agreed, and a close made then still
+    does (the stored time, ``_rules_from``). A Vigil run's close is
     ``closed_by_agent_alone``; chat, a token, an outside /mcp client and an agent
     close that names no run are counted apart (``closed_by_chat``,
     ``closed_by_api_token``, ``closed_by_mcp``, ``closed_by_unrecorded``). None is
     scored. A close made in Jira, or by dev mode's local account, is in no figure.
 
-    The sample is the same rows whose ``sampled_at`` falls in the window: draws,
-    how many a person answered, and false closes (an answered draw whose
-    disposition is not-real and whose closure says real). The rate and the Wilson
+    The sample is the rows whose ``sampled_at`` falls in the window, open Cases
+    included: the draw outlives a reopen. ``draws`` is how many, ``answered`` those
+    a person answered with an attack or no-attack conclusion (``sample_answer``),
+    ``not_checked_yet`` the rest, and ``false_closes`` an answered draw whose
+    drawn verdict was not real and whose answer says real. The drawn verdict is the
+    one sealed at the draw, not a later run's. A draw answered before this release
+    is judged on the verdict at that close, as it was. The rate and the Wilson
     bounds are null when none are answered.
 
     Each workflow's tally is also split ``by_model``, the model that ran the
@@ -1331,24 +1372,43 @@ def agent_agreement(
             )
         )
         rows = [row for row in rows if row.case_id in kept]
-    run_models = _run_models(db, {row.run_id for row in rows})
+    run_models = _run_models(
+        db, {r for row in rows for r in (row.run_id, row.s_run_id) if r}
+    )
+    from_time = _rules_from(db)
     overall = _agreement_tally()
     by_workflow: Dict[str, Dict[str, Any]] = {}
     # Per workflow: model id -> tally, and the rows under no model.
     by_model: Dict[str, Dict[str, Dict[str, Any]]] = {}
     unattributed: Dict[str, int] = {}
+
+    unattributed_cases: set = set()
+
+    def tallies_of(case_id: str, workflow_id: str, run_id: Optional[str]) -> tuple:
+        found = (overall, by_workflow.setdefault(workflow_id, _agreement_tally()))
+        models = by_model.setdefault(workflow_id, {})
+        if (model := run_models.get(run_id)) is None:
+            # Once per case, though its close and its draw are both counted.
+            if case_id not in unattributed_cases:
+                unattributed_cases.add(case_id)
+                unattributed[workflow_id] = unattributed.get(workflow_id, 0) + 1
+            return found
+        return found + (models.setdefault(model, _agreement_tally()),)
+
+    def old_rules(moment: Optional[datetime]) -> bool:
+        """An event before this release's rules began counts as it did then, so an
+        upgrade lowers nothing by itself."""
+        return from_time is not None and moment is not None and moment <= from_time
+
     for row in rows:
         who = closer_kind(row.close_channel, row.closed_by_run_id)
-        if who in NEITHER_KINDS:
-            continue  # neither a person's close to score nor an agent's alone
-        tallies = (overall, by_workflow.setdefault(row.workflow_id, _agreement_tally()))
-        models = by_model.setdefault(row.workflow_id, {})
-        model = run_models.get(row.run_id)
-        if model is None:
-            unattributed[row.workflow_id] = unattributed.get(row.workflow_id, 0) + 1
-        else:
-            tallies += (models.setdefault(model, _agreement_tally()),)
-        if _in_window(row.closed_at, start_time, end_time):
+        if (
+            row.status == "closed"
+            and who not in NEITHER_KINDS
+            and row.workflow_id
+            and _in_window(row.closed_at, start_time, end_time)
+        ):
+            tallies = tallies_of(row.case_id, row.workflow_id, row.run_id)
             if who != KIND_PERSON:
                 key = "closed_by_agent_alone" if who == KIND_RUN else f"closed_by_{who}"
             else:
@@ -1358,9 +1418,17 @@ def agent_agreement(
                     key = "closed_without_determination"
                 elif disposition in _REAL or disposition in _NOT_REAL:
                     agreed = (disposition in _REAL) == closure
-                    # An agreement the person did not open stays out of the rate.
+                    # An agreement the person did not open stays out of the rate, and
+                    # so does one Vigil cannot tell. Before this release the second
+                    # counted as full agreement, and its close keeps counting so.
                     if agreed and row.evidence_opened is False:
                         key = "agreed_unchecked"
+                    elif (
+                        agreed
+                        and row.evidence_opened is None
+                        and not old_rules(row.closed_at)
+                    ):
+                        key = "agreed_unknown"
                     else:
                         key = "agreed" if agreed else "disagreed"
                 else:
@@ -1382,20 +1450,33 @@ def agent_agreement(
                         split.setdefault(step, _band_split())[band][key] += 1
         if not _in_window(row.sampled_at, start_time, end_time):
             continue
-        disposition = (row.disposition or "").strip().lower()
-        false_close = (
-            who == KIND_PERSON
-            and disposition in _NOT_REAL
-            and closure_says_real(row.closure_category) is True
+        # The draw is judged on what the agent concluded when it was drawn. One a
+        # person answered before this release is judged as it was then: on the
+        # verdict standing at that close.
+        answered = row.sample_answer is not None
+        old = answered and old_rules(row.sample_answered_at) and row.workflow_id
+        workflow_id, run_id, disposition = (
+            (row.workflow_id, row.run_id, row.disposition)
+            if old
+            else (row.s_workflow_id, row.s_run_id, row.s_disposition)
         )
-        for tally in tallies:
+        if not workflow_id:
+            continue  # no investigation behind the draw, so no workflow to count it for
+        false_close = (
+            answered
+            and (disposition or "").strip().lower() in _NOT_REAL
+            and closure_says_real(row.sample_answer) is True
+        )
+        for tally in tallies_of(row.case_id, workflow_id, run_id):
             tally["draws"] += 1
-            if who == KIND_PERSON:
-                tally["answered"] += 1
-                if false_close:
-                    tally["false_closes"] += 1
-                    if with_cases:
-                        _case_ids(tally)["false_closed"].append(row.case_id)
+            if not answered:
+                tally["not_checked_yet"] += 1
+                continue
+            tally["answered"] += 1
+            if false_close:
+                tally["false_closes"] += 1
+                if with_cases:
+                    _case_ids(tally)["false_closed"].append(row.case_id)
     for tally in (overall, *by_workflow.values()):
         _finish(tally)
     for models in by_model.values():

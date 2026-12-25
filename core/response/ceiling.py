@@ -1013,8 +1013,12 @@ def _evidence(tally: Optional[dict], window_end: str) -> dict[str, Any]:
         "agreement_wilson_low": tally.get("agreement_wilson_low"),
         "agreement_wilson_high": tally.get("agreement_wilson_high"),
         "window_end": window_end,
+        "agreed_unchecked": tally.get("agreed_unchecked", 0),
+        "agreed_unknown": tally.get("agreed_unknown", 0),
         "false_close_rate": tally.get("false_close_rate"),
+        "draws": tally.get("draws", 0),
         "answered": tally.get("answered", 0),
+        "not_checked_yet": tally.get("not_checked_yet", 0),
         "wilson_low": tally.get("wilson_low"),
         "wilson_high": tally.get("wilson_high"),
     }

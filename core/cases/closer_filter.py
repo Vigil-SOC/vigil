@@ -68,11 +68,15 @@ def closed_by_clause(closed_by: str) -> ColumnElement:
     would have counted before kinds: a run's close, an agent-channel close that names
     no run, and a case with no closure row; chat, token, outside-MCP, Jira and local
     closes are not in it. ``draw`` is a sampled dismissal still on the agent channel
-    (a run's, or an older one that names no run); answering it moves the row onto
-    a person, so the case leaves.
+    (a run's, or an older one that names no run) that no person has answered; answering
+    it moves the row onto a person, so the case leaves.
     """
     if closed_by == "agent":
         return ~_closed(~closure_is(*AGENT_KINDS))
     if closed_by == "draw":
-        return _closed(CaseClosureInfo.sampled_at.isnot(None), closure_is(*AGENT_KINDS))
+        return _closed(
+            CaseClosureInfo.sampled_at.isnot(None),
+            CaseClosureInfo.sample_answer.is_(None),  # an answer survives a reopen
+            closure_is(*AGENT_KINDS),
+        )
     return _closed(closure_is(closed_by))

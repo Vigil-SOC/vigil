@@ -250,6 +250,9 @@ class CaseClosureInfoSchema(ORMSchema):
     closure_notes: Optional[str] = None
     closed_at: OptDateTime = None
     sampled_at: OptDateTime = None
+    sample_answer: Optional[str] = None
+    sample_answered_by: Optional[str] = None
+    sample_answered_at: OptDateTime = None
     evidence_opened: Optional[bool] = None
     standing_reason: Optional[str] = None
     standing_reason_by: Optional[str] = None

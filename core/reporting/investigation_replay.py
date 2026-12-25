@@ -183,7 +183,9 @@ def select_cases(db: Session, now: datetime) -> list[Selected]:
     rows = [
         row
         for row in db.execute(_CLOSURE_VERDICTS, {"start": start, "end": now})
-        if _in_window(row.closed_at, start, now)
+        if row.status == "closed"
+        and row.run_id
+        and _in_window(row.closed_at, start, now)
     ]
     if rows:
         open_ids = set(
