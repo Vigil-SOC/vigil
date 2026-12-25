@@ -6,6 +6,8 @@ from __future__ import annotations
 import copy
 import logging
 import math
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 import yaml
@@ -860,6 +862,35 @@ def _hunt_config_limits() -> Tuple[Dict[str, Any], Dict[str, Any]]:
 # trace's own tools; telemetry_search is the one an integration (a SIEM) answers, and
 # a handoff starts no trace the deployment cannot serve (run_bridge_router).
 ROOT_CAUSE_CAPABILITIES = ("telemetry_search",)
+
+# The root-cause plugin's manifest, whose ``reads`` names each telemetry tool the v3
+# engine has a source adapter for (#7315). The one list: the engine refuses to load
+# if its adapters disagree with it.
+ROOT_CAUSE_MANIFEST = (
+    Path(__file__).resolve().parents[2] / "services/agent/plugins/rootcause/plugin.yaml"
+)
+
+
+@lru_cache(maxsize=1)
+def root_cause_reads() -> Dict[str, str]:
+    """Each tool id root cause can read, to the server it reads."""
+    raw = yaml.safe_load(ROOT_CAUSE_MANIFEST.read_text(encoding="utf-8")) or {}
+    return dict(raw.get("reads") or {})
+
+
+# The bound telemetry tools, split into those root cause can read and the rest.
+def root_cause_tools(
+    registry: Optional["MCPRegistry"],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    reads = root_cause_reads()
+    bound = _bound_capabilities(
+        list(ROOT_CAUSE_CAPABILITIES), _tool_catalogue(registry)
+    )
+    return (
+        [tool for tool in bound if tool["id"] in reads],
+        [tool for tool in bound if tool["id"] not in reads],
+    )
+
 
 # Above the harness defaults (8 turns, 12 calls) so the $15 and 90-minute ceilings
 # are what stop a trace, not the tool-turn cap.
