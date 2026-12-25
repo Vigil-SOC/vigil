@@ -343,6 +343,18 @@ export interface CaseRecordRow {
   after_close?: string | null
   /** A late run's note that contradicts a person's conclusion, and has not been answered. */
   disagrees?: { category: string; closed_by: string; channel: string; closed_at: string; answered: boolean } | null
+  /** The case a merge copied this entry from. */
+  from_case_id?: string | null
+  /** A merge row: the ids of what moved. An older merge names only alerts, or less. */
+  merged?: {
+    source_case_id?: string
+    finding_ids?: string[]
+    ioc_ids?: string[]
+    evidence_ids?: string[]
+    task_ids?: string[]
+    comment_ids?: string[]
+    notes_moved?: number
+  } | null
   /** The closure text a close or reopen replaced, per field; text is null once erased. */
   replaced_text?: { field: string; text: string | null }[] | null
 }
@@ -426,6 +438,14 @@ export const casesApi = {
     kind?: string
     /** A declared site zone; an undeclared one answers 422. */
     zone?: string
+    /** The cases a figure about agents counted (core/cases/figure_lists.py); `model` and `workflow` scope it, `like` is the close what-else-went-the-same-way matches. */
+    figure?: string
+    model?: string
+    like?: string
+    /** The figure's window: a named period, or two UTC dates; all time with neither. */
+    period?: '24h' | '7d' | '30d'
+    since?: string
+    until?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
     limit?: number
@@ -566,10 +586,12 @@ export const casesApi = {
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),
 
-  merge: (targetCaseId: string, sourceCaseId: string) =>
+  /** A reopen reason reopens a closed target in the same save. */
+  merge: (targetCaseId: string, sourceCaseId: string, reopenReason?: string) =>
     api.post<Schema<'CaseMergeResponse'>>(`/cases/${targetCaseId}/merge`, {
       source_case_id: sourceCaseId,
       merged_by: 'user',
+      ...(reopenReason ? { reopen_reason: reopenReason } : {}),
     }),
 
   /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */

@@ -5,7 +5,8 @@ import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
 import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, orchestratorApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
-import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTier } from '../../shared/autonomy'
+import { actsByDefault, agreementText, falseCloseText, sameWayHref, uncheckedText, workflowTier } from '../../shared/autonomy'
+import { FigureLink } from '../../shared/FigureLink'
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
@@ -62,7 +63,7 @@ import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
 import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, when } from './caseFormat'
+import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, movedParts, runLabel, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -107,7 +108,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase, useMergedInto } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -146,18 +147,20 @@ function TrustStrip({ row, ceiling, workflowId }: { row: WorkflowAgreement | und
   const unchecked = uncheckedText(row)
   const floor = workflowTier(ceiling, workflowId)?.floor
   const tone = floor && row?.agreement_rate != null ? (row.agreement_rate * 100 >= floor ? ' good' : ' poor') : ''
+  // each figure opens the cases it counted, for this workflow
+  const link = (figure: string, text: string) => (workflowId ? <FigureLink figure={figure} workflow={workflowId}>{text}</FigureLink> : text)
   return (
     <span className="case-trust case-trust-on">
       {shown ? (
         <span className="case-trust-agree">
           <span className={`case-trust-bar${tone}`} aria-hidden><span style={{ width: `${shown.pct}%` }} /></span>
-          {shown.text}
+          {link('scored', shown.text)}
         </span>
       ) : (
         <NotMeasured />
       )}
-      {falseClose ? <span>{falseClose}</span> : <NotMeasured label="30 days" />}
-      {unchecked ? <span>{unchecked}</span> : <NotMeasured label="Without evidence" />}
+      {falseClose ? <span>{link('false_closes', falseClose)}</span> : <NotMeasured label="30 days" />}
+      {unchecked ? <span>{link('agreed_unchecked', unchecked)}</span> : <NotMeasured label="Without evidence" />}
       {acts}
       <InfoTip
         label="How this is measured"
@@ -1880,6 +1883,7 @@ export function CasePage({
   // The list maps every status other than open/investigating to closed, so a
   // `new` case must not use that fallback while the detail read is in flight.
   const closed = combinedState === 'closed' || (phase === 'ready' && !combinedState && c?.status === 'closed')
+  const mergedInto = useMergedInto(id, closed)
   // Each time the case is seen reopened (here, in the edit dialog, or by someone else), any
   // "Reopen and save" left on the page is cleared; the forms keep what was typed.
   const [reopens, setReopens] = useState(0)
@@ -2691,6 +2695,12 @@ export function CasePage({
               </p>
             )}
             <RecordOutageBanner />
+            {mergedInto && (
+              <p className="case-recheck">
+                Merged into <Link className="mono" to={`/cases?case=${encodeURIComponent(mergedInto.id)}`}>{mergedInto.id}</Link>
+                {mergedInto.title && ` · ${mergedInto.title}`}
+              </p>
+            )}
             {recheck && (
               <p className="case-recheck">
                 Opened from a re-check of a ticket closed on {utcDay(recheck.closed_at) || recheck.closed_at} in {recheck.source}.{' '}
@@ -2781,6 +2791,9 @@ export function CasePage({
                   </span>
                   <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
                   {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
+                  {closure?.closed_by_kind === 'agent' && closure.closed_at && (
+                    <Link className="case-closed-late" to={sameWayHref(id, closure.closed_at)}>What else went the same way</Link>
+                  )}
                   {lateCount > 0 && (
                     <button type="button" className="case-closed-late" onClick={() => chooseTab('Record')}>
                       {lateCount} {lateCount === 1 ? 'entry' : 'entries'} added after close
@@ -2827,6 +2840,9 @@ export function CasePage({
                           onCancel={() => { setReopenWhy(null); setReopenWhyErr(''); setNoLongerHolds(false) }}
                           onSubmit={() => void reopen()}
                         >
+                          {mergedInto && (
+                            <p className="muted">This case was merged into {mergedInto.id}. Reopening it does not bring its alerts or work back: they stay on {mergedInto.id}.</p>
+                          )}
                           {closure?.person_conclusion && (
                             <label className="case-reopen-holds">
                               <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
@@ -3006,6 +3022,7 @@ export function CasePage({
                   {shown.map((row) => {
                     const type = recordChip(row.kind, row.source)
                     const runLabel = row.run_id ? runLabels[row.run_id] || row.run_id.slice(0, 8) : null
+                    const moved = row.merged ? movedParts(row.merged) : []
                     return (
                       <div key={row.id} className="rec-row">
                         <UtcTime className="rec-time" at={row.at} />
@@ -3014,8 +3031,12 @@ export function CasePage({
                           {row.after_close && <span className="after-close">After close</span>}
                           {row.disagrees && !row.disagrees.answered && <span className="after-close disagrees">Disagrees, not answered</span>}
                           {runLabel && <span className="rec-run">{runLabel}</span>}
+                          {row.from_case_id && (
+                            <span className="rec-run">from <Link className="mono" to={`/cases?case=${encodeURIComponent(row.from_case_id)}`}>{row.from_case_id}</Link></span>
+                          )}
                           {row.text || row.kind}
                           {row.chained && <span className="rec-chained">chained</span>}
+                          {moved.length > 0 && <span className="rec-moved">Moved: {moved.join(' · ')}</span>}
                         </span>
                         <button type="button" className="rec-why" onClick={() => setAskSeed({ id, seed: { text: promptFor(row.text) } })}>Why?</button>
                         {row.replaced_text?.some((r) => r.text !== null) && (

@@ -804,6 +804,8 @@
   cursor: pointer;
 }
 .case-page .case-closed-late:hover { text-decoration: underline; }
+.case-page a.case-closed-late { text-decoration: none; }
+.case-page a.case-closed-late:hover { text-decoration: underline; }
 
 /* An agent's headline, or an analyst's note kept whole with its line breaks. */
 .case-page .case-closed .case-closed-verdict {
@@ -1440,6 +1442,9 @@
   overflow: hidden;
 }
 .case-page .rec-run { margin-right: 8px; font-size: 12px; color: var(--tx2); white-space: nowrap; }
+/* What a merge moved, on its own line under the row's words (the row's two-line clamp lifted). */
+.case-page .rec-text:has(.rec-moved) { display: block; }
+.case-page .rec-moved { display: block; margin-top: 2px; font-size: 12px; color: var(--tx2); }
 .case-page .rec-chained { margin-left: 8px; font-size: 11.5px; color: var(--tx3); }
 /* A record entry or comment added while the case stood closed (#6965). */
 .after-close {
@@ -1804,6 +1809,14 @@
 
 .cg-th-info { display: flex; align-items: center; gap: 4px; }
 .cg-hide-note { margin-top: 2px; font-weight: 400; color: var(--tx3); }
+
+/* a figure's list swaps Owner and Time left for the close and what permitted it (the same 200px+ the two took), ahead of Comments */
+.cases-grid.has-close { --cg-tracks: 942px; }
+.has-close .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 80px 72px 132px 120px 200px 32px; }
+.cg-close { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.cg-close-at, .cg-close-by { color: var(--tx2); font-size: 11px; }
+.cg-close-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--ac); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.cg-close-link:hover { text-decoration: underline; }
 
 /* Kind, Owner and Time left (304px + 3 gaps) step aside while Ask Vigil is docked: a hidden grid cell
    would still take a track, so the cells leave the grid and the tracks are redefined without them */
@@ -2396,6 +2409,8 @@
 }
 .reader-pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; color: var(--tx0); cursor: pointer; min-width: 0; }
 .reader-pick-row.synced { align-items: flex-start; flex-wrap: wrap; }
+.reader-pick-row.off { cursor: not-allowed; }
+.reader-pick-row.off .reader-pick-name { color: var(--tx2); }
 .reader-pick-row + .reader-pick-row { border-top: 1px solid var(--ln0); }
 .reader-pick-row:hover { background: var(--bg3); }
 .reader-pick-name { min-width: 0; overflow-wrap: anywhere; }

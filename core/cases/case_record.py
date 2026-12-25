@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Sequence
 
@@ -825,6 +825,32 @@ def _noted_key(kind: Any, fields: Any) -> Optional[tuple]:
     return None
 
 
+# What a ``case_merged`` activity names, passed to the console: the ids of what moved.
+# ``conclusions`` stay out (#7168 owns showing them).
+_MERGED_KEYS = (
+    "source_case_id",
+    "finding_ids",
+    "ioc_ids",
+    "evidence_ids",
+    "task_ids",
+    "comment_ids",
+    "notes_moved",
+)
+
+
+def _merged(details: Any) -> dict[str, Any]:
+    """The ``merged`` field of a merge row, or nothing."""
+    if not isinstance(details, Mapping):
+        return {}
+    return {"merged": {k: details[k] for k in _MERGED_KEYS if k in details}}
+
+
+def _origin(activity: Mapping[str, Any]) -> dict[str, Any]:
+    """The case a copied entry came from, when the merge labelled it."""
+    source = activity.get("from_case_id")
+    return {"from_case_id": source} if isinstance(source, str) and source else {}
+
+
 def unread_row(run_id: str, at: Any, reason: str) -> dict:
     """One row standing in for a run whose ledger could not be read."""
     return {
@@ -907,6 +933,8 @@ def merge_record(
     # A journal append is its trail entry's row, with the activity's words.
     journaled: set[int] = set()
     noted: Counter = Counter()
+    # A merge's trail row stands for its activity, so the activity's ids go on the row.
+    merge_rows: Dict[tuple, list[dict]] = defaultdict(list)
     for entry in trail:
         payload = entry.get("payload") or {}
         if payload.get("action") in _NOTED:
@@ -949,24 +977,25 @@ def merge_record(
             text = _join(_trail_text(entry), _plain(words))
             mark = mark or activities[index].get("after_close")
             disagrees = _disagrees(activities[index])
-        rows.append(
-            {
-                "id": f"trail:{entry['seq']}",
-                "at": str(entry.get("occurred_at") or ""),
-                "kind": _TRAIL_KIND.get(kind, "agent"),
-                "source": "audit_trail",
-                "chained": False,
-                "text": text,
-                "after_close": mark,
-                **disagrees,
-                **(
-                    {"replaced_text": r}
-                    if (r := _replaced_text(entry)) is not None
-                    else {}
-                ),
-                "_seq": 0,
-            }
-        )
+        row = {
+            "id": f"trail:{entry['seq']}",
+            "at": str(entry.get("occurred_at") or ""),
+            "kind": _TRAIL_KIND.get(kind, "agent"),
+            "source": "audit_trail",
+            "chained": False,
+            "text": text,
+            "after_close": mark,
+            **disagrees,
+            **(
+                {"replaced_text": r}
+                if (r := _replaced_text(entry)) is not None
+                else {}
+            ),
+            "_seq": 0,
+        }
+        if payload.get("action") == "case.merge":
+            merge_rows[_noted_key("case_merged", payload)].append(row)
+        rows.append(row)
     for audit in audits:
         if str(audit.audit_id) in copied:
             continue
@@ -992,6 +1021,8 @@ def merge_record(
         key = _noted_key(kind, activity.get("details"))
         if noted[key] > 0:
             noted[key] -= 1
+            if merge_rows[key]:
+                merge_rows[key].pop(0).update(_merged(activity.get("details")))
             continue
         rows.append(
             {
@@ -1004,6 +1035,8 @@ def merge_record(
                 or kind,
                 "after_close": activity.get("after_close"),
                 **_disagrees(activity),
+                **_origin(activity),
+                **(_merged(activity.get("details")) if kind == "case_merged" else {}),
                 "_seq": 0,
             }
         )

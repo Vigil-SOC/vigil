@@ -455,6 +455,7 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
   const [replyTo, setReplyTo] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
   const [writeError, setWriteError] = useState<string | null>(null)
+  const [refused, setRefused] = useState<Refused | null>(null)
   const { can, refreshUser } = useAuth()
   const canPost = can('post /api/cases/{case_id}/comments')
   // newest thread first; collapsed view shows only the most recent one
@@ -467,10 +468,13 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
   const submit = async () => {
     if (!text.trim()) return
     setWriteError(null)
+    setRefused(null)
     try {
       await casesApi.addComment(caseId, { content: text, ...(replyTo ? { parent_comment_id: Number(replyTo) } : {}) })
     } catch (e) {
-      // what was typed stays in the box
+      // what was typed, and the thread replied to, stay
+      const shut = refusedBy(e)
+      if (shut) { setRefused(shut); return }
       setWriteError(refusedText(e, 'Couldn’t post the comment', refreshUser))
       return
     }
@@ -514,6 +518,7 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
             />
             <button className="btn primary" onClick={submit}><Icon name="send" size={13} /> {replyTo ? 'Reply' : 'Post'}</button>
           </div>
+          {refused && <ClosedRefusal refused={refused} again={() => void submit()} onDismiss={() => setRefused(null)} />}
           {writeError && <p role="alert" className="text-crit mt-1.5">{writeError}</p>}
         </div>}
         {!canPost && writeError && <p role="alert" className="text-crit">{writeError}</p>}

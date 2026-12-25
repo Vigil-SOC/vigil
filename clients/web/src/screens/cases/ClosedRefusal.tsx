@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { casesApi } from '../../services/api'
 import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import { ReopenReasonField } from '../../shared/reopenReason'
@@ -89,9 +90,20 @@ export function ClosedRefusal({ refused, again = refused.again, send, onDismiss 
 
   return (
     <div role="alert" className="case-edit-conflicts case-closed-refusal">
-      <p>
-        <span className="case-closed-line">{closedByLine(refusal)}.</span> Your change was not saved. Reopen the case to save it.
-      </p>
+      {refusal.merged_into ? (
+        <p>
+          <span className="case-closed-line">
+            This case was merged into <Link className="mono text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(refusal.merged_into)}`}>{refusal.merged_into}</Link>.
+          </span> Your change was not saved. Add it there, or reopen this case to save it here.
+        </p>
+      ) : (
+        <p>
+          <span className="case-closed-line">{closedByLine(refusal)}.</span> Your change was not saved. Reopen the case to save it.
+        </p>
+      )}
+      {refusal.merged_into && why !== null && (
+        <p className="muted">Reopening this case leaves its alerts and work on {refusal.merged_into}.</p>
+      )}
       {why === null ? (
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn" onClick={() => setWhy('')}>Reopen and save</button>

@@ -178,18 +178,28 @@ export function ReaderPicker({
           <span className="reader-pick-head">Teams</span>
           <div className="reader-pick-list" role="group" aria-label="Teams whose members can read this case">
             {teams.length === 0 && <span className="reader-pick-note">No teams.</span>}
-            {teams.map((team) => (
-              <label key={team.id} className={`reader-pick-row${team.synced ? ' synced' : ''}`}>
-                <input type="checkbox" checked={readerTeams.includes(team.id)} onChange={() => onTeams(toggle(readerTeams, team.id))} />
-                <span className="reader-pick-name">{team.name}</span>
-                {me?.teams.some((t) => t.id === team.id) && <span className="reader-pick-sub">your team</span>}
-                {team.synced && (
-                  <span className="reader-pick-sync">
-                    A team kept in step with your identity provider includes whoever is added to that group there.
-                  </span>
-                )}
-              </label>
-            ))}
+            {teams.map((team) => {
+              const ticked = readerTeams.includes(team.id)
+              // The server refuses the default team; one already stored stays tickable so it can be removed.
+              const refused = team.is_default
+              return (
+                <label key={team.id} className={`reader-pick-row${team.synced || refused ? ' synced' : ''}${refused && !ticked ? ' off' : ''}`}>
+                  <input type="checkbox" checked={ticked} disabled={refused && !ticked} onChange={() => onTeams(toggle(readerTeams, team.id))} />
+                  <span className="reader-pick-name">{team.name}</span>
+                  {me?.teams.some((t) => t.id === team.id) && <span className="reader-pick-sub">your team</span>}
+                  {refused && (
+                    <span className="reader-pick-sync">
+                      Can’t be a reader: everyone joins it with no person present.{ticked && ' Untick it to save.'}
+                    </span>
+                  )}
+                  {team.synced && (
+                    <span className="reader-pick-sync">
+                      A team kept in step with your identity provider includes whoever is added to that group there.
+                    </span>
+                  )}
+                </label>
+              )
+            })}
           </div>
         </div>
       )}
