@@ -45,8 +45,11 @@ export interface Leases {
   // Something arrived for a parked run, so the next sweep takes it rather than
   // waiting out the interval. No owner to match: the caller never held it.
   wake(runId: string): Promise<void>;
-  // The run journaled its terminal, so it is nobody's work now.
-  finish(runId: string): Promise<void>;
+  // Drops the row. Without an owner, only once the run journaled its terminal, so it
+  // is nobody's work now. With one, only while that owner still holds it: a run that
+  // never opened a ledger has no terminal, and a stale attempt dropping it there would
+  // take the row from whoever reclaimed it since.
+  finish(runId: string, owner?: string): Promise<void>;
   // Discovery and reservation in one statement, so N sweepers cannot enqueue one run
   // twice. Owner stays null: the sweeper queues the run, it does not drive it.
   sweep(ttlMs: number, limit: number): Promise<Claim[]>;
