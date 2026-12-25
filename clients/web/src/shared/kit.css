@@ -391,6 +391,13 @@
   border-radius: 999px;
 }
 
+/* An agent's close waiting on a person: the open square. */
+.ny-group.ready_to_close .ny-mark {
+  background: transparent;
+  border: 2px solid currentColor;
+  border-radius: 1px;
+}
+
 .tab-strip {
   display: flex;
   flex-wrap: wrap;

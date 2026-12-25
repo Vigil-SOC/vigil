@@ -2110,6 +2110,8 @@ WAITING_CLOSE = "close"
 AWAITING = "response"
 WAITING_ACTIVITY = "agent_run_waiting_to_close"
 DROPPED_ACTIVITY = "agent_run_close_dropped"
+# Why a waiting close a person kept open was dropped: their answer, asked no more.
+KEPT_OPEN = "a person chose Keep open"
 HELD_AUDIT = "case.close.held"
 RESPONSE_CLOSED = (
     "Closed as resolved: the investigation verified a blocked attempt, and its "
@@ -2315,7 +2317,7 @@ def _dropped_by(case_id: str, run_id: str, hold: Dict[str, Any]) -> Optional[str
             kept.astimezone(timezone.utc).replace(tzinfo=None) if kept.tzinfo else kept
         )
         if kept > held_at:
-            return "a person chose Keep open"
+            return KEPT_OPEN
     if said := _status_held(case_id, run_id):
         return f"{said['set_by']} set the status to {said['current']}"
     if stands := _conclusion_held(

@@ -879,6 +879,9 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.reopen": _reopen_team,
     "case.challenge": _challenge,
     "case.close.held": _close_held,
+    # A person's answer to a waiting close (#7152).
+    "case.close.keep_open": "Kept the case open: an agent's close now waits for a "
+    "person until a new alert arrives",
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
     "case.findings.unlink": _findings("Unlinked", "unlinked"),

@@ -2715,6 +2715,8 @@ _KIND_RANK = {
     "not_settled": 5,
     "held_benign": 6,
     "held_blocked": 7,
+    # An agent's waiting close, one decision for a person (#7152).
+    "ready_to_close": 7.5,
     "held_close": 8,
     # A containment with no end time, due for a person's review (#7015): last.
     "containment_review": 9,
@@ -3011,6 +3013,14 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
     if not stored and score_reason not in (None, ""):
         stored = str(score_reason).strip()
     investigate = run.run_kind == _INVESTIGATE
+    # A waiting close is its case's Ready to close item, or nothing yet (#7152).
+    from core.workflows.run_bridge_router import KEPT_OPEN, _waiting
+
+    if _waiting(score):
+        return None
+    # A close a person answered with Keep open is not asked about again.
+    if check == "dropped" and stored == KEPT_OPEN:
+        return None
 
     def pack(kind: str, group: str, lead: str, detail: str) -> Dict[str, Any]:
         return {
@@ -4182,6 +4192,184 @@ def _jira_entries(
     return items, unreadable
 
 
+# ---- An agent's waiting close, ready for a person (#7152) -------------------
+# One item per case: the agent's conclusion, what only a person can settle, and
+# Keep open. Held only by what Vigil is settling, it shows once this old.
+READY_AFTER = timedelta(hours=24)
+READY_GROUP = "ready_to_close"
+
+
+def _review_pending(case_id: str) -> bool:
+    """The case's review of unread alerts is still queued."""
+    from core.storage.models import IntakeTrigger
+
+    with get_db_manager().session_scope() as session:
+        return (
+            session.query(IntakeTrigger.id)
+            .filter(
+                IntakeTrigger.kind == "case_review",
+                IntakeTrigger.state == "queued",
+                IntakeTrigger.payload["case_id"].astext == case_id,
+            )
+            .first()
+            is not None
+        )
+
+
+def _person_settles(
+    case_id: str, score: Dict[str, Any], items: List[Dict[str, Any]]
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``items`` split into what only a person can settle and what Vigil is settling:
+    a person's own proposed step, containment the agent can't drop, Keep open, a
+    part not checked, and unread alerts once their review is no longer pending."""
+    from core.cases import close_check as cc
+
+    steps = [i["action_id"] for i in items if i["kind"] == cc.STEP]
+    rows: Dict[str, Any] = {}
+    alarmed = False
+    if steps:
+        with get_db_manager().session_scope() as session:
+            rows = {
+                r.action_id: r
+                for r in session.query(ApprovalActionRow).filter(
+                    ApprovalActionRow.action_id.in_(steps)
+                )
+            }
+            alarmed = (
+                session.query(Case.alarm).filter(Case.case_id == case_id).scalar()
+                is not None
+            )
+    live = any(i["kind"] == cc.RUN for i in items)
+    alerts_owed = (
+        bool(score.get("review_queued")) and not live and not _review_pending(case_id)
+    )
+    person, vigil = [], []
+    for item in items:
+        kind = item["kind"]
+        if kind == cc.STEP:
+            row = rows.get(item["action_id"])
+            agents = row is not None and (
+                (row.created_by_principal_id or "").startswith("agent:")
+                or row.created_by == "agent"
+            )
+            # A person's own step, or containment the agent could not drop.
+            mine = row is not None and (
+                not agents
+                or (
+                    alarmed
+                    and row.action_type in CONTAINMENT_TYPES
+                    and row.status == ActionStatus.PENDING.value
+                )
+            )
+        else:
+            mine = kind in (cc.KEEP_OPEN, cc.UNCHECKED) or (
+                kind == cc.ALERTS and alerts_owed
+            )
+        (person if mine else vigil).append(item)
+    return person, vigil
+
+
+def _ready_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One open_case item per open case with a waiting close that waits on a
+    person, or has waited ``READY_AFTER``; and the ids of those the caller can't
+    read, each a placeholder."""
+    from core.cases.close_check import said, unsettled
+    from core.workflows.run_bridge_router import (
+        CLOSES,
+        _category,
+        _concluded,
+        _hold_of,
+        _waiting_runs,
+    )
+
+    holds: Dict[str, List[tuple[str, Dict[str, Any]]]] = {}
+    for case_id, run_id in _waiting_runs(wanted):
+        if (hold := _hold_of(run_id)) is not None:
+            holds.setdefault(case_id, []).append((run_id, hold))
+    if not holds:
+        return [], set()
+    hidden, _readers = _restricted_cases(set(holds))
+    with get_db_manager().session_scope() as session:
+        titles = dict(
+            session.query(Case.case_id, Case.title).filter(Case.case_id.in_(holds))
+        )
+    now = utcnow()
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for case_id, waiting in holds.items():
+        shown = None
+        # The first waiting close on the case that waits on a person, or has waited long enough.
+        for run_id, hold in waiting:
+            score = hold["score"]
+            try:
+                left = unsettled(case_id, closing_run=run_id, agent=True)
+            except Exception:  # noqa: BLE001 - the stored list, as the hold said it
+                logger.exception("could not check the waiting close of %s", case_id)
+                left = score.get("unsettled") or []
+            person, vigil = _person_settles(case_id, score, left)
+            held_at = hold["held_at"]
+            due = held_at is not None and now - held_at >= READY_AFTER
+            if left and (person or due):
+                shown = (run_id, hold, person, vigil)
+                break
+        if shown is None:
+            continue
+        run_id, hold, person, vigil = shown
+        score, disposition, held_at = (
+            hold["score"],
+            hold["disposition"],
+            hold["held_at"],
+        )
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        created = _iso_utc(held_at) if held_at else ""
+        category = _category(disposition).value
+        reason_ = (
+            score.get("close_reason")
+            or (CLOSES[disposition][3] if disposition in CLOSES else None)
+            or hold["summary"]
+        )
+        lead = _concluded(disposition)
+        items.append(
+            {
+                "kind": "open_case",
+                "group": READY_GROUP,
+                "source_id": run_id,
+                "title": titles.get(case_id) or case_id,
+                "reason": f"Ready to close: {lead}. "
+                + (
+                    f"Waiting on you for: {said(person)}"
+                    if person
+                    else f"Still waiting after 24 hours for: {said(vigil)}"
+                ),
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": run_id,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "ready_to_close": {
+                    "run_id": run_id,
+                    "disposition": disposition,
+                    "conclusion": lead[0].upper() + lead[1:],
+                    "summary": hold["summary"],
+                    "held_at": created or None,
+                    "person": person,
+                    "vigil": vigil,
+                    "prepared": {"category": category, "reason": reason_},
+                    # The case's other items about the same steps, answered here.
+                    "steps": [],
+                },
+                "_ord": (_KIND_RANK[READY_GROUP], created or "\uffff", case_id),
+            }
+        )
+    return items, unreadable
+
+
 # ---- Containment with no end time comes back for review (#7015) -------------
 # Carrying one out stamps ``review_at`` (a week on) in its parameters. From then
 # it is listed until a person keeps it with a later date, gives it an end time or
@@ -5059,6 +5247,17 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     resolved, hidden_jira = _jira_entries(wanted, every, blocked)
     items.extend(resolved)
     hidden_entries |= hidden_jira
+    # An agent's waiting close, ready for a person (#7152): it stands in for the
+    # case's other items about the same steps.
+    ready, hidden_ready = _ready_entries(wanted)
+    hidden_entries |= hidden_ready
+    covered = {
+        i["action_id"]
+        for r in ready
+        for i in r["ready_to_close"]["person"] + r["ready_to_close"]["vigil"]
+        if i.get("action_id")
+    }
+    items.extend(ready)
     # A containment with no end time that is due for review, on any case (#7015).
     reviews, hidden_reviews = _review_entries(wanted)
     items.extend(reviews)
@@ -5083,6 +5282,16 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         return {"count": 0, "items": []}
     else:
         items.extend(challenged)
+    # The case's items about the held steps are answered inside its Ready to close.
+    for r in ready:
+        r["ready_to_close"]["steps"] = [
+            {k: v for k, v in i.items() if k != "_ord"}
+            for i in items
+            if i is not r
+            and i.get("source_id") in covered
+            and r["case_id"] in (i.get("case_ids") or [])
+        ]
+    items = [i for i in items if i.get("source_id") not in covered]
     items.sort(key=lambda item: item["_ord"])
     for item in items:
         item.pop("_ord", None)
