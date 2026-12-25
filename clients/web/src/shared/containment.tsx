@@ -65,6 +65,7 @@ const STATE: Record<string, { tone: string; word: string }> = {
   restored: { tone: 'idle', word: 'Restored' },
   revoked: { tone: 'good', word: 'Revoked' },
   failed: { tone: 'needs', word: 'Failed' },
+  practice: { tone: 'idle', word: 'Not carried out: practice data' },
 }
 
 export function ContainmentState({ state }: { state: string }) {

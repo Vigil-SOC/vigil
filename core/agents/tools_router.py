@@ -766,6 +766,39 @@ async def _run(
             and body.run_id
             and tool in await asyncio.to_thread(gated_tools, [tool])
         )
+        # A run on practice data never acts at the site (#7216), called directly or
+        # through a person's approved checkpoint: a direct call's row records what
+        # it would have run, and the tool is not called.
+        run_id = (claims.run_id if claims else None) or body.run_id
+        if (direct or approved) and await containment.practice_direct(
+            action
+            or (
+                await asyncio.to_thread(_checkpoint_action, body, tool, raw)
+                if approved
+                else None
+            ),
+            tool,
+            raw,
+            run_id,
+            claims.username or f"run {run_id}",
+        ):
+            outcome = "refused"
+            return (
+                {
+                    "carried_out": False,
+                    "tool": tool,
+                    "args": raw,
+                    "message": (
+                        f"{'Recorded, not' if action else 'Not'} carried out: {tool} "
+                        "was not called because this run is on practice data, "
+                        "which Vigil never acts on"
+                    ),
+                    **({"action_id": action.action_id} if action else {}),
+                },
+                True,
+                SOURCE_SYSTEM,
+                None,
+            )
         try:
             result, handled = await asyncio.wait_for(
                 execute_mcp_tool(tool, args, seconds, registry), timeout=seconds

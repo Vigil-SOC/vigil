@@ -11,6 +11,7 @@ import { CallArgs } from '../../shared/CallArgs'
 import { visibleText } from '../../shared/visibleText'
 import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentTargets } from '../../shared/containment'
+import { approvedText } from '../../shared/practice'
 import { canApprove, chosenCandidate, containmentOf } from '../../shared/containmentRead'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
@@ -878,11 +879,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       return
     }
     if (fuse) return fused.approve(item, candidate)
-    void run(item.source_id, () => approvalsApi.approve(item.source_id, candidate), (res) => {
-      // An isolation or disable runs on approval: say what the vendor answered.
-      const state = (res as { data?: { action?: { execution_result?: { state?: string } } } })?.data?.action?.execution_result?.state
-      return `Approved: ${item.title}${state ? ` · ${state}` : ''}`
-    })
+    // An isolation or disable runs on approval: say what the vendor answered.
+    void run(item.source_id, () => approvalsApi.approve(item.source_id, candidate), (res) => approvedText(item.title, res))
   }
 
   const run = async (id: string, act: () => Promise<unknown>, doneText: string | ((res: unknown) => string)) => {
