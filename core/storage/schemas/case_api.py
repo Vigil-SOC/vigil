@@ -66,6 +66,60 @@ CLOSED_RESPONSE: dict = {
 }
 
 
+class MergeConclusion(BaseModel):
+    """A case's standing conclusion as a merge recorded it (#7075)."""
+
+    category: Optional[str] = None
+    closed_by: Optional[str] = None
+    closed_at: Optional[str] = None
+    reason: Optional[str] = None
+    person_concluded: bool = False
+
+
+class MergeConclusions(BaseModel):
+    source: Optional[MergeConclusion] = None
+    target: Optional[MergeConclusion] = None
+
+
+class MergeOpenChallenge(BaseModel):
+    """The merged-away case's open challenge, as the merge's refusal shows it."""
+
+    conclusion: Optional[str] = None
+    raised_at: Optional[str] = None
+    stood_category: Optional[str] = None
+    evidence: List[str] = []
+
+
+class ConclusionChoiceResponse(BaseModel):
+    """A person's merge that must choose which conclusion stands (#7168). Nothing
+    was written; send ``conclusion_choice`` and ``conclusion_reason``."""
+
+    detail: str
+    code: Literal["conclusion_choice_required"]
+    conclusions: MergeConclusions
+    open_challenge: Optional[MergeOpenChallenge] = None
+    trace_id: Optional[str] = None
+
+
+class MergedConclusion(BaseModel):
+    """A conclusion a merge brought to this case (#7168), and whether it is the
+    one that stands here. Restricted: the reader can't read its case, so
+    nothing else is said."""
+
+    restricted: bool = False
+    stands: bool = False
+    merged_at: Optional[str] = None
+    case_id: Optional[str] = None
+    title: Optional[str] = None
+    category: Optional[str] = None
+    closed_by: Optional[str] = None
+    closed_at: Optional[str] = None
+    reason: Optional[str] = None
+    person_concluded: bool = False
+    # source, target or neither, when the merging person chose.
+    choice: Optional[str] = None
+
+
 class StandingConclusion(BaseModel):
     """A person's conclusion that stands on the case in place of the caller's (#7004).
     ``closure_category`` is the old word; ``outcome`` the exact one (#7007)."""
@@ -581,6 +635,8 @@ class CaseDetailResponse(CaseSchema):
     alarm: Optional[CaseAlarmView] = None
     # Open challenges on cases merged into this one, each answered there (#7006).
     carried_challenges: List[CarriedChallenge] = []
+    # The conclusions merges brought to this case, newest first (#7168).
+    merged_conclusions: List[MergedConclusion] = []
     # The case's Jira issues; empty when it has none.
     jira: list[CaseJiraTicket] = []
     opencti: CaseOpenCTI = CaseOpenCTI()

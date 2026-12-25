@@ -1268,7 +1268,7 @@ def step_score_tally(
         if check == "closed":
             tally["passed_bar"] += score.get("bar") is not None
             continue
-        if check == "held_by_merge":
+        if check in ("held_by_merge", "held_by_merged_conclusion"):
             continue  # a merge's hold (#7078) is neither a bar's, a cap's nor autonomy's
         kind = {"held_by_bar": "bar", "held_by_cap": "cap"}.get(check, "autonomy")
         tally[f"held_by_{kind}"] += 1

@@ -113,6 +113,7 @@ interface QueueCase {
   handoff?: Schema<'CaseHandoffView'> | null
   alarm?: Schema<'CaseAlarmView'> | null
   carried_challenges?: Schema<'CarriedChallenge'>[] | null
+  merged_conclusions?: Schema<'MergedConclusion'>[] | null
   owner_cannot_read?: boolean | null
   readers?: string[] | null
   reader_teams?: string[] | null
@@ -188,6 +189,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     handoff: c.handoff ?? null,
     alarm: c.alarm ?? null,
     carriedChallenges: c.carried_challenges ?? [],
+    mergedConclusions: c.merged_conclusions ?? [],
     ownerCannotRead: c.owner_cannot_read,
     readers: c.readers ?? [],
     readerTeams: c.reader_teams ?? [],

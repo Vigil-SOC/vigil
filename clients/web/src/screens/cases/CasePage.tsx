@@ -54,6 +54,7 @@ import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
 import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, closurePayload, type ClosureCategory } from './ClosureFields'
+import { MergedConclusionsCard } from './MergeConclusions'
 import { OpenCTISendDialog } from './OpenCTISendDialog'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
@@ -2340,7 +2341,12 @@ export function CasePage({
       onAnswered={() => { void loadNeeds(); onChanged() }}
     />
   ) : null
-  const carriedCards = (c?.carriedChallenges ?? []).map((one) => <CarriedChallengeCard key={one.case_id} carried={one} />)
+  const carriedCards = (
+    <>
+      <MergedConclusionsCard items={c?.mergedConclusions ?? []} ownStands={!!closure && storedCategory(closure) !== 'unspecified'} />
+      {(c?.carriedChallenges ?? []).map((one) => <CarriedChallengeCard key={one.case_id} carried={one} />)}
+    </>
+  )
 
   // The close on screen, for Agree, Disagree and Reopen to name: refused if it is no longer standing.
   const seenClose: Schema<'CaseExpected'> = { status: 'closed', ...(closure?.closed_at ? { closed_at: closure.closed_at } : {}) }

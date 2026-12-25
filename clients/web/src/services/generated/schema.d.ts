@@ -3735,6 +3735,10 @@ export interface paths {
          *     A closed target is reopened first, in the same save, when
          *     ``reopen_reason`` is given; a target that was itself merged away is
          *     refused, naming the case it went into.
+         *
+         *     A person in the console who must choose which conclusion stands and sent
+         *     no ``conclusion_choice`` or reason gets a 422 ``conclusion_choice_required``
+         *     carrying both conclusions and the source's open challenge (#7168).
          */
         post: operations["post_api_cases_case_id_merge"];
         delete?: never;
@@ -12578,6 +12582,10 @@ export interface paths {
          *     A closed target is reopened first, in the same save, when
          *     ``reopen_reason`` is given; a target that was itself merged away is
          *     refused, naming the case it went into.
+         *
+         *     A person in the console who must choose which conclusion stands and sent
+         *     no ``conclusion_choice`` or reason gets a 422 ``conclusion_choice_required``
+         *     carrying both conclusions and the source's open challenge (#7168).
          */
         post: operations["post_api_v1_cases_case_id_merge"];
         delete?: never;
@@ -15077,6 +15085,11 @@ export interface components {
              */
             linked_findings: components["schemas"]["CaseLinkedFinding"][];
             /**
+             * Merged Conclusions
+             * @default []
+             */
+            merged_conclusions: components["schemas"]["MergedConclusion"][];
+            /**
              * Mitre Techniques
              * @default []
              */
@@ -17099,6 +17112,24 @@ export interface components {
             settings?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * ConclusionChoiceResponse
+         * @description A person's merge that must choose which conclusion stands (#7168). Nothing
+         *     was written; send ``conclusion_choice`` and ``conclusion_reason``.
+         */
+        ConclusionChoiceResponse: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "conclusion_choice_required";
+            conclusions: components["schemas"]["MergeConclusions"];
+            /** Detail */
+            detail: string;
+            open_challenge?: components["schemas"]["MergeOpenChallenge"] | null;
+            /** Trace Id */
+            trace_id?: string | null;
         };
         /** ConfirmIn */
         ConfirmIn: {
@@ -20749,10 +20780,55 @@ export interface components {
             version: number;
         };
         /**
+         * MergeConclusion
+         * @description A case's standing conclusion as a merge recorded it (#7075).
+         */
+        MergeConclusion: {
+            /** Category */
+            category?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By */
+            closed_by?: string | null;
+            /**
+             * Person Concluded
+             * @default false
+             */
+            person_concluded: boolean;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** MergeConclusions */
+        MergeConclusions: {
+            source?: components["schemas"]["MergeConclusion"] | null;
+            target?: components["schemas"]["MergeConclusion"] | null;
+        };
+        /**
+         * MergeOpenChallenge
+         * @description The merged-away case's open challenge, as the merge's refusal shows it.
+         */
+        MergeOpenChallenge: {
+            /** Conclusion */
+            conclusion?: string | null;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: string[];
+            /** Raised At */
+            raised_at?: string | null;
+            /** Stood Category */
+            stood_category?: string | null;
+        };
+        /**
          * MergeRequest
          * @description Merge another case into this one.
          */
         MergeRequest: {
+            /** Conclusion Choice */
+            conclusion_choice?: ("source" | "target" | "neither") | null;
+            /** Conclusion Reason */
+            conclusion_reason?: string | null;
             /**
              * Merged By
              * @default system
@@ -20762,6 +20838,45 @@ export interface components {
             reopen_reason?: string | null;
             /** Source Case Id */
             source_case_id: string;
+        };
+        /**
+         * MergedConclusion
+         * @description A conclusion a merge brought to this case (#7168), and whether it is the
+         *     one that stands here. Restricted: the reader can't read its case, so
+         *     nothing else is said.
+         */
+        MergedConclusion: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Choice */
+            choice?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By */
+            closed_by?: string | null;
+            /** Merged At */
+            merged_at?: string | null;
+            /**
+             * Person Concluded
+             * @default false
+             */
+            person_concluded: boolean;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Restricted
+             * @default false
+             */
+            restricted: boolean;
+            /**
+             * Stands
+             * @default false
+             */
+            stands: boolean;
+            /** Title */
+            title?: string | null;
         };
         /** MfaMethod */
         MfaMethod: {
@@ -33576,13 +33691,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Choose which conclusion stands (`conclusion_choice_required`). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ConclusionChoiceResponse"];
                 };
             };
         };
@@ -49544,13 +49659,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Choose which conclusion stands (`conclusion_choice_required`). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ConclusionChoiceResponse"];
                 };
             };
         };

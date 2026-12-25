@@ -535,6 +535,18 @@ def _merge(p: Mapping[str, Any]) -> str:
     )
 
 
+def _conclusion_chosen(p: Mapping[str, Any]) -> str:
+    """A merging person's choice of what stands on the surviving case (#7168)."""
+    source = p.get("source_case_id") or "the merged case"
+    said = {
+        "source": f"{source}'s, {_word(p.get('category')) or 'its conclusion'}",
+        "target": "this case's own"
+        + (f", {_word(p.get('category'))}" if p.get("category") else ""),
+        "neither": "neither: this case's conclusion is cleared",
+    }.get(p.get("choice"), "a conclusion")
+    return f"Chose which conclusion stands after merging {source}: {said}"
+
+
 def _sla_assign(p: Mapping[str, Any]) -> str:
     policy = p.get("sla_policy_id")
     return f"Assigned SLA policy {policy}" if policy else "Assigned an SLA policy"
@@ -1057,6 +1069,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.task.update": _task_update,
     "case.link": _link,
     "case.merge": _merge,
+    "case.conclusion.chosen": _conclusion_chosen,
     "case.sla.assign": _sla_assign,
     "case.sla.pause": "Paused the SLA",
     "case.sla.resume": "Resumed the SLA",

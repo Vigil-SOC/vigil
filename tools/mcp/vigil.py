@@ -1842,6 +1842,9 @@ def close_case(
         # Nor while a challenge is open, whatever it concludes (#7005).
         if refusal := tool_registry.challenge_refusal(case_id):
             return jdump(refusal)
+        # Nor against a person's conclusion a merge brought, unchosen (#7168).
+        if refusal := tool_registry.merged_conclusion_refusal(case_id, category.value):
+            return jdump(refusal)
         # After the arguments are checked, before anything is written. A
         # re-close of a closed case is held too, with no "left open" activity.
         stored = get_data_service().get_case(case_id) or {}

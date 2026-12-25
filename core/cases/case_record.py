@@ -605,7 +605,7 @@ def _disagrees(activity: Mapping[str, Any]) -> Dict[str, Any]:
     return {"disagrees": dict(found)} if isinstance(found, Mapping) else {}
 
 
-_CLOSING = ("case.close", "case.reopen")
+_CLOSING = ("case.close", "case.reopen", "case.conclusion.chosen")
 
 
 def _authority(payload: Mapping[str, Any]) -> Optional[str]:
@@ -647,7 +647,13 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
         reason = _short(entry.get("operator_text")) or None
     replaced = None
     was = payload.get("replaces")
-    if payload.get("action") == "case.close" and isinstance(was, Mapping):
+    if payload.get("action") == "case.conclusion.chosen":
+        beside = _short(entry.get("operator_text"))
+        reason = f"Reason: {beside}" if beside else "Reason erased"
+    if payload.get("action") in (
+        "case.close",
+        "case.conclusion.chosen",
+    ) and isinstance(was, Mapping):
         category = str(was.get("category") or "close").replace("_", " ")
         name = entry.get("replaced_label")
         if name:
@@ -665,6 +671,12 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
     if isinstance(stood, Mapping):
         category = str(stood.get("category") or "conclusion").replace("_", " ")
         replaced = f"Did not stand: a person's {category} stands"
+        if stood.get("from_case"):
+            # An outside caller's close over a merged-in conclusion (#7168).
+            replaced = (
+                f"Contradicts a person's {category} on {stood['from_case']}, "
+                "merged here"
+            )
     if payload.get("conclusion_kept") is True:
         replaced = "A person's conclusion was kept"
     elif payload.get("conclusion_kept") is False:

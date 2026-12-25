@@ -36,6 +36,7 @@ import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { Disagreements } from './Disagreements'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
+import { ConclusionQuestion, choiceNeeded, type ConclusionChoice } from './MergeConclusions'
 import { PracticeMark } from '../../shared/PracticeMark'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
 import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue, statusWord } from './CaseConflicts'
@@ -1533,6 +1534,11 @@ function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }:
   const [loadKey, setLoadKey] = useState(0)
   // Merging into a closed case is refused: reopen the target, then merge again.
   const [refused, setRefused] = useState<Refused | null>(null)
+  // Which conclusion stands on the target, asked only when the server says so (#7168).
+  const [question, setQuestion] = useState<ReturnType<typeof choiceNeeded>>(null)
+  const [choice, setChoice] = useState<ConclusionChoice | null>(null)
+  const [choiceWhy, setChoiceWhy] = useState('')
+  const [choiceErr, setChoiceErr] = useState('')
   const others = useMemo(() => rows.filter((r) => r.id !== c?.id), [rows, c])
   // Without the cross-team answer, only this case's own team is offered.
   const candidates = useMemo(() => (acrossTeams ? others : others.filter((r) => r.teamId === c?.teamId)), [others, acrossTeams, c])
@@ -1544,6 +1550,10 @@ function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }:
     let cancelled = false
     setTarget('')
     setErr('')
+    setQuestion(null)
+    setChoice(null)
+    setChoiceWhy('')
+    setChoiceErr('')
     setPhase('loading')
     casesApi
       .getAll({ limit: CASE_PAGE_LIMIT })
@@ -1563,16 +1573,22 @@ function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }:
   const submit = async () => {
     if (!c) return
     if (!target) { setErr('Select a case to merge into.'); return }
+    if (question && !choice) { setChoiceErr('Choose which conclusion stands.'); return }
+    if (question && !choiceWhy.trim()) { setChoiceErr('Say why: your choice needs a reason.'); return }
     setBusy(true)
     setErr('')
+    setChoiceErr('')
     setRefused(null)
     try {
-      await casesApi.merge(target, c.id)
+      await casesApi.merge(target, c.id, question && choice ? { conclusion_choice: choice, conclusion_reason: choiceWhy.trim() } : undefined)
       onMerged()
       onClose()
     } catch (e) {
       const shut = refusedBy(e)
+      const asked = choiceNeeded(e)
       if (shut) setRefused(shut)
+      // Asked instead of failing: the refusal carries both conclusions; a second ask keeps what was typed.
+      else if (asked) { setQuestion(asked); if (question) setChoiceErr(errorDetail(e, 'Choose which conclusion stands.')) }
       else setErr(refusedText(e, 'Merge failed', refreshUser, onRefused))
     } finally {
       setBusy(false)
@@ -1590,7 +1606,7 @@ function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }:
           <span>Merge into</span>
           <Select
             value={target}
-            onSelect={(next) => { setTarget(next); setRefused(null) }}
+            onSelect={(next) => { setTarget(next); setRefused(null); setQuestion(null); setChoice(null); setChoiceErr('') }}
             placeholder={phase === 'loading' ? 'Loading cases…' : 'Select target case…'}
             options={candidates.map((r) => ({ value: r.id, label: `${r.id} — ${r.title}` }))}
           />
@@ -1606,11 +1622,24 @@ function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }:
             <button type="button" className="btn ghost" onClick={() => setLoadKey((k) => k + 1)}>Retry</button>
           </div>
         )}
+        {question && c && (
+          <ConclusionQuestion
+            refusal={question}
+            source={c.id}
+            target={target}
+            choice={choice}
+            reason={choiceWhy}
+            error={choiceErr}
+            busy={busy}
+            onChoice={(next) => { setChoice(next); setChoiceErr('') }}
+            onReason={(next) => { setChoiceWhy(next); setChoiceErr('') }}
+          />
+        )}
         {refused && <ClosedRefusal key={refused.refusal.case_id} refused={refused} again={() => void submit()} onDismiss={() => setRefused(null)} />}
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={submit} disabled={busy || phase !== 'ready'}>{busy ? 'Merging…' : 'Merge case'}</button>
+          <button className="btn primary" onClick={submit} disabled={busy || phase !== 'ready'}>{busy ? 'Merging…' : question ? 'Choose and merge' : 'Merge case'}</button>
         </div>
       </div>
     </Popup>

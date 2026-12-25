@@ -564,10 +564,12 @@ export const casesApi = {
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),
 
-  merge: (targetCaseId: string, sourceCaseId: string) =>
+  /** `choice`: which conclusion stands on the target, when the server asks (#7168). */
+  merge: (targetCaseId: string, sourceCaseId: string, choice?: { conclusion_choice: 'source' | 'target' | 'neither'; conclusion_reason: string }) =>
     api.post<Schema<'CaseMergeResponse'>>(`/cases/${targetCaseId}/merge`, {
       source_case_id: sourceCaseId,
       merged_by: 'user',
+      ...(choice ?? {}),
     }),
 
   /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */
