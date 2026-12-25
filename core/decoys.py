@@ -41,6 +41,7 @@ from core.frontmatter import (
 )
 from core.intent import IntentRejected
 from core.site import (
+    OT_ROLE,
     _mapping,
     declared,
     parse_selector,
@@ -81,8 +82,6 @@ NOTHING_DECLARED = "Nothing is declared: VIGIL_INTENT_DIR is not set"
 DecoyRejected = IntentRejected  # file, line, reason
 
 _EMPTY_FRONT = re.compile(r"\A---[ \t]*\r?\n---[ \t]*(\r?\n|\Z)")
-# A role whose name marks operational technology: OTController, ot-plc, SCADA...
-_OT_ROLE = re.compile(r"^OT[A-Z][a-z]|^ot[_\- ]|(?i:scada|plc)")
 
 
 # --- Parser ------------------------------------------------------------------
@@ -718,7 +717,7 @@ def coverage() -> Dict[str, Any]:
 
     def has_ot(zone: str) -> bool:
         return any(
-            _OT_ROLE.search(str(r.get("name") or ""))
+            OT_ROLE.search(str(r.get("name") or ""))
             and any(
                 selectors_overlap(a, b)
                 for a in r.get("selectors") or []
