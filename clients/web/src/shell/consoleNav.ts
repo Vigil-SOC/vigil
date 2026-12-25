@@ -3,6 +3,7 @@ import { useAuth, type RouteKey } from '../contexts/AuthContext'
 import { NAV, TITLES, type ConsoleScreenKey, type NavGate } from '../data/data'
 import { useExtensions } from '../extensions/ExtensionProvider'
 import type { IconName } from '../shared/icons'
+import { useSiteHasZones } from './siteZones'
 import { ENTITIES_CLEAR, HOME_CASES_PERM, HOME_PERM, landingScreen } from './landing'
 
 /** The only permission check in the app; ProtectedRoute handles auth alone.
@@ -13,6 +14,7 @@ export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   home: HOME_PERM,
   medic: 'medic.read',
   report: 'platform.read',
+  sitemap: 'platform.read',
   review: 'cases.read',
   supervisory: 'ai_autonomy.read',
 }
@@ -28,6 +30,7 @@ export const SCREEN_ACCESS: Partial<Record<ConsoleScreenKey, string>> = {
   home: 'approve the AI’s decisions',
   medic: 'read Medic',
   report: 'read platform settings',
+  sitemap: 'read platform settings',
   review: 'read cases',
   supervisory: 'read AI autonomy settings',
 }
@@ -47,6 +50,7 @@ export const SCREEN_ROUTES: Partial<Record<ConsoleScreenKey, RouteKey>> = {
   overview: 'get /api/overview',
   report: 'get /api/day1-report',
   review: 'get /api/recheck-review',
+  sitemap: 'get /api/config/site/map',
   supervisory: 'get /api/supervisory',
   triage: 'get /api/triage',
   workflows: 'get /api/workflows',
@@ -114,8 +118,10 @@ export function useConsoleNav() {
     return { navItems, titles, screenPerms }
   }, [mountPoints])
 
+  const hasZones = useSiteHasZones(screenAllowed('sitemap', SCREEN_PERMS.sitemap, hasPermission, can))
   const visibleNav = navItems.filter(([, , key, gate]) => {
     if (!screenAllowed(key, screenPerms[key], hasPermission, can)) return false
+    if (gate?.zones && !hasZones) return false
     return !gate?.integration || enabledIntegrations.includes(gate.integration)
   })
   return { navItems, titles, screenPerms, visibleNav }
