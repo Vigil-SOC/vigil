@@ -23,7 +23,11 @@ const SIEMS: { id: CoverageSiemName; label: string }[] = [
   { id: 'elastic', label: 'Elastic' },
   { id: 'splunk', label: 'Splunk' },
   { id: 'wazuh', label: 'Wazuh' },
+  { id: 'azure_sentinel', label: 'Sentinel' },
+  { id: 'microsoft_defender', label: 'Defender' },
 ]
+// Read-only provider inventories: a technique's table lists them only where they hold a copy.
+const PROVIDERS: CoverageSiemName[] = ['azure_sentinel', 'microsoft_defender']
 type Lens = 'all' | CoverageSiemName
 type View = 'summary' | 'full' | 'next' | 'layer'
 
@@ -317,7 +321,7 @@ function CellDetail({ cell }: { cell: CoverageCell }) {
       <table className="de-cov-siems">
         <thead><tr><th>SIEM</th><th>Copies</th><th>Proven</th><th>Caught</th><th>Failing Runs or Sees</th></tr></thead>
         <tbody>
-          {SIEMS.map((s) => {
+          {SIEMS.filter((s) => !PROVIDERS.includes(s.id) || cell.siems[s.id]).map((s) => {
             const split = cell.siems[s.id]
             return (
               <tr key={s.id}>

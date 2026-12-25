@@ -1738,7 +1738,7 @@ export interface CoverageSiem {
 }
 
 export type CoverageState = 'proven' | 'unproven' | 'no_rule'
-export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh'
+export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender'
 
 /** One ATT&CK technique on the coverage heat map. */
 export interface CoverageCell {

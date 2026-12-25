@@ -517,7 +517,9 @@ def get_rules(
             "no_fire_data",
         ]
     ] = None,
-    tool: Optional[Literal["elastic", "splunk", "wazuh"]] = None,
+    tool: Optional[
+        Literal["elastic", "splunk", "wazuh", "azure_sentinel", "microsoft_defender"]
+    ] = None,
     q: Optional[str] = Query(default=None, max_length=200),
     offset: int = Query(default=0, ge=0),
     sort: Literal["worst", "most_fires", "fewest_fires", "name"] = "worst",
