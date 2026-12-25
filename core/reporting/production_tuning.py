@@ -25,7 +25,7 @@ from core.detections.inventory.accurate import (
     _findings,
     determination_of,
 )
-from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE, is_practice_source
 from core.reporting.analytics_service import _wilson
 from core.reporting.day1 import FALLBACK, ON_DEMAND, READINESS, _iso, _parse
 from core.reporting.history_sections import _row as _history_ticket
@@ -35,8 +35,6 @@ from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
 
-# core cannot import services.daemon.probes. The probe source is this string.
-PROBE = "probe"
 _TOO_FEW = "too few to judge yet"
 _DAY1 = (READINESS, FALLBACK, ON_DEMAND)
 _TOTALS = ("real", "judged", "analyst", "agent")
@@ -83,10 +81,8 @@ def _tuning(start: datetime, end: datetime) -> dict[str, Any]:
         left = {"sample": 0, "probe": 0, "restricted": 0}
         for fid, row in findings.items():
             source = row.get("data_source") or ""
-            if source == SAMPLE_DATA_SOURCE:
-                left["sample"] += 1
-            elif source == PROBE:
-                left["probe"] += 1
+            if is_practice_source(source):
+                left["sample" if source == SAMPLE_DATA_SOURCE else "probe"] += 1
             elif fid in restricted:
                 left["restricted"] += 1
             else:

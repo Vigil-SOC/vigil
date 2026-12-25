@@ -60,6 +60,7 @@ from sqlalchemy import and_, exists, func, or_, select
 
 from core.cases.closure import PERSON_CHANNELS, closure_says_real
 from core.daemon_config import DaemonConfig
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.models import Case, Finding
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
@@ -67,7 +68,6 @@ from core.storage.models.workflow import Investigation, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import worker
 from core.supervisory.feedback import (
-    _NOT_REAL_DATA,
     _RUN_KINDS,
     FLOOR,
     WINDOW_DAYS,
@@ -375,7 +375,7 @@ def _not_real_data():
         .where(
             case_findings.c.case_id == Investigation.case_id,
             case_findings.c.finding_id == Finding.finding_id,
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         .correlate(Investigation)
     )
@@ -386,7 +386,7 @@ def _not_real_data():
         exists()
         .where(
             Finding.finding_id.in_(trigger_ids),
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         .correlate(Investigation)
     )

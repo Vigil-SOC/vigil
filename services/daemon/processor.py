@@ -12,6 +12,7 @@ from redis.exceptions import RedisError
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig, ProcessingConfig, ResponseConfig
 from core.findings import triage_citations as citations
+from core.findings.dismissal_samples import TRIAGE_DISMISS_PREFIX
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
 from core.ingestion.ack import settle_ack
 from core.ingestion.dedup import RedisDedupSet
@@ -343,7 +344,7 @@ def not_offered_reason(
     if action == "dismiss":
         # Confidence in a dismissal is not a shortfall against the bar.
         return (
-            f"Not offered: triage said dismiss. Severity {band}, "
+            f"{TRIAGE_DISMISS_PREFIX}. Severity {band}, "
             f"confidence {conf}, {threat_intel}"
             + (f", {precedent_phrase(precedent)}." if precedent else ".")
         )

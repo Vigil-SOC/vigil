@@ -117,6 +117,7 @@ interface QueueCase {
   readers?: string[] | null
   reader_teams?: string[] | null
   restricted?: boolean | null
+  practice?: boolean | null
   team?: { id?: string | null; name?: string | null } | null
   combined_state?: string | null
   finding_ids?: string[] | null
@@ -191,6 +192,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     readers: c.readers ?? [],
     readerTeams: c.reader_teams ?? [],
     restricted: Boolean(c.restricted || c.readers?.length || c.reader_teams?.length),
+    practice: Boolean(c.practice),
     teamId: c.team?.id || undefined,
     teamName: c.team?.name || undefined,
     findings: c.findings_count ?? c.finding_ids?.length ?? 0,

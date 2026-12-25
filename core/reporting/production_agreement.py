@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from core.agents.run_record import FIRST_TERMINAL
 from core.cases.closure import api_category
 from core.detections.inventory.accurate import MIN_JUDGED
-from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.reporting.analytics_service import (
     _CLOSURE_VERDICTS,
     _CONFIDENCES,
@@ -32,7 +32,6 @@ from core.storage.unit_of_work import unit_of_work
 logger = logging.getLogger(__name__)
 
 _LEVELS = (*_CONFIDENCES, "unstated")
-_SKIPPED = (SAMPLE_DATA_SOURCE, "probe")
 # Closure categories, in the words the history section already uses.
 _CLOSURE_LABEL = {
     "resolved": "true positive",
@@ -331,7 +330,7 @@ def _since(session: Session, start: datetime, end: datetime) -> list[dict[str, A
         .join(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
         .join(case_findings, case_findings.c.case_id == Case.case_id)
         .join(Finding, Finding.finding_id == case_findings.c.finding_id)
-        .where(*_closed(start, end), Finding.data_source.notin_(_SKIPPED))
+        .where(*_closed(start, end), Finding.data_source.notin_(PRACTICE_SOURCES))
         .group_by(Finding.data_source, CaseClosureInfo.closure_category)
     ).all()
     counts: dict[str, dict[str, int]] = {}
@@ -368,11 +367,11 @@ def _skipped(session: Session, start: datetime, end: datetime) -> dict[str, int]
         .join(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
         .join(case_findings, case_findings.c.case_id == Case.case_id)
         .join(Finding, Finding.finding_id == case_findings.c.finding_id)
-        .where(*_closed(start, end), Finding.data_source.in_(_SKIPPED))
+        .where(*_closed(start, end), Finding.data_source.in_(PRACTICE_SOURCES))
         .group_by(Finding.data_source)
     ).all()
     counted = {name: int(count) for name, count in rows}
-    return {name: counted.get(name, 0) for name in _SKIPPED}
+    return {name: counted.get(name, 0) for name in PRACTICE_SOURCES}
 
 
 def _restricted_closed(session: Session, start: datetime, end: datetime) -> int:

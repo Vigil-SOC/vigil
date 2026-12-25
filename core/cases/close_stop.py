@@ -50,13 +50,6 @@ _PARENT = text(
     " AND payload->'parent'->>'run_id' IS NOT NULL LIMIT 1"
 )
 
-# Each case with a live run, and its oldest live run's start.
-_LIVE_CASES = text("""
-    SELECT trigger_context->>'case_id', min(started_at) FROM workflow_runs
-    WHERE status = ANY(:live) AND trigger_context->>'case_id' IS NOT NULL
-    GROUP BY 1
-    """)
-
 
 def _closes(session, case_ids: Iterable[str]) -> dict[str, tuple]:
     from core.audit.trail import in_use
@@ -95,19 +88,27 @@ def _root(session, run_id: str) -> Optional[tuple[str, Optional[str], datetime]]
 
 
 def before_close(run_id: str) -> Optional[tuple[str, datetime]]:
-    """``(case id, close time)`` when this run started before its case's last
-    close, else None. Holds after a reopen: a new run passes, an old one doesn't."""
+    """``(case id, close time)`` when a case this run was on closed while it was
+    there, else None. Holds after a reopen: a new run passes, an old one doesn't.
+    A run a merge moved is held by its current case from when it arrived, and
+    by a close of a case it left (#7105)."""
+    from core.cases.case_access import run_home
     from core.storage.connection import get_db_session
 
     with get_db_session() as session:
         found = _root(session, run_id)
         if found is None or not found[1] or found[2] is None:
             return None
-        _, case_id, started_at = found
-        close = _closes(session, [case_id]).get(case_id)
-    if close is None or not started_at < close[0]:
-        return None
-    return case_id, close[0]
+        home = run_home(session, found[0])
+        if home is None:
+            return None
+        cases = [home.home, *reversed(home.moved_from)]
+        closes = _closes(session, cases)
+    for case_id in cases:
+        close = closes.get(case_id)
+        if close is not None and home.on_at(case_id, close[0]):
+            return case_id, close[0]
+    return None
 
 
 def _family(run_id: Optional[str]) -> set[str]:
@@ -215,20 +216,21 @@ def sweep() -> int:
     whose stop never ran (the API died after commit). The first pass after the
     upgrade stops them as ``system`` and says so; later ones name the closer."""
     from core.audit.trail import in_use
+    from core.cases.case_access import live_run_homes
     from core.storage.connection import get_db_session
-    from core.workflows.run_status import LIVE_RUN_STATUSES
 
     with get_db_session() as session:
         if not in_use(session):
             return 0
         first = not _first_sweep_done(session)
-        live = dict(
-            session.execute(_LIVE_CASES, {"live": list(LIVE_RUN_STATUSES)}).all()
+        # Every live run, and each case it has been on (#7105).
+        homes = list(live_run_homes(session).values())
+        closes = _closes(
+            session, {case for home in homes for case in [home.home, *home.moved_from]}
         )
-        closes = _closes(session, live)
     pending = []
     for case_id, (closed_at, run_id, principal, actor_text) in closes.items():
-        if not live[case_id] < closed_at:
+        if not any(home.on_at(case_id, closed_at) for home in homes):
             continue
         if first:
             closer, principal = SYSTEM, None

@@ -65,6 +65,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from sqlalchemy import func, select
 
 from core.detections.inventory import catalog, defender_blocks
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 from core.storage.models.finding import Finding, FindingMitrePrediction
@@ -373,7 +374,6 @@ def coverage() -> Dict[str, Any]:
 
 SCOPES = ("all", "emulated", "intel")
 LOGLM = "loglm"
-PROBE = "probe"
 # An engagement step with no technique: it ran, its citations shown, never credited.
 NO_TECHNIQUE = "cited, not credited: no technique"
 COMBINED = "combined"
@@ -601,7 +601,7 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                     for c in step.get(key) or []
                     if isinstance(c, dict)
                     and c.get("finding_id")
-                    and c.get("data_source") != PROBE
+                    and c.get("data_source") not in PRACTICE_SOURCES
                 ]
                 for key in ("citations", "target_citations")
             )
@@ -956,7 +956,7 @@ def _judged(
     readers); and the elastic or splunk findings resolving to no SIEM rule."""
     from core.detections.inventory import accurate
 
-    window = (Finding.created_at >= since, Finding.data_source != PROBE)
+    window = (Finding.created_at >= since, Finding.data_source.notin_(PRACTICE_SOURCES))
     rows = session.execute(
         select(
             Finding.finding_id,
@@ -1560,11 +1560,15 @@ def _by_layer(
     labels = reads["labels"]
     # A SIEM's source is never an alert row, listed rules or not: Wazuh's alerts
     # are stored as elastic and count for wazuh only through their rule.
-    alert_rows = sorted(s for s in labels if s and s not in (*SIEMS, LOGLM, PROBE))
+    alert_rows = sorted(
+        s for s in labels if s and s not in (*SIEMS, LOGLM, *PRACTICE_SOURCES)
+    )
     loglm = LOGLM in reads["sources"]
     layers = [*siem_rows, *alert_rows, *([LOGLM] if loglm else [])]
     unlabelled = sorted(
-        s for s in reads["sources"] - set(labels) - {*SIEMS, LOGLM, PROBE} if s
+        s
+        for s in reads["sources"] - set(labels) - {*SIEMS, LOGLM, *PRACTICE_SOURCES}
+        if s
     )
     # Why a layer reads not checked: the emulation read is every layer's.
     failed: Dict[str, str] = {}

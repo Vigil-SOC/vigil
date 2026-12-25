@@ -4,6 +4,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentState, ContainmentTargets } from '../../shared/containment'
+import { PRACTICE, PRACTICE_WORDS } from '../../shared/practice'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
 import { CallArgs } from '../../shared/CallArgs'
 import { ContainmentReview } from '../../shared/ContainmentReview'
@@ -43,7 +44,7 @@ type Params = {
   ended?: string
   step_score?: unknown
 }
-type Result = { state?: string; error?: string; vendor?: string; vendor_id?: string | number; run_by?: string; undone_by?: string }
+type Result = { state?: string; would?: string; error?: string; vendor?: string; vendor_id?: string | number; run_by?: string; undone_by?: string }
 const paramsOf = (a: ApprovalAction) => (a.parameters ?? {}) as Params
 const resultOf = (a: ApprovalAction) => (a.execution_result ?? {}) as Result
 const undoesOf = (a: ApprovalAction) => paramsOf(a).undoes
@@ -396,12 +397,26 @@ function DecidedLine({ who, at, reason }: { who?: string | null; at?: string | n
 
 function AcceptedLine({ action }: { action: ApprovalAction }) {
   const ran = RAN.has(action.status ?? '')
+  const practice = resultOf(action).state === PRACTICE
+  const params = paramsOf(action)
   return (
-    <p className="needs-row-reason">
-      {action.approved_by && <>by {action.approved_by}</>}
-      {action.approved_at && <>{action.approved_by ? ' · ' : ''}<UtcTime at={action.approved_at} utc /></>}
-      {!ran && <span className="rec-reason">not carried out by Vigil</span>}
-    </p>
+    <>
+      <p className="needs-row-reason">
+        {action.approved_by && <>by {action.approved_by}</>}
+        {action.approved_at && <>{action.approved_by ? ' · ' : ''}<UtcTime at={action.approved_at} utc /></>}
+        {!ran && <span className="rec-reason">{practice ? PRACTICE_WORDS : 'not carried out by Vigil'}</span>}
+      </p>
+      {/* What Vigil would have done on practice data, which it never acts on (#7216). */}
+      {practice && !params.tool && resultOf(action).would && (
+        <p className="needs-row-reason">Vigil would have {resultOf(action).would}.</p>
+      )}
+      {practice && params.tool && (
+        <>
+          <p className="needs-row-reason">Vigil would have run:</p>
+          <CallArgs tool={params.tool} args={params.args} />
+        </>
+      )}
+    </>
   )
 }
 
@@ -413,7 +428,7 @@ function Standing({ action }: { action: ApprovalAction }) {
   const f = action.in_force
   if (!f) return null
   const unknown = action.can_carry_out === false || (!!action.attempt && action.attempt.carried_by !== 'vigil')
-  const ranBy = unknown ? 'outside Vigil' : resultOf(action).run_by ?? NOT_RECORDED
+  const ranBy = resultOf(action).state === PRACTICE ? 'nobody (practice data)' : unknown ? 'outside Vigil' : resultOf(action).run_by ?? NOT_RECORDED
   return (
     <>
       {unknown && <p className="needs-row-reason">Result: Vigil doesn't know</p>}

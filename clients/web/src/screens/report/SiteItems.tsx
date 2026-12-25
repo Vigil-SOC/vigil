@@ -51,7 +51,7 @@ type Link = {
   to_many?: string[]
   service?: string
   services?: string[]
-  state: 'declared' | 'expected' | 'undeclared'
+  state: 'declared' | 'expected' | 'undeclared' | 'not_expected'
   admin?: boolean
   fails?: boolean
   why?: string
@@ -79,6 +79,8 @@ type Traffic = {
   links?: Link[]
   blocked?: Link[]
   expected?: Expected[]
+  // Declared expected: false (#7206): seen is the notable state.
+  not_expected?: Expected[]
   left_out?: number
   blocked_left_out?: number
   nothing_to_compare?: boolean
@@ -166,7 +168,7 @@ function itemFacts(item: Item): string {
   return parts.join(' · ')
 }
 
-const NOT_READ_WORD: Record<string, string> = {
+export const NOT_READ_WORD: Record<string, string> = {
   cut_off: 'cut off at the row limit',
   source_failed: 'the source failed',
   no_records: 'no network records',
@@ -175,6 +177,7 @@ const NOT_READ_WORD: Record<string, string> = {
 }
 
 const LINK_STATE: Record<Link['state'], string> = {
+  not_expected: 'Not expected: declared as a link that should not be there',
   undeclared: 'Not declared',
   expected: 'Expected',
   declared: 'Declared administrator',
@@ -192,7 +195,7 @@ function dayText(day?: string): string {
   return day ? reportStamp(`${day}T00:00:00Z`).replace(/ 00:00 UTC$/, '') : ''
 }
 
-const FIRST_PASS = 'only crown jewel traffic and admin-type access were read'
+export const FIRST_PASS = 'only crown jewel traffic and admin-type access were read'
 
 function trafficSourceLine(s: NonNullable<Traffic['sources']>[number]): string {
   const parts = [`${s.source}: read ${s.read} of ${s.of} days`]
@@ -257,10 +260,30 @@ function expectedFacts(e: Expected): string {
   return parts.join(' · ')
 }
 
+function DeclaredLinks({ title, links }: { title: string; links: Expected[] }) {
+  if (links.length === 0) return null
+  return (
+    <>
+      <p className="d1-sub">{title}</p>
+      <div className="d1-rows">
+        {links.map((e) => (
+          <div className="d1-row" key={`${e.file}-${e.line}`}>
+            <p>
+              <b>
+                {e.from} → {e.to} · {typeof e.service === 'number' ? `port ${e.service}` : e.service}
+              </b>
+            </p>
+            <p className="d1-facts">{expectedFacts(e)}</p>
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
 function SiteTraffic({ traffic }: { traffic: Traffic }) {
   const links = traffic.links ?? []
   const blocked = traffic.blocked ?? []
-  const expected = traffic.expected ?? []
   const w = traffic.window
   return (
     <>
@@ -280,7 +303,7 @@ function SiteTraffic({ traffic }: { traffic: Traffic }) {
         </ul>
       )}
       {traffic.nothing_to_compare && <p className="d1-facts">No day before this window is kept: nothing to compare with.</p>}
-      {traffic.no_expected && <p className="d1-facts">No expected links are declared: every link reads not declared.</p>}
+      {traffic.no_expected && <p className="d1-facts">No expected links are declared: no link reads expected.</p>}
       {links.length > 0 && (
         <div className="d1-rows">
           {links.map((l) => (
@@ -310,23 +333,8 @@ function SiteTraffic({ traffic }: { traffic: Traffic }) {
           {!!traffic.blocked_left_out && <p className="d1-facts">And {traffic.blocked_left_out} more, not listed.</p>}
         </>
       )}
-      {expected.length > 0 && (
-        <>
-          <p className="d1-sub">Expected links</p>
-          <div className="d1-rows">
-            {expected.map((e) => (
-              <div className="d1-row" key={`${e.file}-${e.line}`}>
-                <p>
-                  <b>
-                    {e.from} → {e.to} · {typeof e.service === 'number' ? `port ${e.service}` : e.service}
-                  </b>
-                </p>
-                <p className="d1-facts">{expectedFacts(e)}</p>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
+      <DeclaredLinks title="Expected links" links={traffic.expected ?? []} />
+      <DeclaredLinks title="Not expected links" links={traffic.not_expected ?? []} />
     </>
   )
 }

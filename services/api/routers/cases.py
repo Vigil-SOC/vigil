@@ -43,6 +43,7 @@ from core.cases.case_notification_service import WATCHER_NOTIFICATION_TYPES
 from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
+from core.cases.run_reports import case_for_reader, reads_run_content
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
 from core.exceptions import CaseBusy, CaseClosed, NotFoundError
 from core.memory import parallel_hold
@@ -149,7 +150,11 @@ async def clear_all_cases(
     responses=CLOSED_RESPONSE,
 )
 @covered(hides=True)
-def add_case_activity(case_id: str, activity: ActivityAdd):
+def add_case_activity(
+    case_id: str,
+    activity: ActivityAdd,
+    current_user: User = Depends(get_current_user),
+):
     """
     Add an activity/action to a case.
 
@@ -181,7 +186,9 @@ def add_case_activity(case_id: str, activity: ActivityAdd):
     if added is None:
         raise HTTPException(status_code=500, detail="Failed to add activity")
 
-    return data_service.get_case(case_id)
+    return case_for_reader(
+        data_service.get_case(case_id), reads_run_content(current_user.user_id)
+    )
 
 
 @router.post(
@@ -191,7 +198,11 @@ def add_case_activity(case_id: str, activity: ActivityAdd):
     responses=CLOSED_RESPONSE,
 )
 @covered(hides=True)
-def add_resolution_step(case_id: str, step: ResolutionStepAdd):
+def add_resolution_step(
+    case_id: str,
+    step: ResolutionStepAdd,
+    current_user: User = Depends(get_current_user),
+):
     """
     Add a resolution step to a case.
 
@@ -215,7 +226,9 @@ def add_resolution_step(case_id: str, step: ResolutionStepAdd):
     if added is None:
         raise HTTPException(status_code=500, detail="Failed to add resolution step")
 
-    return data_service.get_case(case_id)
+    return case_for_reader(
+        data_service.get_case(case_id), reads_run_content(current_user.user_id)
+    )
 
 
 @router.delete(
@@ -807,7 +820,12 @@ async def get_case_record(
             "run_id": None,
             "investigation_id": None,
             "rows": merge_record(
-                [], [], case.get("activities") or [], [], case_id=case_id
+                [],
+                [],
+                case.get("activities") or [],
+                [],
+                case_id=case_id,
+                run_content=reads_run_content(current_user.user_id),
             ),
         }
 
@@ -860,6 +878,7 @@ async def get_case_record(
             unread,
             case_id=case_id,
             trail=entries,
+            run_content=not missing,
         ),
     }
 

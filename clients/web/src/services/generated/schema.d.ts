@@ -796,6 +796,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/close-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Close Counts
+         * @description Agent closes held by the close check, by what held them, and closes made
+         *     over open work, over the last 30 days, each with its cases (#7153).
+         *
+         *     From ``audit_trail`` alone. A case the caller can't read is counted but
+         *     shown with no id, title or kinds. The dev-mode local account's closes are
+         *     left out. In demo mode, worked out from the demo cases.
+         */
+        get: operations["get_api_analytics_close-counts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/analytics/cost": {
         parameters: {
             query?: never;
@@ -1662,6 +1687,53 @@ export interface paths {
          *     write is refused if the signed-in session now belongs to another account.
          */
         post: operations["post_api_auth_me_console-tour-seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/me/landing-screen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Landing Screen
+         * @description Set the screen ``/`` sends this account to, or clear it with ``null``.
+         *
+         *     ``landing_screen`` on ``GET /me`` (and the sign-in payload) reads it back.
+         *     The console uses it only when the person may open that screen. When
+         *     ``user_id`` is supplied, the write is refused if the signed-in session now
+         *     belongs to another account.
+         */
+        put: operations["put_api_auth_me_landing-screen"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/me/setup-guide-seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Setup Guide Seen
+         * @description Record that this account has closed the setup guide, so the console
+         *     does not open it by itself again. ``setup_guide_seen`` on ``GET /me``
+         *     reads it back. ``user_id`` is checked as for the console tour.
+         */
+        post: operations["post_api_auth_me_setup-guide-seen"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2589,6 +2661,9 @@ export interface paths {
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
          *     adds cases with no owner (NULL or "").
+         *     ``zone`` keeps cases holding a finding the declared site places in that zone
+         *     (``core.site.place``, #7207); an undeclared zone answers 422 naming the
+         *     declared ones.
          *
          *     Restricted cases the caller may not read are left out of the page, the
          *     total and the strip; ``restricted_not_counted`` says how many there are,
@@ -2966,7 +3041,9 @@ export interface paths {
          *     are newest first; the audit run is ``run_id_for`` of the latest, never the
          *     shadow adjudication. ``linked_findings`` is one entry per linked finding
          *     that still exists, with ``source_link`` when the resolver can fill one.
-         *     ``opened_from`` is the first finding linked to the case.
+         *     ``opened_from`` is the first finding linked to the case. ``can_move``,
+         *     ``can_merge_across`` and ``can_claim`` answer for the reader with the
+         *     checks the move, merge and claim routes run; null in demo mode.
          *
          *     Args:
          *         case_id: The case ID
@@ -3210,6 +3287,10 @@ export interface paths {
          *     Read-only: the record of who accepted what is not a field the closer edits.
          *     A caller who cannot read the case gets no text. A recommendation on a case
          *     the caller cannot read is left out; the close itself stores the full list.
+         *
+         *     Beside it, what a close now would go over (#7151), from the one check every
+         *     close makes (``close_check.unsettled``), and its fingerprint. On a closed
+         *     case, what its latest close went over instead.
          */
         get: operations["get_api_cases_case_id_closure-dispositions"];
         put?: never;
@@ -4776,6 +4857,30 @@ export interface paths {
          *     site questions.
          */
         get: operations["get_api_config_site"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/site/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Site Map
+         * @description What the Site map draws: each zone with its level, owners, roles, crown
+         *     jewels, blind spots and what is open in it (open cases, waiting alerts,
+         *     contained machines), and every line of the kept site traffic in the last
+         *     ``days`` closed days with its state and skip-level mark. A count the caller
+         *     may not read says so; it is never 0. Informs only.
+         */
+        get: operations["get_api_config_site_map"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7109,8 +7214,8 @@ export interface paths {
         post: operations["post_api_ingest_sample-alerts"];
         /**
          * Clear Sample Alerts
-         * @description Delete the sample alerts and the cases that held only them, and the
-         *     example site when it is the one applied.
+         * @description Delete the sample alerts and the cases that held only them, what
+         *     practice wrote to memory, and the example site when it is the one applied.
          */
         delete: operations["delete_api_ingest_sample-alerts"];
         options?: never;
@@ -11620,6 +11725,9 @@ export interface paths {
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
          *     adds cases with no owner (NULL or "").
+         *     ``zone`` keeps cases holding a finding the declared site places in that zone
+         *     (``core.site.place``, #7207); an undeclared zone answers 422 naming the
+         *     declared ones.
          *
          *     Restricted cases the caller may not read are left out of the page, the
          *     total and the strip; ``restricted_not_counted`` says how many there are,
@@ -11918,7 +12026,9 @@ export interface paths {
          *     are newest first; the audit run is ``run_id_for`` of the latest, never the
          *     shadow adjudication. ``linked_findings`` is one entry per linked finding
          *     that still exists, with ``source_link`` when the resolver can fill one.
-         *     ``opened_from`` is the first finding linked to the case.
+         *     ``opened_from`` is the first finding linked to the case. ``can_move``,
+         *     ``can_merge_across`` and ``can_claim`` answer for the reader with the
+         *     checks the move, merge and claim routes run; null in demo mode.
          *
          *     Args:
          *         case_id: The case ID
@@ -12105,6 +12215,10 @@ export interface paths {
          *     Read-only: the record of who accepted what is not a field the closer edits.
          *     A caller who cannot read the case gets no text. A recommendation on a case
          *     the caller cannot read is left out; the close itself stores the full list.
+         *
+         *     Beside it, what a close now would go over (#7151), from the one check every
+         *     close makes (``close_check.unsettled``), and its fingerprint. On a closed
+         *     case, what its latest close went over instead.
          */
         get: operations["get_api_v1_cases_case_id_closure-dispositions"];
         put?: never;
@@ -12133,6 +12247,48 @@ export interface paths {
          * @description Add evidence to case.
          */
         post: operations["post_api_v1_cases_case_id_evidence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/export/opencti": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Case To Opencti
+         * @description Create, or add to, the case's one OpenCTI report, created by the
+         *     ``write_as`` organization and holding the ticked indicators.
+         */
+        post: operations["post_api_v1_cases_case_id_export_opencti"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/export/opencti/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Opencti Send
+         * @description What a send would carry: the indicators offered, how many the do-not-share
+         *     list left out, and any listed value in the title or summary.
+         */
+        post: operations["post_api_v1_cases_case_id_export_opencti_review"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14755,6 +14911,10 @@ export interface components {
             conflicts: components["schemas"]["CaseFieldConflict"][];
             /** Detail */
             detail: string;
+            /** Unsettled */
+            unsettled?: components["schemas"]["UnsettledItem"][] | null;
+            /** Unsettled Fingerprint */
+            unsettled_fingerprint?: string | null;
         };
         /**
          * CaseCreate
@@ -14812,6 +14972,12 @@ export interface components {
             alerts_since_last_run: number;
             /** Assignee */
             assignee?: string | null;
+            /** Can Claim */
+            can_claim?: boolean | null;
+            /** Can Merge Across */
+            can_merge_across?: boolean | null;
+            /** Can Move */
+            can_move?: boolean | null;
             /**
              * Carried Challenges
              * @default []
@@ -14854,6 +15020,12 @@ export interface components {
              * @default []
              */
             notes: unknown[];
+            /**
+             * @default {
+             *       "sendable": false
+             *     }
+             */
+            opencti: components["schemas"]["CaseOpenCTI"];
             /** Opened From */
             opened_from?: string | null;
             /** Owner Cannot Read */
@@ -14862,6 +15034,11 @@ export interface components {
             owner_on_team?: boolean | null;
             /** Owner State */
             owner_state: ("current" | "not_current") | null;
+            /**
+             * Practice
+             * @default false
+             */
+            practice: boolean;
             /** Primary Basis */
             primary_basis?: string | null;
             /** Priority */
@@ -15012,7 +15189,9 @@ export interface components {
          *     ``closed_at`` is the close the caller saw: ``current`` is the standing
          *     close's time, or ``reopened`` when the case is no longer closed.
          *     ``standing_close`` is who decided what and when, on a closure conflict and
-         *     on a status conflict over a case that is closed now.
+         *     on a status conflict over a case that is closed now. ``unsettled`` is the
+         *     fingerprint of the open work a person's close saw (#7151): the response
+         *     carries the list as it is now.
          */
         CaseFieldConflict: {
             /** Current */
@@ -15023,7 +15202,7 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at";
+            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at" | "unsettled";
             standing_close?: components["schemas"]["CaseClosureView"] | null;
         };
         /**
@@ -15146,6 +15325,7 @@ export interface components {
             offered: boolean;
             /** Pattern */
             pattern?: string | null;
+            sighting?: components["schemas"]["IndicatorSighting"] | null;
             /** Source */
             source: string;
             /** Stix Id */
@@ -15364,6 +15544,31 @@ export interface components {
             source_team_id: string;
         };
         /**
+         * CaseOpenCTI
+         * @description Whether Send to OpenCTI is offered (write_as set, the case closed as
+         *     resolved and not restricted), and the report once there is one.
+         */
+        CaseOpenCTI: {
+            report?: components["schemas"]["CaseOpenCTIReport"] | null;
+            /**
+             * Sendable
+             * @default false
+             */
+            sendable: boolean;
+        };
+        /**
+         * CaseOpenCTIReport
+         * @description The case's one OpenCTI report (#6959); ``url`` is set once OpenCTI answered.
+         */
+        CaseOpenCTIReport: {
+            /** Name */
+            name: string;
+            /** Published */
+            published?: string | null;
+            /** Url */
+            url?: string | null;
+        };
+        /**
          * CaseOwner
          * @description One stored owner on a readable case: the value as stored, and its state.
          */
@@ -15459,6 +15664,11 @@ export interface components {
             owner_on_team?: boolean | null;
             /** Owner State */
             owner_state: ("current" | "not_current") | null;
+            /**
+             * Practice
+             * @default false
+             */
+            practice: boolean;
             /** Priority */
             priority?: string | null;
             /**
@@ -15569,6 +15779,10 @@ export interface components {
             at: string;
             /** Chained */
             chained: boolean;
+            /** Disagrees */
+            disagrees?: {
+                [key: string]: unknown;
+            } | null;
             /** Id */
             id: string;
             /** Kind */
@@ -16113,6 +16327,25 @@ export interface components {
             reason: string;
         };
         /**
+         * CaseUnsettledResponse
+         * @description An API or outside MCP close refused over open work (#7151). Nothing was
+         *     written. Sending ``field`` true closes over it, unless an item is ``unchecked``.
+         */
+        CaseUnsettledResponse: {
+            /**
+             * Code
+             * @default close_unsettled
+             * @constant
+             */
+            code: "close_unsettled";
+            /** Detail */
+            detail: string;
+            /** Field */
+            field: string;
+            /** Unsettled */
+            unsettled: components["schemas"]["UnsettledItem"][];
+        };
+        /**
          * CaseUpdate
          * @description Case update request.
          */
@@ -16124,6 +16357,11 @@ export interface components {
             answers_challenge?: string | null;
             /** Assignee */
             assignee?: string | null;
+            /**
+             * Close Over Open Work
+             * @description On an API token's or bearer session's close: close over the open work (live runs, open steps) the close would otherwise be refused over. Live runs stop and proposed steps become Not taken. Ignored for anyone else.
+             */
+            close_over_open_work?: boolean | null;
             /**
              * Conclusion No Longer Holds
              * @description On a reopen by a person: their conclusion no longer holds, so it is cleared. Otherwise a person's conclusion stays on the reopened case. Not read from anyone but a person (#7004).
@@ -16142,6 +16380,11 @@ export interface components {
             status?: ("new" | "open" | "investigating" | "closed") | null;
             /** Title */
             title?: string | null;
+            /**
+             * Unsettled Fingerprint
+             * @description On a person's close: the ``unsettled_fingerprint`` from closure-dispositions they saw. A new run or step since is a 409 carrying the list now (#7151).
+             */
+            unsettled_fingerprint?: string | null;
         };
         /**
          * CaseUpdateResponse
@@ -16372,6 +16615,20 @@ export interface components {
             replaced?: string | null;
         };
         /**
+         * ChallengeEndedView
+         * @description How a challenge ended with no answer (#7172): its conclusion was
+         *     reopened, or the attack it rested on no longer stands.
+         */
+        ChallengeEndedView: {
+            /** At */
+            at?: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "reopened" | "attack_gone";
+        };
+        /**
          * ChallengeEvidenceView
          * @description One piece of an agent's evidence for its challenge.
          */
@@ -16399,6 +16656,7 @@ export interface components {
             answered?: components["schemas"]["ChallengeAnswerView"] | null;
             /** Conclusion */
             conclusion?: string | null;
+            ended?: components["schemas"]["ChallengeEndedView"] | null;
             /**
              * Evidence
              * @default []
@@ -16409,6 +16667,13 @@ export interface components {
              * @default []
              */
             finding_ids: string[];
+            /** From Case */
+            from_case?: string | null;
+            /**
+             * From Case Hidden
+             * @default false
+             */
+            from_case_hidden: boolean;
             /** Raised At */
             raised_at?: string | null;
             /**
@@ -16523,6 +16788,52 @@ export interface components {
             finding_ids?: string[];
         };
         /**
+         * CloseCountCase
+         * @description A case's entries; a case the caller can't read has only ``restricted`` and ``count``.
+         */
+        CloseCountCase: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Count */
+            count: number;
+            /** Kinds */
+            kinds?: string[] | null;
+            /**
+             * Restricted
+             * @default false
+             */
+            restricted: boolean;
+            /** Title */
+            title?: string | null;
+            /** Words */
+            words?: string | null;
+        };
+        /** CloseCountKind */
+        CloseCountKind: {
+            /** Count */
+            count: number;
+            /** Kind */
+            kind: string;
+            /** Word */
+            word: string;
+        };
+        /** CloseCountTally */
+        CloseCountTally: {
+            /** By Kind */
+            by_kind: components["schemas"]["CloseCountKind"][];
+            /** Cases */
+            cases: components["schemas"]["CloseCountCase"][];
+            /** Total */
+            total: number;
+        };
+        /** CloseCountsResponse */
+        CloseCountsResponse: {
+            closed_over: components["schemas"]["CloseCountTally"];
+            /** Days */
+            days: number;
+            held: components["schemas"]["CloseCountTally"];
+        };
+        /**
          * ClosureCategory
          * @description What closing the Case determined.
          *
@@ -16539,10 +16850,28 @@ export interface components {
          * ClosureDispositionsResponse
          * @description The disposition block closing this case now would append. Empty when
          *     there is nothing to record. Not a field the closer edits.
+         *
+         *     ``unsettled`` is what a close now would go over (#7151): live runs it stops,
+         *     steps it marks Not taken, alerts no completed run has read, and parts that
+         *     couldn't be checked. A person's close sends ``unsettled_fingerprint`` back.
+         *     On a closed case, ``closed_over`` is what its latest close went over, as the
+         *     Record words it; closing it again is not checked, but still stops its runs.
          */
         ClosureDispositionsResponse: {
+            /** Closed Over */
+            closed_over?: string | null;
             /** Text */
             text: string;
+            /**
+             * Unsettled
+             * @default []
+             */
+            unsettled: components["schemas"]["UnsettledItem"][];
+            /**
+             * Unsettled Fingerprint
+             * @default
+             */
+            unsettled_fingerprint: string;
         };
         /**
          * ClosureInfo
@@ -16555,6 +16884,11 @@ export interface components {
         ClosureInfo: {
             /** Answers Challenge */
             answers_challenge?: string | null;
+            /**
+             * Close Over Open Work
+             * @description On an API token's or bearer session's close: close over the open work (live runs, open steps) the close would otherwise be refused over. Live runs stop and proposed steps become Not taken. Ignored for anyone else.
+             */
+            close_over_open_work?: boolean | null;
             closure_category: components["schemas"]["ClosureCategory"];
             /** Closure Notes */
             closure_notes?: string | null;
@@ -16580,6 +16914,11 @@ export interface components {
              * @default true
              */
             take_ownership: boolean;
+            /**
+             * Unsettled Fingerprint
+             * @description On a person's close: the ``unsettled_fingerprint`` from closure-dispositions they saw. A new run or step since is a 409 carrying the list now (#7151).
+             */
+            unsettled_fingerprint?: string | null;
         };
         /**
          * CommentAdd
@@ -18845,6 +19184,23 @@ export interface components {
             no_time: number;
         };
         /**
+         * IndicatorSighting
+         * @description Whether Vigil's sighting of the indicator is in OpenCTI (core/cases/opencti_sightings.py).
+         */
+        IndicatorSighting: {
+            /** Count */
+            count?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "written" | "not_written" | "pending";
+            /** Written At */
+            written_at?: string | null;
+        };
+        /**
          * IngestionJobStatus
          * @description Snapshot of a background ingestion job.
          */
@@ -19890,6 +20246,13 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /** LandingScreenRequest */
+        LandingScreenRequest: {
+            /** Screen */
+            screen?: ("sitemap" | "home" | "overview") | null;
+            /** User Id */
+            user_id?: string | null;
+        };
         /** LastWindow */
         LastWindow: {
             /** At */
@@ -20898,6 +21261,107 @@ export interface components {
             client_id?: string | null;
             /** Client Secret */
             client_secret?: string | null;
+        };
+        /**
+         * OpenCTIListedValue
+         * @description A do-not-share value found in the title or summary.
+         */
+        OpenCTIListedValue: {
+            /** Field */
+            field: string;
+            /** Value */
+            value: string;
+        };
+        /** OpenCTIReport */
+        OpenCTIReport: {
+            /** Name */
+            name: string;
+            /** Published */
+            published?: string | null;
+            /** Url */
+            url?: string | null;
+        };
+        /** OpenCTIReviewRequest */
+        OpenCTIReviewRequest: {
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /** OpenCTIReviewResponse */
+        OpenCTIReviewResponse: {
+            /**
+             * Default Marking
+             * @default TLP:AMBER
+             */
+            default_marking: string;
+            /**
+             * Listed
+             * @default []
+             */
+            listed: components["schemas"]["OpenCTIListedValue"][];
+            /**
+             * Markings
+             * @default [
+             *       "TLP:CLEAR",
+             *       "TLP:GREEN",
+             *       "TLP:AMBER",
+             *       "TLP:AMBER+STRICT",
+             *       "TLP:RED"
+             *     ]
+             */
+            markings: string[];
+            /**
+             * Offered Ioc Ids
+             * @default []
+             */
+            offered_ioc_ids: number[];
+            /** Refused */
+            refused?: string | null;
+            report?: components["schemas"]["OpenCTIReport"] | null;
+            /**
+             * Withheld
+             * @default 0
+             */
+            withheld: number;
+        };
+        /** OpenCTISendRequest */
+        OpenCTISendRequest: {
+            /** Ioc Ids */
+            ioc_ids?: number[];
+            /**
+             * Marking
+             * @default TLP:AMBER
+             */
+            marking: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Title */
+            title: string;
+        };
+        /** OpenCTISendResponse */
+        OpenCTISendResponse: {
+            /** Name */
+            name: string;
+            /** Published */
+            published: string;
+            /** Referenced */
+            referenced: number;
+            /** Report Id */
+            report_id: string;
+            /** Sent */
+            sent: number;
+            /** Url */
+            url: string;
         };
         /** OpenedOut */
         OpenedOut: {
@@ -22972,6 +23436,18 @@ export interface components {
             /** Findings Deleted */
             findings_deleted: number;
             /**
+             * Learned Deleted
+             * @default 0
+             */
+            learned_deleted: number;
+            /**
+             * Memory Deleted
+             * @default {}
+             */
+            memory_deleted: {
+                [key: string]: number;
+            };
+            /**
              * Restricted Cases Kept
              * @default 0
              */
@@ -22986,6 +23462,11 @@ export interface components {
              * @default []
              */
             kinds: ("office" | "plant")[];
+            /**
+             * Learned
+             * @default 0
+             */
+            learned: number;
             /** Loaded */
             loaded: number;
             /** Site Applied */
@@ -23007,6 +23488,11 @@ export interface components {
              * @default []
              */
             kinds: ("office" | "plant")[];
+            /**
+             * Learned
+             * @default 0
+             */
+            learned: number;
             /** Loaded */
             loaded: number;
             /** Total */
@@ -23364,6 +23850,26 @@ export interface components {
              */
             token_unused_days: number | null;
         };
+        /** SetupMilestone */
+        SetupMilestone: {
+            /** Gives */
+            gives: string;
+            /** Id */
+            id: string;
+            /** Next */
+            next: boolean;
+            /** Reached At */
+            reached_at?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "met" | "not_yet" | "not_checked" | "sample_only";
+            /** Title */
+            title: string;
+        };
         /** SetupNotNeeded */
         SetupNotNeeded: {
             /** Not Needed */
@@ -23412,6 +23918,8 @@ export interface components {
             href: string;
             /** Id */
             id: string;
+            /** Milestone */
+            milestone?: string | null;
             /** State Line */
             state_line: string;
             /** Title */
@@ -23424,6 +23932,13 @@ export interface components {
             /** Demo Enabled */
             demo_enabled: boolean;
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
+            /**
+             * Line
+             * @default
+             */
+            line: string;
+            /** Milestones */
+            milestones?: components["schemas"]["SetupMilestone"][];
             /** Not Needed */
             not_needed?: string[];
             /** Steps */
@@ -23760,6 +24275,11 @@ export interface components {
          * @description An expected link (#6517): two ends and a service; it forbids nothing.
          */
         SiteLink: {
+            /**
+             * Expected
+             * @default true
+             */
+            expected: boolean;
             /** File */
             file: string;
             /** From */
@@ -23770,6 +24290,224 @@ export interface components {
             service: number | string;
             /** To */
             to: string;
+        };
+        /** SiteMapBlindSpot */
+        SiteMapBlindSpot: {
+            /** File */
+            file?: string | null;
+            /** Line */
+            line?: number | null;
+            /** What */
+            what?: string | null;
+        };
+        /** SiteMapCase */
+        SiteMapCase: {
+            /** Case Id */
+            case_id: string;
+            /** Priority */
+            priority?: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * SiteMapCount
+         * @description A number, or None with why it is not shown (never 0 for an unread count).
+         */
+        SiteMapCount: {
+            /** Count */
+            count?: number | null;
+            /** Not Shown */
+            not_shown?: string | null;
+        };
+        /** SiteMapCounts */
+        SiteMapCounts: {
+            contained_machines: components["schemas"]["SiteMapCount"];
+            open_cases: components["schemas"]["SiteMapCount"];
+            waiting_alerts: components["schemas"]["SiteMapCount"];
+        };
+        /**
+         * SiteMapLine
+         * @description One (from, to, service) line of the kept totals, as the Day 1 Report
+         *     classifies it, with the skip-level mark.
+         */
+        SiteMapLine: {
+            /**
+             * Admin
+             * @default false
+             */
+            admin: boolean;
+            /** Blind Spots */
+            blind_spots?: string[];
+            /**
+             * Blocked
+             * @default false
+             */
+            blocked: boolean;
+            /** Change */
+            change?: string | null;
+            /**
+             * Direction Known
+             * @default true
+             */
+            direction_known: boolean;
+            /** Fails */
+            fails?: boolean | null;
+            /** From */
+            from: string;
+            /**
+             * May Overlap
+             * @default false
+             */
+            may_overlap: boolean;
+            /** Service */
+            service: string;
+            /**
+             * Skips Level
+             * @default false
+             */
+            skips_level: boolean;
+            /** Sources */
+            sources?: components["schemas"]["SiteMapLineSource"][];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "declared" | "expected" | "not_expected" | "undeclared";
+            /** To */
+            to: string;
+            /** Why */
+            why?: string | null;
+        };
+        /**
+         * SiteMapLineSource
+         * @description One source's tally of a line over the window: no address, no machine name.
+         */
+        SiteMapLineSource: {
+            /** Change */
+            change: string;
+            /** Connections */
+            connections: number;
+            /** Days */
+            days: number;
+            /** First Day */
+            first_day?: string | null;
+            /** First Kept */
+            first_kept?: string | null;
+            /** First Seen */
+            first_seen?: string | null;
+            /** From Machines */
+            from_machines: number;
+            /** Last Seen */
+            last_seen?: string | null;
+            /** Other Ports */
+            other_ports?: number | null;
+            /** Source */
+            source: string;
+            /** To Machines */
+            to_machines: number;
+        };
+        /** SiteMapResponse */
+        SiteMapResponse: {
+            /** Blocked */
+            blocked?: components["schemas"]["SiteMapLine"][];
+            /** Checked At */
+            checked_at: string;
+            /** Declared */
+            declared: boolean;
+            /** Links */
+            links?: components["schemas"]["SiteMapLine"][];
+            /** Revision */
+            revision?: string | null;
+            /** Sources */
+            sources?: components["schemas"]["SiteMapSource"][];
+            /** Traffic Not Checked */
+            traffic_not_checked?: string | null;
+            /** Unzoned Jewel Links */
+            unzoned_jewel_links?: components["schemas"]["SiteMapLine"][];
+            window?: components["schemas"]["SiteMapWindow"] | null;
+            /** Zones */
+            zones?: components["schemas"]["SiteMapZone"][];
+        };
+        /** SiteMapSource */
+        SiteMapSource: {
+            /** By Day */
+            by_day?: components["schemas"]["SiteMapSourceDay"][];
+            /** First Pass Only */
+            first_pass_only: number;
+            /** Not Read */
+            not_read?: {
+                [key: string]: number;
+            };
+            /** Of */
+            of: number;
+            /** Read */
+            read: number;
+            /** Source */
+            source: string;
+        };
+        /** SiteMapSourceDay */
+        SiteMapSourceDay: {
+            /** Day */
+            day: string;
+            /** Reason */
+            reason?: string | null;
+            /** State */
+            state: string;
+        };
+        /** SiteMapWindow */
+        SiteMapWindow: {
+            /** Capped From */
+            capped_from?: number | null;
+            /** Choices */
+            choices?: number[];
+            /** Days */
+            days: number;
+            /** First */
+            first: string;
+            /** Kept Days */
+            kept_days: number;
+            /** Last */
+            last: string;
+            /** Last Read At */
+            last_read_at?: string | null;
+        };
+        /** SiteMapZone */
+        SiteMapZone: {
+            /** Alert Ids */
+            alert_ids?: string[];
+            /**
+             * Alerts Left Out
+             * @default 0
+             */
+            alerts_left_out: number;
+            /** Blind Spots */
+            blind_spots?: components["schemas"]["SiteMapBlindSpot"][];
+            /** Cases */
+            cases?: components["schemas"]["SiteMapCase"][];
+            /**
+             * Cases Left Out
+             * @default 0
+             */
+            cases_left_out: number;
+            counts: components["schemas"]["SiteMapCounts"];
+            /** Crown Jewels */
+            crown_jewels?: string[];
+            /** Description */
+            description?: string | null;
+            /** File */
+            file?: string | null;
+            /** Jewel Links */
+            jewel_links?: components["schemas"]["SiteMapLine"][];
+            /** Level */
+            level?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Name */
+            name: string;
+            /** Owners */
+            owners?: components["schemas"]["SiteOwnerRef"][];
+            /** Roles */
+            roles?: string[];
         };
         /**
          * SiteNotEvaluated
@@ -24035,6 +24773,8 @@ export interface components {
             description?: string | null;
             /** File */
             file: string;
+            /** Level */
+            level?: string | null;
             /** Line */
             line: number;
             /** Name */
@@ -25476,6 +26216,22 @@ export interface components {
             axis: "jurisdiction" | "kind";
             /** Id */
             id: string;
+        };
+        /**
+         * UnsettledItem
+         * @description One thing a close would leave open (``core.cases.close_check``). Kinds
+         *     grow (#7190, #7194): read ``reason``; other keys are the kind's ids.
+         */
+        UnsettledItem: {
+            /** Kind */
+            kind: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * UpdateConversationRequest
@@ -27730,6 +28486,37 @@ export interface operations {
             };
         };
     };
+    "get_api_analytics_close-counts": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloseCountsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_analytics_cost: {
         parameters: {
             query?: {
@@ -29118,6 +29905,72 @@ export interface operations {
         };
     };
     "post_api_auth_me_console-tour-seen": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConsoleTourSeenRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_auth_me_landing-screen": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LandingScreenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_auth_me_setup-guide-seen": {
         parameters: {
             query?: never;
             header?: {
@@ -30685,6 +31538,7 @@ export interface operations {
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
+                zone?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -31279,13 +32133,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`). */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"] | components["schemas"]["CaseUnsettledResponse"];
                 };
             };
             /** @description Validation Error */
@@ -31525,13 +32379,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCloseResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`). */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"] | components["schemas"]["CaseUnsettledResponse"];
                 };
             };
             /** @description Validation Error */
@@ -34611,6 +35465,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiteContextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_config_site_map: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteMapResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44279,8 +45166,12 @@ export interface operations {
                 source?: string | null;
                 state?: string | null;
                 range?: "today" | "24h" | "all";
-                /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). */
+                /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). Not bounded by when the alert arrived. */
                 drawn?: string | null;
+                /** @description Only alerts now dismissed by agents (a run, or triage itself) or by people. `range` then bounds when they were dismissed, not when the alert arrived. */
+                by?: ("agents" | "people") | null;
+                /** @description Only alerts the declared site places in this zone (#7207). An undeclared zone answers 422. */
+                zone?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -47074,6 +47965,7 @@ export interface operations {
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
+                zone?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -47533,13 +48425,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`). */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"] | components["schemas"]["CaseUnsettledResponse"];
                 };
             };
             /** @description Validation Error */
@@ -47696,13 +48588,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCloseResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`). */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"] | components["schemas"]["CaseUnsettledResponse"];
                 };
             };
             /** @description Validation Error */
@@ -47874,6 +48766,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseEvidenceSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_cases_case_id_export_opencti: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenCTISendRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenCTISendResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_cases_case_id_export_opencti_review: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenCTIReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenCTIReviewResponse"];
                 };
             };
             /** @description Validation Error */

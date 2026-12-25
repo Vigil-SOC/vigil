@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { utcDayClock } from '../../shared/utc'
 import { casesApi } from '../../services/api'
+import { errorText } from '../../shared/errorText'
 import { mapApiCase, mapQueueCase } from '../../data/mappers'
 import type { CaseRecord, CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
@@ -148,6 +149,8 @@ export interface CaseFilters {
   unassigned: boolean
   workflow: string
   dataSource: string
+  // a declared site zone (#7208): cases holding a finding placed in it
+  zone: string
   limit: number
   offset: number
 }
@@ -168,6 +171,7 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   unassigned: false,
   workflow: '',
   dataSource: '',
+  zone: '',
   limit: CASE_PAGE_LIMIT,
   offset: 0,
 }
@@ -214,6 +218,7 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   if (f.workflow.trim()) params.workflow = f.workflow.trim()
   if (f.dataSource.trim()) params.data_source = f.dataSource.trim()
   if (f.query.trim()) params.query = f.query.trim()
+  if (f.zone) params.zone = f.zone
   if (teamIds.length) params.team = teamIds
   return params
 }
@@ -360,7 +365,20 @@ type CaseDetailBody = Parameters<typeof mapApiCase>[0] & {
   recheck?: unknown
   reviewers_differ?: unknown
   jira?: unknown
+  opencti?: unknown
+  can_move?: boolean | null
+  can_merge_across?: boolean | null
+  can_claim?: boolean | null
 }
+
+/** The server's answers for this reader, from the move, merge and claim routes' own checks. Null (demo mode): the permission alone decides. */
+export interface CaseAnswers {
+  move: boolean | null
+  mergeAcross: boolean | null
+  claim: boolean | null
+}
+const NO_ANSWERS: CaseAnswers = { move: null, mergeAcross: null, claim: null }
+const answer = (value: unknown) => (typeof value === 'boolean' ? value : null)
 
 export function useCaseDetail(id: string | null) {
   const [row, setRow] = useState<CaseRecord | null>(null)
@@ -373,6 +391,8 @@ export function useCaseDetail(id: string | null) {
   const [recheck, setRecheck] = useState<RecheckMark | null>(null)
   const [reviewersDiffer, setReviewersDiffer] = useState(false)
   const [jira, setJira] = useState<Schema<'CaseJiraTicket'>[]>([])
+  const [opencti, setOpencti] = useState<Schema<'CaseOpenCTI'> | null>(null)
+  const [answers, setAnswers] = useState<CaseAnswers>(NO_ANSWERS)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -390,6 +410,8 @@ export function useCaseDetail(id: string | null) {
     setRecheck(asRecheck(data.recheck))
     setReviewersDiffer(data.reviewers_differ === true)
     setJira(Array.isArray(data.jira) ? (data.jira as Schema<'CaseJiraTicket'>[]) : [])
+    setOpencti(data.opencti && typeof data.opencti === 'object' ? (data.opencti as Schema<'CaseOpenCTI'>) : null)
+    setAnswers({ move: answer(data.can_move), mergeAcross: answer(data.can_merge_across), claim: answer(data.can_claim) })
     setCreated(utcDayClock(data.created_at) ?? '—')
   }, [])
 
@@ -408,6 +430,8 @@ export function useCaseDetail(id: string | null) {
     setRecheck(null)
     setReviewersDiffer(false)
     setJira([])
+    setOpencti(null)
+    setAnswers(NO_ANSWERS)
     casesApi
       .getById(id, controller.signal)
       .then((res) => {
@@ -418,7 +442,8 @@ export function useCaseDetail(id: string | null) {
       })
       .catch((e) => {
         if (controller.signal.aborted) return
-        setError((e as { message?: string })?.message || 'Failed to load case')
+        // the server's own words: a restricted case it hides reads as not found
+        setError(errorText(e, 'Failed to load case'))
         setPhase('error')
       })
     return () => {
@@ -445,6 +470,6 @@ export function useCaseDetail(id: string | null) {
 
   return {
     row, created, combinedState, investigations, closure, linkedFindings, openedFrom,
-    recheck, reviewersDiffer, jira, phase, error, reload, refresh,
+    recheck, reviewersDiffer, jira, opencti, answers, phase, error, reload, refresh,
   }
 }

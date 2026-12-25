@@ -26,6 +26,7 @@ from core.cases.closure import (
     closure_says_real,
 )
 from core.config import get_settings
+from core.ingestion.sample_alerts import practice_case_sql
 from core.llm.providers.registry import get_registry, infer_provider_type
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.call_bodies import BODY_RETENTION_DAYS
@@ -1017,7 +1018,9 @@ def _call_row(r: Any) -> Dict[str, Any]:
 # sealed at or before the close. ``closed_at`` is naive UTC and ``ts`` timestamptz,
 # so the close is cast rather than read in the server's zone. A run id that is not
 # a uuid has no ledger rows, and is cast to NULL rather than failing the query.
-# A Case opened from a re-check carries cases.recheck_mark and is left out.
+# A Case opened from a re-check carries cases.recheck_mark and is left out, and so
+# is a practice Case (core.ingestion.sample_alerts), so sample closes never move
+# the autonomy record.
 _CLOSURE_VERDICTS = text(f"""
     SELECT ci.case_id, ci.closure_category, ci.close_channel, ci.closed_by_run_id,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
@@ -1043,6 +1046,7 @@ _CLOSURE_VERDICTS = text(f"""
         LIMIT 1
     ) t ON true
     WHERE c.recheck_mark IS NULL
+      AND NOT {practice_case_sql("ci.case_id")}
       AND (
         (ci.closed_at >= :start AND ci.closed_at <= :end)
         OR (ci.sampled_at >= :start AND ci.sampled_at <= :end)

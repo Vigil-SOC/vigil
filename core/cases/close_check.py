@@ -8,6 +8,8 @@ settled. Containment (#7194) and failed steps (#7190) join as their own kinds.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
@@ -60,6 +62,83 @@ def unsettled(
 def said(items: List[Dict[str, Any]]) -> str:
     """The items as one clause, for an activity or a refusal."""
     return "; ".join(i["reason"] for i in items)
+
+
+# The optional field an API or outside MCP close sends to close over open work (#7151).
+OVER_FIELD = "close_over_open_work"
+
+
+def holding(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The items that refuse an outside close, or conflict a person's: all but
+    unread alerts, which are only recorded (D15)."""
+    return [i for i in items if i["kind"] != ALERTS]
+
+
+def fingerprint(items: List[Dict[str, Any]]) -> str:
+    """A short hash of what a close would go over (D15): a new run or step
+    changes it; a new alert, or a part that couldn't be read once, does not."""
+    keys = sorted(
+        json.dumps(recorded(i), sort_keys=True)
+        for i in holding(items)
+        if i["kind"] != UNCHECKED
+    )
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()[:16]
+
+
+def recorded(item: Dict[str, Any]) -> Dict[str, Any]:
+    """An item as a close's audit entry keeps it: ids, never its reason text."""
+    return {k: v for k, v in item.items() if k != "reason"}
+
+
+PERSON = "person"
+OUTSIDE = "outside"
+
+
+def closer_kind() -> Optional[str]:
+    """Whose close is checked here (#7151): a person (console cookie or the
+    dev-mode local account), or an outside caller (API token, bearer session,
+    outside /mcp client). None for Vigil's own runs and chat, whose closes
+    #7149 handles, and for anything with nobody bound."""
+    from core.cases.agent_closure import SEAL_OUTSIDE, closer_is_person, seal_caller
+
+    if closer_is_person():
+        return PERSON
+    return OUTSIDE if seal_caller() == SEAL_OUTSIDE else None
+
+
+def outside_refusal(items: List[Dict[str, Any]], over: bool) -> Optional[str]:
+    """Why an outside close of the case is refused, or None when it goes ahead.
+    A part that couldn't be checked refuses even with ``OVER_FIELD``."""
+    unchecked = [i for i in items if i["kind"] == UNCHECKED]
+    if unchecked:
+        return (
+            f"Not closed: {said(unchecked)}, so what the close would go over is "
+            "unknown. Try again. Nothing was changed."
+        )
+    if (open_ := holding(items)) and not over:
+        return (
+            f"Not closed: work is still open on the case: {said(open_)}. Send "
+            f"{OVER_FIELD}: true to close over it; live runs then stop and "
+            "proposed steps become Not taken. Nothing was changed."
+        )
+    return None
+
+
+def closed_over_last(case_id: str) -> Optional[List[Dict[str, Any]]]:
+    """What the case's latest close went over, from its ``case.close`` entry;
+    None when that close recorded nothing."""
+    from core.storage.connection import get_db_manager
+
+    with get_db_manager().session_scope() as session:
+        over = session.execute(
+            text(
+                "SELECT payload->'closed_over' FROM audit_trail "
+                "WHERE payload->>'action' = 'case.close' AND payload->>'case_id' = :c "
+                "ORDER BY occurred_at DESC LIMIT 1"
+            ),
+            {"c": case_id},
+        ).scalar()
+    return over or None
 
 
 def unread(items: List[Dict[str, Any]]) -> List[str]:
@@ -134,6 +213,10 @@ def _alerts(case_id: str, closing_run: Optional[str]) -> List[Dict[str, Any]]:
 
     with service_session() as session:
         ids = unread_alerts(session, case_id, reading=closing_run)
+    return _alerts_item(ids)
+
+
+def _alerts_item(ids: List[str]) -> List[Dict[str, Any]]:
     if not ids:
         return []
     n = len(ids)
@@ -144,6 +227,12 @@ def _alerts(case_id: str, closing_run: Optional[str]) -> List[Dict[str, Any]]:
             "reason": f"{n} alert{'' if n == 1 else 's'} no completed run has read",
         }
     ]
+
+
+def demo_unsettled(case: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A sample case's list: demo data keeps no runs or steps, so no run has
+    read its alerts."""
+    return _alerts_item(list(case.get("finding_ids") or []))
 
 
 def kept_open_at(case_id: str) -> Optional[datetime]:

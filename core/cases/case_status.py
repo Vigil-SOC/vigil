@@ -38,6 +38,7 @@ def record_status_change(
     authority: Optional[dict] = None,
     no_longer_holds: bool = False,
     answers: Optional[str] = None,
+    closed_over: Optional[list] = None,
 ) -> None:
     """Record a status edit's close with no category stated, or its reopen.
 
@@ -45,7 +46,8 @@ def record_status_change(
     ``take_ownership`` is false when the same save named an owner (#4983).
     ``reason`` goes beside the hash on the close's or the reopen's entry.
     ``no_longer_holds`` is a person's reopen withdrawing their conclusion (#7004).
-    ``answers`` names the challenge a person's close answers (#7006)."""
+    ``answers`` names the challenge a person's close answers (#7006).
+    ``closed_over`` is the open work the close went over (#7151)."""
     from core.cases.case_workflow_service import CaseWorkflowService
 
     workflow = CaseWorkflowService()
@@ -61,6 +63,7 @@ def record_status_change(
             reason=reason,
             authority=authority,
             answers=answers,
+            closed_over=closed_over,
         )
     else:
         workflow.reopen_case(

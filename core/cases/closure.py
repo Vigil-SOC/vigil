@@ -388,12 +388,20 @@ class ChallengeRefused(Exception):
 ANSWER_KEEP = "keep"
 ANSWER_CHANGE = "change"
 ANSWER_NO_LONGER_HOLDS = "no_longer_holds"
+# How a challenge ended with no answer (#7172), stored as ``ended.reason``.
+ENDED_REOPENED = "reopened"
+ENDED_ATTACK_GONE = "attack_gone"
 
 
 def open_challenge(closure) -> Optional[dict]:
-    """The challenge on this closure row while no person has answered it (#7005)."""
+    """The challenge on this closure row while no person has answered it (#7005)
+    and nothing ended it (#7172)."""
     challenge = getattr(closure, "challenge", None)
-    if not isinstance(challenge, dict) or challenge.get("answered"):
+    if (
+        not isinstance(challenge, dict)
+        or challenge.get("answered")
+        or challenge.get("ended")
+    ):
         return None
     return challenge
 
@@ -438,6 +446,8 @@ __all__: Sequence[str] = (
     "ANSWER_CHANGE",
     "ANSWER_KEEP",
     "ANSWER_NO_LONGER_HOLDS",
+    "ENDED_ATTACK_GONE",
+    "ENDED_REOPENED",
     "CHALLENGE_TOOL",
     "CAUSE_CATEGORIES",
     "CLOSE_CHOICES",

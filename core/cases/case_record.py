@@ -15,11 +15,12 @@ import json
 import re
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
 from core.cases.closure import CHANNEL_JIRA, closed_by_person, trust_word
+from core.cases.run_reports import withhold_reports
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
@@ -597,6 +598,13 @@ def _journaled(entry: Mapping[str, Any], activities: Sequence[Any]) -> Optional[
     return None
 
 
+# A late run's note that contradicts a person's conclusion carries it onto its row.
+def _disagrees(activity: Mapping[str, Any]) -> Dict[str, Any]:
+    details = activity.get("details")
+    found = details.get("disagrees") if isinstance(details, Mapping) else None
+    return {"disagrees": dict(found)} if isinstance(found, Mapping) else {}
+
+
 _CLOSING = ("case.close", "case.reopen")
 
 
@@ -665,9 +673,9 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
     if action in _CLOSING:
         return _closing_detail(entry, text)
     beside = _short(entry.get("operator_text"))
-    if (
-        action == "case.challenge"
-        and (entry.get("payload") or {}).get("event") == "answered"
+    if action == "case.challenge" and (entry.get("payload") or {}).get("event") in (
+        "answered",
+        "ended",
     ):
         return _join(text, f"Reason: {beside}" if beside else None)
     if action == "case.challenge":
@@ -744,6 +752,7 @@ def merge_record(
     unread: Sequence[Mapping[str, Any]] = (),
     case_id: Optional[str] = None,
     trail: Sequence[Mapping[str, Any]] = (),
+    run_content: bool = True,
 ) -> list[dict]:
     """Every run's rows, trail, case-audit and case-activity rows, newest first.
 
@@ -757,7 +766,11 @@ def merge_record(
     trail's own chain, not a run's ledger, so they are not ``chained`` here. A
     case-audit row an entry carries as ``legacy`` is shown once, as that entry,
     and so is an activity noting a merge, task update or link the trail has.
+    Without ``run_content`` (``RUN_CONTENT_READ``) a run's report is withheld, and
+    so is the text beside a journal entry whose activity is no longer found.
     """
+    if not run_content:
+        activities = withhold_reports(activities)
     rows: list[dict] = [{**row, "_seq": 0} for row in unread]
     # An activity (a run's report) names no run's ids of its own: it reads against all.
     combined = RecordContext(case_id=case_id)
@@ -829,13 +842,18 @@ def merge_record(
                 kind = "agent"
         index = _journaled(entry, activities)
         mark = payload.get("after_close")
+        disagrees: Dict[str, Any] = {}
         if index is None:
+            if not run_content and payload.get("action") == "case.journal":
+                # It may have been a report: its words are not known to be readable.
+                entry = {**entry, "operator_text": None}
             text = _detail(entry, _trail_text(entry))
         else:
             journaled.add(index)
             words = combined.words(str(activities[index].get("description") or ""))
             text = _join(_trail_text(entry), _plain(words))
             mark = mark or activities[index].get("after_close")
+            disagrees = _disagrees(activities[index])
         rows.append(
             {
                 "id": f"trail:{entry['seq']}",
@@ -845,6 +863,7 @@ def merge_record(
                 "chained": False,
                 "text": text,
                 "after_close": mark,
+                **disagrees,
                 "_seq": 0,
             }
         )
@@ -884,6 +903,7 @@ def merge_record(
                 "text": _plain(combined.words(str(activity.get("description") or "")))
                 or kind,
                 "after_close": activity.get("after_close"),
+                **_disagrees(activity),
                 "_seq": 0,
             }
         )

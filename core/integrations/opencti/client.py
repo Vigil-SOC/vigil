@@ -1,7 +1,11 @@
-"""Read-only client for the OpenCTI GraphQL API (``POST {url}/graphql``).
+"""Client for the OpenCTI GraphQL API (``POST {url}/graphql``).
 
-The one place Vigil calls OpenCTI: Settings' check and the MCP tool server both
-go through ``OpenCTIService``. It only ever sends queries, never mutations.
+The one place Vigil calls OpenCTI: Settings' check, the MCP tool server, the
+case send and the sighting writer all go through ``OpenCTIService``. Lookups are
+queries. Mutations are made only with ``write_as`` set: the case send's (#6959)
+organization, new indicators and the report Vigil itself created; and the
+sighting writer's (#7247) sightings from a confirmed indicator to that
+organization, which it creates, patches and deletes.
 """
 
 import logging
@@ -22,6 +26,12 @@ MAX_LIMIT = 50
 # or a description; each cut is flagged in the result.
 MAX_NOTES = 5
 MAX_TEXT = 1500
+
+# TLP 2.0, as OpenCTI ships them. No marking setting: the sender picks one.
+MARKINGS = ("TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:AMBER+STRICT", "TLP:RED")
+DEFAULT_MARKING = "TLP:AMBER"
+# The agent's send (#6960): listed by the tool server, answered by Vigil's backend.
+SHARE_TOOL = "opencti_share_case"
 
 # OpenCTI ids are UUIDs (internal ids) or STIX ids ("indicator--<uuid>").
 _ID = re.compile(r"^[A-Za-z0-9_\-]{8,80}$")
@@ -79,9 +89,18 @@ _REFUSED = {
 class OpenCTIError(Exception):
     """A failed OpenCTI call, with a message safe to show (never the token)."""
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        error_kind: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
+        # Read by kind_of: a refusal OpenCTI answers in the body, not the status.
+        if error_kind:
+            self.error_kind = error_kind
 
 
 def _limit(value: Any) -> int:
@@ -132,6 +151,24 @@ def _target(node: Dict[str, Any]) -> Dict[str, Any]:
     if node.get("x_mitre_id"):
         out["x_mitre_id"] = node["x_mitre_id"]
     return out
+
+
+# The OpenCTI observable type an indicator's STIX pattern names.
+_MAIN_OBSERVABLE = {
+    "ipv4-addr": "IPv4-Addr",
+    "ipv6-addr": "IPv6-Addr",
+    "domain-name": "Domain-Name",
+    "url": "Url",
+    "file": "StixFile",
+}
+
+
+def _eq(key: str, value: str) -> Dict[str, Any]:
+    return {
+        "mode": "and",
+        "filters": [{"key": [key], "values": [value]}],
+        "filterGroups": [],
+    }
 
 
 class OpenCTIService:
@@ -204,11 +241,13 @@ class OpenCTIService:
         if errors:
             first = errors[0] if isinstance(errors[0], dict) else {}
             message = first.get("message", "query failed")
-            if "must be authenticated" in message.lower() or (
-                (first.get("extensions") or {}).get("code") == "AUTH_REQUIRED"
-            ):
-                raise OpenCTIError("OpenCTI rejected the API token")
-            raise OpenCTIError(f"{_QUERY_FAILED} {message}")
+            code = (first.get("extensions") or {}).get("code")
+            if "must be authenticated" in message.lower() or code == "AUTH_REQUIRED":
+                raise OpenCTIError("OpenCTI rejected the API token", error_kind="auth")
+            raise OpenCTIError(
+                f"{_QUERY_FAILED} {message}",
+                error_kind="auth" if code == "FORBIDDEN_ACCESS" else None,
+            )
         data = body.get("data") if isinstance(body, dict) else None
         return data if isinstance(data, dict) else {}
 
@@ -475,6 +514,183 @@ class OpenCTIService:
             total += count if isinstance(count, int) else len(nodes)
             ids += [str(node_of(n).get("x_mitre_id") or "") for n in nodes]
         return {"techniques": [i for i in ids if i], "read": read, "total": total}
+
+    # --- The case send (#6959): Vigil changes only what it created; an
+    # indicator or observable OpenCTI already holds is referenced by id.
+
+    async def _first_id(self, field: str, key: str, value: str) -> Optional[str]:
+        data = await self._query(
+            f"query($f: FilterGroup) {{ {field}(first: 1, filters: $f)"
+            " { edges { node { id } } } }",
+            {"f": _eq(key, value)},
+        )
+        nodes = _nodes(data.get(field))
+        return nodes[0]["id"] if nodes else None
+
+    async def organization_id(self, name: str) -> Optional[str]:
+        """The organization's id, or None when OpenCTI has none by that name."""
+        return await self._first_id("organizations", "name", name)
+
+    async def organization(self, name: str) -> str:
+        """The organization's id, created when OpenCTI has none by that name."""
+        found = await self.organization_id(name)
+        if found:
+            return found
+        data = await self._query(
+            "mutation($i: OrganizationAddInput!) { organizationAdd(input: $i) { id } }",
+            {"i": {"name": name}},
+        )
+        return data["organizationAdd"]["id"]
+
+    async def marking(self, definition: str) -> Optional[str]:
+        """The id of the marking definition named so (``TLP:AMBER``), or None."""
+        return await self._first_id("markingDefinitions", "definition", definition)
+
+    async def existing(self, value: str, pattern: str) -> Optional[str]:
+        """An indicator with this pattern, else an observable with this value."""
+        found = await self._first_id("indicators", "pattern", pattern)
+        if found:
+            return found
+        # Search is fuzzy: only the exact value counts. A URL's path is
+        # case-sensitive; an address, domain or hash is not.
+        data = await self._query(
+            "query($s: String) { stixCyberObservables(search: $s, first: 20)"
+            " { edges { node { id observable_value } } } }",
+            {"s": value},
+        )
+        fold = (lambda v: v) if "://" in value else str.lower
+        for obs in _nodes(data.get("stixCyberObservables")):
+            if fold(obs.get("observable_value") or "") == fold(value.strip()):
+                return obs["id"]
+        return None
+
+    async def add_indicator(
+        self,
+        value: str,
+        pattern: str,
+        *,
+        description: Optional[str],
+        created_by: str,
+        markings: List[str],
+    ) -> str:
+        path = pattern.strip("[").split(":", 1)[0]
+        data = await self._query(
+            "mutation($i: IndicatorAddInput!) { indicatorAdd(input: $i) { id } }",
+            {
+                "i": {
+                    "name": value,
+                    "pattern": pattern,
+                    "pattern_type": "stix",
+                    "x_opencti_main_observable_type": _MAIN_OBSERVABLE.get(
+                        path, "Unknown"
+                    ),
+                    "description": description or "",
+                    "createdBy": created_by,
+                    "objectMarking": markings,
+                }
+            },
+        )
+        return data["indicatorAdd"]["id"]
+
+    async def put_report(
+        self,
+        name: str,
+        published: str,
+        *,
+        description: str,
+        created_by: str,
+        markings: List[str],
+        objects: List[str],
+    ) -> str:
+        """Create the report, or add to the one OpenCTI already has for this name
+        and publication date (its id derives from both), updating its description."""
+        data = await self._query(
+            "mutation($i: ReportAddInput!) { reportAdd(input: $i) { id } }",
+            {
+                "i": {
+                    "name": name,
+                    "published": published,
+                    "description": description,
+                    "report_types": ["threat-report"],
+                    "createdBy": created_by,
+                    "objectMarking": markings,
+                    "objects": objects,
+                    "update": True,
+                }
+            },
+        )
+        return data["reportAdd"]["id"]
+
+    # --- The sighting writer (#7247): only sightings from an indicator to the
+    # write_as organization are read or touched, found with both ends fixed.
+
+    async def indicator_id(self, stix_id: str) -> Optional[str]:
+        """The internal id of the indicator with this STIX id, or None."""
+        data = await self._query(
+            "query($id: String!) { indicator(id: $id) { id } }", {"id": stix_id}
+        )
+        return (data.get("indicator") or {}).get("id")
+
+    async def sighting(self, indicator: str, organization: str) -> Optional[str]:
+        """The id of the sighting from ``indicator`` to ``organization`` that the
+        organization created, or None. Another author's is never taken."""
+        data = await self._query(
+            "query($f: StixRef, $t: StixRef) {"
+            f" stixSightingRelationships(fromId: $f, toId: $t, first: {MAX_LIMIT})"
+            " { edges { node { id createdBy { id } } } } }",
+            {"f": indicator, "t": organization},
+        )
+        for node in _nodes(data.get("stixSightingRelationships")):
+            if (node.get("createdBy") or {}).get("id") == organization:
+                return node["id"]
+        return None
+
+    async def add_sighting(
+        self, indicator: str, organization: str, count: int, first: str, last: str
+    ) -> Tuple[str, Optional[int]]:
+        """Create the sighting, ``createdBy`` the organization. OpenCTI may merge
+        it into one it holds; returns its id and the count it now carries."""
+        data = await self._query(
+            "mutation($i: StixSightingRelationshipAddInput!) {"
+            " stixSightingRelationshipAdd(input: $i) { id attribute_count } }",
+            {
+                "i": {
+                    "fromId": indicator,
+                    "toId": organization,
+                    "createdBy": organization,
+                    "attribute_count": count,
+                    "first_seen": first,
+                    "last_seen": last,
+                }
+            },
+        )
+        added = data["stixSightingRelationshipAdd"]
+        return added["id"], added.get("attribute_count")
+
+    async def patch_sighting(
+        self, sighting: str, count: int, first: str, last: str
+    ) -> None:
+        await self._query(
+            "mutation($id: ID!, $p: [EditInput]!) { stixSightingRelationshipEdit(id: $id)"
+            " { fieldPatch(input: $p) { id } } }",
+            {
+                "id": sighting,
+                "p": [
+                    {"key": "attribute_count", "value": [str(count)]},
+                    {"key": "first_seen", "value": [first]},
+                    {"key": "last_seen", "value": [last]},
+                ],
+            },
+        )
+
+    async def delete_sighting(self, sighting: str) -> None:
+        await self._query(
+            "mutation($id: ID!) { stixSightingRelationshipEdit(id: $id) { delete } }",
+            {"id": sighting},
+        )
+
+    def report_url(self, report_id: str) -> str:
+        return f"{self.url}/dashboard/analyses/reports/{report_id}"
 
 
 def configured_service(

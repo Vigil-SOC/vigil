@@ -41,13 +41,13 @@ from sqlalchemy import or_, select
 
 from core.config import get_settings
 from core.detections.inventory.accurate import _closes, verdict_of
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.response.config import ResponseConfig
 from core.storage.intake_queue import intake_severity_band
 from core.storage.models import Finding
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import run_model, worker
 from core.supervisory.feedback import (
-    _NOT_REAL_DATA,
     FLOOR,
     WINDOW_DAYS,
     _in_person_closed_case,
@@ -92,7 +92,7 @@ def _judged(
     where = (
         Finding.first_verdict_at >= start,
         Finding.first_verdict_at < end,
-        Finding.data_source.notin_(_NOT_REAL_DATA),
+        Finding.data_source.notin_(PRACTICE_SOURCES),
         or_(
             Finding.noise_marked_at.isnot(None),
             Finding.rescued_at.isnot(None),

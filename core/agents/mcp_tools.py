@@ -265,6 +265,24 @@ async def _write_lookup(source_id: str) -> None:
         logger.debug("Lookup health write skipped for %s", source_id)
 
 
+def _opencti_share(server: str, tool: str) -> bool:
+    """OpenCTI's ``opencti_share_case``, on its own server or an instance's."""
+    from core.integrations.integration_bridge_service import base_of
+    from core.integrations.opencti.client import SHARE_TOOL
+
+    return tool == SHARE_TOOL and "opencti" in (server, base_of(server))
+
+
+async def _share(server: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    # send() writes as the OpenCTI integration itself, so an instance's copy
+    # (still classed and gated) refuses rather than send through another platform.
+    if server != "opencti":
+        return {"error": "only the OpenCTI integration itself sends a case"}
+    from core.cases.opencti_send import share
+
+    return await share(args)
+
+
 # Returns (rows, handled). handled is False only when no active server carries
 # the name, which is the caller's cue to report it as the defect it is -- a tool
 # nothing implements is not a gap in visibility.
@@ -303,6 +321,10 @@ async def execute_mcp_tool(
             detail = _returned_error(result)
             if detail:
                 raise MCPFailure(UNDETERMINED, detail)
+    elif _opencti_share(server, tool):
+        # The send reads the case and the database, so the backend makes it; the
+        # gate has already held it as the outside tool it is (#6960).
+        result = await _share(server, args)
     else:
         from core.integrations.mcp.client import process_mcp_client
 

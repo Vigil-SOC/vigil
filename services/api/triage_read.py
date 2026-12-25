@@ -14,24 +14,30 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import (
+    DateTime,
     String,
     and_,
+    bindparam,
     case,
     cast,
     distinct,
     exists,
+    false,
     func,
     literal,
     null,
+    or_,
     select,
+    text,
 )
 from sqlalchemy.orm import aliased, noload
 
 from core.agents.projections import run_id_for
+from core.audit import trail
 from core.auth.permissions import case_read_clause
 from core.daemon_config import OrchestratorConfig
 from core.federation.lag import source_collection_lag
@@ -48,6 +54,7 @@ from core.findings.arrival_counts import (
 )
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
+from core.site import zone_findings
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     Case,
@@ -304,14 +311,15 @@ def _other_source():
     )
 
 
-def _rows(session, window: Window):
+def _rows(session, window: Window, only=None):
     """Every alert in range as one row, plus the schedule and ask rows.
 
     An alert's ``state`` comes from ``alert_group``. ``intake_id`` is its latest
     intake row, null when it has none: a queued row is always the latest, since
     only one may be queued per alert and a new row waits for the old to be decided.
     ``arrived_at`` is when the alert arrived (an Ask or schedule row's own
-    creation); with ``window`` set only rows that arrived in it are kept.
+    creation); with ``window`` set only rows that arrived in it are kept. ``only``
+    narrows the alerts to those matching a clause on ``Finding``.
     """
     newer = aliased(IntakeTrigger)
     alert = session.query(
@@ -320,7 +328,11 @@ def _rows(session, window: Window):
         Finding.severity.label("severity"),
         Finding.created_at.label("arrived_at"),
         alert_group().label("grp"),
+        Finding.noise_marked_by_kind.label("noise_kind"),
+        Finding.noise_marked_at.label("noise_at"),
     ).filter(is_evidence_finding())
+    if only is not None:
+        alert = alert.filter(only)
     if window is not None:
         start, end = window
         alert = alert.filter(Finding.created_at >= start, Finding.created_at < end)
@@ -361,6 +373,10 @@ def _rows(session, window: Window):
             alert.c.arrived_at.label("arrived_at"),
             # the strip leaves out an alert whose latest intake row was never offered
             IntakeTrigger.state.label("intake_state"),
+            # who dismissed it, and when: a run's noise mark, or triage's not-offered row
+            alert.c.noise_kind.label("noise_kind"),
+            alert.c.noise_at.label("noise_at"),
+            IntakeTrigger.reason.label("intake_reason"),
         )
         .select_from(alert)
         .outerjoin(
@@ -386,12 +402,46 @@ def _rows(session, window: Window):
         IntakeTrigger.decided_at,
         IntakeTrigger.created_at,
         IntakeTrigger.state,
+        cast(null(), String),
+        cast(null(), DateTime),
+        cast(null(), String),
     ).filter(IntakeTrigger.kind != "detection")
     if window is not None:
         others = others.filter(
             IntakeTrigger.created_at >= start, IntakeTrigger.created_at < end
         )
     return alerts.union_all(others).subquery("triage_rows")
+
+
+def _dismissed_by(rows, by: str, window: Window):
+    """Alerts now dismissed by agents (a run's noise mark, or triage's own dismissal)
+    or by people; ``window`` bounds when the dismissal was made, not when the alert arrived.
+    """
+
+    def within(column):
+        if window is None:
+            return column.isnot(None)
+        return and_(column >= window[0], column < window[1])
+
+    if by == "people":
+        return and_(
+            rows.c.state == NOISE_STATE,
+            rows.c.noise_kind == "analyst",
+            within(rows.c.noise_at),
+        )
+    run = and_(
+        rows.c.state == NOISE_STATE,
+        rows.c.noise_kind == "agent",
+        within(rows.c.noise_at),
+    )
+    # Triage writes no noise mark: its dismissal is a not-offered row with its own reason.
+    triage = and_(
+        rows.c.state == NOT_PICKED_UP,
+        rows.c.intake_state == "not_offered",
+        rows.c.intake_reason.startswith(dismissal_samples.TRIAGE_DISMISS_PREFIX),
+        within(rows.c.order_at),
+    )
+    return or_(run, triage)
 
 
 def _filtered(
@@ -401,7 +451,19 @@ def _filtered(
     source: Optional[str],
     state: Optional[str],
     drawn: Optional[date] = None,
+    by: Optional[str] = None,
+    window: Window = None,
+    finding_ids: Optional[set[str]] = None,
 ):
+    if finding_ids is not None:
+        # A zone's alerts (#7207); an empty set keeps none.
+        query = query.filter(
+            rows.c.finding_id.in_(sorted(finding_ids)) if finding_ids else false()
+        )
+    if by:
+        query = query.filter(
+            rows.c.kind == "detection", _dismissed_by(rows, by, window)
+        )
     if drawn is not None:
         # Alerts whose dismissal was drawn that UTC day, answered or not.
         start, end = dismissal_samples.day_bounds(drawn)
@@ -439,6 +501,9 @@ def _page_keys(
     config: OrchestratorConfig,
     groups: list[Group],
     drawn: Optional[date] = None,
+    by: Optional[str] = None,
+    window: Window = None,
+    finding_ids: Optional[set[str]] = None,
 ) -> tuple[list[RowKey], int]:
     """``(intake_id, finding_id, state)`` of the rows shown, in order, and how many rows match."""
     # The filters are equalities on the grouped columns, so the grouped counts
@@ -451,8 +516,9 @@ def _page_keys(
         and (not source or row_source == source)
     ]
     matched = sum(n for _, n in matching)
-    if drawn is not None:
-        # The sample is not one of the grouped columns, so count it directly.
+    scoped = drawn is not None or bool(by)
+    if scoped or finding_ids is not None:
+        # The sample, who dismissed it and the zone are not grouped columns, so count directly.
         matched = _filtered(
             session.query(func.count()).select_from(rows),
             rows,
@@ -460,7 +526,38 @@ def _page_keys(
             source,
             state,
             drawn,
+            by,
+            window,
+            finding_ids,
         ).scalar()
+    if drawn is not None:
+        # Few rows: one query, the unchecked dismissals first, then newest first.
+        unchecked = exists().where(
+            DismissalSample.finding_id == rows.c.finding_id,
+            DismissalSample.answer.is_(None),
+        )
+        keys = [
+            tuple(row)
+            for row in _filtered(
+                session.query(rows.c.intake_id, rows.c.finding_id, rows.c.state),
+                rows,
+                kind,
+                source,
+                state,
+                drawn,
+                by,
+                window,
+                finding_ids,
+            )
+            .order_by(
+                unchecked.desc(),
+                rows.c.order_at.desc().nullslast(),
+                rows.c.intake_id.nullsfirst(),
+                rows.c.finding_id,
+            )
+            .limit(ROW_CAP)
+        ]
+        return keys, matched
     # Every queued row, with only what rank_intake_row reads; never ORDER BY severity.
     # Not read at all when the counts say no matching row is queued.
     queued_rows = (
@@ -477,9 +574,12 @@ def _page_keys(
             kind,
             source,
             state,
-            drawn,
+            None,
+            by,
+            window,
+            finding_ids,
         ).order_by(rows.c.intake_id)
-        if any(row_state == "queued" for row_state, _ in matching)
+        if scoped or any(row_state == "queued" for row_state, _ in matching)
         else ()
     )
     queued = []
@@ -529,7 +629,10 @@ def _page_keys(
                 kind,
                 source,
                 state,
-                drawn,
+                None,
+                by,
+                window,
+                finding_ids,
             )
             .order_by(
                 rows.c.order_at.desc().nullslast(),
@@ -587,6 +690,9 @@ def _load(
                 "rescued_by": finding.rescued_by,
                 "rescue_reason": finding.rescue_reason,
                 "emulation": finding.emulation,
+                "noise_marked_at": finding.noise_marked_at,
+                "noise_marked_by": finding.noise_marked_by,
+                "noise_marked_by_kind": finding.noise_marked_by_kind,
             }
     # A rescue names who by username, as the audit trail does.
     rescuers = {f["rescued_by"] for f in findings.values() if f["rescued_by"]}
@@ -851,6 +957,60 @@ def _rescue(finding: Optional[dict]) -> Optional[dict]:
     }
 
 
+def _sample(finding: Optional[dict]) -> Optional[dict]:
+    """The alert's dismissal drawn for a check, or None. It outlives a rescue."""
+    sample = (finding or {}).get("sample")
+    if not sample:
+        return None
+    return {
+        "drawn_at": _iso(sample["drawn_at"]),
+        "kind": sample["kind"],
+        "run_id": sample["run_id"],
+        "reason": sample["reason"],
+        "answer": sample["answer"],
+        "answered_by": sample["answered_by"],
+        "answered_at": _iso(sample["answered_at"]),
+    }
+
+
+def _dismissal(row: dict, finding: Optional[dict]) -> Optional[dict]:
+    """Who dismissed the alert now, and what permitted it. ``permitted`` is read from the
+    trail entry a run's dismissal writes; null when none was recorded (a dismissal made
+    before it was kept, and every triage dismissal), and never inferred."""
+    finding = finding or {}
+    kind = finding.get("noise_marked_by_kind")
+    # a mark of no recorded kind is not claimed for agents or for people
+    if (
+        row["state"] == NOISE_STATE
+        and finding.get("noise_marked_at")
+        and kind in ("agent", "analyst")
+    ):
+        agent = kind == "agent"
+        entry = finding.get("dismiss_entry") if agent else None
+        return {
+            "by": "agent" if agent else "person",
+            "who": finding.get("noise_marked_by"),
+            "at": _iso(finding["noise_marked_at"]),
+            "run_id": entry and entry["run_id"],
+            "permitted": entry and entry["permitted"],
+            "permitted_error": finding.get("dismiss_entry_error") if agent else None,
+        }
+    reason = row.get("reason") or ""
+    if row["state"] == NOT_PICKED_UP and reason.startswith(
+        dismissal_samples.TRIAGE_DISMISS_PREFIX
+    ):
+        decided = row.get("decided_at")
+        return {
+            "by": "triage",
+            "who": None,
+            "at": _iso(decided if isinstance(decided, datetime) else None),
+            "run_id": None,
+            "permitted": None,
+            "permitted_error": None,
+        }
+    return None
+
+
 def _threat_intel_check(finding: Optional[dict]) -> Optional[dict]:
     """The daemon's threat-intel outcome as stored; None when none was recorded."""
     enrichment = ((finding or {}).get("ai_enrichment") or {}).get("enrichment")
@@ -928,6 +1088,8 @@ def _present(
         "description": finding.get("description") if finding else None,
         "triage": _triage(finding) if kind == "detection" else None,
         "rescue": _rescue(finding) if kind == "detection" else None,
+        "dismissal": _dismissal(row, finding) if kind == "detection" else None,
+        "dismissal_sample": _sample(finding) if kind == "detection" else None,
         "threat_intel_check": (
             _threat_intel_check(finding) if kind == "detection" else None
         ),
@@ -1026,6 +1188,20 @@ def _finding_view(finding: dict) -> dict:
     }
 
 
+def _demo_sample(finding: dict) -> Optional[dict]:
+    """The demo finding's drawn dismissal, with its times read as dates."""
+    from core.findings.demo_reads import parse_utc
+
+    sample = finding.get("dismissal_sample")
+    if not sample:
+        return None
+    return {
+        **sample,
+        "drawn_at": parse_utc(sample["drawn_at"]),
+        "answered_at": parse_utc(sample.get("answered_at")),
+    }
+
+
 def _demo_triage(
     findings: list[dict],
     cases: list[dict],
@@ -1036,10 +1212,15 @@ def _demo_triage(
     range: str,
     window: Window,
     now: datetime,
+    drawn: Optional[date] = None,
+    by: Optional[str] = None,
+    finding_ids: Optional[set[str]] = None,
 ) -> dict:
     """One detection row per demo finding, in Overview's groups: dismissed, a linked case counts as launched, else not picked up.
 
-    With ``window`` set only findings that arrived in it are rows.
+    With ``window`` set only findings that arrived in it are rows, as the live read
+    does; ``drawn`` and ``by`` read as live: not bounded by arrival, ``by`` bounded
+    by when the alert was dismissed.
     """
     from core.findings.demo_reads import (
         _noise,
@@ -1069,20 +1250,21 @@ def _demo_triage(
             continue
         case = linked.get(finding_id)
         created = _when(finding)
-        if window is not None and not in_window(created, window):
-            continue
         decided = parse_utc(case.get("created_at")) if case else None
         view = _finding_view(finding)
-        view["noise_marked_at"] = _noise(finding)
+        dismissed = _noise(finding)
+        # the noise mark as stored, for who dismissed it and when
+        view["noise_marked_at"] = parse_utc(finding.get("noise_marked_at"))
+        view["noise_marked_by"] = finding.get("noise_marked_by")
+        view["noise_marked_by_kind"] = finding.get("noise_marked_by_kind")
+        view["sample"] = _demo_sample(finding)
         case_id = case.get("case_id") if case else None
         built.append(
             {
                 "id": index,
                 "kind": "detection",
                 "state": (
-                    NOISE_STATE
-                    if view["noise_marked_at"]
-                    else "launched" if case else NOT_PICKED_UP
+                    NOISE_STATE if dismissed else "launched" if case else NOT_PICKED_UP
                 ),
                 "source": view["data_source"] or UNKNOWN_SOURCE,
                 "priority": None,
@@ -1097,6 +1279,9 @@ def _demo_triage(
             }
         )
 
+    # counts and the strip count by arrival; a drawn or by list is not bounded by it
+    pool = built
+    built = [row for row in pool if in_window(row["created_at"], window)]
     counts_kind: dict[str, int] = {}
     counts_source: dict[str, int] = {}
     counts_state: dict[str, int] = {}
@@ -1126,12 +1311,32 @@ def _demo_triage(
     for row in built:
         arrivals[row["source"]] = arrivals.get(row["source"], 0) + 1
 
+    scoped = drawn is not None or bool(by)
+
+    def _demo_kept(row: dict) -> bool:
+        view = row["_finding"]
+        sample = view["sample"]
+        if drawn is not None and not (sample and sample["drawn_at"].date() == drawn):
+            return False
+        if by:
+            person = "agent" if by == "agents" else "analyst"
+            marked = view["noise_marked_at"]
+            return (
+                row["state"] == NOISE_STATE
+                and view["noise_marked_by_kind"] == person
+                and marked is not None
+                and in_window(marked, window)
+            )
+        return True
+
     selected = [
         row
-        for row in built
+        for row in (pool if scoped else built)
         if (not kind or row["kind"] == kind)
         and (not state or row["state"] == state)
         and (not source or row["source"] == source)
+        and (not scoped or _demo_kept(row))
+        and (finding_ids is None or row["finding_id"] in finding_ids)
     ]
     queued = [row for row in selected if row["state"] == "queued"]
     queued.sort(
@@ -1150,6 +1355,11 @@ def _demo_triage(
             row["id"],
         )
     )
+    if drawn is not None:
+        # unchecked dismissals first; the sort is stable, so each keeps its order
+        decided_rows.sort(
+            key=lambda row: row["_finding"]["sample"]["answer"] is not None
+        )
     shown = (queued + decided_rows)[:ROW_CAP]
     link_configs: dict[str, dict[str, str]] = {}
     presented = [
@@ -1157,8 +1367,26 @@ def _demo_triage(
         for row in shown
     ]
     denominator = len(offered)
+    # the check of the demo's drawn dismissals, as live reads it
+    drawn_here = [
+        sample
+        for row in pool
+        if (sample := row["_finding"]["sample"])
+        and (drawn is None or sample["drawn_at"].date() == drawn)
+    ]
+    answered = [one for one in drawn_here if one["answer"]]
     return {
         "rows": presented,
+        "dismissal_samples": {
+            "drawn": len(drawn_here),
+            "unanswered": len(drawn_here) - len(answered),
+            "answered": len(answered),
+            "wrong": sum(
+                1 for one in answered if one["answer"] == dismissal_samples.REAL
+            ),
+            "note": dismissal_samples.NOT_COUNTED,
+            "drawn_on": drawn.isoformat() if drawn else None,
+        },
         "matched": len(selected),
         "strip": {
             "picked_up": {
@@ -1195,6 +1423,94 @@ def _demo_triage(
     }
 
 
+def _samples(session, finding_ids: set[str]) -> dict[str, dict]:
+    """The shown alerts' drawn dismissals, in one read. An unreadable list is none:
+    the counts line says so."""
+    if not finding_ids:
+        return {}
+    try:
+        with session.begin_nested():
+            found = session.query(DismissalSample).filter(
+                DismissalSample.finding_id.in_(finding_ids)
+            )
+            samples = {
+                one.finding_id: {
+                    col: getattr(one, col)
+                    for col in (
+                        "drawn_at",
+                        "kind",
+                        "run_id",
+                        "reason",
+                        "answer",
+                        "answered_by",
+                        "answered_at",
+                    )
+                }
+                for one in found
+            }
+            # An answer names the person by username, as a rescue does.
+            ids = {one["answered_by"] for one in samples.values() if one["answered_by"]}
+            names = (
+                dict(
+                    session.query(User.user_id, User.username).filter(
+                        User.user_id.in_(ids)
+                    )
+                )
+                if ids
+                else {}
+            )
+            for one in samples.values():
+                one["answered_by"] = names.get(one["answered_by"], one["answered_by"])
+            return samples
+    except Exception as exc:  # noqa: BLE001
+        logger.error("could not read the dismissal samples: %s", exc)
+        return {}
+
+
+_DISMISS_ENTRIES = text(
+    "SELECT payload->>'finding_id', payload->>'run_id', payload->'permitted'->>'text'"
+    " FROM public.audit_trail"
+    " WHERE payload->>'action' = :action AND occurred_at >= :since"
+    " AND payload->>'finding_id' IN :ids ORDER BY seq"
+).bindparams(bindparam("ids", expanding=True))
+
+
+def _dismiss_entries(session, findings: dict[str, dict]) -> None:
+    """Attach the ``finding.dismiss`` entry to each shown alert an agent dismissed.
+
+    One read of the trail, for those alerts only and no earlier than the first mark
+    (the trail has no index on the finding). A failed read is said, not read as none.
+    """
+    marked = {
+        fid: f["noise_marked_at"]
+        for fid, f in findings.items()
+        if f.get("noise_marked_by_kind") == "agent" and f.get("noise_marked_at")
+    }
+    if not marked:
+        return
+    # The entry is written in the transaction that marks, so a margin covers the clock.
+    since = min(marked.values()) - timedelta(hours=1)
+    try:
+        with session.begin_nested():
+            for fid, run_id, permitted in session.execute(
+                _DISMISS_ENTRIES,
+                {
+                    "action": trail.ACTION_FINDING_DISMISS,
+                    "since": _naive(since).replace(tzinfo=timezone.utc),
+                    "ids": sorted(marked),
+                },
+            ):
+                # the latest entry for an alert is its current dismissal
+                findings[fid]["dismiss_entry"] = {
+                    "run_id": run_id,
+                    "permitted": permitted,
+                }
+    except Exception as exc:  # noqa: BLE001
+        logger.error("could not read the dismissal entries: %s", exc)
+        for fid in marked:
+            findings[fid]["dismiss_entry_error"] = "The audit trail could not be read"
+
+
 def _sample_stats(session, drawn: Optional[date]) -> dict:
     """The check of agents' dismissals, or ``error`` when it could not be read: a
     failed read never reads as zero. Its own savepoint, so a failure leaves the
@@ -1222,6 +1538,8 @@ def triage_payload(
     now: Optional[datetime] = None,
     range: str = "today",
     drawn: Optional[date] = None,
+    by: Optional[str] = None,
+    zone: Optional[str] = None,
 ) -> dict:
     """Queued rows by ``rank_intake_row``, then decided rows newest first.
 
@@ -1230,7 +1548,14 @@ def triage_payload(
     every row. One window bounds every count.
 
     ``drawn`` keeps the alerts whose dismissal was drawn for a check that UTC day
-    (answered ones stay) and narrows ``dismissal_samples`` to the same day.
+    (answered ones stay, unchecked first) and narrows ``dismissal_samples`` to the same
+    day, whenever the alert arrived. ``by`` (``agents`` or ``people``) keeps the alerts
+    now dismissed by them; the period then bounds when they were dismissed, not when
+    they arrived. The strip and counts keep counting by arrival.
+
+    ``zone`` keeps the alerts whose finding the declared site places in that
+    zone (``core.site.place``, #7207), narrowing the rows as kind, source and
+    state do; ``core.site.UnknownZone`` when no zone has that name.
     """
     if now is None:
         now = utcnow()
@@ -1254,6 +1579,18 @@ def triage_payload(
             range=range,
             window=window,
             now=now,
+            drawn=drawn,
+            by=by,
+            finding_ids=(
+                None
+                if zone is None
+                else zone_findings(
+                    zone,
+                    lambda: [
+                        (f.get("finding_id"), f.get("entity_context")) for f in findings
+                    ],
+                )
+            ),
         )
     config = OrchestratorConfig()
     with get_db_manager().session_scope() as session:
@@ -1264,10 +1601,45 @@ def triage_payload(
         groups = _groups(session, rows)
         counts = _counts(groups)
         strip = _strip(session, groups, counts, window)
+        # The list a drawn or by filter asks for is not bounded by arrival.
+        scoped = drawn is not None or bool(by)
+        only = None
+        if drawn is not None:
+            start, end = dismissal_samples.day_bounds(drawn)
+            only = Finding.finding_id.in_(
+                select(DismissalSample.finding_id).where(
+                    DismissalSample.drawn_at >= start, DismissalSample.drawn_at < end
+                )
+            )
+        scoped_rows = _rows(session, None, only) if scoped else rows
+        zone_ids = (
+            None
+            if zone is None
+            else zone_findings(
+                zone,
+                lambda: session.query(Finding.finding_id, Finding.entity_context)
+                .filter(Finding.finding_id.in_(select(scoped_rows.c.finding_id)))
+                .all(),
+            )
+        )
         keys, matched = _page_keys(
-            session, rows, kind, source, state, now, config, groups, drawn
+            session,
+            scoped_rows,
+            kind,
+            source,
+            state,
+            now,
+            config,
+            groups,
+            drawn,
+            by,
+            window,
+            zone_ids,
         )
         shown, findings, workflows, case_ids = _load(session, keys)
+        for fid, sample in _samples(session, set(findings)).items():
+            findings[fid]["sample"] = sample
+        _dismiss_entries(session, findings)
         samples = _sample_stats(session, drawn)
     link_configs: dict[str, dict[str, str]] = {}
     presented = []

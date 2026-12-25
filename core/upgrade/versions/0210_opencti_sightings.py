@@ -1,12 +1,12 @@
-"""A close names its closer's kind: a run id on the row, and a channel per door (#7056).
+"""The sighting Vigil keeps in OpenCTI for each confirmed indicator (#7247).
 
-Chains after ``0208_dismissal_samples``.
+Chains after ``0209_opencti_share_irreversible``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0209_closer_kind"
-down_revision = "0208_dismissal_samples"
+revision = "0210_opencti_sightings"
+down_revision = "0209_opencti_share_irreversible"
 
 
 def upgrade() -> None:

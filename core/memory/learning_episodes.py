@@ -39,7 +39,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from sqlalchemy import String, and_, cast, exists, func, not_, or_, select, tuple_
+from sqlalchemy import (
+    String,
+    and_,
+    cast,
+    exists,
+    func,
+    not_,
+    or_,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.orm import Session
 
 from core.agents.mcp_tools import MCPFailure
@@ -53,6 +64,7 @@ from core.detections.reconstruction import (
     steps_from_dispatch_results,
 )
 from core.detections.tools import get_security_detection_tools
+from core.ingestion.sample_alerts import practice_case_sql
 from core.memory.recall import attach_sources, gap_row, iso, verdict_row
 from core.storage.models import Case, WorkflowRun
 from core.storage.models.episodic import (
@@ -110,6 +122,17 @@ _OPEN_CASE_ONLY = and_(
         )
     ),
 )
+
+# Practice (epic #7196) writes a marker and nothing else, and is no episode: a
+# practice case, or a hunt whose run is practice (is_practice_run, in SQL).
+_M = EpisodicDistilMarker.__tablename__
+_NOT_PRACTICE = text(f"""NOT ({_M}.investigation_kind = 'case'
+        AND {practice_case_sql(f"{_M}.investigation_id")})
+    AND NOT ({_M}.investigation_kind = 'hunt' AND EXISTS (
+        SELECT 1 FROM workflow_runs AS pr
+        WHERE pr.run_id = CAST({_M}.origin_run_id AS text)
+          AND (pr.trigger_context->>'practice' = 'true'
+               OR {practice_case_sql("pr.trigger_context->>'case_id'")})))""")
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -219,6 +242,7 @@ def _distil_page(
         marker.concluded_at >= start,
         marker.concluded_at <= end,
         _OPEN_CASE_ONLY,
+        _NOT_PRACTICE,
     )
     with unit_of_work(session) as db:
         total = db.scalar(select(func.count()).select_from(marker).where(*window)) or 0
@@ -471,6 +495,7 @@ def _marker_episodes(
             select(marker).where(
                 tuple_(marker.investigation_kind, marker.investigation_id).in_(pairs),
                 _OPEN_CASE_ONLY,
+                _NOT_PRACTICE,
             )
         ).all()
         by_pair = {(m.investigation_kind, m.investigation_id): m for m in markers}

@@ -34,6 +34,7 @@ from typing import (
 from sqlalchemy import String, cast
 
 from core.detections.reconstruction import LAG, _entities_from_context, reconstruct
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.memory.entity_keys import normalise_keys
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -106,17 +107,21 @@ def read_alert_labels(
 ) -> AlertLabels:
     """Scope by ``context``: empty is every alert, a case id is that case, else a label
     match; with ``since``, only alerts stored at or after it. A case the caller may
-    not read is no case: ``context`` is then a label match, as an unknown id is."""
+    not read is no case: ``context`` is then a label match, as an unknown id is.
+    Practice alerts (samples, probes) are not the site's and are left out."""
     # Here, not at import: core.auth needs the JWT secret, which image builds lack.
     from core.auth.permissions import may_read_case
 
     with get_db_manager().session_scope() as session:
         case = session.get(Case, context) if context else None
         is_case = case is not None and may_read_case(case)
+        real = session.query(Finding.finding_id).filter(
+            Finding.data_source.notin_(PRACTICE_SOURCES)
+        )
         rows = session.query(
             FindingMitrePrediction.finding_id, FindingMitrePrediction.technique_id
-        )
-        total = session.query(Finding.finding_id)
+        ).filter(FindingMitrePrediction.finding_id.in_(real.subquery().select()))
+        total = real
         if since is not None:
             stored_since = session.query(Finding.finding_id).filter(
                 Finding.created_at >= _naive_utc(since)
@@ -633,8 +638,8 @@ def reconstruct_verdict(
             "cut off, so whether a rule alerted is unknown"
         ), {}
     step = {**v["entities"], "started_at": v["first_seen"], "ended_at": v["last_seen"]}
-    # A probe is Vigil checking itself, not a rule alerting.
-    alerts = [f for f in findings if f.get("data_source") != "probe"]
+    # A practice alert (a probe, a sample) is not a rule alerting on the site.
+    alerts = [f for f in findings if f.get("data_source") not in PRACTICE_SOURCES]
     return None, reconstruct([step], alerts)["steps"][0]
 
 

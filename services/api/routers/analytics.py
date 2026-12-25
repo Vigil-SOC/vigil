@@ -9,9 +9,10 @@ This module exposes analytics data including:
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 
 from core.auth.permissions import (
     missing_permission,
@@ -66,6 +67,57 @@ def get_analytics_agreement(
     """
     start_time, end_time = get_time_range(time_range)
     return get_agent_agreement(db, start_time, end_time)
+
+
+class CloseCountKind(BaseModel):
+    kind: str
+    word: str
+    count: int
+
+
+class CloseCountCase(BaseModel):
+    """A case's entries; a case the caller can't read has only ``restricted`` and ``count``."""
+
+    case_id: Optional[str] = None
+    title: Optional[str] = None
+    count: int
+    kinds: Optional[List[str]] = None
+    words: Optional[str] = None
+    restricted: bool = False
+
+
+class CloseCountTally(BaseModel):
+    total: int
+    by_kind: List[CloseCountKind]
+    cases: List[CloseCountCase]
+
+
+class CloseCountsResponse(BaseModel):
+    days: int
+    held: CloseCountTally
+    closed_over: CloseCountTally
+
+
+@router.get(
+    "/analytics/close-counts",
+    response_model=CloseCountsResponse,
+    dependencies=[permission_gate("cases.read")],
+)
+def get_close_counts(*, db: OptionalUnitOfWorkSession) -> Dict[str, Any]:
+    """Agent closes held by the close check, by what held them, and closes made
+    over open work, over the last 30 days, each with its cases (#7153).
+
+    From ``audit_trail`` alone. A case the caller can't read is counted but
+    shown with no id, title or kinds. The dev-mode local account's closes are
+    left out. In demo mode, worked out from the demo cases.
+    """
+    from core.cases.close_counts import close_counts, demo_close_counts
+
+    if is_demo_mode():
+        return demo_close_counts(load_demo()[1])
+    if db is None:
+        raise HTTPException(status_code=503, detail="The database is not open")
+    return close_counts(db)
 
 
 @router.get("/analytics")

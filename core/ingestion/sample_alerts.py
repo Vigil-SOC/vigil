@@ -11,6 +11,10 @@ every severity, so the queue shows both verdicts. ``office`` matches
 ``data/site-examples/office`` and ``plant`` matches ``data/site-examples/plant``.
 Addresses are from the documentation ranges (RFC 5737, RFC 3849) and names are
 examples.
+
+This module also holds the one definition of practice data (epic #7196): alerts
+that are not the site's own. Vigil triages and shows them, but no learned record
+or figure about the site counts them.
 """
 
 from datetime import datetime, timedelta
@@ -19,6 +23,99 @@ from typing import Any, Dict, List, Literal, Optional, get_args
 from core.time import utcnow
 
 SAMPLE_DATA_SOURCE = "vigil-sample"
+# services/daemon/probes.py:PROBE_DATA_SOURCE; core cannot import services.
+PROBE_DATA_SOURCE = "probe"
+# The practice sources: findings with one of these are not the site's data.
+PRACTICE_SOURCES = (SAMPLE_DATA_SOURCE, PROBE_DATA_SOURCE)
+_PRACTICE_IN = "(" + ", ".join(f"'{s}'" for s in PRACTICE_SOURCES) + ")"
+
+
+def is_practice_source(data_source: Optional[str]) -> bool:
+    return data_source in PRACTICE_SOURCES
+
+
+def practice_finding_sql(alias: str = "findings") -> str:
+    """SQL true when the finding row ``alias`` is practice."""
+    return f"({alias}.data_source IN {_PRACTICE_IN})"
+
+
+def practice_case_sql(case_id: str) -> str:
+    """SQL true when the case whose id is the expression ``case_id`` is practice:
+    it holds at least one finding and every finding on it is practice (the rule
+    ``delete_findings_from_source`` uses). Read live, so a real finding merged in
+    later makes the case real."""
+    return (
+        f"(EXISTS (SELECT 1 FROM case_findings pcf WHERE pcf.case_id = {case_id})"
+        " AND NOT EXISTS (SELECT 1 FROM case_findings pcf"
+        " JOIN findings pf ON pf.finding_id = pcf.finding_id"
+        f" WHERE pcf.case_id = {case_id}"
+        f" AND (pf.data_source IS NULL OR pf.data_source NOT IN {_PRACTICE_IN})))"
+    )
+
+
+def is_practice_case(session: Any, case_id: Any) -> bool:
+    from sqlalchemy import text
+
+    return bool(
+        session.execute(
+            text(f"SELECT {practice_case_sql('CAST(:case_id AS varchar)')}"),
+            {"case_id": str(case_id)},
+        ).scalar()
+    )
+
+
+def is_practice_run(session: Any, trigger_context: Optional[Dict[str, Any]]) -> bool:
+    """A run is practice when it was stamped so (started in demo mode) or its
+    ``case_id`` names a practice case."""
+    ctx = trigger_context if isinstance(trigger_context, dict) else {}
+    if ctx.get("practice") is True:
+        return True
+    case_id = ctx.get("case_id")
+    return bool(case_id) and is_practice_case(session, case_id)
+
+
+def is_practice_action(
+    session: Any, case_ids: List[str], trigger_context: Optional[Dict[str, Any]]
+) -> bool:
+    """An act (an approval row) is practice when every case it is on is practice,
+    or, on no case, when its run is. A run stamped practice makes its acts practice
+    whatever they name. A practice act is decided but never carried out (#7216)."""
+    ctx = trigger_context if isinstance(trigger_context, dict) else {}
+    if ctx.get("practice") is True:
+        return True
+    if case_ids:
+        return all(is_practice_case(session, c) for c in case_ids)
+    return is_practice_run(session, ctx)
+
+
+def practice_action_sql(alias: str = "approval_actions") -> str:
+    """SQL form of ``is_practice_action`` for the approval row ``alias``. A decided
+    practice act is stamped (``execution_result.state`` or ``parameters.practice``)
+    with the Python test's answer; otherwise its cases are ``parameters.case_ids``
+    (else ``case_id``), else its run's ``case_id``."""
+    p = f"{alias}.parameters"
+    ctx = (
+        "(SELECT pr.trigger_context FROM workflow_runs pr WHERE pr.run_id = "
+        f"COALESCE({alias}.workflow_run_id, {p}->>'run_id'))"
+    )
+    ids = (
+        f"(CASE WHEN jsonb_typeof({p}->'case_ids') = 'array'"
+        f" AND jsonb_array_length({p}->'case_ids') > 0 THEN {p}->'case_ids'"
+        f" WHEN COALESCE({p}->>'case_id', '') <> ''"
+        f" THEN jsonb_build_array({p}->>'case_id') END)"
+    )
+    run_case = f"({ctx}->>'case_id')"
+    return (
+        f"(COALESCE({p}->>'practice', '') = 'true'"
+        f" OR COALESCE({alias}.execution_result->>'state', '') = 'practice'"
+        f" OR COALESCE({ctx}->>'practice', '') = 'true'"
+        f" OR ({ids} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM"
+        f" jsonb_array_elements_text({ids}) pc(case_id)"
+        f" WHERE NOT {practice_case_sql('pc.case_id')}))"
+        f" OR ({ids} IS NULL AND COALESCE({run_case}, '') <> ''"
+        f" AND {practice_case_sql(run_case)}))"
+    )
+
 
 # (minutes before load, fields). finding_id and external_id are fixed, so a
 # second load while the first is still there skips instead of duplicating.

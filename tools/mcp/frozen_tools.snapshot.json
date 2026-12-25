@@ -1024,6 +1024,18 @@
         "title": "Case Id",
         "type": "string"
       },
+      "close_over_open_work": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Close Over Open Work"
+      },
       "description": {
         "anyOf": [
           {
