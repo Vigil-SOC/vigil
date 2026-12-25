@@ -987,9 +987,7 @@ def merge_record(
             "after_close": mark,
             **disagrees,
             **(
-                {"replaced_text": r}
-                if (r := _replaced_text(entry)) is not None
-                else {}
+                {"replaced_text": r} if (r := _replaced_text(entry)) is not None else {}
             ),
             "_seq": 0,
         }
