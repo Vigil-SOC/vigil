@@ -6,7 +6,7 @@ import { closureLabel, storedCategory, type CaseClosureView } from './useCases'
 
 export type CaseConflict = Schema<'CaseFieldConflict'>
 type ConflictField = CaseConflict['field']
-type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & { closed_at?: string | null; outcome?: string | null }
+type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & { closed_at?: string | null; concluded_at?: string | null; outcome?: string | null }
 
 // The console offers Open and Closed only (#7153); a stored new or investigating case reads as Open.
 export const CASE_STATUS_OPTIONS = [
@@ -28,7 +28,7 @@ export const CASE_PRIO_OPTIONS: { value: CaseRow['prio']; label: string }[] = [
 /** "Closed <time> by <who>"; a missing or unparseable time is dropped. A Jira close is "Closed from Jira" by the resolver stored as `jira:<name>`. */
 function closedBy(closure: ShownClose | null): string {
   if (!closure) return ''
-  const at = utcDayClock(closure.closed_at)
+  const at = utcDayClock(closure.concluded_at ?? closure.closed_at) // the closer's own conclusion
   const time = at ? ` ${at}` : ''
   if (closure.closed_by_kind === 'jira') {
     const name = closure.closed_by.replace(/^jira:/, '')
@@ -53,6 +53,7 @@ const CONFLICT_NAME: Record<ConflictField, string> = {
   priority: 'The priority',
   assignee: 'The assignee',
   closed_at: 'The close',
+  concluded_at: 'The conclusion',
   unsettled: 'The open work',
 }
 
@@ -64,13 +65,12 @@ export function conflictValue(field: ConflictField, value: string): string {
 }
 
 function changeText(conflict: CaseConflict): string {
-  if (conflict.field !== 'closed_at') {
+  if (conflict.field !== 'closed_at' && conflict.field !== 'concluded_at') {
     return `${CONFLICT_NAME[conflict.field]} changed from ${conflictValue(conflict.field, conflict.expected ?? '')} to ${conflictValue(conflict.field, conflict.current ?? '')}.`
   }
   // Not its time: two closes often fall in the same minute, and the line below names the standing one.
-  return conflict.current === 'reopened'
-    ? 'The close you were looking at was undone: the case was reopened.'
-    : 'The close you were looking at has been replaced.'
+  if (conflict.current === 'reopened') return 'The close you were looking at was undone: the case was reopened.'
+  return conflict.field === 'concluded_at' ? 'The conclusion you were looking at has been replaced.' : 'The close you were looking at has been replaced.'
 }
 
 /** A refused write: what moved, who decided what and when, and the caller's way on.
@@ -85,7 +85,7 @@ export function CaseConflicts({ conflicts, lead, yours, actions, children }: {
   /** Buttons for the whole write. */
   children?: ReactNode
 }) {
-  const shown = conflicts.some((c) => c.field === 'status') ? conflicts.filter((c) => c.field !== 'closed_at') : conflicts
+  const shown = conflicts.some((c) => c.field === 'status') ? conflicts.filter((c) => c.field !== 'closed_at' && c.field !== 'concluded_at') : conflicts
   return (
     <div role="alert" className="case-edit-conflicts">
       <p>{lead}</p>
