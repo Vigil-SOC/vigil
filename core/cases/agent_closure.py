@@ -362,6 +362,7 @@ def record_close(
     run_id: Optional[str] = None,
     no_conclusion: bool = False,
     authority: Optional[dict] = None,
+    from_case: Optional[str] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -381,7 +382,8 @@ def record_close(
     ``run_id`` is a run's own close; otherwise the bound run's.
     ``no_conclusion`` marks a case created closed. ``stood`` is a person's
     conclusion that stood over this close's ``category`` (#7004), in the shape
-    of ``replaces``.
+    of ``replaces``. ``from_case`` is the case whose run corrected the
+    conclusion of this still-closed case (#7170).
     """
     from core.cases import case_alarm
 
@@ -423,6 +425,8 @@ def record_close(
         payload["no_conclusion"] = True
     if by_model and authority:
         payload["authority"] = authority
+    if from_case:
+        payload["from_case"] = from_case
     trail.append(
         session,
         payload,

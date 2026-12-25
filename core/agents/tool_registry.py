@@ -1416,6 +1416,11 @@ def challenge_conclusion(
     ids = list(
         dict.fromkeys(str(i).strip()[:100] for i in finding_ids or [] if str(i).strip())
     )[:50]
+    # Another case, closed: held on this run until its attack is upheld (#7170).
+    if case_id != _own_case() and (
+        held := _held_challenge(claims.run_id, case_id, conclusion, evidence, ids)
+    ):
+        return held
     from core.cases.case_workflow_service import CaseWorkflowService
 
     try:
@@ -1446,6 +1451,50 @@ def challenge_conclusion(
         "message": f"{said}. The person's conclusion stands "
         f"({stood.get('category')}, by {done['author']}) until a "
         "person answers it; no agent may close the case meanwhile.",
+    }
+
+
+def _held_challenge(
+    run_id: str, case_id: str, conclusion: str, evidence: str, ids: list
+) -> Optional[Args]:
+    """The answer to a challenge of another, closed case (#7170), or None while
+    the case is open: that one takes #7005's path."""
+    from core.cases import held_challenges
+    from core.cases.closure import closure_says_real
+    from core.storage.models import Case, CaseClosureInfo
+
+    with service_session() as session:
+        case = session.get(Case, case_id)
+        if case is None or case.status != "closed":
+            return None
+        closure = session.get(CaseClosureInfo, case_id)
+        standing = closure.closure_category if closure else None
+    if closure_says_real(conclusion) is not True:
+        return {
+            "error": f"{case_id} is closed and not this run's case: a challenge to "
+            "it must conclude an attack (attack_confirmed or attack_blocked). "
+            "Nothing was changed.",
+            "code": "not_attack",
+        }
+    if closure_says_real(standing) is not False:
+        return {
+            "error": f"{case_id} is closed as {standing or 'nothing'}, which does "
+            "not say there was no attack, so there is nothing for an attack "
+            "verdict to correct. Nothing was changed.",
+            "code": "not_no_attack",
+        }
+    held_challenges.hold(
+        run_id,
+        held_challenges.held_call(case_id, conclusion, evidence, ids, standing),
+    )
+    return {
+        "success": True,
+        "case_id": case_id,
+        "held": True,
+        "message": f"Held on this run; {case_id} was not changed and stays closed. "
+        "It takes effect only if this run ends with a malicious verdict that "
+        "review upholds: then an agent's conclusion is corrected where autonomy "
+        "allows it, and any other is put in question for a person.",
     }
 
 

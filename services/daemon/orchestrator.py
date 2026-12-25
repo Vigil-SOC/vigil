@@ -154,6 +154,7 @@ from services.daemon.plan_generator import (
     _infer_title,
     generate_initial_context,
     generate_initial_state,
+    linked_closed_section,
     select_workflow,
 )
 from services.daemon.workdir import WorkdirManager
@@ -2982,6 +2983,22 @@ class Orchestrator:
             for finding in findings if trigger_type == "finding" else findings[:1]:
                 await self._link_related_cases(
                     inv_record["case_id"], finding, open_links or []
+                )
+            # The brief names the closed cases just linked (#7170).
+            section = await asyncio.to_thread(
+                linked_closed_section, inv_record["case_id"]
+            )
+            if section:
+                brief = self.workdir.read_file(inv_id, "context.md") or ""
+                head, notes, tail = brief.rpartition("## Progress Notes")
+                self.workdir.write_file(
+                    inv_id,
+                    "context.md",
+                    (
+                        f"{head}{section.rstrip()}\n\n{notes}{tail}"
+                        if notes
+                        else f"{brief}\n{section}\n"
+                    ),
                 )
 
         if not self._dry_run() and not shutting_down:

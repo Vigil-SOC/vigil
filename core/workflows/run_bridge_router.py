@@ -20,7 +20,7 @@ from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
-from core.cases import case_alarm, ticket_resolution
+from core.cases import case_alarm, held_challenges, ticket_resolution
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.closure import (
     CHANNEL_AGENT,
@@ -613,6 +613,8 @@ def _deliver(
                 run_id,
                 conclusion=case_alarm.INVESTIGATED,
             )
+            # The run's held challenges to other, closed cases are decided (#7170).
+            step("held_challenges", held_challenges.decide, run_id, origin)
         # A lesser alarm, or a proven hypothesis, tells its case's owner or team once.
         if update.outcome == "completed":
             step("need", _tell_need, origin, run_id)
@@ -641,6 +643,10 @@ def _deliver(
     # route), so by the time its terminal arrives the case and RCA are usually
     # already teed up; the case is keyed on the handoff and the RCA on the trigger,
     # so re-sending them here is a safety net rather than a second of either.
+    # Any other ending drops them, writing nothing on those cases (#7170). Kept
+    # for a retry when the case was unread or a decision failed.
+    if not {"case", "held_challenges"} & set(failed):
+        step("held_dropped", held_challenges.drop, run_id)
     step("trail", note_terminal, run_id, update.outcome, update.summary or "")
 
     start_rca = _source_is_hunt(run_id)
