@@ -362,6 +362,7 @@ def record_close(
     run_id: Optional[str] = None,
     no_conclusion: bool = False,
     authority: Optional[dict] = None,
+    closed_over: Optional[list] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -381,7 +382,8 @@ def record_close(
     ``run_id`` is a run's own close; otherwise the bound run's.
     ``no_conclusion`` marks a case created closed. ``stood`` is a person's
     conclusion that stood over this close's ``category`` (#7004), in the shape
-    of ``replaces``.
+    of ``replaces``. ``closed_over`` is what a person's or outside caller's
+    close went over (#7151), each item without its reason text.
     """
     from core.cases import case_alarm
 
@@ -423,6 +425,13 @@ def record_close(
         payload["no_conclusion"] = True
     if by_model and authority:
         payload["authority"] = authority
+    if closed_over:
+        from core.cases.close_check import recorded
+
+        payload["closed_over"] = [recorded(i) for i in closed_over]
+        # The dev-mode bypass closes as a person, labelled the local account.
+        if closer_is_person() and close_channel() != CHANNEL_COOKIE:
+            payload["local_account"] = True
     trail.append(
         session,
         payload,

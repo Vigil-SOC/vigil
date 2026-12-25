@@ -8,7 +8,7 @@ under ``services/api/routers/`` because every module there must export a
 
 from typing import Any, List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from core.storage.schemas.base import OptDateTime
 from core.storage.schemas.case import CaseSchema, CaseTeam
@@ -147,6 +147,26 @@ class CaseCloseStopsResponse(BaseModel):
     runs: List[CaseCloseStop]
 
 
+class UnsettledItem(BaseModel):
+    """One thing a close would leave open (``core.cases.close_check``). Kinds
+    grow (#7190, #7194): read ``reason``; other keys are the kind's ids."""
+
+    model_config = ConfigDict(extra="allow")
+
+    kind: str
+    reason: str = ""
+
+
+class CaseUnsettledResponse(BaseModel):
+    """An API or outside MCP close refused over open work (#7151). Nothing was
+    written. Sending ``field`` true closes over it, unless an item is ``unchecked``."""
+
+    detail: str
+    code: Literal["close_unsettled"] = "close_unsettled"
+    field: str
+    unsettled: List[UnsettledItem]
+
+
 class CaseClosureView(BaseModel):
     """What the closed summary shows. ``verdict`` is the stated reason.
     ``closure_category`` is the old word; ``outcome`` the exact one of the six,
@@ -175,11 +195,19 @@ class CaseFieldConflict(BaseModel):
     ``closed_at`` is the close the caller saw: ``current`` is the standing
     close's time, or ``reopened`` when the case is no longer closed.
     ``standing_close`` is who decided what and when, on a closure conflict and
-    on a status conflict over a case that is closed now.
+    on a status conflict over a case that is closed now. ``unsettled`` is the
+    fingerprint of the open work a person's close saw (#7151): the response
+    carries the list as it is now.
     """
 
     field: Literal[
-        "title", "description", "status", "priority", "assignee", "closed_at"
+        "title",
+        "description",
+        "status",
+        "priority",
+        "assignee",
+        "closed_at",
+        "unsettled",
     ]
     expected: Optional[str] = None
     current: Optional[str] = None
@@ -191,6 +219,9 @@ class CaseConflictResponse(BaseModel):
 
     detail: str
     conflicts: List[CaseFieldConflict]
+    # On an ``unsettled`` conflict: the open work now, and its fingerprint (#7151).
+    unsettled: Optional[List[UnsettledItem]] = None
+    unsettled_fingerprint: Optional[str] = None
 
 
 class CaseHandoffView(BaseModel):
@@ -618,9 +649,18 @@ class CaseRelationshipsResponse(BaseModel):
 
 class ClosureDispositionsResponse(BaseModel):
     """The disposition block closing this case now would append. Empty when
-    there is nothing to record. Not a field the closer edits."""
+    there is nothing to record. Not a field the closer edits.
+
+    ``unsettled`` is what a close now would go over (#7151): live runs it stops,
+    steps it marks Not taken, alerts no completed run has read, and parts that
+    couldn't be checked. A person's close sends ``unsettled_fingerprint`` back.
+    On a closed case, ``closed_over`` is what its latest close went over, as the
+    Record words it; closing it again is not checked, but still stops its runs."""
 
     text: str
+    unsettled: List[UnsettledItem] = []
+    unsettled_fingerprint: str = ""
+    closed_over: Optional[str] = None
 
 
 class CaseCloseResponse(BaseModel):

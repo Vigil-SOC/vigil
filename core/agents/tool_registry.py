@@ -1084,6 +1084,7 @@ def update_case(
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
     dropped_suggestions: Optional[list] = None,
+    close_over_open_work: Optional[bool] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
@@ -1199,11 +1200,14 @@ def update_case(
             return {"error": exc.message, "code": exc.code}
 
     # An agent's close over open work (#7149): a run's waits and closes by itself;
-    # chat's is refused with the list. An outside /mcp caller is #7151's. Last
-    # before the write, so nothing refused after it leaves a hold behind.
+    # chat's is refused with the list; an outside /mcp caller's is refused unless
+    # it says it closes over it (#7151). Last before the write, so nothing
+    # refused after it leaves a hold behind.
     waiting: Optional[Args] = None
     if change is StatusChange.CLOSE and data.is_using_database():
-        waiting = _close_waits(case_id, reason, dropped_suggestions)
+        waiting = _close_waits(
+            case_id, reason, dropped_suggestions, bool(close_over_open_work)
+        )
         if waiting and "error" in waiting:
             return waiting
         if waiting and waiting.get("waiting_to_close"):
@@ -1259,6 +1263,7 @@ def update_case(
             handing=handing,
             reason=reason,
             authority=authority,
+            closed_over=(waiting or {}).get("closed_over"),
         )
     except CaseClosed as exc:
         return closed_refusal(exc)
@@ -1314,16 +1319,32 @@ def update_case(
 
 
 def _close_waits(
-    case_id: str, reason: Optional[str], dropped: Optional[list]
+    case_id: str, reason: Optional[str], dropped: Optional[list], over: bool = False
 ) -> Optional[Args]:
     """What an agent's close over open work does instead (#7149): chat is refused
     with the list; a run's close is stored as waiting, and the answer says so.
+    An outside /mcp client's is refused with the list unless ``over`` (#7151);
+    with it, ``closed_over`` is what the close goes over, for its entry.
     None when the close goes ahead: settled, or no agent of Vigil's asks it."""
+    from core.cases import close_check
     from core.cases.close_check import said, unsettled
 
     claims = current_claims()
     chat = claims is not None and claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
-    if claims is None or not (chat or claims.run_id):
+    if claims is None:
+        # ``over`` is honoured only here: Vigil's own runs and chat never read it.
+        if close_check.closer_kind() != close_check.OUTSIDE:
+            return None
+        items = unsettled(case_id)
+        if why := close_check.outside_refusal(items, over):
+            return {
+                "error": why,
+                "code": "close_unsettled",
+                "field": close_check.OVER_FIELD,
+                "unsettled": items,
+            }
+        return {"closed_over": items} if items else None
+    if not (chat or claims.run_id):
         return None
     not_dropped: list = []
     if dropped and not chat:
@@ -1480,6 +1501,7 @@ def _write_case_update(
     authority: Optional[dict],
     previous_owner: Optional[str] = None,
     handing: bool = False,
+    closed_over: Optional[list] = None,
 ) -> Args:
     """``update_case``'s write: ``{"change": ...}``, with ``after_close`` when
     it landed on a closed case, or an ``error``; ``held`` receives the fields a
@@ -1530,6 +1552,7 @@ def _write_case_update(
                 take_ownership=assignee is None,
                 reason=reason,
                 authority=authority,
+                closed_over=closed_over,
             )
         landed = landed_after_close(session, case_id) if session else None
     written: Args = {"change": change}

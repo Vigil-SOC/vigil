@@ -40,7 +40,7 @@ import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue } 
 import { ClosedRefusal, closeRefused, refusedBy, type Refused } from './ClosedRefusal'
 import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
 import { FeedIndicators } from './FeedIndicators'
-import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
+import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
@@ -1262,6 +1262,9 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
   // and re-derive its verdict for a typo fix.
   const closingFrom = (mine: CaseEditValues, stored: CaseEditValues) => mine.status === 'closed' && stored.status !== 'closed'
   const closing = closingFrom(values, seen)
+  // What the close goes over (#7151), read once the status is set to Closed.
+  const [preview, setPreview] = useClosePreview(c.id, closing)
+  const [workMoved, setWorkMoved] = useState(false)
   const reopeningFrom = (mine: CaseEditValues, stored: CaseEditValues) => stored.status === 'closed' && mine.status !== 'closed'
   const reopening = reopeningFrom(values, seen)
 
@@ -1306,6 +1309,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
     setBusy(true)
     setErr('')
     setStaleOwner('')
+    setWorkMoved(false)
     if (!reopenWhy) setRefused(null) // a failed reopen keeps its panel and the reason typed there
     try {
       // A close that changes nothing else sends no PATCH: the close endpoint judges it.
@@ -1320,6 +1324,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         await casesApi.closeCase(c.id, {
           ...closurePayload(category as ClosureCategory, reason, cause),
           expected: { status: stored.status },
+          ...seenUnsettled(preview),
           ...(namedOwner.current ? { take_ownership: false } : {}),
         })
       }
@@ -1328,10 +1333,16 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
     } catch (e) {
       const moved = caseConflicts(e)
       const shut = refusedBy(e)
+      const work = unsettledMoved(e)
+      if (work && preview) {
+        // A run or step started after the person looked: the list now, and Save again closes over it.
+        setPreview({ ...preview, ...work })
+        setWorkMoved(true)
+      }
       if (shut) {
         setRefused(shut)
       } else if (moved) {
-        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at'))
+        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at' && one.field !== 'unsettled'))
         onStale()
       } else if (isOwnerNotCurrent(e)) {
         setStaleOwner(stored.assignee)
@@ -1411,11 +1422,12 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
       )}
       {refused && <ClosedRefusal refused={refused} send={(reason) => save(values, seen, reason)} onDismiss={() => setRefused(null)} />}
       {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+      {closing && <UnsettledList preview={preview} caseId={c.id} moved={workMoved} />}
       {closing && <FeedIndicators caseId={c.id} variant="dialog" />}
-      {closing && <ClosureDispositionNote caseId={c.id} active={closing} />}
+      {closing && <ClosureDispositionNote text={preview?.text ?? ''} />}
       <div className="flex justify-end gap-2.5">
         <button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && !category)}>{busy ? 'Saving…' : 'Save changes'}</button>
+        <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && (!category || !preview))}>{busy ? 'Saving…' : 'Save changes'}</button>
       </div>
     </div>
   )
