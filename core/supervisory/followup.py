@@ -634,8 +634,9 @@ def _investigation(
         closure.case_id.isnot(None),
         # A reopen may keep a person's category (#7004): closed cases only.
         Case.status == "closed",
-        closure.closed_at >= runs.c.finished_at,
-        closure.closed_at <= _naive(cutoff),
+        # Decided after the run, so an Agree counts (#7079).
+        closure.concluded_at >= runs.c.finished_at,
+        closure.concluded_at <= _naive(cutoff),
     )
     real = and_(judged, closure.closure_category.in_(_REAL))
     not_real = and_(judged, closure.closure_category.in_(_NOT_REAL))

@@ -1035,11 +1035,15 @@ class CaseWorkflowService:
             elif stated_cause is not _CAUSE_OMITTED:
                 closure.false_positive_cause = stated_cause
 
-        # A kept conclusion keeps its close time too: the row is still the
-        # person's close, and readers date their judgment by it (#7004).
-        # A correction leaves the case closed when it was (#7170).
-        if not kept and from_case is None:
-            closure.closed_at = utcnow()
+        # The close time moves only when the case goes from open to closed; the
+        # conclusion's own time moves on every close that determines, an Agree
+        # included (#7079). A correction leaves the case closed when it was (#7170), and
+        # still concludes.
+        now = utcnow()
+        if moved and from_case is None:
+            closure.closed_at = now
+        if determining:
+            closure.concluded_at = now
         # Stated fields only. None means this call had nothing to say about the
         # field, which is not the same as saying it is empty. A conclusion that
         # did not stand writes none of its own: its reason is on its entry.
