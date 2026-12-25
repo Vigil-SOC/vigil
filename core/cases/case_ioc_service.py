@@ -108,24 +108,30 @@ _ENTITY_TYPES = ("user", "process")
 
 # --- The do-not-share list (#6958) --------------------------------------------
 
-# Dotted names and IPv4 addresses inside text, ``_`` counting as a separator
-# (file names); no TLD check, so an internal name (corp.example) counts.
+# Runs of name characters inside text, ``_`` counting as a separator (file names).
 _NAME_RUN = re.compile(r"[a-z0-9.-]+", re.I)
-_LETTER = re.compile(r"[a-z]", re.I)
 _IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)")
 # Fields of an indicator that go out beside its value: emptied, not dropped.
 WITHHELD_FIELDS = ("context", "source", "tags", "threat_level")
 
 
 def _names(text: str) -> Iterable[str]:
-    """Each run's longest leading dotted name (two or more labels, the last
-    starting with a letter); split in Python so no regex backtracks."""
-    for m in _NAME_RUN.finditer(text):
-        labels = m.group(0).split(".")
-        n = next((i for i, label in enumerate(labels) if not label), len(labels))
-        k = next((k for k in range(n, 1, -1) if _LETTER.match(labels[k - 1])), 0)
-        if k:
-            yield ".".join(labels[:k])
+    """Dotted names inside text; no TLD check, so an internal name
+    (corp.example) counts.
+
+    Each run of name characters gives at most one: its longest prefix of two or
+    more non-empty labels whose last label starts with a letter. Split rather
+    than one regex, so a long run cannot make the scan backtrack.
+    """
+    for run in _NAME_RUN.findall(text):
+        labels = run.split(".")
+        ends = [
+            j
+            for j in range(1, labels.index("") if "" in labels else len(labels))
+            if labels[j][0] not in "-0123456789"
+        ]
+        if ends:
+            yield ".".join(labels[: ends[-1] + 1])
 
 
 def _runs(name: str) -> List[str]:

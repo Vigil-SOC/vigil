@@ -25,6 +25,12 @@ MAX_LIMIT = 50
 MAX_NOTES = 5
 MAX_TEXT = 1500
 
+# TLP 2.0, as OpenCTI ships them. No marking setting: the sender picks one.
+MARKINGS = ("TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:AMBER+STRICT", "TLP:RED")
+DEFAULT_MARKING = "TLP:AMBER"
+# The agent's send (#6960): listed by the tool server, answered by Vigil's backend.
+SHARE_TOOL = "opencti_share_case"
+
 # OpenCTI ids are UUIDs (internal ids) or STIX ids ("indicator--<uuid>").
 _ID = re.compile(r"^[A-Za-z0-9_\-]{8,80}$")
 

@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 
 // Measured wrapper width, so a chart draws in CSS pixels (1 SVG unit = 1px)
 // and its text and strokes stay the page's size at any width. 0 until known.
-function useWidth() {
+export function useWidth() {
   const ref = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(0)
   useLayoutEffect(() => {

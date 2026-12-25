@@ -8,6 +8,7 @@ import { refusalOf } from '../../shared/decisionOffer'
 import { configApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { DO_NOT_SHARE_NOTE } from '../../shared/doNotShare'
+import { noteSiteZones } from '../../shell/siteZones'
 import { errorText } from '../../shared/errorText'
 import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -695,6 +696,7 @@ export default function SiteContextCard({
         if (cancelled) return
         setSite(res.data)
         setFailed(null)
+        noteSiteZones((res.data.zones ?? []).length > 0)
       })
       .catch((e) => {
         if (cancelled) return
