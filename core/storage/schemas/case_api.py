@@ -510,6 +510,11 @@ class CaseDetailResponse(CaseSchema):
     # The case's Jira issues; empty when it has none.
     jira: list[CaseJiraTicket] = []
     opencti: CaseOpenCTI = CaseOpenCTI()
+    # The reader's answers from the move, merge and claim routes' own checks
+    # (``case_handoff``); null in demo mode, where the console asks can() alone.
+    can_move: Optional[bool] = None
+    can_merge_across: Optional[bool] = None
+    can_claim: Optional[bool] = None
 
 
 class CaseRuleCard(BaseModel):

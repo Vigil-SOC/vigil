@@ -5,7 +5,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { Icon } from '../../shared/icons'
 import { usePeople, type Person } from '../../shared/people'
 import { Popup } from '../../shared/ui'
-import { errorDetail } from './caseFormat'
+import { refusedText } from './caseFormat'
 import { inputCls } from './CaseSections'
 
 /** What restricting a case means, word for word (epic #4352, behaviour 20 with decision C). */
@@ -53,20 +53,30 @@ function loadTeams(): Promise<NamedTeam[]> {
   return teamsCache
 }
 
-/** The teams a reader may name: the teams list, for users.read holders only; null without it. */
-export function useNamedTeams(): NamedTeam[] | null {
+/** The teams list, and whether reading it failed. ``teams`` is null without access or after a failure. */
+function useTeamsRead(): { teams: NamedTeam[] | null; failed: boolean } {
   const { hasPermission } = useAuth()
+  // The teams route checks users.read itself (each denial is audited), so the route table has no gate to ask.
   const canRead = hasPermission('users.read')
   const [teams, setTeams] = useState<NamedTeam[]>([])
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     if (!canRead) return
     let live = true
-    loadTeams().then((list) => live && setTeams(list), () => live && setTeams([]))
+    loadTeams().then(
+      (list) => { if (live) { setTeams(list); setFailed(false) } },
+      () => live && setFailed(true),
+    )
     return () => {
       live = false
     }
   }, [canRead])
-  return canRead ? teams : null
+  return { teams: canRead && !failed ? teams : null, failed: canRead && failed }
+}
+
+/** The teams a reader may name: the teams list, with access to read it; null otherwise. */
+export function useNamedTeams(): NamedTeam[] | null {
+  return useTeamsRead().teams
 }
 
 const personName = (p: Person) => p.display_name || p.username
@@ -78,7 +88,7 @@ const personName = (p: Person) => p.display_name || p.username
 export function useReaderNames() {
   const { user } = useAuth()
   const { people, loaded } = usePeople()
-  const teams = useNamedTeams()
+  const { teams, failed: teamsFailed } = useTeamsRead()
   const me = people.find((p) => p.username === user?.username)
   const byId = new Map(people.map((p) => [p.principal_id, p]))
   const person = (id: string) => {
@@ -93,7 +103,7 @@ export function useReaderNames() {
     const count = unnamed ? [`${unnamed} ${named.length ? 'other ' : ''}team${unnamed === 1 ? '' : 's'}`] : []
     return [...readers.map(person), ...named, ...count]
   }
-  return { people, loaded, me, teams, names, person }
+  return { people, loaded, me, teams, teamsFailed, names, person }
 }
 
 /** "Restricted" and who reads it. ``limit`` shows that many names and "+N". */
@@ -130,7 +140,7 @@ export function ReaderPicker({
   onReaders: (next: string[]) => void
   onTeams: (next: string[]) => void
 }) {
-  const { people, teams, me, person, names, loaded } = useReaderNames()
+  const { people, teams, teamsFailed, me, person, names, loaded } = useReaderNames()
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const known = new Set(people.map((p) => p.principal_id))
@@ -142,7 +152,7 @@ export function ReaderPicker({
       sub: p.display_name && p.display_name !== p.username ? p.username : '',
     })),
   ].filter((row) => !q || `${row.label} ${row.sub}`.toLowerCase().includes(q))
-  // Without users.read, teams already named can't be changed here: they show by name or count.
+  // Without the teams list, teams already named can't be changed here: they show by name or count.
   const fixedTeams = teams === null && readerTeams.length ? names([], readerTeams) : []
   return (
     <div className="reader-pick">
@@ -183,8 +193,11 @@ export function ReaderPicker({
           </div>
         </div>
       )}
+      {teamsFailed && <p className="reader-pick-note">Couldn’t load the teams list, so teams can’t be named here.</p>}
       {fixedTeams.length > 0 && (
-        <p className="reader-pick-note">Also readable by members of {fixedTeams.join(', ')}. Naming teams needs users.read.</p>
+        <p className="reader-pick-note">
+          Also readable by members of {fixedTeams.join(', ')}.{!teamsFailed && ' Naming teams needs access to read users and teams.'}
+        </p>
       )}
     </div>
   )
@@ -194,8 +207,15 @@ export function ReaderPicker({
  * Restrict an open case, change a restricted one's readers, or lift it. Opening pre-ticks the
  * owner, the task assignees and you; the API's refusals show as returned.
  */
-export function RestrictCaseDialog({ c, onClose, onChanged }: { c: CaseRecord; onClose: () => void; onChanged: () => void }) {
+export function RestrictCaseDialog({ c, onClose, onChanged, onRefused }: {
+  c: CaseRecord
+  onClose: () => void
+  onChanged: () => void
+  /** Re-read the case in place after a refusal: the dialog and its ticks stay. */
+  onRefused?: () => void
+}) {
   const { people, loaded, me } = useReaderNames()
+  const { refreshUser } = useAuth()
   // The lists as they stood when the dialog opened: the change sent is the ticks against these,
   // so a refresh of the case underneath never removes a name nobody unticked.
   const [base] = useState(() => ({ restricted: c.restricted, readers: c.readers, readerTeams: c.readerTeams }))
@@ -227,7 +247,7 @@ export function RestrictCaseDialog({ c, onClose, onChanged }: { c: CaseRecord; o
       onChanged()
       onClose()
     } catch (e) {
-      setErr(errorDetail(e, 'Couldn’t change who can read this case'))
+      setErr(refusedText(e, 'Couldn’t change who can read this case', refreshUser, onRefused))
       setBusy(false)
     }
   }

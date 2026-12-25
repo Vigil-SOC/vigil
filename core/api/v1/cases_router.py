@@ -60,7 +60,10 @@ from core.cases.case_handoff import (
     acknowledge_case,
     assignee_needs_assign,
     claim_case,
+    claim_refusal,
     handoff_handed_back,
+    may_move,
+    may_take_from,
 )
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_handoff import (
@@ -769,7 +772,11 @@ def _load_case(case_id: str) -> Optional[dict]:
 
 @router.get("/{case_id}", response_model=CaseDetailResponse)
 @covered(hides=True)
-def get_case(case_id: str, session: OptionalUnitOfWorkSession):
+def get_case(
+    case_id: str,
+    session: OptionalUnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
     """
     Get a specific case by ID.
 
@@ -777,7 +784,9 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     are newest first; the audit run is ``run_id_for`` of the latest, never the
     shadow adjudication. ``linked_findings`` is one entry per linked finding
     that still exists, with ``source_link`` when the resolver can fill one.
-    ``opened_from`` is the first finding linked to the case.
+    ``opened_from`` is the first finding linked to the case. ``can_move``,
+    ``can_merge_across`` and ``can_claim`` answer for the reader with the
+    checks the move, merge and claim routes run; null in demo mode.
 
     Args:
         case_id: The case ID
@@ -829,6 +838,12 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if session is not None and (row := session.get(Case, case_id)) is not None:
         case["opencti"] = opencti_send.case_view(session, row)
+        name, user_id = current_user.username, current_user.user_id
+        case["can_move"] = may_move(session, row, name, user_id)
+        case["can_merge_across"] = may_take_from(
+            session, name, row.team_id, user_id=user_id
+        )
+        case["can_claim"] = claim_refusal(session, row, current_user) is None
     if data_service.is_demo_mode():
         from core.findings.demo_reads import (
             demo_challenge,
