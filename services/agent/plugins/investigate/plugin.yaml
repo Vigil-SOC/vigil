@@ -19,7 +19,9 @@ finish_with: tool
 
 # Bound to this deployment's tools by their `provides` field, as an arch role's are.
 # The intel_* needs are OpenCTI's graph: observables, indicators, named entities and
-# their relationships; identity_lookup is the identity provider's account or app
+# their relationships; OpenCTI also offers opencti_share_case (#6960), which sends a case
+# closed as resolved and its chosen indicators as one report, classed irreversible and
+# not a need here: this run's case is still open. identity_lookup is the identity provider's account or app
 # identity lookup (Entra, Okta). Mirrors INVESTIGATE_CAPABILITIES in core/workflows/playbook_resolver.py.
 # entity_facts is the entity lookup (#6475), held for an address at a time only: its engine
 # eval (eval/REPORT.md) blocked the rest, so the binding says so and the backend refuses it.

@@ -1,7 +1,7 @@
 """Send a closed case to OpenCTI as one report (#6959, epic #6949 decisions 4-9).
 
 The one function a person's send (``opencti_router``) and an agent's
-``opencti_share_case`` tool call (#6960) both go through. Every check runs here,
+``opencti_share_case`` call (``share``, #6960) both run. Every check runs here,
 whatever the caller already showed:
 
 - ``write_as`` on the OpenCTI integration is set (blank: Vigil never writes);
@@ -36,6 +36,7 @@ from core.cases.case_ioc_service import (
 )
 from core.cases.case_status import CLOSED
 from core.cases.closure import ClosureCategory, api_category
+from core.integrations.opencti.client import DEFAULT_MARKING, MARKINGS
 from core.storage.defang import defang, trim_edges
 from core.storage.models import Case, CaseClosureInfo, CaseExternalLink
 from core.storage.unit_of_work import unit_of_work
@@ -44,9 +45,6 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 SYSTEM = "opencti"
-# TLP 2.0, as OpenCTI ships them. No marking setting: the sender picks one.
-MARKINGS = ("TLP:CLEAR", "TLP:GREEN", "TLP:AMBER", "TLP:AMBER+STRICT", "TLP:RED")
-DEFAULT_MARKING = "TLP:AMBER"
 # Addresses, domains, URLs and hashes (decision 5). The STIX mapping also takes
 # email and file_name; those are not sent.
 SENT_TYPES = _STIX_IP_TYPES | _STIX_HASH_TYPES | {"domain", "url"}
@@ -376,3 +374,34 @@ async def send(
         "sent": len(sent),
         "referenced": referenced,
     }
+
+
+async def share(args: Dict[str, Any]) -> Dict[str, Any]:
+    """The agent's ``opencti_share_case`` call (#6960), run in the backend after
+    the tool gate: ``send`` makes every check, and a refusal or failure comes back
+    as ``{"error": reason}``. The title defaults to the case's own."""
+    case_id = str(args.get("case_id") or "")
+    try:
+        ioc_ids = [int(i) for i in args.get("ioc_ids") or []]
+    except (TypeError, ValueError):
+        return {"error": "ioc_ids must be the case's indicator ids (integers)"}
+    if not case_id or not ioc_ids:
+        return {"error": "case_id and ioc_ids required"}
+    try:
+        with unit_of_work() as session:
+            case = session.get(Case, case_id)
+            if case is None:
+                return {"error": f"case {case_id} not found"}
+            return await send(
+                session,
+                case_id,
+                title=args.get("title") or case.title or "",
+                summary=args.get("summary") or "",
+                marking=args.get("marking") or DEFAULT_MARKING,
+                ioc_ids=ioc_ids,
+                username=None,
+            )
+    except Refused as exc:
+        return {"error": exc.detail}
+    except Failed as exc:
+        return {"error": str(exc)}

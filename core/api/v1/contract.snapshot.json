@@ -2083,6 +2083,39 @@
             ],
             "title": "Assignee"
           },
+          "can_claim": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Claim"
+          },
+          "can_merge_across": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Merge Across"
+          },
+          "can_move": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Move"
+          },
           "carried_challenges": {
             "default": [],
             "items": {

@@ -22,6 +22,7 @@ import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
 import { SavedViews } from '../../shared/SavedViews'
+import { FilterChip } from '../../shared/FilterChip'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
@@ -39,7 +40,7 @@ const PAGE_DESC_OFF =
   'Every incoming alert and what triage did with it. Agents pick alerts up only while AutoOps is on; check that grouping looks right.'
 
 type Phase = 'loading' | 'error' | 'ready'
-type FilterKey = 'kind' | 'source' | 'state'
+type FilterKey = 'kind' | 'source' | 'state' | 'zone'
 
 const DETECTION = 'detection'
 const QUEUED = 'queued'
@@ -154,13 +155,14 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
 }
 
 function Filters({
-  data, kind, source, state, setFilter, clear, autoOpsOff,
+  data, kind, source, state, zone, setFilter, clear, autoOpsOff,
 }: {
   data: TriagePayload
   autoOpsOff: boolean | null
   kind: string
   source: string
   state: string
+  zone: string
   setFilter: (key: FilterKey, value: string) => void
   clear: () => void
 }) {
@@ -171,10 +173,10 @@ function Filters({
   const sourceNames = Object.keys(counts.source)
   if (source && !sourceNames.includes(source)) sourceNames.push(source)
   sourceNames.sort()
-  const filtered = Boolean(kind || source || state)
+  const filtered = Boolean(kind || source || state || zone)
 
   // the first option is All; each option carries its count, zeros stay selectable
-  const menu = (key: FilterKey, options: { value: string; label: string; dot?: string; title?: string }[]) => [
+  const menu = (key: Exclude<FilterKey, 'zone'>, options: { value: string; label: string; dot?: string; title?: string }[]) => [
     { value: '', label: 'All', count: counts.total },
     ...options.map((o) => ({ ...o, dot: o.dot && `var(--${o.dot})`, count: counts[key][o.value] ?? 0 })),
   ]
@@ -198,6 +200,17 @@ function Filters({
           <InfoTip label={data.arrival_info} text={data.arrival_info} align="start" />
         </span>
         <Select name="What happened" value={state} options={menu('state', states)} onSelect={(v) => setFilter('state', v)} />
+        {/* set by a Site map link */}
+        {zone && (
+          <FilterChip
+            list
+            active
+            label={`In zone ${zone}`}
+            count={<Icon name="close" size={11} />}
+            title="Remove this filter"
+            onClick={() => setFilter('zone', '')}
+          />
+        )}
       </div>
       {filtered ? (
         <span className="filter-row-summary">
@@ -557,6 +570,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const kind = searchParams.get('kind') ?? ''
   const source = searchParams.get('source') ?? ''
   const state = searchParams.get('state') ?? ''
+  const zone = searchParams.get('zone') ?? ''
   const [range, setRange] = useCountRange()
   const [phase, setPhase] = useState<Phase>('loading')
   const [refused, setRefused] = useState(false)
@@ -587,7 +601,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
 
   const load = useCallback(() => {
     // only a filter change supersedes an in-flight request; a poll must not starve a slow one
-    const filter = [kind, source, state, range].join('|')
+    const filter = [kind, source, state, zone, range].join('|')
     if (filter !== loadedFilter.current) {
       loadedFilter.current = filter
       loadTicket.current++
@@ -598,6 +612,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     if (kind) params.kind = kind
     if (source) params.source = source
     if (state) params.state = state
+    if (zone) params.zone = zone
     triageApi
       .get(params)
       .then((res) => {
@@ -616,7 +631,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
-  }, [kind, source, state, range])
+  }, [kind, source, state, zone, range])
 
   useEffect(() => {
     load()
@@ -742,6 +757,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
             kind={kind}
             source={source}
             state={state}
+            zone={zone}
             setFilter={setFilter}
             // clearing the filters keeps the range
             clear={() => setSearchParams(range === '24h' ? {} : { range }, { replace: true })}

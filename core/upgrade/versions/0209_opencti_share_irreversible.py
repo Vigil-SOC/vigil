@@ -1,12 +1,14 @@
-"""OpenCTI's share tool is classed irreversible (#6960).
+"""OpenCTI's share tool is classed irreversible (#6960, epic #6949).
 
-``opencti_share_case`` sends a resolved case to OpenCTI as one report, outside
-Vigil, which cannot be taken back. Unclassed it would wait for a person; as a
-read it would be offered to chat. Seeded as ``0207`` seeded Slack's update: the
+``opencti_share_case`` sends a resolved case to OpenCTI as a report, outside
+Vigil, which cannot be taken back. Unclassed it would wait for a person in
+every run; classed, the approval and ceiling rules decide (``act_irreversible``
+for a run no person started). Seeded as ``0207`` seeded Slack's update: the
 base row (``opencti_opencti_share_case``) and a copy for each instance that
 holds a copy of an OpenCTI tool (``<instance>_opencti_share_case``, found by
-``_opencti_search_observable``). A row already there, a person's, stays as it
-is. Each row added has its trail entry. Chains after ``0208_dismissal_samples``.
+its ``opencti_search_observable`` row). A row already there, a person's, stays
+as it is. Each row added has its trail entry. Chains after
+``0208_dismissal_samples``.
 """
 
 from alembic import op
@@ -16,7 +18,8 @@ revision = "0209_opencti_share_irreversible"
 down_revision = "0208_dismissal_samples"
 
 BASE = "opencti_opencti_share_case"
-SIBLING = "opencti_search_observable"
+# Any instance holding an OpenCTI copy has this lookup classed.
+LOOKUP = "opencti_search_observable"
 TOOL = "opencti_share_case"
 
 
@@ -29,14 +32,14 @@ def seed(conn) -> list[str]:
     ):
         return []
     ready = trail.in_use(conn)
-    siblings = conn.execute(
+    lookups = conn.execute(
         text(
             "SELECT tool_name FROM public.tool_effect_classes WHERE tool_name LIKE :p"
         ),
-        {"p": f"%\\_{SIBLING}"},
+        {"p": f"%\\_{LOOKUP}"},
     ).scalars()
     names = {BASE} | {
-        n[: -len(SIBLING)] + TOOL for n in siblings if n != f"opencti_{SIBLING}"
+        n[: -len(LOOKUP)] + TOOL for n in lookups if n != f"opencti_{LOOKUP}"
     }
     added = []
     for name in sorted(names):
