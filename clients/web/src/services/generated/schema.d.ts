@@ -23734,6 +23734,26 @@ export interface components {
              */
             token_unused_days: number | null;
         };
+        /** SetupMilestone */
+        SetupMilestone: {
+            /** Gives */
+            gives: string;
+            /** Id */
+            id: string;
+            /** Next */
+            next: boolean;
+            /** Reached At */
+            reached_at?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "met" | "not_yet" | "not_checked" | "sample_only";
+            /** Title */
+            title: string;
+        };
         /** SetupNotNeeded */
         SetupNotNeeded: {
             /** Not Needed */
@@ -23782,6 +23802,8 @@ export interface components {
             href: string;
             /** Id */
             id: string;
+            /** Milestone */
+            milestone?: string | null;
             /** State Line */
             state_line: string;
             /** Title */
@@ -23794,6 +23816,13 @@ export interface components {
             /** Demo Enabled */
             demo_enabled: boolean;
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
+            /**
+             * Line
+             * @default
+             */
+            line: string;
+            /** Milestones */
+            milestones?: components["schemas"]["SetupMilestone"][];
             /** Not Needed */
             not_needed?: string[];
             /** Steps */

@@ -559,30 +559,91 @@
   font-size: 12px;
 }
 
-.home-screen .home-ready-count {
+.home-screen .home-milestones {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.home-screen .home-milestone {
+  padding: 10px 0;
+  border-top: 1px solid var(--ln1);
+}
+
+.home-screen .home-milestone:first-child {
+  border-top: 0;
+}
+
+.home-screen .home-milestone-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.home-screen .home-milestone-head > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.home-screen .home-milestone-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.home-screen .home-milestone-state {
   color: var(--tx2);
+  font-weight: 500;
+}
+
+.home-screen .home-milestone.met .home-milestone-state {
+  color: var(--good);
+}
+
+.home-screen .home-milestone.sample_only .home-milestone-state {
+  color: var(--fair);
+}
+
+.home-screen .home-milestone-head p {
+  margin: 2px 0 0;
+  color: var(--tx3);
   font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
 
-.home-screen .home-bar {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--bg4);
-  overflow: hidden;
+.home-screen .home-milestone-head .btn {
+  flex-shrink: 0;
 }
 
-.home-screen .home-bar span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--ac);
+.home-screen .home-milestone.next > .home-milestone-head .home-tick {
+  border-color: var(--ac);
 }
 
-.home-screen .home-bar span.done {
+.home-screen .home-milestone.met > .home-milestone-head .home-tick {
   background: var(--good);
+  border-color: var(--good);
+  color: var(--bg1);
+}
+
+/* sample data never ticks: a dashed ring, not a fill */
+.home-screen .home-milestone.sample_only > .home-milestone-head .home-tick {
+  border-style: dashed;
+  border-color: var(--fair);
+}
+
+/* a milestone's steps sit under it, indented past its tick */
+.home-screen .home-milestone .home-checks {
+  margin: 4px 0 0 34px;
+}
+
+.home-screen .home-milestone .home-check {
+  padding: 6px 0;
+}
+
+.home-screen .home-checks-loose {
+  border-top: 1px solid var(--ln1);
+  padding-top: 4px;
 }
 
 .home-screen .home-checks {

@@ -30,7 +30,7 @@ import {
 import { errorText, responseStatus } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import { spanText } from '../../shared/duration'
-import { parseUtc } from '../../shared/utc'
+import { parseUtc, utcDay } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
 import {
   ExampleLoadDialog,
@@ -294,6 +294,17 @@ const STEP_ACTION: Record<string, string> = {
   per_agent: 'Pick',
   custom_skill: 'Add',
   deployment_survey: 'Upload',
+}
+
+type Milestone = Schema<'SetupMilestone'>
+const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
+
+/** What a milestone's state reads as; sample data never ticks. */
+function milestoneState(m: Milestone): string {
+  const first = m.reached_at ? utcDay(m.reached_at) : null
+  if (m.state === 'met') return first ? `Reached ${first}` : 'Reached'
+  const now = m.state === 'sample_only' ? 'Done on sample data' : m.state === 'not_checked' ? 'Not checked' : 'Not yet'
+  return first ? `${now} · first reached ${first}` : now
 }
 
 const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
@@ -603,7 +614,7 @@ const readIf = <T,>(allowed: boolean, call: () => Promise<{ data: T }>): Promise
       )
     : Promise.resolve(null)
 
-export default function HomeScreen({ openCase, startTour, fillCommand, onCommandHost, goSettings }: ConsoleScreenProps) {
+export default function HomeScreen({ openCase, startTour, fillCommand, onCommandHost, goSettings, openChat }: ConsoleScreenProps) {
   const autoOpsOff = useAutoOpsOff()
   const [items, setItems] = useState<NeedsYouItem[]>([])
   // The server's case count, the same field the bell stores. Null until the first read lands.
@@ -910,9 +921,6 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   // optional steps carry no number, so the board's numbers are the steps the chip counts
   const boardNo = new Map(boardSteps.filter((step) => !OPTIONAL_STEPS.includes(step.id)).map((step, i) => [step.id, i + 1]))
   const noAlerts = setup !== null && setup.alerts_exist === 0
-  // "N of M done" leaves out what the chip leaves out: optional steps and open steps hidden with Not now
-  const doneCount = (setup?.steps ?? []).filter((step) => step.done && !OPTIONAL_STEPS.includes(step.id)).length
-  const stepCount = doneCount + openSteps.length
   const stepTag = (step: { id: string; done: boolean }) =>
     OPTIONAL_STEPS.includes(step.id) ? 'Optional' : !step.done && hidden.includes(step.id) ? 'Not now' : null
   // open steps first, then done ones, each in served order; the first open step is "next"
@@ -920,8 +928,20 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     ...(setup?.steps ?? []).filter((step) => !step.done),
     ...(setup?.steps ?? []).filter((step) => step.done),
   ]
-  const nextStepId = checklist.find((step) => !step.done && !OPTIONAL_STEPS.includes(step.id))?.id
+  const nextStepId = [...(setup?.milestones ?? []).flatMap((m) => checklist.filter((step) => step.milestone === m.id)), ...checklist.filter((step) => !step.milestone)].find(
+    (step) => !step.done && !OPTIONAL_STEPS.includes(step.id),
+  )?.id
   const anyHidden = (setup?.steps ?? []).some((step) => hidden.includes(step.id))
+  const milestones = setup?.milestones ?? []
+  const allMet = milestones.length > 0 && milestones.every((m) => m.state === 'met')
+  // the existing Hide setup: every open step hidden with Not now
+  const setupHidden = anyHidden && openSteps.length === 0
+  // with alerts, Get Vigil ready replaces Get more from Vigil until all five are met or it is hidden
+  const showReady = setup !== null && (noAlerts || (!allMet && !setupHidden))
+  // steps under their milestone, steps with none after; open steps before done ones in each
+  const stepsOf = (id: string | null) => checklist.filter((step) => (step.milestone ?? null) === id)
+  const looseSteps = stepsOf(null)
+  const canChat = !!openChat && can('post /api/claude/chat/stream')
   const hideSetupButton = (
     <button type="button" className="home-step-skip" onClick={hideAll}>
       Hide setup
@@ -942,6 +962,90 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       Bring back {notNeeded.length} not needed step{notNeeded.length === 1 ? '' : 's'}
     </button>
   )
+  const checkItem = (step: Schema<'SetupStep'>) => {
+    const next = step.id === nextStepId
+    return (
+      <li key={step.id} className={`home-check${step.done ? ' done' : ''}${next ? ' next' : ''}`}>
+        <span className="home-tick" aria-hidden="true">
+          {step.done && <Icon name="check" size={13} />}
+        </span>
+        <div>
+          <h3>
+            {step.title}
+            {step.done && <span className="sr-only"> (done)</span>}
+            {stepTag(step) && <> <span className="home-step-tag">{stepTag(step)}</span></>}
+          </h3>
+          <p>{step.state_line}</p>
+          {step.id === 'deployment_survey' && setup?.deployment_survey && <SurveyCommands help={setup.deployment_survey} />}
+        </div>
+        <Link className={next ? 'btn primary' : 'btn'} to={step.href}>
+          {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}
+        </Link>
+      </li>
+    )
+  }
+  const placedAction = (m: Milestone) =>
+    m.id === 'placed' &&
+    m.state !== 'met' &&
+    (canChat ? (
+      <button type="button" className={m.next ? 'btn primary' : 'btn'} onClick={() => openChat?.(undefined, { agent: SITE_AGENT })}>
+        Describe your site
+      </button>
+    ) : (
+      <Link className={m.next ? 'btn primary' : 'btn'} to="/settings?section=autoinvestigate">
+        Site settings
+      </Link>
+    ))
+  const readyBlock = (id?: string) => (
+    <div className="home-ready" id={id}>
+      <div className="home-ready-head">
+        <div>
+          <h2>Get Vigil ready</h2>
+          <p>{setup?.line || 'Tick steps off as you go.'}</p>
+        </div>
+        <div className="home-head-actions">
+          {/* with no alerts the checklist keeps rendering (ON-P2); with alerts, Hide setup drops the block */}
+          {anyHidden ? showHiddenButton : (openSteps.length > 0 || (!noAlerts && boardSteps.length > 0)) && hideSetupButton}
+          {bringBackButton}
+        </div>
+      </div>
+      <ol className="home-milestones" aria-label="Setup milestones">
+        {milestones.map((m) => {
+          const steps = stepsOf(m.id)
+          return (
+            <li key={m.id} className={`home-milestone ${m.state}${m.next ? ' next' : ''}`}>
+              <div className="home-milestone-head">
+                <span className="home-tick" aria-hidden="true">
+                  {m.state === 'met' && <Icon name="check" size={13} />}
+                </span>
+                <div>
+                  <h3>
+                    {m.title}
+                    {m.next && <> <span className="home-step-tag">Next</span></>}
+                    <span className="home-milestone-state"> · {milestoneState(m)}</span>
+                  </h3>
+                  <p>{m.gives}</p>
+                  {m.state === 'not_checked' && m.reason && <p className="home-milestone-reason">{m.reason}</p>}
+                </div>
+                {placedAction(m)}
+              </div>
+              {steps.length > 0 && (
+                <ul className="home-checks" aria-label={`${m.title} steps`}>
+                  {steps.map(checkItem)}
+                </ul>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+      {looseSteps.length > 0 && (
+        <ul className="home-checks home-checks-loose" aria-label="More setup steps">
+          {looseSteps.map(checkItem)}
+        </ul>
+      )}
+    </div>
+  )
+
   // Later commands stay in the palette. A trailing space is the bar's signal to open that command's preview.
   // Only the commands this person can run are offered.
   const shownChips = fillCommand ? LIVE_COMMANDS.filter((c) => can(c.needs.route)) : []
@@ -1102,54 +1206,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             <>
           {setupError && <p role="alert">{setupError}</p>}
           <div className="home-first-grid">
-            <div className="home-ready" id={HOME_SETUP_ID}>
-              <div className="home-ready-head">
-                <div>
-                  <h2>Get Vigil ready</h2>
-                  <p>Tick steps off as you go.</p>
-                </div>
-                <div className="home-head-actions">
-                  {/* the checklist keeps rendering (ON-P2); hiding only drops the chip and menu count */}
-                  {anyHidden ? showHiddenButton : openSteps.length > 0 && hideSetupButton}
-                  {bringBackButton}
-                  <span className="home-ready-count" aria-live="polite">
-                    {doneCount} of {stepCount} done
-                  </span>
-                </div>
-              </div>
-              <div className="home-bar" aria-hidden="true">
-                <span
-                  className={doneCount === stepCount ? 'done' : undefined}
-                  style={{ width: `${stepCount ? (doneCount / stepCount) * 100 : 0}%` }}
-                />
-              </div>
-              <ul className="home-checks" aria-label="Setup steps">
-                {checklist.map((step) => {
-                  const next = step.id === nextStepId
-                  return (
-                    <li key={step.id} className={`home-check${step.done ? ' done' : ''}${next ? ' next' : ''}`}>
-                      <span className="home-tick" aria-hidden="true">
-                        {step.done && <Icon name="check" size={13} />}
-                      </span>
-                      <div>
-                        <h3>
-                          {step.title}
-                          {step.done && <span className="sr-only"> (done)</span>}
-                          {stepTag(step) && <> <span className="home-step-tag">{stepTag(step)}</span></>}
-                        </h3>
-                        <p>{step.state_line}</p>
-                        {step.id === 'deployment_survey' && setup?.deployment_survey && (
-                          <SurveyCommands help={setup.deployment_survey} />
-                        )}
-                      </div>
-                      <Link className={next ? 'btn primary' : 'btn'} to={step.href}>
-                        {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}
-                      </Link>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
+            {readyBlock(HOME_SETUP_ID)}
             <div className="home-first-side">
               <div className="home-empty">
                 <span className="home-empty-icon" aria-hidden="true">
@@ -1482,7 +1539,13 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             )}
           </section>
         )}
-        {!noAlerts && canSetup && (
+        {!noAlerts && canSetup && showReady && (
+          <section aria-label="Setup" id={HOME_SETUP_ID}>
+            {setupError && <p role="alert">{setupError}</p>}
+            {readyBlock()}
+          </section>
+        )}
+        {!noAlerts && canSetup && !showReady && (
           <section aria-label="Setup" id={HOME_SETUP_ID}>
             {sectionHead(
               'Get more from Vigil',
