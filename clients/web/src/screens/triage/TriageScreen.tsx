@@ -22,6 +22,7 @@ import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
 import { SavedViews } from '../../shared/SavedViews'
+import { FilterChip } from '../../shared/FilterChip'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
@@ -39,7 +40,7 @@ const PAGE_DESC_OFF =
   'Every incoming alert and what triage did with it. Agents pick alerts up only while AutoOps is on; check that grouping looks right.'
 
 type Phase = 'loading' | 'error' | 'ready'
-type FilterKey = 'kind' | 'source' | 'state' | 'by' | 'drawn'
+type FilterKey = 'kind' | 'source' | 'state' | 'by' | 'drawn' | 'zone'
 
 const DETECTION = 'detection'
 const QUEUED = 'queued'
@@ -169,7 +170,7 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
 }
 
 function Filters({
-  data, kind, source, state, by, drawn, setFilter, clear, autoOpsOff,
+  data, kind, source, state, by, drawn, zone, setFilter, clear, autoOpsOff,
 }: {
   data: TriagePayload
   autoOpsOff: boolean | null
@@ -178,6 +179,7 @@ function Filters({
   state: string
   by: string
   drawn: string
+  zone: string
   setFilter: (key: FilterKey, value: string) => void
   clear: () => void
 }) {
@@ -188,7 +190,7 @@ function Filters({
   const sourceNames = Object.keys(counts.source)
   if (source && !sourceNames.includes(source)) sourceNames.push(source)
   sourceNames.sort()
-  const filtered = Boolean(kind || source || state || by || drawn)
+  const filtered = Boolean(kind || source || state || by || drawn || zone)
 
   // the first option is All; each option carries its count, zeros stay selectable
   const menu = (key: 'kind' | 'source' | 'state', options: { value: string; label: string; dot?: string; title?: string }[]) => [
@@ -217,6 +219,17 @@ function Filters({
         <Select name="What happened" value={state} options={menu('state', states)} onSelect={(v) => setFilter('state', v)} />
         <Select name="Dismissed by" value={by} options={[{ value: '', label: 'Anyone' }, ...DISMISSED_BY]} onSelect={(v) => setFilter('by', v)} />
         <Select name="Drawn for a check" value={drawn} options={drawnOptions(drawn)} onSelect={(v) => setFilter('drawn', v)} />
+        {/* set by a Site map link */}
+        {zone && (
+          <FilterChip
+            list
+            active
+            label={`In zone ${zone}`}
+            count={<Icon name="close" size={11} />}
+            title="Remove this filter"
+            onClick={() => setFilter('zone', '')}
+          />
+        )}
       </div>
       {filtered ? (
         <span className="filter-row-summary">
@@ -679,6 +692,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const state = searchParams.get('state') ?? ''
   const by = searchParams.get('by') ?? ''
   const drawn = searchParams.get('drawn') ?? ''
+  const zone = searchParams.get('zone') ?? ''
   const [range, setRange] = useCountRange()
   const [phase, setPhase] = useState<Phase>('loading')
   const [refused, setRefused] = useState(false)
@@ -709,7 +723,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
 
   const load = useCallback(() => {
     // only a filter change supersedes an in-flight request; a poll must not starve a slow one
-    const filter = [kind, source, state, by, drawn, range].join('|')
+    const filter = [kind, source, state, by, drawn, zone, range].join('|')
     if (filter !== loadedFilter.current) {
       loadedFilter.current = filter
       loadTicket.current++
@@ -722,6 +736,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     if (state) params.state = state
     if (by === 'agents' || by === 'people') params.by = by
     if (/^\d{4}-\d{2}-\d{2}$/.test(drawn)) params.drawn = drawn
+    if (zone) params.zone = zone
     triageApi
       .get(params)
       .then((res) => {
@@ -740,7 +755,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
-  }, [kind, source, state, by, drawn, range])
+  }, [kind, source, state, by, drawn, zone, range])
 
   useEffect(() => {
     load()
@@ -868,6 +883,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
             state={state}
             by={by}
             drawn={drawn}
+            zone={zone}
             setFilter={setFilter}
             // clearing the filters keeps the range
             clear={() => setSearchParams(range === '24h' ? {} : { range }, { replace: true })}

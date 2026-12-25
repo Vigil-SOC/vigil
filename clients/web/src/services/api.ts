@@ -416,6 +416,8 @@ export const casesApi = {
     /** alerts_from's cases, plus those opened in the span that hold no alert */
     alerts_or_new_from?: CountRange
     kind?: string
+    /** A declared site zone; an undeclared one answers 422. */
+    zone?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
     limit?: number
@@ -1043,6 +1045,8 @@ export const configApi = {
   getIntent: () => api.get<Schema<'IntentReportResponse'>>('/config/intent'),
   // The applied site/ revision, read-only (#5214); a hunt may start on one of its zones (#5212).
   getSite: () => api.get<Schema<'SiteContextResponse'>>('/config/site'),
+  /** The Site map (#7207): zones by level with what is open in each, and the links of the last `days` closed days. */
+  getSiteMap: (days?: number) => api.get<Schema<'SiteMapResponse'>>('/config/site/map', { params: days ? { days } : {} }),
   // The open site proposal (#5229): its folder as a .tar.gz, its discard, and a refresh by the site agent (#5259).
   getSiteProposalArchive: () => api.get<Blob>('/config/site/proposal/archive', { responseType: 'blob' }),
   // The install's effective settings as a declared directory (.tar.gz, #5813).
@@ -3930,6 +3934,8 @@ export interface TriageQuery {
   drawn?: string
   /** alerts now dismissed by agents or by people; the range then bounds the dismissal */
   by?: 'agents' | 'people'
+  /** A declared site zone; an undeclared one answers 422. */
+  zone?: string
 }
 
 export const triageApi = {
