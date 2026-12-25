@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, SettingsCard, ToggleRow } from '../../shared/ui'
-import { casesApi, findingsApi, orchestratorApi } from '../../services/api'
+import { casesApi, configApi, findingsApi, orchestratorApi } from '../../services/api'
+import type { Schema } from '../../services/apiTypes'
+import { saveRouteOut } from '../../shared/routeOut'
+import { utcDayClock } from '../../shared/utc'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { notificationService } from '../../services/notifications'
 import { useAuth } from '../../contexts/AuthContext'
@@ -170,6 +173,8 @@ export default function GeneralSection({ notify }: SectionProps) {
         )}
       </SettingsCard>
 
+      <RouteOutCard notify={notify} />
+
       <SettingsCard
         title="Data Management"
         desc="Clear generated findings, investigations, cases, and metrics while preserving configuration."
@@ -216,15 +221,65 @@ export default function GeneralSection({ notify }: SectionProps) {
   )
 }
 
+/** Whether the site reaches the internet, and who said so when. Saved on change, apart from Save above. */
+function RouteOutCard({ notify }: Pick<SectionProps, 'notify'>) {
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canChange = can('put /api/config/route-out')
+  const [fact, setFact] = useState<Schema<'RouteOut'> | null>(null)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    let live = true
+    configApi
+      .getRouteOut()
+      .then((res) => live && setFact(res.data))
+      .catch(() => live && setFact(null))
+    return () => {
+      live = false
+    }
+  }, [])
+  // a role that can't read it sees no row
+  if (!fact) return null
+  const label = 'This site reaches the internet'
+  const when = utcDayClock(fact.updated_at)
+  const hint = fact.updated_at
+    ? `${fact.route_out ? 'Yes' : 'No, it has no route out'}. Set by ${fact.updated_by_name ?? 'a removed account'}${when ? ` on ${when} UTC` : ''}.`
+    : 'Nobody has said otherwise, so Vigil assumes it does.'
+  const change = async (next: boolean) => {
+    setSaving(true)
+    try {
+      setFact(await saveRouteOut(next))
+      notify('ok', next ? 'Saved: this site has a route out.' : 'Saved: this site has no route out.')
+    } catch (e) {
+      if (stepUpDetailOf(e)) return
+      notify('err', writeFailure(e, 'Your role can no longer change this.', 'Failed to save.').text)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <SettingsCard title="Site" desc="With no route out, setup and Home stop offering what needs the internet, and the console says why.">
+      {canChange ? (
+        <ToggleRow label={label} hint={hint} checked={fact.route_out} onChange={change} disabled={saving} />
+      ) : (
+        <>
+          <ValueRow label={label} hint={hint} on={fact.route_out} yes />
+          <AccessNote>{CHANGES_PLATFORM}</AccessNote>
+        </>
+      )}
+    </SettingsCard>
+  )
+}
+
 /** A switch shown as its value, for a reader who can't change it. */
-function ValueRow({ label, hint, on }: { label: string; hint: string; on: boolean }) {
+function ValueRow({ label, hint, on, yes }: { label: string; hint: string; on: boolean; yes?: boolean }) {
   return (
     <div className="toggle-row">
       <div className="toggle-row-text">
         <span className="toggle-row-label">{label}</span>
         <span className="toggle-row-hint">{hint}</span>
       </div>
-      <span className="text-sm text-tx-2">{on ? 'On' : 'Off'}</span>
+      <span className="text-sm text-tx-2">{yes ? (on ? 'Yes' : 'No') : on ? 'On' : 'Off'}</span>
     </div>
   )
 }
