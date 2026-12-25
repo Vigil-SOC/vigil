@@ -357,7 +357,8 @@ def _matches(
     case_id = case.get("case_id") or ""
     if needs_you_only and case_id not in needs_you_ids:
         return False
-    # Demo closes have no closure row, so they all read as an agent close.
+    # Demo closes have no closure row; the demo tells them as its agents' runs, so
+    # they read as a run's close (Overview's Resolved automatically opens ``run``).
     # A case's sampled close needs ``sampled_at``, which a demo case does not have.
     # (An alert's drawn dismissal is on one demo finding: see ``_demo_triage``.)
     # Demo cases have no live run, so no demo case is being worked.
@@ -366,7 +367,7 @@ def _matches(
     # Idle is open and not needs-you; every open demo case needs you, so none.
     if idle and (status == _CLOSED or case_id in needs_you_ids):
         return False
-    if closed_by not in (None, "agent"):
+    if closed_by not in (None, "agent", "run"):
         return False
     if alerts_from_ids is not None and not alerts_from_ids.intersection(
         _ids(case.get("finding_ids"))
@@ -918,6 +919,7 @@ def demo_challenge(case_id: str, cases: list[dict]) -> Optional[dict]:
         "false_positive_cause": None,
         "closed_by": "Triage agent",
         "closed_by_kind": "agent",
+        "closer_kind": "run",
         "closed_at": at,
         "verdict": "The sign-ins matched the account's usual automation.",
         "verdict_by": "Triage agent",

@@ -11,6 +11,8 @@ from sqlalchemy.orm import noload
 
 from core.auth.permissions import case_read_clause
 from core.findings.alert_outcomes import (
+    OTHER_INFO,
+    OTHER_KINDS,
     TERMINAL_LABELS,
     alertless_case_exists,
     alertless_cases,
@@ -132,6 +134,7 @@ _LIVE_ORDER = (
     "resolved_auto",
     "resolved_person",
     "resolved_jira",
+    "resolved_other",
     "working",
     "case_idle",
     "needs_you",
@@ -173,6 +176,7 @@ _CASE_STATES = frozenset(
         "resolved_auto",
         "resolved_person",
         "resolved_jira",
+        "resolved_other",
     }
 )
 
@@ -186,6 +190,29 @@ def _case_arrivals(rows: list[dict]) -> dict:
     ]
     origins.sort(key=lambda o: (-o["count"], o["label"]))
     return {"count": len(rows), "origins": origins, "info": CASE_ARRIVAL_INFO}
+
+
+def _other_kinds(rows: list[dict], alertless: list[dict], hidden: set) -> list[dict]:
+    """``resolved_other`` by closer kind: each kind a Cases ``closed_by`` value, so
+    each count opens its own cases. Kinds with neither alerts nor cases are left out."""
+    out = []
+    for kind, label in OTHER_KINDS.items():
+        alerts = [r for r in rows if r.get("closer_kind") == kind]
+        cases = {
+            r["case_id"]
+            for r in alerts
+            if r.get("case_id") and r["case_id"] not in hidden
+        } | {r["case_id"] for r in alertless if r.get("closer_kind") == kind}
+        if alerts or cases:
+            out.append(
+                {
+                    "kind": kind,
+                    "label": label,
+                    "count": len(alerts),
+                    "case_count": len(cases),
+                }
+            )
+    return out
 
 
 def _outcome_nodes(
@@ -216,6 +243,10 @@ def _outcome_nodes(
         for state in _CASE_STATES
     }
     nodes = []
+    other = [r for r in states if r["terminal_state"] == "resolved_other"]
+    other_cases = [
+        r for r in alertless or [] if r["terminal_state"] == "resolved_other"
+    ]
     for state in _LIVE_ORDER:
         shows_expired = state == "waiting" and expired > 0
         nodes.append(
@@ -228,9 +259,18 @@ def _outcome_nodes(
                 "info": (
                     EXPIRED_INFO
                     if shows_expired
-                    else CASE_NODE_INFO if state in _CASE_STATES else None
+                    else (
+                        f"{OTHER_INFO} {CASE_NODE_INFO}"
+                        if state == "resolved_other"
+                        else CASE_NODE_INFO if state in _CASE_STATES else None
+                    )
                 ),
                 "unmeasured_text": None,
+                "kinds": (
+                    _other_kinds(other, other_cases, hidden)
+                    if state == "resolved_other"
+                    else None
+                ),
             }
         )
     for state, label, info in _UNMEASURED:
@@ -243,6 +283,7 @@ def _outcome_nodes(
                 "expired_count": None,
                 "info": info,
                 "unmeasured_text": UNMEASURED_TEXT,
+                "kinds": None,
             }
         )
     return nodes
@@ -406,7 +447,8 @@ def _feed_items(load) -> list[dict]:
                     "noise_marked": finding.noise_marked_at is not None,
                 }
             )
-    states = finding_states([row["finding_id"] for row in staged])
+    kinds: dict[str, str] = {}
+    states = finding_states([row["finding_id"] for row in staged], kinds=kinds)
     hidden = unreadable_cases(case_id for _, case_id in states.values())
     link_configs: dict[str, dict[str, str]] = {}
     items = []
@@ -428,6 +470,8 @@ def _feed_items(load) -> list[dict]:
                 "case_id": None if case_id in hidden else case_id,
                 "case_restricted": case_id in hidden,
                 "terminal_state": state,
+                # which of resolved_other's kinds closed its case, for the rail pill
+                "closer_kind": kinds.get(row["finding_id"]),
             }
         )
     return items
