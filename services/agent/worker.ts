@@ -387,6 +387,13 @@ export async function advance(
     const parked = await drive(state, job, spec, build, halt.signal, directives, principal);
     await settle(state, leases, job, spec, owner, parked, principal);
   } catch (error) {
+    // Only a failed renewal aborts halt: another worker holds this run now, so it is
+    // handed back untouched -- no terminal, no report, no lease write -- and not
+    // rethrown, so the queue never counts the attempt as the run's failure.
+    if (halt.signal.aborted) {
+      log.info("lease lost mid-attempt; handing the run back", { run_id: job.run_id, ...errorFields(error) });
+      return;
+    }
     await forget(state, leases, job, owner, error, final || unrecoverable(error), principal);
     throw error;
   } finally {
