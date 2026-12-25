@@ -23,7 +23,7 @@ type Question = Schema<'SiteQuestion'>
 type Agent = Schema<'SiteAgent'>
 type Reach = Schema<'SiteAgentReach'>
 
-const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
+export const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
 const PROPOSAL_COLOR: Record<string, string> = { open: 'var(--ac)', applied: 'var(--good)', outdated: 'var(--fair)', discarded: 'var(--tx3)' }
 const CHANGE_COLOR: Record<string, string> = { added: 'var(--good)', changed: 'var(--fair)', removed: 'var(--poor)' }
 const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents', roles: 'Roles', do_not_share: 'Do not share' }

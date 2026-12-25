@@ -49,6 +49,7 @@ import HealthScreen from '../screens/health/HealthScreen'
 import HomeScreen from '../screens/home/HomeScreen'
 import ReportScreen from '../screens/report/ReportScreen'
 import ReviewScreen from '../screens/review/ReviewScreen'
+import SiteMapScreen from '../screens/sitemap/SiteMapScreen'
 import {
   HOME_SETUP_HREF,
   SETUP_HIDDEN_CHANGED,
@@ -98,6 +99,7 @@ const SCREENS: Record<ConsoleScreenKey, (props: ConsoleScreenProps) => JSX.Eleme
   medic: MedicScreen,
   supervisory: SupervisoryScreen,
   report: ReportScreen,
+  sitemap: SiteMapScreen,
   review: ReviewScreen,
   settings: SettingsScreen,
 }
