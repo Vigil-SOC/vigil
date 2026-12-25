@@ -8,6 +8,7 @@ import { ACCEPTED_UPLOAD_TYPES } from '../settings/DataIngestion'
 import { useIngestionJob } from '../settings/useSettings'
 import CheckTable, { type CheckRow } from './CheckTable'
 import { DEMO_ENV_NOTICE, turnOnDemoMode } from './demoMode'
+import { LOOK_AROUND, LOOK_AROUND_TEXT } from '../settings/example'
 
 /** "Upload a file": a picker, and a row for the job this session started. */
 export function UploadSource() {
@@ -85,7 +86,7 @@ export function UploadSource() {
   )
 }
 
-/** "Try demo data": turns demo mode on without leaving the wizard. */
+/** "Look around": turns demo mode on without leaving the wizard. */
 export function DemoSource() {
   const [phase, setPhase] = useState<'idle' | 'busy' | 'on' | 'environment' | 'failed' | 'refused'>('idle')
   const { refreshUser } = useAuth()
@@ -113,14 +114,13 @@ export function DemoSource() {
             : []
 
   return (
-    <SettingsCard title="Try demo data" desc="The fastest way to see how Vigil works.">
+    <SettingsCard title={LOOK_AROUND} desc={LOOK_AROUND_TEXT}>
       <div className="flex flex-col gap-3.5">
         <div className="su-actions">
           <button type="button" className="btn ghost test" disabled={phase === 'busy'} onClick={turnOn}>
             <Icon name="sparkle" size={14} />
             {phase === 'busy' ? 'Turning on…' : 'Turn on demo data'}
           </button>
-          <span className="su-note">Uses generated sample data instead of your database, so you can look around.</span>
         </div>
         {rows.length > 0 && <CheckTable label="Demo data status" rows={rows} />}
       </div>

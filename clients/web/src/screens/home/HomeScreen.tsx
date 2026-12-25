@@ -5,7 +5,7 @@ import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { ContainmentReview } from '../../shared/ContainmentReview'
-import { approvalsApi, casesApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
+import { approvalsApi, casesApi, configApi, day1Api, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { CallArgs } from '../../shared/CallArgs'
 import { visibleText } from '../../shared/visibleText'
@@ -32,7 +32,15 @@ import { refusalOf } from '../../shared/decisionOffer'
 import { spanText } from '../../shared/duration'
 import { parseUtc } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
-import { SAMPLE_CLEAR_NEEDS } from '../settings/DataIngestion'
+import {
+  ExampleLoadDialog,
+  LOOK_AROUND,
+  LOOK_AROUND_TEXT,
+  SAMPLE_CLEAR_NEEDS,
+  WATCH_VIGIL_WORK,
+  WATCH_VIGIL_WORK_TEXT,
+} from '../settings/example'
+import { notifyDemoModeChanged } from '../settings/useSettings'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from '../report/stamp'
 import { ConfirmDialog } from '../../shared/ui'
@@ -611,6 +619,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const [hidden, setHidden] = useState<string[]>(() => readSetupHidden())
   const [demoMessage, setDemoMessage] = useState<string | null>(null)
   const [demoBusy, setDemoBusy] = useState(false)
+  const [pickingExample, setPickingExample] = useState(false)
   const busyRef = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const { notify, pending, settled } = useToast()
@@ -634,6 +643,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const canDeclare = can('put /api/production-start')
   const canChangeParallel = can('post /api/parallel-run')
   const canClearSamples = can('delete /api/ingest/sample-alerts')
+  const canLoadSamples = can('post /api/ingest/sample-alerts')
   const canUploadTickets = can('post /api/parallel-run/{run_id}/tickets')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
@@ -827,23 +837,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       const message = res.data?.message
       setDemoMessage(typeof message === 'string' ? message : '')
       setSetup((current) => (current ? { ...current, demo_enabled: true } : current))
+      notifyDemoModeChanged()
     } catch (err) {
       setSetupError(errorText(err, 'Could not enable demo mode'))
-    } finally {
-      setDemoBusy(false)
-    }
-  }
-
-  const sendSamples = async () => {
-    setDemoBusy(true)
-    try {
-      const res = await ingestionApi.loadSampleAlerts()
-      setDemoMessage(
-        `${res.data.loaded} sample alerts stored. Vigil triages them within about five minutes; ` +
-          'clear them from Settings, Data.',
-      )
-    } catch (err) {
-      setDemoMessage(errorText(err, 'Could not load sample alerts'))
     } finally {
       setDemoBusy(false)
     }
@@ -1169,33 +1165,45 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   Connect data
                 </Link>
               </div>
+              {(!setup.demo_enabled || startTour || demoMessage) && (
               <div className="home-notready">
                 <h3>Not ready to connect yet?</h3>
-                <p>
-                  Load a day of demo data from a sample estate, or send a few sample alerts and watch Vigil triage
-                  them. {canClearSamples ? 'Both are labelled and can be cleared in one click.' : `Both are labelled. ${SAMPLE_CLEAR_NEEDS}`}
-                </p>
-                <div className="home-notready-actions">
-                  {!setup.demo_enabled && (
+                {!setup.demo_enabled && (
+                  <div className="home-notready-offer">
                     <button type="button" className="btn" disabled={demoBusy} onClick={() => void exploreDemo()}>
                       <Icon name="play" size={13} />
-                      Explore with demo data
+                      {LOOK_AROUND}
                     </button>
-                  )}
-                  {!setup.demo_enabled && (
-                    <button type="button" className="btn" disabled={demoBusy} onClick={() => void sendSamples()}>
+                    <p>{LOOK_AROUND_TEXT}</p>
+                  </div>
+                )}
+                {!setup.demo_enabled && canLoadSamples && (
+                  <div className="home-notready-offer">
+                    <button type="button" className="btn" disabled={demoBusy} onClick={() => setPickingExample(true)}>
                       <Icon name="plus" size={13} />
-                      Send sample alerts
+                      {WATCH_VIGIL_WORK}
                     </button>
-                  )}
-                  {startTour && (
+                    <p>
+                      {WATCH_VIGIL_WORK_TEXT}
+                      {!canClearSamples && ` ${SAMPLE_CLEAR_NEEDS}`}
+                    </p>
+                  </div>
+                )}
+                {startTour && (
+                  <div className="home-notready-actions">
                     <button type="button" className="btn ghost" onClick={startTour}>
                       Take the tour
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
+                <ExampleLoadDialog
+                  open={pickingExample}
+                  onClose={() => setPickingExample(false)}
+                  onDone={(_, text) => setDemoMessage(text)}
+                />
                 {demoMessage && <p className="home-meta">{demoMessage}</p>}
               </div>
+              )}
             </div>
           </div>
             </>

@@ -31,6 +31,7 @@ import ConsoleTour, { type TourStopId } from './ConsoleTour'
 import { markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
 import ErrorBoundary from './ErrorBoundary'
 import { ToastProvider } from './toast'
+import { ExampleBanner } from './ExampleBanner'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
@@ -847,6 +848,8 @@ function SocConsoleInner() {
               The data on screen is demo data.
             </div>
           )}
+          {/* the server answers 409 while demo mode is on, so the two never show together */}
+          {!demoOn && <ExampleBanner screen={current} />}
           <main className="view" style={{ overflowY: viewFull ? 'hidden' : 'auto' }}>
             <div className="screen" style={viewFull ? { height: '100%' } : undefined}>
               {showHeading && (

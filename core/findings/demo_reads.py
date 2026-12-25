@@ -446,8 +446,10 @@ def case_queue(
     alerts_from: Optional[str] = None,
     alerts_or_new_from: Optional[str] = None,
     teams: Optional[list[str]] = None,
+    finding_ids: Optional[set[str]] = None,
 ) -> dict:
-    """One page of demo cases, in the queue's shape.
+    """One page of demo cases, in the queue's shape. ``finding_ids`` keeps cases
+    holding one of those findings (a zone's, #7207).
 
     The strip follows ``alerts_from``, ``alerts_or_new_from`` and ``teams``, and ignores the other
     filters. ``waiting`` is open unowned cases: a demo case has no live run.
@@ -513,6 +515,12 @@ def case_queue(
             team_ids=team_ids,
         )
     ]
+    if finding_ids is not None:
+        matched = [
+            case
+            for case in matched
+            if finding_ids.intersection(_ids(case.get("finding_ids")))
+        ]
     matched.sort(
         key=lambda case: (
             0 if (case.get("case_id") or "") in needs else 1,
@@ -777,37 +785,153 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                 "closed_case": False,
             }
         )
-    # A closed case whose conclusion is in question from another case (#7172).
-    for case in cases:
-        challenge = (case.get("closure") or {}).get("challenge") or {}
-        current = case.get("case_id")
-        if (
-            not challenge.get("from_case")
-            or challenge.get("answered")
-            or challenge.get("ended")
-            or (wanted is not None and current != wanted)
-        ):
-            continue
-        was = str(challenge.get("stood_category") or "conclusion").replace("_", " ")
-        would = str(challenge.get("conclusion") or "").replace("_", " ")
-        items.append(
+    # The closed case in question from a linked case, until answered (#7172).
+    pair = demo_question(cases)
+    question = pair and demo_challenge(pair[0]["case_id"], cases)
+    if (
+        question
+        and not question["challenge"]["answered"]
+        and wanted in (None, pair[0]["case_id"])
+    ):
+        case, raiser = pair
+        items.insert(
+            0,
             {
                 "kind": "open_case",
                 "group": "challenge",
-                "source_id": current,
-                "title": case.get("title") or current,
-                "case_title": case.get("title") or current,
-                "reason": f"In question: {case['closure'].get('closed_by')}'s {was}. "
-                f"An agent would conclude {would}, from {challenge['from_case']}",
-                "created_at": challenge.get("raised_at") or "",
+                "source_id": case["case_id"],
+                "title": case.get("title") or case["case_id"],
+                "reason": "In question: Triage agent's false alarm. An agent would "
+                f"conclude attack confirmed, from {raiser['case_id']}",
+                "created_at": question["challenge"]["raised_at"] or "",
                 "reversibility": "reversible",
-                "case_id": current,
-                "case_ids": [current],
+                "case_id": case["case_id"],
+                "case_ids": [case["case_id"]],
                 "run_id": None,
                 "checkpoint_id": None,
                 "checkpoint_class": None,
                 "hypotheses": [],
-            }
+            },
         )
     # A case counts once, whatever it holds.
     return {"count": len({c for i in items for c in i["case_ids"]}), "items": items}
+
+
+# The one sample closed case in question from a linked case (#7172).
+_DEMO_QUESTION_CONCLUSION = "attack_confirmed"
+_DEMO_QUESTION_STOOD = "false_alarm"
+
+
+def demo_question(cases: list[dict]) -> Optional[tuple[dict, dict]]:
+    """``(closed case, raising case)``: the oldest closed demo case, an agent's
+    false alarm put in question from the oldest other case that is open."""
+
+    def oldest(rows):
+        return min(
+            rows,
+            key=lambda c: (
+                parse_utc(c.get("created_at")) or datetime.max,
+                c["case_id"],
+            ),
+            default=None,
+        )
+
+    valid = [c for c in cases if isinstance(c.get("case_id"), str)]
+    by_id = {c["case_id"]: c for c in valid}
+    # Chosen once and kept on the demo data, so later edits do not move it.
+    for case in valid:
+        if (raiser := by_id.get(case.get("demo_raised_from") or "")) is not None:
+            return case, raiser
+    closed = oldest(c for c in valid if c.get("status") == _CLOSED)
+    raiser = closed and oldest(
+        c for c in valid if c is not closed and c.get("status") != _CLOSED
+    )
+    if not (closed and raiser):
+        return None
+    closed["demo_raised_from"] = raiser["case_id"]
+    return closed, raiser
+
+
+def demo_challenge(case_id: str, cases: list[dict]) -> Optional[dict]:
+    """The sample question's closure view on its closed case, with any answer
+    stored on the demo case (``demo_answer``)."""
+    pair = demo_question(cases)
+    if pair is None or pair[0]["case_id"] != case_id:
+        return None
+    case, raiser = pair
+    at = case.get("created_at")
+    finding_ids = _ids(raiser.get("finding_ids"))[:1]
+    answered = case.get("demo_answer")
+    standing = case.get("demo_conclusion") or _DEMO_QUESTION_STOOD
+    return {
+        "closure_category": standing,
+        "outcome": standing,
+        "false_positive_cause": None,
+        "closed_by": "Triage agent",
+        "closed_by_kind": "agent",
+        "closed_at": at,
+        "verdict": "The sign-ins matched the account's usual automation.",
+        "verdict_by": "Triage agent",
+        "verdict_state": "given",
+        "person_conclusion": False,
+        "challenge": {
+            "conclusion": _DEMO_QUESTION_CONCLUSION,
+            "from_case": raiser["case_id"],
+            "from_case_hidden": False,
+            "ended": None,
+            "raised_at": at,
+            "stood_category": _DEMO_QUESTION_STOOD,
+            "evidence": [
+                {
+                    "text": "The same service account signed in from a Tor exit "
+                    f"on {raiser['case_id']}, and its token was used from both "
+                    "places within the hour: the earlier sign-ins were not its "
+                    "automation.",
+                    "finding_ids": finding_ids,
+                    "run_id": f"demo-run-{raiser['case_id']}",
+                    "at": at,
+                }
+            ],
+            "finding_ids": finding_ids,
+            "runs": [f"demo-run-{raiser['case_id']}"],
+            "answered": answered,
+        },
+    }
+
+
+def answer_demo_question(
+    case_id: str,
+    *,
+    raised_at: str,
+    answer: str,
+    reason: str,
+    by: str,
+    category: Optional[str],
+    close: bool,
+) -> Optional[dict]:
+    """Answer the sample question in the demo data; None when ``case_id`` is not
+    it or it was answered (the database path's 409s)."""
+    _findings, cases = load_demo()
+    view = demo_challenge(case_id, cases)
+    if (
+        view is None
+        or view["challenge"]["answered"]
+        or raised_at != view["challenge"]["raised_at"]
+    ):
+        return None
+    change = answer == "change"
+    answered = {
+        "answer": answer,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "reason": reason,
+        "by": by,
+        "replaced": view["closure_category"] if change else None,
+        "category": category if change else None,
+    }
+    updates: dict = {"demo_answer": answered}
+    if change:
+        updates["demo_conclusion"] = category
+        if not close:
+            updates["status"] = "open"
+    DemoDataService().update_case(case_id, **updates)
+    return answered

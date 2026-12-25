@@ -525,10 +525,14 @@
   overflow-wrap: anywhere;
 }
 
-/* the reflow tier (DESIGN.md §7): one field per row */
+/* the reflow tier (DESIGN.md §7): one field per row, two choice tiles per row */
 @container su-col (max-width: 699px) {
   .su-fields {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .su-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -713,6 +717,17 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* beside the rail, a narrow window has no room for the footer note: its buttons keep their row */
+@media (max-width: 800px) {
+  .su-foot {
+    padding: 0 20px;
+  }
+
+  .su-foot-note {
+    display: none;
+  }
 }
 
 /* A phone stacks the step rail above the step and gives each card the full width */

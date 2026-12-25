@@ -529,10 +529,6 @@ export const casesApi = {
   answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
     api.post<Schema<'ChallengeAnswerResponse'>>(`/cases/${encodeURIComponent(id)}/challenge/answer`, data),
 
-  /** The runs a close of the case would stop now: the read the close itself makes. */
-  closeStops: (id: string) =>
-    api.get<Schema<'CaseCloseStopsResponse'>>(`/cases/${encodeURIComponent(id)}/close-stops`),
-
   /** The disposition block a close now would append. Read-only; not a reason. */
   closureDispositions: (id: string) =>
     api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),
@@ -553,6 +549,12 @@ export const casesApi = {
       source_case_id: sourceCaseId,
       merged_by: 'user',
     }),
+
+  /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */
+  reviewOpenCTI: (id: string, data: Schema<'OpenCTIReviewRequest'>) =>
+    api.post<Schema<'OpenCTIReviewResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti/review`, data),
+  sendOpenCTI: (id: string, data: Schema<'OpenCTISendRequest'>) =>
+    api.post<Schema<'OpenCTISendResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti`, data, { timeout: 0 }),
 
   /** Exports the case to a Jira issue and returns the note to show; a refused export throws its error. */
   exportJira: async (id: string, projectKey: string): Promise<string> => {
@@ -1523,6 +1525,8 @@ export interface AnalyticsPayload {
 }
 
 export const analyticsApi = {
+  /** GET /analytics/close-counts: agent closes held, and closes over open work, in the last 30 days (#7153). */
+  getCloseCounts: () => api.get<Schema<'CloseCountsResponse'>>('/analytics/close-counts'),
   getAnalytics: (timeRange: AnalyticsRange, signal?: AbortSignal) =>
     api.get<AnalyticsPayload>('/analytics', { params: { time_range: timeRange }, signal }),
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */

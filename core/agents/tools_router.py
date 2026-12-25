@@ -38,7 +38,7 @@ from core.auth import sign_ins, tool_principal
 from core.auth.permissions import permission_refusal
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO, Claims
-from core.cases.case_access import lost_reader
+from core.cases.case_access import lost_reader, run_home
 from core.deps import provide_mcp_registry
 from core.exceptions import CaseClosed
 from core.integrations import bindings
@@ -63,6 +63,7 @@ from core.response.ceiling import (
 from core.routing import Auth, RouterMeta
 from core.skills.skill_library import READ_SKILL_TOOL
 from core.skills.skill_usage import record_skill_read
+from core.storage.unit_of_work import unit_of_work
 from core.workflows.redecision_hold import redecision_close
 
 router = APIRouter()
@@ -481,6 +482,31 @@ class RunBeforeClose(CaseClosed):
         )
 
 
+def _on_current_case(run_id: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """A run a merge moved that names a case it was moved off names the case it
+    is on now (#7105), to read or to write. Any other case is left as named."""
+    named = {
+        one
+        for value in args.values()
+        for one in (value if isinstance(value, list) else [value])
+        if isinstance(one, str)
+    }
+    if not named:
+        return args
+    with unit_of_work() as session:
+        home = run_home(session, run_id)
+    if home is None or not named & set(home.moved_from):
+        return args
+
+    def swap(one: Any) -> Any:
+        return home.home if isinstance(one, str) and one in home.moved_from else one
+
+    return {
+        key: [swap(one) for one in value] if isinstance(value, list) else swap(value)
+        for key, value in args.items()
+    }
+
+
 def _closed_before(
     body: InvokeRequest, claims: Claims, tool: str, args: Dict[str, Any]
 ) -> Optional[RunBeforeClose]:
@@ -647,6 +673,8 @@ async def _run(
     # Into what is sent only: an approval and the trail hold what the model asked.
     if limits is not None:
         args = _scoped(args, tool, limits, registry)
+    if claims is not None and claims.run_id:
+        args = await asyncio.to_thread(_on_current_case, claims.run_id, args)
 
     # A run from before its case's last close acts no more, a reopen included
     # (#7150). Refused, not denied: a denial parks the run on a person, so this

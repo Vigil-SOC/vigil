@@ -53,6 +53,7 @@ import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
 import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, closurePayload, type ClosureCategory } from './ClosureFields'
+import { OpenCTISendDialog } from './OpenCTISendDialog'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
@@ -1601,6 +1602,7 @@ export function CasePage({
   recheck = null,
   reviewersDiffer = false,
   jira = [],
+  opencti = null,
   phase,
   error,
   pageKey,
@@ -1642,6 +1644,8 @@ export function CasePage({
   reviewersDiffer?: boolean
   /** The case's Jira issues, as last read. */
   jira?: Schema<'CaseJiraTicket'>[]
+  /** Whether Send to OpenCTI is offered, and the case's report (#6959). */
+  opencti?: Schema<'CaseOpenCTI'> | null
   phase: Phase
   error: string | null
   /** Route key stored as page_context. Cases passes `cases`; the drawer passes SocConsole's current. */
@@ -1716,6 +1720,7 @@ export function CasePage({
   const recStatusTicket = useRef(0)
   const [busy, setBusy] = useState(false)
   const [closing, setClosing] = useState(false)
+  const [sendingOpenCTI, setSendingOpenCTI] = useState(false)
   // The close a Jira entry prepared: the dialog opens with it; the header's Close case opens empty.
   const [prepared, setPrepared] = useState<Schema<'NeedsYouJiraClose'> | null>(null)
   // Bumped when the close dialog's feed indicator boxes write, so the side card reads again.
@@ -2320,7 +2325,7 @@ export function CasePage({
     }
   }
 
-  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change.
+  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change; one ended (#7172) is not open.
   const openChallenge = closure?.challenge && !closure.challenge.answered && !closure.challenge.ended ? closure.challenge : null
   const challengeCard = closure?.challenge ? (
     <ChallengeCard
@@ -2638,6 +2643,9 @@ export function CasePage({
                   <button type="button" className="btn" onClick={onRestrict} disabled={busy}>{c.restricted ? 'Readers' : 'Restrict'}</button>
                 )}
                 {canClose && !closed && <button type="button" className="btn primary" onClick={() => { setPrepared(null); setClosing(true) }}>Close case</button>}
+                {closed && opencti?.sendable && can('post /api/v1/cases/{case_id}/export/opencti') && (
+                  <button type="button" className="btn" onClick={() => setSendingOpenCTI(true)}>Send to OpenCTI</button>
+                )}
               </div>
             </div>
             {handoff && (
@@ -2688,6 +2696,8 @@ export function CasePage({
             )}
             <div className="case-state-line">
               <SeverityMark level={c.prio} />
+              {/* Open or Closed, with the work state beside it (#7153); the Closed pill says Closed itself */}
+              {!closed && <span className="case-status-word">Open</span>}
               <StatePill state={pillState} needs={needsShown > 0} label={stopped?.word} />
               {reason && !sameAsWaiting && <span className="case-reason clamp2" title={reason}>{reason}</span>}
               {waitingFor !== null && (
@@ -2721,6 +2731,9 @@ export function CasePage({
               )}
               <span>Opened {created}</span>
               {jira.map((ticket) => <span key={ticket.key} className="case-ticket">{jiraTicketLine(ticket)}</span>)}
+              {opencti?.report?.url && (
+                <a className="case-ticket text-accent-2 no-underline hover:underline" href={opencti.report.url} target="_blank" rel="noreferrer" title={opencti.report.name}>OpenCTI report</a>
+              )}
               <span>
                 <Icon name="clock" size={13} /> {sla !== 'unreadable' && 'Resolve by '}<SlaValue sla={sla} closed={closed} onRetry={() => setSlaKey((k) => k + 1)} />
               </span>
@@ -3032,6 +3045,16 @@ export function CasePage({
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
             onStale={onChanged}
           />
+          {c && (
+            <OpenCTISendDialog
+              open={sendingOpenCTI}
+              caseId={id}
+              defaultTitle={c.title}
+              defaultSummary={closure?.verdict || c.desc || ''}
+              onClose={() => setSendingOpenCTI(false)}
+              onSent={onRefresh ?? onChanged}
+            />
+          )}
           <CloseCaseDialog
             open={disagreeing}
             id={id}

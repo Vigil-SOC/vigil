@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 JIRA_INTENT = "case.jira.intent"
 JIRA_OUTCOME = "case.jira.outcome"
+OPENCTI_INTENT = "case.opencti.intent"
+OPENCTI_OUTCOME = "case.opencti.outcome"
 ELASTIC_INTENT = "elastic.alert.intent"
 ELASTIC_OUTCOME = "elastic.alert.outcome"
 # A 4xx from the outside system. Not a list-filter value.

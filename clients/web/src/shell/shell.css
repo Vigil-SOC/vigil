@@ -121,6 +121,38 @@
   font-size: 12.5px;
 }
 
+/* The example ("Watch Vigil work") is loaded: beside the demo banner, in the accent tint */
+.soc-console .example-banner {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--line);
+  background: var(--ac-bg);
+  color: var(--tx1);
+  font-size: 12.5px;
+}
+
+.soc-console .example-banner-clear {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ac);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.soc-console .example-banner-clear:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.soc-console .example-banner-note {
+  color: var(--tx2);
+}
+
 /* The dock is position:fixed from the viewport top. Drop it below the header
    and nav so it neither covers the chip and avatar nor sits under the nav bar. */
 .soc-console .chat {

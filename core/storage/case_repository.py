@@ -18,6 +18,7 @@ from sqlalchemy import (
     case,
     cast,
     exists,
+    false,
     func,
     or_,
     select,
@@ -354,6 +355,18 @@ def _finding_source_exists(data_source: str):
         .where(
             case_findings.c.case_id == Case.case_id,
             Finding.data_source == data_source,
+        )
+    )
+
+
+def _holds_finding(finding_ids: set[str]):
+    """The case holds one of these findings; an empty set matches none."""
+    if not finding_ids:
+        return false()
+    return exists(
+        select(case_findings.c.finding_id).where(
+            case_findings.c.case_id == Case.case_id,
+            case_findings.c.finding_id.in_(sorted(finding_ids)),
         )
     )
 
@@ -843,6 +856,7 @@ class CaseRepository:
         alerts_span: Optional[AlertSpan] = None,
         counted_span: Optional[AlertSpan] = None,
         team_ids: Optional[Sequence[str]] = None,
+        finding_ids: Optional[set[str]] = None,
     ) -> Tuple[List[CaseQueueRow], int, int]:
         """One page of the queue, its total, and how many restricted cases the
         reader may not read were left out (``hidden_count``, never filtered).
@@ -869,7 +883,8 @@ class CaseRepository:
         none of the other three. ``person_channels`` are the close channels that read as a person.
         ``alerts_span`` keeps cases holding an alert created in ``(start, end)``,
         either bound open. ``counted_span`` keeps those and also the cases opened
-        in it that hold no alert (``alertless_opened_exists``).
+        in it that hold no alert (``alertless_opened_exists``). ``finding_ids``
+        keeps cases holding one of those findings (a zone's, #7207).
         """
         now = now or utcnow()
         if closed_by:
@@ -983,6 +998,8 @@ class CaseRepository:
             stmt = stmt.where(_alerts_in_span_exists(alerts_span))
         if counted_span is not None:
             stmt = stmt.where(_counted_in_span(counted_span))
+        if finding_ids is not None:
+            stmt = stmt.where(_holds_finding(finding_ids))
         total = self.session.execute(
             select(func.count()).select_from(stmt.subquery())
         ).scalar_one()

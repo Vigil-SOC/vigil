@@ -1932,6 +1932,31 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "unsettled": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnsettledItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled"
+          },
+          "unsettled_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled Fingerprint"
           }
         },
         "required": [
@@ -2167,6 +2192,12 @@
             "items": {},
             "title": "Notes",
             "type": "array"
+          },
+          "opencti": {
+            "$ref": "#/components/schemas/CaseOpenCTI",
+            "default": {
+              "sendable": false
+            }
           },
           "opened_from": {
             "anyOf": [
@@ -2618,7 +2649,7 @@
         "type": "object"
       },
       "CaseFieldConflict": {
-        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now.",
+        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now. ``unsettled`` is the\nfingerprint of the open work a person's close saw (#7151): the response\ncarries the list as it is now.",
         "properties": {
           "current": {
             "anyOf": [
@@ -2649,7 +2680,8 @@
               "status",
               "priority",
               "assignee",
-              "closed_at"
+              "closed_at",
+              "unsettled"
             ],
             "title": "Field",
             "type": "string"
@@ -3533,6 +3565,64 @@
           "critical_cases"
         ],
         "title": "CaseMetricsSummaryResponse",
+        "type": "object"
+      },
+      "CaseOpenCTI": {
+        "description": "Whether Send to OpenCTI is offered (write_as set, the case closed as\nresolved and not restricted), and the report once there is one.",
+        "properties": {
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseOpenCTIReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sendable": {
+            "default": false,
+            "title": "Sendable",
+            "type": "boolean"
+          }
+        },
+        "title": "CaseOpenCTI",
+        "type": "object"
+      },
+      "CaseOpenCTIReport": {
+        "description": "The case's one OpenCTI report (#6959); ``url`` is set once OpenCTI answered.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CaseOpenCTIReport",
         "type": "object"
       },
       "CaseOwner": {
@@ -4582,6 +4672,39 @@
         "title": "CaseUnresolvedFinding",
         "type": "object"
       },
+      "CaseUnsettledResponse": {
+        "description": "An API or outside MCP close refused over open work (#7151). Nothing was\nwritten. Sending ``field`` true closes over it, unless an item is ``unchecked``.",
+        "properties": {
+          "code": {
+            "const": "close_unsettled",
+            "default": "close_unsettled",
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "unsettled": {
+            "items": {
+              "$ref": "#/components/schemas/UnsettledItem"
+            },
+            "title": "Unsettled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "detail",
+          "field",
+          "unsettled"
+        ],
+        "title": "CaseUnsettledResponse",
+        "type": "object"
+      },
       "CaseUpdate": {
         "description": "Case update request.",
         "properties": {
@@ -4607,6 +4730,18 @@
               }
             ],
             "title": "Assignee"
+          },
+          "close_over_open_work": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an API token's or bearer session's close: close over the open work (live runs, open steps) the close would otherwise be refused over. Live runs stop and proposed steps become Not taken. Ignored for anyone else.",
+            "title": "Close Over Open Work"
           },
           "conclusion_no_longer_holds": {
             "anyOf": [
@@ -4701,6 +4836,18 @@
               }
             ],
             "title": "Title"
+          },
+          "unsettled_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a person's close: the ``unsettled_fingerprint`` from closure-dispositions they saw. A new run or step since is a 409 carrying the list now (#7151).",
+            "title": "Unsettled Fingerprint"
           }
         },
         "title": "CaseUpdate",
@@ -5193,7 +5340,7 @@
         "type": "object"
       },
       "ChallengeEndedView": {
-        "description": "A challenge that ended without an answer (#7172).",
+        "description": "How a challenge ended with no answer (#7172): its conclusion was\nreopened, or the attack it rested on no longer stands.",
         "properties": {
           "at": {
             "anyOf": [
@@ -5207,17 +5354,17 @@
             "title": "At"
           },
           "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "reopened",
+              "attack_gone"
             ],
-            "title": "Reason"
+            "title": "Reason",
+            "type": "string"
           }
         },
+        "required": [
+          "reason"
+        ],
         "title": "ChallengeEndedView",
         "type": "object"
       },
@@ -5395,6 +5542,18 @@
             ],
             "title": "Answers Challenge"
           },
+          "close_over_open_work": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an API token's or bearer session's close: close over the open work (live runs, open steps) the close would otherwise be refused over. Live runs stop and proposed steps become Not taken. Ignored for anyone else.",
+            "title": "Close Over Open Work"
+          },
           "closure_category": {
             "$ref": "#/components/schemas/ClosureCategory"
           },
@@ -5520,6 +5679,18 @@
             "default": true,
             "title": "Take Ownership",
             "type": "boolean"
+          },
+          "unsettled_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a person's close: the ``unsettled_fingerprint`` from closure-dispositions they saw. A new run or step since is a 409 carrying the list now (#7151).",
+            "title": "Unsettled Fingerprint"
           }
         },
         "required": [
@@ -7758,6 +7929,211 @@
         "title": "NeedsYouUnsettled",
         "type": "object"
       },
+      "OpenCTIListedValue": {
+        "description": "A do-not-share value found in the title or summary.",
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "value"
+        ],
+        "title": "OpenCTIListedValue",
+        "type": "object"
+      },
+      "OpenCTIReport": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "OpenCTIReport",
+        "type": "object"
+      },
+      "OpenCTIReviewRequest": {
+        "properties": {
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "OpenCTIReviewRequest",
+        "type": "object"
+      },
+      "OpenCTIReviewResponse": {
+        "properties": {
+          "default_marking": {
+            "default": "TLP:AMBER",
+            "title": "Default Marking",
+            "type": "string"
+          },
+          "listed": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OpenCTIListedValue"
+            },
+            "title": "Listed",
+            "type": "array"
+          },
+          "markings": {
+            "default": [
+              "TLP:CLEAR",
+              "TLP:GREEN",
+              "TLP:AMBER",
+              "TLP:AMBER+STRICT",
+              "TLP:RED"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Markings",
+            "type": "array"
+          },
+          "offered_ioc_ids": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Offered Ioc Ids",
+            "type": "array"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenCTIReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "withheld": {
+            "default": 0,
+            "title": "Withheld",
+            "type": "integer"
+          }
+        },
+        "title": "OpenCTIReviewResponse",
+        "type": "object"
+      },
+      "OpenCTISendRequest": {
+        "properties": {
+          "ioc_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Ioc Ids",
+            "type": "array"
+          },
+          "marking": {
+            "default": "TLP:AMBER",
+            "title": "Marking",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "OpenCTISendRequest",
+        "type": "object"
+      },
+      "OpenCTISendResponse": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "title": "Published",
+            "type": "string"
+          },
+          "referenced": {
+            "title": "Referenced",
+            "type": "integer"
+          },
+          "report_id": {
+            "title": "Report Id",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_id",
+          "name",
+          "published",
+          "url",
+          "sent",
+          "referenced"
+        ],
+        "title": "OpenCTISendResponse",
+        "type": "object"
+      },
       "OutsideAnswer": {
         "properties": {
           "action_id": {
@@ -9686,6 +10062,26 @@
           }
         },
         "title": "UndoRequest",
+        "type": "object"
+      },
+      "UnsettledItem": {
+        "additionalProperties": true,
+        "description": "One thing a close would leave open (``core.cases.close_check``). Kinds\ngrow (#7190, #7194): read ``reason``; other keys are the kind's ids.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "UnsettledItem",
         "type": "object"
       },
       "ValidationError": {
@@ -12662,6 +13058,22 @@
           },
           {
             "in": "query",
+            "name": "zone",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Zone"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -13555,13 +13967,16 @@
                     },
                     {
                       "$ref": "#/components/schemas/CaseClosedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseUnsettledResponse"
                     }
                   ],
                   "title": "Response 409 Update Case Api V1 Cases  Case Id  Patch"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`)."
           },
           "422": {
             "content": {
@@ -13715,13 +14130,16 @@
                     },
                     {
                       "$ref": "#/components/schemas/CaseClosedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseUnsettledResponse"
                     }
                   ],
                   "title": "Response 409 Close Case Api V1 Cases  Case Id  Close Post"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: a new run or step since the person's `unsettled_fingerprint`, or an API close over open work without `close_over_open_work` (`close_unsettled`)."
           },
           "422": {
             "content": {
@@ -13993,6 +14411,142 @@
         "summary": "Add Evidence",
         "tags": [
           "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/export/opencti": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_export_opencti",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenCTISendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenCTISendResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send Case To Opencti",
+        "tags": [
+          "opencti-export"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/export/opencti/review": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_export_opencti_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenCTIReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenCTIReviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review Opencti Send",
+        "tags": [
+          "opencti-export"
         ]
       }
     },

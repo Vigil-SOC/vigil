@@ -176,80 +176,67 @@ def answer_view(session, answered: Optional[Mapping]) -> Optional[dict]:
     }
 
 
-def _hidden_raiser(session, case_id: Optional[str]) -> bool:
-    """Whether the caller can't open the case that raised a challenge (#7172),
-    by the rule Needs you names it by."""
-    if not case_id or session is None:
+def _may_open(session, case_id: Optional[str]) -> bool:
+    """Whether the caller may open ``case_id``; a demo session has no row."""
+    if not case_id:
         return False
+    if session is None:
+        return True
     from core.auth.permissions import may_read_case
 
     case = session.get(Case, case_id)
-    return case is None or not may_read_case(case)
+    return case is not None and may_read_case(case)
 
 
 def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
     """What the case page shows of a challenge: the agent's conclusion, its
-    evidence and runs, the conclusion it questions, any answer, the case that
-    raised it, and how it ended without an answer. A raising case the caller
-    can't open is not named, and nor are its runs (#7172)."""
+    evidence and runs, the conclusion it questions, and any answer."""
     if not isinstance(challenge, Mapping):
         return None
     stood = challenge.get("stood")
-    from_case = challenge.get("from_case")
+    raised_from = challenge.get("from_case")
+    ended = challenge.get("ended")
+    readable = _may_open(session, raised_from)
     pieces = [
         one for one in challenge.get("evidence") or [] if isinstance(one, Mapping)
     ]
-    answered = challenge.get("answered")
-    answered_from = answered.get("from_case") if isinstance(answered, Mapping) else None
-    hidden = {
-        c
-        for c in {from_case, answered_from, *(one.get("from_case") for one in pieces)}
-        if c and _hidden_raiser(session, c)
+    # A run of a case the caller can't open is that case's too: not shown.
+    opens = {
+        c: _may_open(session, c) for c in {p.get("from_case") for p in pieces} if c
     }
-    # What a hidden case's run wrote, cited and ran is that case's too.
-    shown = [one for one in pieces if one.get("from_case") not in hidden]
-    kept_runs = {one.get("run_id") for one in shown}
-    kept_ids = {i for one in shown for i in one.get("finding_ids") or []}
-    hidden_runs = {one.get("run_id") for one in pieces} - kept_runs
-    hidden_ids = {i for one in pieces for i in one.get("finding_ids") or []} - kept_ids
-    answer = answer_view(session, answered)
-    if answer and answered_from in hidden:
-        answer["reason"] = "Corrected from a case you can't open"
-    ended = challenge.get("ended")
+    hidden_runs = {
+        p.get("run_id")
+        for p in pieces
+        if p.get("from_case") and not opens[p["from_case"]]
+    }
     return {
         "conclusion": challenge.get("conclusion"),
-        "raised_at": challenge.get("raised_at"),
-        "stood_category": stood.get("category") if isinstance(stood, Mapping) else None,
-        "evidence": [
-            (
-                {
-                    "text": one.get("text") or "",
-                    "finding_ids": list(one.get("finding_ids") or []),
-                    "run_id": one.get("run_id"),
-                    "at": one.get("at"),
-                }
-                if one.get("from_case") not in hidden
-                else {
-                    "text": "Evidence from a case you can't open",
-                    "finding_ids": [],
-                    "run_id": None,
-                    "at": one.get("at"),
-                }
-            )
-            for one in pieces
-        ],
-        "finding_ids": [
-            i for i in challenge.get("finding_ids") or [] if i not in hidden_ids
-        ],
-        "runs": [r for r in challenge.get("runs") or [] if r not in hidden_runs],
-        "answered": answer,
-        "from_case": None if from_case in hidden else from_case,
-        "from_case_hidden": from_case in hidden,
+        # The case that raised it (#7170), and whether the caller may open it:
+        # one they can't is not named (#7172), as Needs you does.
+        "from_case": raised_from if readable else None,
+        "from_case_hidden": bool(raised_from) and not readable,
+        # How it ended with no answer (#7172).
         "ended": (
             {"reason": ended.get("reason"), "at": ended.get("at")}
             if isinstance(ended, Mapping)
             else None
         ),
+        "raised_at": challenge.get("raised_at"),
+        "stood_category": stood.get("category") if isinstance(stood, Mapping) else None,
+        "evidence": [
+            {
+                "text": one.get("text") or "",
+                "finding_ids": list(one.get("finding_ids") or []),
+                "run_id": (
+                    None if one.get("run_id") in hidden_runs else one.get("run_id")
+                ),
+                "at": one.get("at"),
+            }
+            for one in pieces
+        ],
+        "finding_ids": list(challenge.get("finding_ids") or []),
+        "runs": [r for r in challenge.get("runs") or [] if r not in hidden_runs],
+        "answered": answer_view(session, challenge.get("answered")),
     }
 
 
