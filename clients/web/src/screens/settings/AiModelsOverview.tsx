@@ -41,6 +41,7 @@ import { useInvestigateWorkflows, useModelAssignment } from './useSettings'
 import { dropWhy } from '../../shared/autonomy'
 import { COMPONENT_LABELS, CHAT_DEFAULT_KEY, FALLBACK_KEY, FALLBACK_PROVIDER_KEY } from '../../config/aiComponents'
 import { ModelComparison } from './ModelComparison'
+import { EFFORT_OPTIONS, type Effort } from './effort'
 import { ModelRecordTable } from './ModelRecord'
 import { PICK_AGENT_MODEL } from './modelPrompt'
 import type { SectionProps } from './types'
@@ -496,14 +497,6 @@ function StatementsDialog({ name, row, onClose, onSaved }: {
 }
 
 /* ---------------- Model for each agent ---------------- */
-// '' is the model's own default effort: the key is left out of settings.
-type Effort = '' | 'low' | 'medium' | 'high'
-const EFFORT_OPTIONS: { value: string; label: string }[] = [
-  { value: 'default', label: 'Model default' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-]
 // First choice in an editing row's provider Select; picking it clears the assignment.
 const USE_DEFAULT = '__use_default__'
 const RESET_KEY = 'ai-model-reset'

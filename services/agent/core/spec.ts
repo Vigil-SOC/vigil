@@ -4,7 +4,7 @@ import { DEFAULT_PARK_MS, type BudgetLimits } from "../contracts/budget.js";
 
 export class SpecError extends Error {}
 
-export const EFFORTS = ["low", "medium", "high"] as const;
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
 // One kind of request shape in a route's effective profile: its value and the layer

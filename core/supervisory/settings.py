@@ -18,6 +18,7 @@ from typing import Any
 from core.config import get_settings
 from core.daemon_config import DaemonConfig
 from core.intent import INTENT_FIELDS
+from core.llm.defaults import EFFORT_LEVELS
 from core.intent_report import effective_daemon_config
 from core.response.ceiling import environment_locks_act, try_read_stored_ceiling
 from core.response.config import applied_intent
@@ -76,7 +77,6 @@ _ORCHESTRATOR_LIMITS = (
 
 # Components whose model and effort change phase 1 results.
 _COMPONENTS = ("triage", "investigation")
-_EFFORTS = ("low", "medium", "high")
 
 
 def settings(
@@ -187,7 +187,7 @@ def _model_rows(may_change: bool) -> list[dict[str, Any]]:
         model = f"{found[0].provider_id}/{found[1]}" if found else None
         effort = (row.settings or {}).get("effort") if row is not None else None
         # Only a level the agent layer accepts reaches the model.
-        if effort not in _EFFORTS:
+        if effort not in EFFORT_LEVELS:
             effort = None
         effort_source = "db" if effort else "default"
         rows.append(
