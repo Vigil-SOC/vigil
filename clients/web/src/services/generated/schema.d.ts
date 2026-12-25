@@ -7018,19 +7018,23 @@ export interface paths {
         };
         /**
          * Sample Alerts Status
-         * @description How many of the sample alerts are stored.
+         * @description How many sample alerts are stored, which sets, and whether the example
+         *     site is applied.
          */
         get: operations["get_api_ingest_sample-alerts"];
         put?: never;
         /**
          * Load Sample Alerts
-         * @description Store the sample alerts as findings. The daemon triages them like any
-         *     other alert. Loading again while they are there adds nothing.
+         * @description Store the office or plant sample alerts as findings, and apply the
+         *     matching example site when no site is applied and no directory is
+         *     declared. The daemon triages them like any other alert. Loading again
+         *     while they are there adds nothing.
          */
         post: operations["post_api_ingest_sample-alerts"];
         /**
          * Clear Sample Alerts
-         * @description Delete the sample alerts and the cases that held only them.
+         * @description Delete the sample alerts and the cases that held only them, and the
+         *     example site when it is the one applied.
          */
         delete: operations["delete_api_ingest_sample-alerts"];
         options?: never;
@@ -22734,6 +22738,11 @@ export interface components {
         SampleAlertsCleared: {
             /** Cases Deleted */
             cases_deleted: number;
+            /**
+             * Example Site Cleared
+             * @default false
+             */
+            example_site_cleared: boolean;
             /** Findings Deleted */
             findings_deleted: number;
             /**
@@ -22742,11 +22751,36 @@ export interface components {
              */
             restricted_cases_kept: number;
         };
+        /** SampleAlertsLoaded */
+        SampleAlertsLoaded: {
+            /** Example Site */
+            example_site?: ("office" | "plant") | null;
+            /**
+             * Kinds
+             * @default []
+             */
+            kinds: ("office" | "plant")[];
+            /** Loaded */
+            loaded: number;
+            /** Site Applied */
+            site_applied: boolean;
+            /** Site Not Applied Reason */
+            site_not_applied_reason?: string | null;
+            /** Total */
+            total: number;
+        };
         /**
          * SampleAlertsStatus
-         * @description How many sample alerts are stored, out of the set.
+         * @description How many sample alerts are stored, out of the sets loaded.
          */
         SampleAlertsStatus: {
+            /** Example Site */
+            example_site?: ("office" | "plant") | null;
+            /**
+             * Kinds
+             * @default []
+             */
+            kinds: ("office" | "plant")[];
             /** Loaded */
             loaded: number;
             /** Total */
@@ -38422,7 +38456,9 @@ export interface operations {
     };
     "post_api_ingest_sample-alerts": {
         parameters: {
-            query?: never;
+            query?: {
+                kind?: "office" | "plant";
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -38437,7 +38473,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SampleAlertsStatus"];
+                    "application/json": components["schemas"]["SampleAlertsLoaded"];
                 };
             };
             /** @description Validation Error */

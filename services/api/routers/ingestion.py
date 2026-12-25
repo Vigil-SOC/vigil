@@ -36,9 +36,12 @@ from core.ingestion.ingestion_jobs import (
 )
 from core.ingestion.ingestion_service import IngestionService
 from core.ingestion.sample_alerts import (
-    SAMPLE_COUNT,
     SAMPLE_DATA_SOURCE,
+    SAMPLE_KINDS,
+    SampleKind,
     build_sample_alerts,
+    sample_count,
+    sample_ids,
 )
 from core.ingestion.triage_signal import signal_new_findings
 from core.ingestion.upload_spool import (
@@ -469,10 +472,20 @@ def ingest_s3_file(
 
 
 class SampleAlertsStatus(BaseModel):
-    """How many sample alerts are stored, out of the set."""
+    """How many sample alerts are stored, out of the sets loaded."""
 
     loaded: int
     total: int
+    # The sets with any alert stored: office, plant or both.
+    kinds: List[SampleKind] = []
+    # site.applied holds Vigil's example site (revision example:<kind>).
+    example_site: Optional[SampleKind] = None
+
+
+class SampleAlertsLoaded(SampleAlertsStatus):
+    # Whether the example site is applied after this load, and why not.
+    site_applied: bool
+    site_not_applied_reason: Optional[str] = None
 
 
 class SampleAlertsCleared(BaseModel):
@@ -480,6 +493,8 @@ class SampleAlertsCleared(BaseModel):
     cases_deleted: int
     # Restricted cases the caller may not read, kept whole with their alerts.
     restricted_cases_kept: int = 0
+    # site.applied held an example site and was cleared.
+    example_site_cleared: bool = False
 
 
 # Clearing deletes the cases that held only sample alerts.
@@ -499,29 +514,48 @@ def _sample_db():
     return DatabaseService()
 
 
-def _sample_status(db) -> SampleAlertsStatus:
-    return SampleAlertsStatus(
-        loaded=db.count_findings_from_source(SAMPLE_DATA_SOURCE), total=SAMPLE_COUNT
-    )
+def _sample_status(db) -> Dict:
+    from core.site import applied_site
+    from core.site_example import EXAMPLE_PREFIX, is_example
+
+    ids = db.finding_ids_from_source(SAMPLE_DATA_SOURCE)
+    kinds = [k for k in SAMPLE_KINDS if ids & set(sample_ids(k))]
+    row = applied_site(fresh=True)
+    return {
+        "loaded": len(ids),
+        "total": sum(sample_count(k) for k in kinds or ["office"]),
+        "kinds": kinds,
+        "example_site": (
+            row["revision"].removeprefix(EXAMPLE_PREFIX) if is_example(row) else None
+        ),
+    }
 
 
 @router.get("/sample-alerts", response_model=SampleAlertsStatus)
 async def sample_alerts_status():
-    """How many of the sample alerts are stored."""
+    """How many sample alerts are stored, which sets, and whether the example
+    site is applied."""
     db = _sample_db()
-    return await run_in_threadpool(_sample_status, db)
+    return SampleAlertsStatus(**await run_in_threadpool(_sample_status, db))
 
 
 @router.post(
-    "/sample-alerts", response_model=SampleAlertsStatus, dependencies=_FINDINGS_WRITE
+    "/sample-alerts", response_model=SampleAlertsLoaded, dependencies=_FINDINGS_WRITE
 )
-async def load_sample_alerts():
-    """Store the sample alerts as findings. The daemon triages them like any
-    other alert. Loading again while they are there adds nothing."""
+async def load_sample_alerts(
+    kind: SampleKind = Query("office"),
+    current_user: User = Depends(get_current_user),
+):
+    """Store the office or plant sample alerts as findings, and apply the
+    matching example site when no site is applied and no directory is
+    declared. The daemon triages them like any other alert. Loading again
+    while they are there adds nothing."""
+    from core.site_example import apply_example
+
     db = _sample_db()
 
     def _load():
-        alerts = build_sample_alerts()
+        alerts = build_sample_alerts(kind)
         result = db.bulk_create_findings(alerts)
         if result.get("errors"):
             raise HTTPException(
@@ -530,7 +564,10 @@ async def load_sample_alerts():
             )
         if result.get("imported"):
             signal_new_findings(a["finding_id"] for a in alerts)
-        return _sample_status(db)
+        applied, why = apply_example(kind, current_user.username)
+        return SampleAlertsLoaded(
+            **_sample_status(db), site_applied=applied, site_not_applied_reason=why
+        )
 
     return await run_in_threadpool(_load)
 
@@ -543,7 +580,9 @@ async def load_sample_alerts():
 async def clear_sample_alerts(
     current_user: User = Depends(get_current_user),
 ):
-    """Delete the sample alerts and the cases that held only them."""
+    """Delete the sample alerts and the cases that held only them, and the
+    example site when it is the one applied."""
+    from core.site_example import clear_example
     from core.storage.config_service import get_config_service
 
     db = _sample_db()
@@ -566,8 +605,10 @@ async def clear_sample_alerts(
         new_value=None,
         change_reason="Sample alerts cleared via API",
     )
+    cleared = await run_in_threadpool(clear_example, current_user.username)
     return SampleAlertsCleared(
         findings_deleted=result["findings"],
         cases_deleted=result["cases"],
         restricted_cases_kept=result["kept"],
+        example_site_cleared=cleared,
     )

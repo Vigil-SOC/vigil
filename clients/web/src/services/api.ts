@@ -1340,12 +1340,15 @@ export const ingestionApi = {
   getJob: (jobId: string) => api.get<IngestionJob>(`/ingest/jobs/${jobId}`),
   // a fixed set of example alerts, stored as findings the daemon triages
   sampleAlerts: () => api.get<SampleAlertsStatus>('/ingest/sample-alerts'),
-  loadSampleAlerts: () => api.post<SampleAlertsStatus>('/ingest/sample-alerts'),
+  loadSampleAlerts: (kind: SampleKind = 'office') =>
+    api.post<SampleAlertsLoaded>('/ingest/sample-alerts', undefined, { params: { kind } }),
   clearSampleAlerts: () => api.delete<SampleAlertsCleared>('/ingest/sample-alerts'),
 }
 
 export type ConnectedHistorySource = Schema<'ConnectedHistoryRequest'>['source']
 export type SampleAlertsStatus = Schema<'SampleAlertsStatus'>
+export type SampleAlertsLoaded = Schema<'SampleAlertsLoaded'>
+export type SampleKind = NonNullable<SampleAlertsStatus['example_site']>
 export type SampleAlertsCleared = Schema<'SampleAlertsCleared'>
 
 export interface BudgetSettings {
