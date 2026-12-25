@@ -830,6 +830,7 @@ class CaseRepository:
         counted_span: Optional[AlertSpan] = None,
         team_ids: Optional[Sequence[str]] = None,
         finding_ids: Optional[set[str]] = None,
+        listed_ids: Optional[Sequence[str]] = None,
         # SQL true when the row's case is practice (``core.ingestion``, which
         # storage may not import, builds it over ``cases.case_id``).
         practice_sql: Optional[str] = None,
@@ -857,7 +858,9 @@ class CaseRepository:
         ``alerts_span`` keeps cases holding an alert created in ``(start, end)``,
         either bound open. ``counted_span`` keeps those and also the cases opened
         in it that hold no alert (``alertless_opened_exists``). ``finding_ids``
-        keeps cases holding one of those findings (a zone's, #7207).
+        keeps cases holding one of those findings (a zone's, #7207). ``listed_ids``
+        keeps just those cases, open or closed, in that order (a figure's list,
+        #7058); an empty list returns none.
         """
         now = now or utcnow()
         if closed_by is not None:
@@ -948,7 +951,7 @@ class CaseRepository:
             sla_at_risk=sla_at_risk,
             state=state,
             closed=closed,
-            open_only=True,
+            open_only=listed_ids is None,
             now=now,
             live=live,
             latest=latest,
@@ -968,12 +971,16 @@ class CaseRepository:
             stmt = stmt.where(_counted_in_span(counted_span))
         if finding_ids is not None:
             stmt = stmt.where(_holds_finding(finding_ids))
+        if listed_ids is not None:
+            stmt = stmt.where(Case.case_id.in_(list(listed_ids)))
         total = self.session.execute(
             select(func.count()).select_from(stmt.subquery())
         ).scalar_one()
         # Membership is a 0/1 key so an empty set can omit it. ``IN ()`` is
         # invalid SQL, and a constant key would not change today's order.
         order = []
+        if listed_ids:
+            order.append(func.array_position(pg_array(list(listed_ids)), Case.case_id))
         if needs_you_order:
             # array_position is null for a case that does not need you, so those
             # follow, in the SLA order below.

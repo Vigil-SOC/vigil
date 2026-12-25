@@ -17,8 +17,8 @@ class ScimAuthNoteMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         path = request.url.path
         if response.status_code == 401 and "/scim/" in path:
-            # Off the event loop: the append waits on the trail lock, and a holder
-            # whose commit the loop has yet to run would never release it.
+            # Off the loop: the append waits on the trail lock, and the holder's
+            # commit may need this loop to run.
             await asyncio.to_thread(
                 trail_events.refused, "directory.auth_failed", reason="unauthenticated"
             )

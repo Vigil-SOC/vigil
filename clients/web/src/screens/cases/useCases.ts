@@ -40,7 +40,10 @@ export interface CaseClosureView {
   /** The exact one of the six outcomes; null on an older close (#7007). Shown first. */
   outcome: string | null
   closed_by: string
+  /** analyst | agent | jira: the old word, kept for API consumers. */
   closed_by_kind: string
+  /** Who closed it, in full: person, run, chat, api_token, mcp, jira, local or unrecorded (#7154). '' when not given. */
+  closer_kind: string
   closed_at: string | null
   /** When the standing conclusion was made: an Agree moves it, closed_at stays (#7079). */
   concluded_at: string | null
@@ -119,15 +122,40 @@ export interface CaseLinkedFinding {
 export const CASE_PAGE_LIMIT = 100
 
 // `agent` is a run's close, an agent-channel close that names no run, and a case with no closure row.
-// The rest are one kind each (core/cases/closer_filter.py).
+// The rest are one kind each (core/cases/closer_filter.py). The server still takes `draw`; an old link or saved
+// view with it opens the sampled-not-checked-yet list (see readCaseFilters).
 export const CLOSED_BY_VALUES = [
-  'agent', 'person', 'jira', 'draw', 'run', 'chat', 'api_token', 'mcp', 'local', 'unrecorded',
+  'agent', 'person', 'jira', 'run', 'chat', 'api_token', 'mcp', 'local', 'unrecorded',
 ] as const
 export type ClosedByFilter = (typeof CLOSED_BY_VALUES)[number]
 
 export function isClosedBy(value: string | null): value is ClosedByFilter {
   return value !== null && (CLOSED_BY_VALUES as readonly string[]).includes(value)
 }
+
+/** The figures about agents whose cases the list opens (core/cases/figure_lists.py), in the order the Figure menu offers them. */
+export const FIGURE_LABELS = {
+  closed_by_agent_alone: 'Closed by an agent alone',
+  not_checked_yet: 'Sampled closes not checked yet',
+  answered: 'Sampled closes answered',
+  false_closes: 'False closes',
+  draws: 'Sampled closes',
+  scored: 'Closed by a person after an agent concluded',
+  agreed: 'Person agreed with the agent',
+  disagreed: 'Person overruled the agent',
+  agreed_unchecked: 'Agreed without opening the evidence',
+  agreed_unknown: 'Agreed, evidence not known to be opened',
+  unattributed: 'Closes under no single model',
+  same_way: 'What else went the same way',
+} as const
+export type CaseFigure = keyof typeof FIGURE_LABELS
+
+export function isFigure(value: string | null): value is CaseFigure {
+  return value !== null && Object.prototype.hasOwnProperty.call(FIGURE_LABELS, value)
+}
+
+/** The model value for closes whose run used more than one model, or none. */
+export const UNKNOWN_MODEL = '(unknown)'
 
 export interface CaseFilters {
   query: string
@@ -153,6 +181,11 @@ export interface CaseFilters {
   dataSource: string
   // a declared site zone (#7208): cases holding a finding placed in it
   zone: string
+  // the cases a figure about agents counted (#7058), in the period; workflow and model scope it
+  figure: '' | CaseFigure
+  model: string
+  // the agent close that what-else-went-the-same-way matches
+  like: string
   // the disagreements view (#7060): where a person overruled an agent, by when they did
   view: '' | 'disagreements'
   period: '24h' | '7d' | '30d' | 'dates'
@@ -180,6 +213,9 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   workflow: '',
   dataSource: '',
   zone: '',
+  figure: '',
+  model: '',
+  like: '',
   view: '',
   period: '7d',
   since: '',
@@ -231,6 +267,17 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   if (f.dataSource.trim()) params.data_source = f.dataSource.trim()
   if (f.query.trim()) params.query = f.query.trim()
   if (f.zone) params.zone = f.zone
+  if (f.figure) {
+    params.figure = f.figure
+    if (f.model) params.model = f.model
+    if (f.like) params.like = f.like
+    // 'dates' with no dates is all time
+    if (f.period !== 'dates') params.period = f.period
+    else {
+      if (f.since) params.since = f.since
+      if (f.until) params.until = f.until
+    }
+  }
   if (teamIds.length) params.team = teamIds
   return params
 }
@@ -282,6 +329,8 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
   const [total, setTotal] = useState(0)
   // restricted cases matching the filters that this reader can't see
   const [hidden, setHidden] = useState(0)
+  // what a figure's list was read for; the close's own workflow and model for what else went the same way
+  const [figure, setFigure] = useState<Schema<'CaseFigureInfo'> | null>(null)
   const [strip, setStrip] = useState<CaseStrip>(EMPTY_STRIP)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -311,18 +360,20 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
         setRows(cases.map((c) => mapQueueCase(c)))
         setTotal(data.total ?? cases.length)
         setHidden(data.restricted_not_counted ?? 0)
+        setFigure(data.figure ?? null)
         setStrip(data.strip ?? EMPTY_STRIP)
         setPhase('ready')
       })
       .catch((e) => {
         if (controller.signal.aborted) return
-        setError((e as { message?: string })?.message || 'Failed to load cases')
+        // a figure's list says why it can't be read, in the server's words
+        setError(filters.figure ? errorText(e, 'Failed to load this list') : (e as { message?: string })?.message || 'Failed to load cases')
         setPhase('error')
       })
     return () => controller.abort()
   }, [filters, teamIds, reloadKey])
 
-  return { rows, total, hidden, strip, phase, error, reload }
+  return { rows, total, hidden, figure, strip, phase, error, reload }
 }
 
 function asInvestigations(raw: unknown): CaseInvestigationRef[] {
@@ -379,6 +430,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
     outcome: typeof o.outcome === 'string' && o.outcome ? o.outcome : null,
     closed_by: typeof o.closed_by === 'string' ? o.closed_by : '',
     closed_by_kind: typeof o.closed_by_kind === 'string' ? o.closed_by_kind : '',
+    closer_kind: typeof o.closer_kind === 'string' ? o.closer_kind : '',
     closed_at: typeof o.closed_at === 'string' && o.closed_at ? o.closed_at : null,
     concluded_at: typeof o.concluded_at === 'string' && o.concluded_at ? o.concluded_at : null,
     verdict: typeof o.verdict === 'string' ? o.verdict : '',
@@ -522,4 +574,22 @@ export function useCaseDetail(id: string | null) {
     row, created, combinedState, investigations, closure, linkedFindings, openedFrom,
     recheck, reviewersDiffer, jira, opencti, answers, phase, error, reload, refresh,
   }
+}
+
+/** The case this one was merged into, while this one is closed; null when it was not, or the link is one the reader can't see. */
+export function useMergedInto(caseId: string, closed: boolean): { id: string; title: string } | null {
+  const [into, setInto] = useState<{ caseId: string; id: string; title: string } | null>(null)
+  useEffect(() => {
+    if (!closed) return
+    let live = true
+    casesApi.getRelationships(caseId).then((res) => {
+      // A case merged more than once points at the latest.
+      const row = (res.data.relationships ?? [])
+        .filter((r) => r.relationship_type === 'merged_into' && r.related_case_id)
+        .sort((a, b) => (b.relationship_id ?? 0) - (a.relationship_id ?? 0))[0]
+      if (live) setInto(row ? { caseId, id: row.related_case_id as string, title: row.related_title || '' } : null)
+    }, () => { if (live) setInto(null) })
+    return () => { live = false }
+  }, [caseId, closed])
+  return closed && into?.caseId === caseId ? into : null
 }
