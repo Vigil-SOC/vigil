@@ -1864,6 +1864,27 @@
             "title": "Closed By Kind",
             "type": "string"
           },
+          "closer_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person",
+                  "run",
+                  "chat",
+                  "api_token",
+                  "mcp",
+                  "jira",
+                  "local",
+                  "unrecorded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closer Kind"
+          },
           "closure_category": {
             "title": "Closure Category",
             "type": "string"

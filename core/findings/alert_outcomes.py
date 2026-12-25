@@ -17,7 +17,17 @@ from sqlalchemy import and_, case, exists, func, literal, select
 from sqlalchemy.orm import aliased
 
 from core.auth.permissions import case_read_clause
-from core.cases.closure import CHANNEL_JIRA, closed_by_person
+from core.cases.closure import (
+    KIND_API_TOKEN,
+    KIND_CHAT,
+    KIND_JIRA,
+    KIND_LOCAL,
+    KIND_MCP,
+    KIND_PERSON,
+    KIND_RUN,
+    KIND_UNRECORDED,
+    closer_kind,
+)
 from core.findings.arrival_counts import Window, is_evidence_finding
 from core.ingestion.sample_alerts import PROBE_DATA_SOURCE
 from core.response.approval_service import needs_you_case_ids
@@ -40,12 +50,33 @@ TERMINAL_LABELS = {
     "resolved_auto": "Resolved automatically",
     "resolved_person": "Closed by a person",
     "resolved_jira": "Closed from Jira",
+    "resolved_other": "Closed by chat, token, other",
     "working": "Still working",
     "case_idle": "On a case, no run going",
     "scoring": "Waiting for triage",
     "waiting": "Not picked up",
 }
 TTL_EXPIRED_REASONS = ("ttl_expired", "ttl_expired_autoops_off")
+# ``resolved_other``'s closer kinds, in the order Overview lists them, each a Cases
+# ``closed_by`` value; the words name each kind on the rail pill and the node (#7154).
+OTHER_KINDS = {
+    KIND_CHAT: "chat",
+    KIND_API_TOKEN: "API token",
+    KIND_MCP: "outside MCP",
+    KIND_LOCAL: "local account",
+    KIND_UNRECORDED: "not recorded",
+}
+OTHER_INFO = (
+    "Closed from chat, with an API token, by an outside MCP client, by dev mode's "
+    "local account, or on the agent channel with no run recorded. None is one of "
+    "Vigil's own runs, so none is under Resolved automatically."
+)
+# A closed case's state by who closed it (``closure.closer_kind``).
+_CLOSED_STATE = {
+    KIND_RUN: "resolved_auto",
+    KIND_PERSON: "resolved_person",
+    KIND_JIRA: "resolved_jira",
+}
 
 
 @dataclass(frozen=True)
@@ -54,6 +85,11 @@ class _LinkedCase:
     status: str
     updated_at: datetime
     close_channel: Optional[str]
+    closed_by_run_id: Optional[str] = None
+
+    @property
+    def closer(self) -> str:
+        return closer_kind(self.close_channel, self.closed_by_run_id)
 
 
 def alert_group():
@@ -109,11 +145,9 @@ def _state(
     if linked.case_id in needs_you_ids:
         return "needs_you"
     if linked.status == "closed":
-        if linked.close_channel == CHANNEL_JIRA:
-            return "resolved_jira"
-        if closed_by_person(linked.close_channel):
-            return "resolved_person"
-        return "resolved_auto"
+        # Only a Vigil run's close is automatic; chat, tokens, outside MCP, the
+        # local account and an unrecorded closer are counted apart (#7154).
+        return _CLOSED_STATE.get(linked.closer, "resolved_other")
     if linked.case_id in working_ids:
         return "working"
     return "case_idle"
@@ -129,6 +163,7 @@ def _cases_for(session, finding_ids: Sequence[str]) -> dict[str, _LinkedCase]:
             Case.status,
             Case.updated_at,
             CaseClosureInfo.close_channel,
+            CaseClosureInfo.closed_by_run_id,
         )
         .join(Case, Case.case_id == case_findings.c.case_id)
         .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
@@ -136,8 +171,8 @@ def _cases_for(session, finding_ids: Sequence[str]) -> dict[str, _LinkedCase]:
         .all()
     )
     best: dict[str, _LinkedCase] = {}
-    for finding_id, case_id, status, updated_at, kind in rows:
-        candidate = _LinkedCase(case_id, status, updated_at, kind)
+    for finding_id, case_id, status, updated_at, channel, run_id in rows:
+        candidate = _LinkedCase(case_id, status, updated_at, channel, run_id)
         current = best.get(finding_id)
         if current is None or (updated_at, case_id) > (
             current.updated_at,
@@ -160,9 +195,15 @@ _ID_CHUNK = 5000
 
 
 def finding_states(
-    finding_ids: Sequence[str], session=None, needs_you_ids: Optional[set[str]] = None
+    finding_ids: Sequence[str],
+    session=None,
+    needs_you_ids: Optional[set[str]] = None,
+    kinds: Optional[dict[str, str]] = None,
 ) -> dict[str, tuple[str, Optional[str]]]:
     """``{finding_id: (terminal_state, case_id)}``; the case is the one the state reads.
+
+    ``kinds``, when given, is filled with the closer kind of each finding whose
+    state is ``resolved_other``, so a reader can name which one it is.
 
     Reads in the caller's ``session`` when given one, so a caller holding a
     snapshot gets states that agree with what it already read. That caller
@@ -196,7 +237,7 @@ def finding_states(
             working_ids |= working_case_ids(
                 session, open_ids[at : at + _ID_CHUNK], needs_you_ids
             )
-    return {
+    states = {
         finding_id: (
             # an id with no finding row is in no group
             _state(
@@ -209,6 +250,13 @@ def finding_states(
         )
         for finding_id in ids
     }
+    if kinds is not None:
+        kinds.update(
+            (finding_id, cases[finding_id].closer)
+            for finding_id, (state, _case) in states.items()
+            if state == "resolved_other"
+        )
+    return states
 
 
 def unreadable_cases(case_ids) -> set[str]:
@@ -257,7 +305,8 @@ def terminal_state_counts_today(
     Only a finding on a case needs more than its group to know its state, so the
     other groups are counted in SQL and only the on-case findings are read as
     rows. Returns the count per state of the findings not on a case, one row per
-    on-case finding (id, source, one state, and the case it reads), and how many
+    on-case finding (id, source, one state, the case it reads, and the closer kind
+    of a ``resolved_other`` one), and how many
     waiting alerts ran out of time in the queue, as ``ttl_expired_alerts`` reads it.
     """
     bounds = [is_evidence_finding()]
@@ -309,8 +358,12 @@ def terminal_state_counts_today(
             if counts.get("waiting")
             else 0
         )
+        kinds: dict[str, str] = {}
         states = finding_states(
-            [finding_id for finding_id, _source in on_case], session, needs_you_ids
+            [finding_id for finding_id, _source in on_case],
+            session,
+            needs_you_ids,
+            kinds,
         )
     counts.pop("on_case", None)
     rows = [
@@ -319,6 +372,7 @@ def terminal_state_counts_today(
             "data_source": source,
             "terminal_state": states[finding_id][0],
             "case_id": states[finding_id][1],
+            "closer_kind": kinds.get(finding_id),
         }
         for finding_id, source in on_case
     ]
@@ -373,6 +427,7 @@ def alertless_cases(window: Window) -> list[dict]:
                 Case.status,
                 Case.updated_at,
                 CaseClosureInfo.close_channel,
+                CaseClosureInfo.closed_by_run_id,
             )
             .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
             .where(case_read_clause(), alertless_opened_exists(window or (None, None)))
@@ -394,20 +449,26 @@ def alertless_cases(window: Window) -> list[dict]:
             ):
                 first_trigger[case_id] = trigger
         created_by = _created_by(session, [i for i in ids if i not in first_trigger])
-    return [
-        {
-            "case_id": row.case_id,
-            "terminal_state": _state(
-                "on_case",
-                _LinkedCase(row.case_id, row.status, row.updated_at, row.close_channel),
-                needs_you_ids,
-                working_ids,
-            ),
-            "origin": first_trigger.get(row.case_id)
-            or created_by.get(row.case_id, NOT_RECORDED),
-        }
-        for row in found
-    ]
+    rows = []
+    for row in found:
+        linked = _LinkedCase(
+            row.case_id,
+            row.status,
+            row.updated_at,
+            row.close_channel,
+            row.closed_by_run_id,
+        )
+        state = _state("on_case", linked, needs_you_ids, working_ids)
+        rows.append(
+            {
+                "case_id": row.case_id,
+                "terminal_state": state,
+                "closer_kind": linked.closer if state == "resolved_other" else None,
+                "origin": first_trigger.get(row.case_id)
+                or created_by.get(row.case_id, NOT_RECORDED),
+            }
+        )
+    return rows
 
 
 def alertless_case_exists() -> bool:

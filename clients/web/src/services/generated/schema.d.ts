@@ -14832,6 +14832,8 @@ export interface components {
             closed_by: string;
             /** Closed By Kind */
             closed_by_kind: string;
+            /** Closer Kind */
+            closer_kind?: ("person" | "run" | "chat" | "api_token" | "mcp" | "jira" | "local" | "unrecorded") | null;
             /** Closure Category */
             closure_category: string;
             /** False Positive Cause */

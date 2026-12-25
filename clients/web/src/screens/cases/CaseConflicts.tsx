@@ -6,7 +6,11 @@ import { closureLabel, storedCategory, type CaseClosureView } from './useCases'
 
 export type CaseConflict = Schema<'CaseFieldConflict'>
 type ConflictField = CaseConflict['field']
-type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & { closed_at?: string | null; outcome?: string | null }
+type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & {
+  closer_kind?: string | null
+  closed_at?: string | null
+  outcome?: string | null
+}
 
 // The console offers Open and Closed only (#7153); a stored new or investigating case reads as Open.
 export const CASE_STATUS_OPTIONS = [
@@ -25,22 +29,38 @@ export const CASE_PRIO_OPTIONS: { value: CaseRow['prio']; label: string }[] = [
   { value: 'unknown', label: 'Unknown' },
 ]
 
-/** "Closed <time> by <who>"; a missing or unparseable time is dropped. A Jira close is "Closed from Jira" by the resolver stored as `jira:<name>`. */
+/** "Closed <time> by <who>", naming how when it was not a person or a run (#7154); a missing or
+ *  unparseable time is dropped. A Jira close is "Closed from Jira" by the resolver stored as `jira:<name>`. */
 function closedBy(closure: ShownClose | null): string {
   if (!closure) return ''
   const at = utcDayClock(closure.closed_at)
   const time = at ? ` ${at}` : ''
+  const on = time ? ` on${time}` : ''
+  const name = closure.closed_by
   if (closure.closed_by_kind === 'jira') {
-    const name = closure.closed_by.replace(/^jira:/, '')
-    return `Closed from Jira${time ? ` on${time}` : ''}${name ? ` by ${name}` : ''}`
+    const resolver = name.replace(/^jira:/, '')
+    return `Closed from Jira${on}${resolver ? ` by ${resolver}` : ''}`
   }
-  const who = closure.closed_by ? ` by ${closure.closed_by}` : ''
+  const who = name ? ` by ${name}` : ''
+  switch (closure.closer_kind) {
+    case 'chat':
+      return `Closed from chat${on}${who}`
+    case 'api_token':
+      return `Closed${time} with an API token${who}`
+    case 'mcp':
+      return `Closed${time} by an outside MCP client${name ? ` as ${name}` : ''}`
+    case 'local':
+      return `Closed${time} by the local account`
+  }
   return time || who ? `Closed${time}${who}` : ''
 }
 
+// What follows the category: only a Vigil run's close awaits an agent review.
+const KIND_TAIL: Record<string, string> = { run: 'agent · awaiting your review', person: 'analyst', unrecorded: 'closer not recorded' }
+
 /** The whole Closed line, shared by the case page and a refused close: time, closer, category, closer kind. */
 export function closedLine(closure: ShownClose | null): string {
-  const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind === 'jira' ? '' : closure?.closed_by_kind
+  const kind = closure?.closer_kind ? KIND_TAIL[closure.closer_kind] : closure?.closed_by_kind === 'jira' ? '' : closure?.closed_by_kind
   return [closedBy(closure), closureLabel(storedCategory(closure)), kind]
     .filter(Boolean)
     .join(' · ')

@@ -69,10 +69,18 @@ def closed_by_clause(closed_by: str) -> ColumnElement:
     no run, and a case with no closure row; chat, token, outside-MCP, Jira and local
     closes are not in it. ``draw`` is a sampled dismissal still on the agent channel
     (a run's, or an older one that names no run); answering it moves the row onto
-    a person, so the case leaves.
+    a person, so the case leaves. ``unrecorded`` also keeps a closed case with no
+    closure row, as ``closer_kind`` reads it.
     """
     if closed_by == "agent":
         return ~_closed(~closure_is(*AGENT_KINDS))
     if closed_by == "draw":
         return _closed(CaseClosureInfo.sampled_at.isnot(None), closure_is(*AGENT_KINDS))
+    if closed_by == KIND_UNRECORDED:
+        # ``closer_kind`` reads a closed case with no closure row as unrecorded too,
+        # so Overview's count of them opens them here (#7154).
+        return or_(
+            _closed(closure_is(closed_by)),
+            and_(Case.status == "closed", ~_closed()),
+        )
     return _closed(closure_is(closed_by))

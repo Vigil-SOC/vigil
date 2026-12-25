@@ -525,6 +525,31 @@ a.ov-out-l:focus-visible span {
   height: 84px;
 }
 
+/* the other closes: the alert count and case line, then each closer kind's cases, each a link */
+.ov-out-kinds {
+  height: 56px;
+}
+
+.ov-out-k {
+  display: block;
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--tx2);
+  white-space: normal;
+}
+
+.ov-out-k a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+
+.ov-out-k a:hover,
+.ov-out-k a:focus-visible {
+  color: var(--tx0);
+}
+
 .ov-out-fc {
   display: block;
   max-width: 100%;
@@ -1036,7 +1061,12 @@ a.ov-out-l:focus-visible span {
 .ov-pill.ac { background: var(--ac-bg); color: var(--ac); }
 .ov-pill.fair { background: var(--fair-bg); color: var(--fair); }
 
-button.ov-pill:hover {
+a.ov-pill {
+  text-decoration: none;
+}
+
+button.ov-pill:hover,
+a.ov-pill:hover {
   text-decoration: underline;
 }
 

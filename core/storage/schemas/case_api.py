@@ -189,7 +189,16 @@ class CaseClosureView(BaseModel):
     outcome: Optional[str] = None
     false_positive_cause: Optional[str] = None
     closed_by: str
+    # analyst, agent or jira: the old word, kept for API consumers.
     closed_by_kind: str
+    # Who closed it, in full: person, run (a Vigil workflow run), chat,
+    # api_token, mcp (an outside client), jira, local (dev mode's account) or
+    # unrecorded (the agent channel with no run on the row) (#7154).
+    closer_kind: Optional[
+        Literal[
+            "person", "run", "chat", "api_token", "mcp", "jira", "local", "unrecorded"
+        ]
+    ] = None
     closed_at: Optional[str] = None
     verdict: str = ""
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).

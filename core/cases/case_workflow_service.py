@@ -395,7 +395,8 @@ def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
 
 
 def _stored_close(session: Session, closure) -> dict:
-    """A stored close for a trail entry: category, channel, time, and the closer
+    """A stored close for a trail entry: category, channel, the run that closed it
+    (so a reader can tell a run from an unrecorded closer, #7154), time, and the closer
     only as a principal id. A stored closer that is text may be a name, which
     the hash must never hold, so it is marked unresolved instead."""
     from core.storage.models import Principal
@@ -406,6 +407,7 @@ def _stored_close(session: Session, closure) -> dict:
     return {
         "category": closure.closure_category,
         "channel": closure.close_channel,
+        "closed_by_run_id": closure.closed_by_run_id,
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
         **(
             {"closed_by": closure.closed_by}

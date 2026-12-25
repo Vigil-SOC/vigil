@@ -40,7 +40,10 @@ export interface CaseClosureView {
   /** The exact one of the six outcomes; null on an older close (#7007). Shown first. */
   outcome: string | null
   closed_by: string
+  /** analyst | agent | jira: the old word, kept for API consumers. */
   closed_by_kind: string
+  /** Who closed it, in full: person, run, chat, api_token, mcp, jira, local or unrecorded (#7154). '' when not given. */
+  closer_kind: string
   closed_at: string | null
   verdict: string
   /** Who gave the standing reason; empty when unknown. */
@@ -330,6 +333,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
     outcome: typeof o.outcome === 'string' && o.outcome ? o.outcome : null,
     closed_by: typeof o.closed_by === 'string' ? o.closed_by : '',
     closed_by_kind: typeof o.closed_by_kind === 'string' ? o.closed_by_kind : '',
+    closer_kind: typeof o.closer_kind === 'string' ? o.closer_kind : '',
     closed_at: typeof o.closed_at === 'string' && o.closed_at ? o.closed_at : null,
     verdict: typeof o.verdict === 'string' ? o.verdict : '',
     verdict_by: typeof o.verdict_by === 'string' ? o.verdict_by : '',

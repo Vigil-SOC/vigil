@@ -25,6 +25,9 @@ const MIN_W = 640
 // The automatic-resolution node adds the fleet's 30-day false-close line under its case count.
 const RATE_H = 84
 const RATE_SLOT = 92
+// The other closes' node adds a line of its closer kinds, each opening its own cases.
+const KINDS_H = 56
+const KINDS_SLOT = 62
 const SRC_DOT_X = 206
 const SRC_NODE_W = 196
 const SLOT_W = 236
@@ -33,12 +36,13 @@ const ENGINE_R = 52
 const ENGINE_MAX = 1.6 // the engine grows with the diagram's height, up to this scale
 
 // The nodes that open Cases: Overview counts alerts there, Cases lists cases, so the sub-line says how many.
-const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'resolved_jira', 'working', 'case_idle', 'needs_you'])
+const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'resolved_jira', 'resolved_other', 'working', 'case_idle', 'needs_you'])
 const cases = (n: number) => `in ${n.toLocaleString('en-US')} case${n === 1 ? '' : 's'}`
 const OUTCOME_COLOR: Record<string, string> = {
   resolved_auto: 'var(--good)',
   resolved_person: 'var(--vio)',
   resolved_jira: 'var(--fair)',
+  resolved_other: 'var(--tx2)',
   working: 'var(--ac)',
   case_idle: 'var(--fair)',
   needs_you: 'var(--poor)',
@@ -50,7 +54,7 @@ const OUTCOME_COLOR: Record<string, string> = {
 // OV-P1: where a populated outcome's count opens, and what it opens. Outcomes in a case open
 // Cases on the matching chip; the others open the Triage queue on the matching state.
 const OUTCOME_LINK: Record<string, [string, string]> = {
-  resolved_auto: ['/cases?state=closed&closed_by=agent', 'Opens the cases closed without a person'],
+  resolved_auto: ['/cases?state=closed&closed_by=run', "Opens the cases Vigil's own runs closed"],
   resolved_person: ['/cases?state=closed&closed_by=person', 'Opens the cases a person closed'],
   resolved_jira: ['/cases?state=closed&closed_by=jira', 'Opens the cases closed from Jira'],
   working: ['/cases?working=1', 'Opens the cases with a run assigned or executing'],
@@ -60,6 +64,15 @@ const OUTCOME_LINK: Record<string, [string, string]> = {
   excluded: ['/triage?state=excluded', 'Opens the Triage queue at alerts naming an excluded IP'],
   scoring: ['/triage?state=queued&kind=detection', 'Opens the Triage queue at alerts waiting for triage'],
   waiting: ['/triage?state=not_picked_up', 'Opens the Triage queue at alerts no one picked up'],
+}
+// resolved_other has no one filter: each of its closer kinds opens Cases on its own closed_by value.
+const kindHref = (kind: string) => `/cases?state=closed&closed_by=${kind}`
+const KIND_MADE: Record<string, string> = {
+  chat: 'closed from chat',
+  api_token: 'closed with an API token',
+  mcp: 'closed by an outside MCP client',
+  local: 'closed by the local account',
+  unrecorded: 'closed with the closer not recorded',
 }
 const SLOTS: { label: string; sub: string; icon: IconName }[] = [
   { label: 'Connect a SIEM', sub: 'Splunk, Sentinel or Elastic', icon: 'search' },
@@ -242,7 +255,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   const lay = layoutOutcomes(
     measured.map((o) => o.count),
     H,
-    measured.map((o) => (o.state === 'resolved_auto' ? RATE_SLOT : 44)),
+    measured.map((o) => (o.state === 'resolved_auto' ? RATE_SLOT : o.kinds?.length ? KINDS_SLOT : 44)),
   )
   let top = cy - lay.th.reduce((n, t) => n + t, 0) / 2
   const bands = measured.map((o, j) => {
@@ -478,7 +491,12 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                   </div>
                 ))
             : bands.map((b) => {
-                const outcome = OUTCOME_LINK[b.o.state]
+                const kinds = (b.o.kinds ?? []).filter((k) => opens(kindHref(k.kind)))
+                // one kind present: the count opens it; several: each kind's own count does
+                const only = b.o.kinds?.length === 1 && kinds.length === 1 ? kinds[0] : undefined
+                const outcome: [string, string] | undefined = only
+                  ? [kindHref(only.kind), `Opens the cases ${KIND_MADE[only.kind] ?? 'closed'}`]
+                  : OUTCOME_LINK[b.o.state]
                 const link = (b.o.count > 0 || (b.o.case_count ?? 0) > 0) && outcome && opens(outcome[0]) ? outcome : undefined
                 const rated = b.o.state === 'resolved_auto'
                 const close = rated && fleetClose !== undefined ? falseCloseText(fleetClose) : null
@@ -497,12 +515,12 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                 return (
                   <div
                     key={b.o.state}
-                    className={`ov-out${rated ? ' ov-out-rated' : ''}`}
+                    className={`ov-out${rated ? ' ov-out-rated' : b.o.kinds?.length ? ' ov-out-kinds' : ''}`}
                     role="group"
                     // a linked count takes the focus itself
                     tabIndex={link ? undefined : 0}
                     aria-label={b.o.label}
-                    style={{ left: x2 + 14, top: b.y - (rated ? RATE_H / 2 : 19), opacity: outDim(b.o.state) }}
+                    style={{ left: x2 + 14, top: b.y - (rated ? RATE_H / 2 : b.o.kinds?.length ? KINDS_H / 2 : 19), opacity: outDim(b.o.state) }}
                     onMouseEnter={() => setHover({ kind: 'out', key: b.o.state })}
                     onMouseLeave={leave}
                     onFocus={() => setHover({ kind: 'out', key: b.o.state })}
@@ -519,6 +537,26 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                       <span className="ov-out-s">
                         {sub}
                         {b.o.info && <InfoTip label={b.o.info} text={b.o.info} />}
+                      </span>
+                    )}
+                    {!!b.o.kinds?.length && (
+                      <span className="ov-out-k">
+                        {b.o.kinds.map((k, i) => {
+                          const text = `${k.label} ${fmt(k.case_count)}`
+                          const title = `${alerts(k.count)} ${when}, ${cases(k.case_count)}, ${KIND_MADE[k.kind] ?? 'closed'}.`
+                          return (
+                            <span key={k.kind}>
+                              {i > 0 && ' · '}
+                              {kinds.includes(k) ? (
+                                <Link to={linkTo(kindHref(k.kind))} title={`${title} ${linkTitle(kindHref(k.kind), `Opens the cases ${KIND_MADE[k.kind] ?? 'closed'}`)}`}>
+                                  {text}
+                                </Link>
+                              ) : (
+                                <span title={title}>{text}</span>
+                              )}
+                            </span>
+                          )
+                        })}
                       </span>
                     )}
                     {rated && fleetHidden && <span className="ov-out-fc">30-day false close not shown</span>}
