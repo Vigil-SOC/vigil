@@ -205,7 +205,7 @@ HAYSTACK = (
     + cast(DetectionRuleVersion.content, Text)
 )
 NOT_DEPLOYED = "not deployed"
-SEES_TOOLS = ("elastic", "wazuh", "splunk")
+SEES_TOOLS = ("elastic", "wazuh", "splunk", "microsoft_defender")
 # The tools whose findings resolve to a rule version (rule_for_finding):
 # Accurate and Caught run there.
 RESOLVES = ("elastic", "wazuh", "splunk")
