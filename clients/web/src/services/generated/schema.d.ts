@@ -4551,6 +4551,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/route-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Route Out
+         * @description Whether the site has a route to the internet, and who said so when.
+         */
+        get: operations["get_api_config_route-out"];
+        /**
+         * Put Route Out
+         * @description State whether the site has a route out. Same permission both ways: it
+         *     describes the site, it is not a security control.
+         */
+        put: operations["put_api_config_route-out"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/s3": {
         parameters: {
             query?: never;
@@ -22477,6 +22502,20 @@ export interface components {
             /** Agent Ids */
             agent_ids: string[];
         };
+        /** RouteOut */
+        RouteOut: {
+            /** Route Out */
+            route_out: boolean;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Updated By Name */
+            updated_by_name?: string | null;
+        };
+        /** RouteOutUpdate */
+        RouteOutUpdate: {
+            /** Route Out */
+            route_out: boolean;
+        };
         /**
          * RoutePreviewBody
          * @description ``rules`` to try, or none for the saved route; ``days`` back from now.
@@ -33953,6 +33992,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_config_route-out": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_config_route-out": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteOutUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteOut"];
                 };
             };
             /** @description Validation Error */

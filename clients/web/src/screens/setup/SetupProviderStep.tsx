@@ -20,6 +20,7 @@ import ModelPlan from './ModelPlan'
 import ProviderKeyCard, { OutcomeBanner } from './ProviderKeyCard'
 import { checkKey, type Outcome } from './providerOutcome'
 import { CLOUD_PROVIDERS, RESIDENCY_ICON, residencyLabel, residencyOf, type Residency } from '../../shared/residency'
+import { NO_ROUTE_NOTE, needsRouteOut, useNoRouteOut } from '../../shared/routeOut'
 
 type CardId = 'anthropic' | 'openai' | 'cloud' | 'ollama'
 // 'other' is the Another provider field: naming a provider there deselects every card.
@@ -73,6 +74,7 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
   const [dialogFor, setDialogFor] = useState<string | null>(null)
   const [another, setAnother] = useState<string | null>(null)
   const [legacy, setLegacy] = useState<LLMProvider[]>([])
+  const noRoute = useNoRouteOut()
   // A key written a moment ago, before the reload that lists it has landed, so a quick retest updates it.
   const written = useRef<Record<string, BifrostKey>>({})
   // The hook goes back to 'loading' on every write; only the first load replaces the screen.
@@ -199,17 +201,29 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
 
   // The server's class once the gateway has the provider; before that, the card's type says it.
   // An Ollama card with no provider yet shows none: its address isn't known until it's set.
-  const footer = (c: (typeof CARDS)[number]) => {
+  const residency = (c: (typeof CARDS)[number]): Residency | null => {
     const p = c.providers[0]
-    let r: Residency | null
-    if (c.kind === 'cloud') r = { class: 'your_cloud', address_known: true }
-    else if (exists(p)) r = residencyOf(verdicts?.residency?.[p])
-    else r = c.kind === 'key' ? { class: 'hosted', address_known: true } : null
+    if (c.kind === 'cloud') return { class: 'your_cloud', address_known: true }
+    if (exists(p)) return residencyOf(verdicts?.residency?.[p])
+    return c.kind === 'key' ? { class: 'hosted', address_known: true } : null
+  }
+  // With no route out, a card whose calls leave the site says so and goes after the local options.
+  const offSite = (c: (typeof CARDS)[number]) => noRoute && needsRouteOut(residency(c)?.class)
+  const footer = (c: (typeof CARDS)[number]) => {
+    const r = residency(c)
     if (!r) return undefined
     return (
-      <span className={`su-resid ${r.class}`}>
-        <Icon name={RESIDENCY_ICON[r.class]} size={13} />
-        {residencyLabel(r)}
+      <span className="flex flex-col items-start">
+        <span className={`su-resid ${r.class}`}>
+          <Icon name={RESIDENCY_ICON[r.class]} size={13} />
+          {residencyLabel(r)}
+        </span>
+        {offSite(c) && (
+          <span className="su-resid unknown">
+            <Icon name="alert" size={13} />
+            {NO_ROUTE_NOTE}
+          </span>
+        )}
       </span>
     )
   }
@@ -222,6 +236,18 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
   }
 
   const another_ = another ? outcomes[another] : undefined
+
+  const choice = (c: (typeof CARDS)[number]) => (
+    <ChoiceCard
+      key={c.id}
+      title={c.title}
+      body={c.body}
+      footer={footer(c)}
+      badge={badge(c)}
+      selected={c.id === selectedId}
+      onSelect={() => setPicked(c.id)}
+    />
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -245,19 +271,7 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
 
       {phase !== 'error' && (
         <>
-          <div className="su-choices two">
-            {CARDS.map((c) => (
-              <ChoiceCard
-                key={c.id}
-                title={c.title}
-                body={c.body}
-                footer={footer(c)}
-                badge={badge(c)}
-                selected={c.id === selectedId}
-                onSelect={() => setPicked(c.id)}
-              />
-            ))}
-          </div>
+          <div className="su-choices two">{CARDS.filter((c) => !offSite(c)).map(choice)}</div>
 
           <div className="flex flex-col gap-2">
             <Field
@@ -295,6 +309,8 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
             </Field>
             {another_ && <OutcomeBanner outcome={another_} />}
           </div>
+
+          {CARDS.some(offSite) && <div className="su-choices two">{CARDS.filter(offSite).map(choice)}</div>}
 
           {card && provider && (
             <ProviderKeyCard
