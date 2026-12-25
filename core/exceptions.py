@@ -67,15 +67,13 @@ class CaseClosed(SOCError):
     ):
         by = f" by {closed_by}" if closed_by else ""
         when = f" at {closed_at}" if closed_at else ""
-        # A merged-away case points to the case that holds its work now (#7104).
-        super().__init__(
-            (
-                f"This case was merged into {merged_into}. Add to {merged_into} instead."
-                if merged_into
-                else f"This case was closed{by}{when}. Reopen it to change it."
-            ),
-            "CASE_CLOSED",
+        # A merged-away case (#7104) names the case its work went to.
+        where = (
+            f"It was merged into {merged_into}: add to that case, or reopen this one."
+            if merged_into
+            else "Reopen it to change it."
         )
+        super().__init__(f"This case was closed{by}{when}. {where}", "CASE_CLOSED")
         self.case_id = case_id
         self.body = {
             "case_id": case_id,

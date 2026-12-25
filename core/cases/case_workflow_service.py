@@ -3,14 +3,13 @@
 import logging
 import secrets
 from contextlib import contextmanager
-from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, object_session
 from sqlalchemy.orm.attributes import flag_modified
 
-from core.cases import case_readers, case_trail, elastic_alert_sync
+from core.cases import case_readers, case_trail, elastic_alert_sync, merge_refusal
 from core.cases.agent_closure import (
     activity_actor,
     actor_identity,
@@ -31,6 +30,7 @@ from core.cases.case_handoff import (
     require_merge_source,
 )
 from core.cases.case_notification_service import may_receive, principal_of
+from core.cases.case_status import CLOSED, StatusChange, record_status_change
 from core.cases.closure import (
     ANSWER_CHANGE,
     ANSWER_KEEP,
@@ -48,6 +48,7 @@ from core.cases.closure import (
     ChallengeRefused,
     ClosureCategory,
     ConclusionStands,
+    MergeHeld,
     api_category,
     closed_by_person,
     closer_kind,
@@ -62,21 +63,16 @@ from core.cases.closure import (
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
-from core.exceptions import (
-    CaseClosed,
-    ChallengeAnswerRefused,
-    NotFoundError,
-    SOCError,
-)
+from core.exceptions import ChallengeAnswerRefused, NotFoundError, SOCError
 from core.findings import dismissal_samples
 from core.storage.models import Case, CaseTask, User, case_findings
 from core.storage.service import (
     DECISION,
     EDIT,
     OPEN,
-    after_close_mark,
     append_to_case,
     case_for_write,
+    closed_refusal,
     merged_home,
 )
 from core.storage.shared_ioc_repository import reconcile_case_safely
@@ -108,44 +104,21 @@ def preferred_merge_priority(target: str, source: str) -> str:
     return target
 
 
-def _case_review_threshold(session: Session) -> int:
-    """``case_review_threshold`` as saved in ``orchestrator.settings``, else the
-    daemon's default, as the daemon reads it."""
-    from core.daemon_config import OrchestratorConfig
-    from core.storage.models import SystemConfig
-
-    cfg = session.query(SystemConfig).filter_by(key="orchestrator.settings").first()
-    saved = (
-        cfg.value.get("case_review_threshold")
-        if cfg and isinstance(cfg.value, dict)
-        else None
-    )
-    return int(saved if saved is not None else OrchestratorConfig.case_review_threshold)
-
-
 def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
-    """Queue a review of the target when the merge brought its alerts since the
-    last run to the threshold and doubled it, and say so on ``activity``. Only
-    this volume rule applies to a case merge. Never raises: in a savepoint, so a
-    failure leaves the merge to commit."""
-    from core.cases.case_records_service import review_volume_due
+    """Queue one look at the whole target after every merge, however few alerts
+    moved, and say so on ``activity``: a run from before the merge cannot close
+    or rename the case (#7078), so the look re-reads it. The volume rule does not
+    apply to a merge. Never raises: in a savepoint, so a failure leaves the merge
+    to commit."""
     from core.storage.intake_queue import intake_severity_band, queue_case_review
 
     case_id = target.case_id
-    moved = activity["details"]["finding_ids"]
-    # The merge's findings and case_merged activity are what the count reads.
-    session.flush()
     try:
         with session.begin_nested():
-            unread = review_volume_due(
-                session, case_id, _case_review_threshold(session)
-            )
-            if unread is None:
-                return
             inserted, _ = queue_case_review(
                 session,
                 case_id,
-                moved,
+                activity["details"]["finding_ids"],
                 intake_severity_band(None, priority=target.priority),
             )
     except Exception:
@@ -153,13 +126,14 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
             "Case %s was merged but its review could not be queued", case_id
         )
         return
-    review = f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+    why = "a merge always queues one look at the whole case"
     activity["description"] += (
-        f"; queued a review ({review})"
+        f"; queued a review ({why})"
         if inserted
-        else f"; added to the queued review ({review})"
+        else f"; added to the queued review ({why})"
     )
-    activity["details"]["review_queued"] = review
+    activity["details"]["review_queued"] = why
+    activity["details"]["review_queued_at"] = utcnow().isoformat() + "Z"
     flag_modified(target, "activities")
 
 
@@ -878,6 +852,15 @@ class CaseWorkflowService:
                 category=category.value,
                 from_case=from_case,
             )
+        # A run from before a merge, or while one that came with it works, can't
+        # close the survivor (#7078); a correction from another case is no close.
+        if (
+            on_trail
+            and closer_run
+            and from_case is None
+            and (why := merge_refusal.refusal(session, case_id, closer_run))
+        ):
+            raise MergeHeld(why)
         if (
             on_trail
             and closer_is_person()
@@ -1556,10 +1539,10 @@ class CaseWorkflowService:
         (``case_readers.merge_readers``); without one, a merge that widens a
         restricted case's readers is refused.
 
-        With ``reopen_reason``, a closed target is reopened first, as a status
-        edit reopens it, in this same transaction (#7104); without one it is
-        sealed. A target merged away itself is refused either way, naming the
-        case it went into (``CaseClosed``).
+        ``reopen_reason`` reopens a closed target in the same transaction, as a
+        status edit's reopen does (#7104); ignored for an open one. A closed
+        target merged away itself is refused (``CaseClosed`` naming where it
+        went), reason or not: it is never reopened by a merge.
 
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
@@ -1572,17 +1555,19 @@ class CaseWorkflowService:
             CaseRelationship,
         )
 
-        reopen_reason = (reopen_reason or "").strip() or None
         with unit_of_work() as session:
             # Both through the gate, in case-id order, so a merge the other
             # way round waits rather than deadlocks, and a list addition to
             # either case lands before the merge reads it or after it commits.
-            # A closed target is sealed unless the merge reopens it; a closed
+            # A closed target is sealed unless this merge reopens it; a closed
             # source merges as ever (#6967).
-            sealed = {target_case_id} if not reopen_reason else set()
+            reopen_reason = (reopen_reason or "").strip() or None
+            target_write = OPEN if reopen_reason else EDIT
             taken = {
                 case_id: case_for_write(
-                    session, case_id, write=EDIT if case_id in sealed else OPEN
+                    session,
+                    case_id,
+                    write=target_write if case_id == target_case_id else OPEN,
                 )
                 for case_id in sorted({target_case_id, source_case_id})
             }
@@ -1592,18 +1577,14 @@ class CaseWorkflowService:
                 raise NotFoundError(f"Target case {target_case_id} not found")
             if not isinstance(source, Case):
                 raise NotFoundError(f"Source case {source_case_id} not found")
-            # A merged-away target is never merged into, nor reopened (#7104).
-            # Reopened since, it is an ordinary case again.
-            if home := merged_home(session, target_case_id):
-                close = case_trail.standing_close(session, target_case_id)
-                raise CaseClosed(
+            # A closed target merged away itself is never reopened (#7104).
+            if target.status == CLOSED and (
+                home := merged_home(session, target_case_id)
+            ):
+                raise closed_refusal(
                     target_case_id,
-                    closed_by=close.get("closed_by") or None,
-                    closed_by_kind=close.get("closed_by_kind"),
-                    closed_at=after_close_mark(
-                        (at := close.get("closed_at")) and datetime.fromisoformat(at)
-                    ),
-                    merged_into=home,
+                    case_trail.standing_close(session, target_case_id),
+                    home,
                 )
             # The gate loads no findings; the merge moves them.
             session.expire(target, ["findings"])
@@ -1618,23 +1599,6 @@ class CaseWorkflowService:
             )
             remove_watchers_who_cannot_read(session, target)
 
-            # Reopened as a status edit reopens it: its Record entry keeps the
-            # reason and the conclusion it replaced. A reason for an open target
-            # is ignored. A refusal below rolls the reopen back with the rest.
-            if reopen_reason and target.status == "closed":
-                from core.cases.case_status import StatusChange, record_status_change
-
-                # Open work keeps a current owner, as a status edit's reopen does.
-                require_current_owner(session, target.assignee, is_open=True)
-                append_to_case(session, target_case_id, {}, write=OPEN, status="open")
-                record_status_change(
-                    session,
-                    target_case_id,
-                    StatusChange.REOPEN,
-                    closed_by=merged_by,
-                    reason=reopen_reason,
-                )
-
             # Both conclusions as they stand, read before anything changes. The
             # target's stands; choosing between the two is the person's (#7006).
             conclusions = {
@@ -1646,6 +1610,19 @@ class CaseWorkflowService:
                 ),
                 "standing": "target",
             }
+            # The reopen a status edit makes, Record entry and all, after the
+            # conclusions are read; the merge below then lands on an open case,
+            # or with it nothing does.
+            if reopen_reason and target.status == CLOSED:
+                require_current_owner(session, target.assignee, is_open=True)
+                append_to_case(session, target_case_id, {}, write=OPEN, status="open")
+                record_status_change(
+                    session,
+                    target_case_id,
+                    StatusChange.REOPEN,
+                    closed_by=merged_by,
+                    reason=reopen_reason,
+                )
             source_open = source.status != "closed"
             owner = _carried_owner(session, source, target)
 
@@ -1795,8 +1772,7 @@ class CaseWorkflowService:
             )
             # The details were filled in after the activity was appended.
             flag_modified(target, "activities")
-            if moved_finding_ids:
-                _review_after_merge(session, target, merged_activity)
+            _review_after_merge(session, target, merged_activity)
             carried = owner.get("carried")
             # One entry, on the target. The trail's case filter also matches
             # source_case_id, so the source's record finds it too.

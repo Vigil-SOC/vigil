@@ -2710,6 +2710,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/disagreements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Disagreements
+         * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
+         *
+         *     Two kinds: a person reopened a Vigil run's close, and a person closed a case on
+         *     the other side of what an agent concluded. Each is one row at its latest stage.
+         *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
+         *     goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+         *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
+         *     Restricted cases the caller may not read are left out of the rows and the total;
+         *     ``left_out`` says how many. There is no figure by person.
+         */
+        get: operations["get_api_cases_disagreements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/metrics/analyst-performance": {
         parameters: {
             query?: never;
@@ -3703,6 +3731,10 @@ export interface paths {
          *     Moves all findings, timeline entries, activities, IOCs, evidence, tasks,
          *     and comments from the source case into the target. The source case is
          *     closed with a note and linked via a 'merged_into' relationship.
+         *
+         *     A closed target is reopened first, in the same save, when
+         *     ``reopen_reason`` is given; a target that was itself merged away is
+         *     refused, naming the case it went into.
          */
         post: operations["post_api_cases_case_id_merge"];
         delete?: never;
@@ -11752,6 +11784,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/disagreements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Disagreements
+         * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
+         *
+         *     Two kinds: a person reopened a Vigil run's close, and a person closed a case on
+         *     the other side of what an agent concluded. Each is one row at its latest stage.
+         *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
+         *     goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+         *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
+         *     Restricted cases the caller may not read are left out of the rows and the total;
+         *     ``left_out`` says how many. There is no figure by person.
+         */
+        get: operations["get_api_v1_cases_disagreements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/metrics/analyst-performance": {
         parameters: {
             query?: never;
@@ -12514,6 +12574,10 @@ export interface paths {
          *     Moves all findings, timeline entries, activities, IOCs, evidence, tasks,
          *     and comments from the source case into the target. The source case is
          *     closed with a note and linked via a 'merged_into' relationship.
+         *
+         *     A closed target is reopened first, in the same save, when
+         *     ``reopen_reason`` is given; a target that was itself merged away is
+         *     refused, naming the case it went into.
          */
         post: operations["post_api_v1_cases_case_id_merge"];
         delete?: never;
@@ -17857,6 +17921,133 @@ export interface components {
             directive_id: string;
             /** Kind */
             kind: string;
+        };
+        /**
+         * DisagreementAgent
+         * @description What the agent concluded: a run's close, or an investigation's verdict where no run closed.
+         */
+        DisagreementAgent: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Authority */
+            authority: string;
+            /** Closure Category */
+            closure_category?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "close" | "verdict";
+            /** Outcome */
+            outcome?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Side */
+            side?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+        };
+        /**
+         * DisagreementConclusion
+         * @description A stored category as the API carries it: the old word, plus the exact outcome (#7007).
+         */
+        DisagreementConclusion: {
+            /** Closure Category */
+            closure_category?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Side */
+            side?: string | null;
+        };
+        /** DisagreementListResponse */
+        DisagreementListResponse: {
+            /** Has More */
+            has_more: boolean;
+            /** History Starts */
+            history_starts?: string | null;
+            /**
+             * Left Out
+             * @default 0
+             */
+            left_out: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Rows */
+            rows: components["schemas"]["DisagreementRow"][];
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Total */
+            total: number;
+            /**
+             * Until
+             * Format: date-time
+             */
+            until: string;
+        };
+        /** DisagreementPerson */
+        DisagreementPerson: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Local Account
+             * @default false
+             */
+            local_account: boolean;
+            /** Name */
+            name?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Reason State */
+            reason_state: string;
+            /** Reopen Reason */
+            reopen_reason?: string | null;
+        };
+        /**
+         * DisagreementRow
+         * @description One disagreement at its latest stage.
+         */
+        DisagreementRow: {
+            agent: components["schemas"]["DisagreementAgent"];
+            /** Case Id */
+            case_id: string;
+            closed?: components["schemas"]["DisagreementConclusion"] | null;
+            /**
+             * Deleted
+             * @default false
+             */
+            deleted: boolean;
+            /**
+             * Disagreed At
+             * Format: date-time
+             */
+            disagreed_at: string;
+            /** Ended By */
+            ended_by?: string | null;
+            /**
+             * Latest At
+             * Format: date-time
+             */
+            latest_at: string;
+            person: components["schemas"]["DisagreementPerson"];
+            /** Reopened At */
+            reopened_at?: string | null;
+            /** Source */
+            source: string;
+            /** Stage */
+            stage: string;
+            /** Title */
+            title?: string | null;
         };
         /** DismissBody */
         DismissBody: {
@@ -31631,6 +31822,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CasePurgeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_cases_disagreements: {
+        parameters: {
+            query?: {
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisagreementListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -48027,6 +48255,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_cases_disagreements: {
+        parameters: {
+            query?: {
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisagreementListResponse"];
                 };
             };
             /** @description Validation Error */

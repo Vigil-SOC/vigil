@@ -34,6 +34,7 @@ import { refreshOpenCases, useOpenCases } from '../../shared/openCases'
 import { useToast } from '../../shell/toast'
 import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
+import { Disagreements } from './Disagreements'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { PracticeMark } from '../../shared/PracticeMark'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
@@ -117,6 +118,12 @@ const CLOSED_BY_LABEL: Record<ClosedByFilter, string> = {
   local: 'Closed by the dev-mode account',
   unrecorded: 'Closed by an agent, closer not recorded',
 }
+const PERIODS = [
+  { value: '24h', label: 'Last 24 hours' },
+  { value: '7d', label: 'Last 7 days' },
+  { value: '30d', label: 'Last 30 days' },
+  { value: 'dates', label: 'Between dates' },
+]
 const STATE_WORDS = STATE_OPTIONS.filter((o) => o.value && o.value !== 'closed')
 const TONE_DOT: Record<PillTone, string> = {
   needs: 'var(--poor)',
@@ -247,6 +254,7 @@ function originOf(state: unknown): { pathname: string; search: string } | null {
   return typeof o?.pathname === 'string' ? { pathname: o.pathname, search: typeof o.search === 'string' ? o.search : '' } : null
 }
 
+const DATE = /^\d{4}-\d\d-\d\d$/
 const SPANS = ['24h', 'today', 'all'] as const
 const span = (v: string | null) => (SPANS as readonly (string | null)[]).includes(v) ? (v as (typeof SPANS)[number]) : ''
 // URL param per filter; the first nine are linked to from Overview and notices, so their names are fixed
@@ -254,7 +262,7 @@ const PARAMS = {
   state: 'state', needsYou: 'needs_you', working: 'working', idle: 'idle', closedBy: 'closed_by',
   alertsFrom: 'alerts_from', alertsOrNewFrom: 'alerts_or_new_from', assignee: 'owner', unassigned: 'unassigned',
   query: 'q', kind: 'kind', priority: 'priority', sla: 'sla', workflow: 'workflow', dataSource: 'source',
-  zone: 'zone',
+  zone: 'zone', view: 'view', period: 'period', since: 'since', until: 'until',
 } as const satisfies Record<keyof Omit<CaseFilters, 'limit' | 'offset'>, string>
 
 /** Every CaseFilters field but the page, from the URL; a missing param is the default. */
@@ -281,6 +289,10 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     workflow: get('workflow'),
     dataSource: get('dataSource'),
     zone: get('zone'),
+    view: get('view') === 'disagreements' ? 'disagreements' : '',
+    period: (['24h', '30d', 'dates'] as const).find((p) => p === get('period')) ?? '7d',
+    since: DATE.test(get('since')) ? get('since') : '',
+    until: DATE.test(get('until')) ? get('until') : '',
   }
 }
 
@@ -294,7 +306,7 @@ function writeCaseFilters(prev: URLSearchParams, filters: CaseFilters, team: str
   const next = new URLSearchParams(prev)
   for (const [field, key] of Object.entries(PARAMS) as [keyof typeof PARAMS, string][]) {
     const value = filters[field]
-    const text = typeof value === 'boolean' ? (value ? '1' : '') : field === 'priority' && value === 'any' ? '' : value
+    const text = typeof value === 'boolean' ? (value ? '1' : '') : (field === 'priority' && value === 'any') || (field === 'period' && value === '7d') ? '' : value
     if (text) next.set(key, text)
     else next.delete(key)
   }
@@ -442,7 +454,7 @@ function CasesTable({
   }, [peopleLoaded, teamPick, peopleFailed, mineKey, openCases.settled, openCases.demo])
   // A query carried in from a link is not sent for a role that hides identities: it is refused.
   const sent = useMemo(() => (clear || !filters.query ? filters : { ...filters, query: '' }), [clear, filters])
-  const { rows, total, hidden, strip, phase, error, reload } = useCases(sent, teamIds)
+  const { rows, total, hidden, strip, phase, error, reload } = useCases(sent, filters.view ? null : teamIds)
   // the menu badge and the Findings card count what this list opened on: read them again as it loads
   useEffect(() => {
     if (phase === 'ready') refreshOpenCases()
@@ -590,7 +602,7 @@ function CasesTable({
         <PageHead
           title="Cases"
           level="h1"
-          description="Every open case, who owns it and what it is waiting on."
+          description={filters.view ? 'Where a person overruled an agent, by when they did.' : "Every open case, who owns it and what it is waiting on."}
           actions={
             <>
               {clear && (
@@ -635,7 +647,7 @@ function CasesTable({
             </>
           }
         />
-        <StatCards label="Case status" className="cases-strip">
+        {!filters.view && <StatCards label="Case status" className="cases-strip">
           <StatCard
             label="Needs you"
             dot={TONE_DOT.needs}
@@ -672,11 +684,34 @@ function CasesTable({
             onClick={() => setFilters(filters.closedBy === 'draw' ? { ...allOpen } : { ...allOpen, state: 'closed', closedBy: 'draw' })}
             pressed={filters.closedBy === 'draw'}
           />
-        </StatCards>
+        </StatCards>}
         <div className="filter-row" role="group" aria-label="Filters">
           <div className="filter-row-picks">
             <SavedViews screen="cases" />
-            {(myTeams.length > 0 || teamChoices.length > 0) && (
+            <FilterChip
+              list
+              active={!!filters.view}
+              label="Disagreements"
+              title="Where a person overruled an agent"
+              onClick={() => setFilters(filters.view ? { view: '', period: '7d', since: '', until: '' } : { view: 'disagreements' })}
+            />
+            {filters.view && (
+              <>
+                <Select
+                  name="Period"
+                  value={filters.period}
+                  options={PERIODS}
+                  onSelect={(period) => setFilters({ period: period as CaseFilters['period'] })}
+                />
+                {filters.period === 'dates' && (
+                  <>
+                    <label className="dg-date">From <input type="date" aria-label="From date" value={filters.since} max={filters.until || undefined} onChange={(e) => setFilters({ since: e.target.value })} /></label>
+                    <label className="dg-date">To <input type="date" aria-label="To date" value={filters.until} min={filters.since || undefined} onChange={(e) => setFilters({ until: e.target.value })} /></label>
+                  </>
+                )}
+              </>
+            )}
+            {!filters.view && (myTeams.length > 0 || teamChoices.length > 0) && (
               <Select
                 name="Team"
                 searchable={teamChoices.length > 8}
@@ -690,8 +725,8 @@ function CasesTable({
                 onSelect={(value) => onFilters({ ...filters, offset: 0 }, value)}
               />
             )}
-            <Select name="State" value={stateValue} options={stateOptions} onSelect={pickState} />
-            {kinds.length > 0 && (
+            {!filters.view && <Select name="State" value={stateValue} options={stateOptions} onSelect={pickState} />}
+            {!filters.view && kinds.length > 0 && (
               <Select
                 name="Kind"
                 value={filters.kind}
@@ -699,9 +734,9 @@ function CasesTable({
                 onSelect={(kind) => setFilters({ kind })}
               />
             )}
-            <Select name="Assigned" searchable={owners.owners.length > 8} value={assignedValue} options={assignedOptions} onSelect={pickAssigned} />
+            {!filters.view && <Select name="Assigned" searchable={owners.owners.length > 8} value={assignedValue} options={assignedOptions} onSelect={pickAssigned} />}
             {/* set by an Overview link; shown, and removable, so the list never looks wrong for no reason */}
-            {filters.closedBy && (
+            {!filters.view && filters.closedBy && (
               <FilterChip
                 list
                 active
@@ -711,7 +746,7 @@ function CasesTable({
                 onClick={() => setFilters({ closedBy: '' })}
               />
             )}
-            {filters.alertsFrom && (
+            {!filters.view && filters.alertsFrom && (
               <FilterChip
                 list
                 active
@@ -721,7 +756,7 @@ function CasesTable({
                 onClick={() => setFilters({ alertsFrom: '' })}
               />
             )}
-            {filters.alertsOrNewFrom && (
+            {!filters.view && filters.alertsOrNewFrom && (
               <FilterChip
                 list
                 active
@@ -732,7 +767,7 @@ function CasesTable({
               />
             )}
             {/* set by a Site map link */}
-            {filters.zone && (
+            {!filters.view && filters.zone && (
               <FilterChip
                 list
                 active
@@ -743,7 +778,7 @@ function CasesTable({
               />
             )}
           </div>
-          {phase === 'ready' && (
+          {!filters.view && phase === 'ready' && (
             <span className="filter-row-summary">
               {activeFilters || filters.query
                 ? `Showing ${total.toLocaleString()} ${filters.state === 'closed' ? `closed case${total === 1 ? '' : 's'}` : `of ${openCount.toLocaleString()}`}`
@@ -755,14 +790,17 @@ function CasesTable({
           )}
         </div>
       </div>
-      {filters.state === 'closed' && !showingSearch && <CloseCounts onOpen={onSelect} />}
-      {showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} clear={clear} />}
-      {results && (
+      {!filters.view && filters.state === 'closed' && !showingSearch && <CloseCounts onOpen={onSelect} />}
+      {!filters.view && showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} clear={clear} />}
+      {!filters.view && results && (
         <div className="adv-results-bar">
           <span>Showing <b>{results.length}</b> search result{results.length === 1 ? '' : 's'}</span>
           <button className="btn ghost" onClick={() => setResults(null)}>Clear search</button>
         </div>
       )}
+      {filters.view ? (
+        <Disagreements filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
+      ) : (<>
       <div className="cases-card list-scroll" data-testid="cases-scroll">
         <div className="cases-grid" role="table" aria-label="Cases">
           <div className="cg-row cg-head" role="row">
@@ -882,6 +920,7 @@ function CasesTable({
           </span>
         </div>
       )}
+      </>)}
 
       <NewCaseDialog open={newOpen} onClose={() => setNewOpen(false)} onCreated={notifyCasesChanged} />
     </div>

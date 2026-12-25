@@ -6,6 +6,7 @@ under ``services/api/routers/`` because every module there must export a
 ``router``.
 """
 
+from datetime import datetime
 from typing import Any, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
@@ -35,7 +36,7 @@ class CaseSuccessResponse(BaseModel):
     # Set when an API token's write landed on a closed case (#6967): the time
     # of the close it followed, as its After-close mark.
     after_close: Optional[str] = None
-    # Set beside it when that case was merged away: the case it went into (#7104).
+    # ... and, when that case was merged away, the case it went into (#7104).
     merged_into: Optional[str] = None
 
 
@@ -50,7 +51,7 @@ class CaseClosedResponse(BaseModel):
     # person, agent, jira, ... as the closure banner names it.
     closed_by_kind: Optional[str] = None
     closed_at: Optional[str] = None
-    # Merged away (#7104): the case it went into, where additions go instead.
+    # The case it was merged into, where additions go instead (#7104).
     merged_into: Optional[str] = None
     reopen: bool = True
     trace_id: Optional[str] = None
@@ -361,6 +362,73 @@ class CaseListResponse(BaseModel):
     # Restricted cases the caller may not read, left out. Never filtered, so it
     # says nothing about what those cases hold.
     restricted_not_counted: int = 0
+
+
+class DisagreementConclusion(BaseModel):
+    """A stored category as the API carries it: the old word, plus the exact outcome (#7007)."""
+
+    closure_category: Optional[str] = None
+    outcome: Optional[str] = None
+    # attack or no_attack; None when the conclusion takes no side.
+    side: Optional[str] = None
+
+
+class DisagreementAgent(DisagreementConclusion):
+    """What the agent concluded: a run's close, or an investigation's verdict where no run closed."""
+
+    kind: Literal["close", "verdict"]
+    at: datetime
+    run_id: Optional[str] = None
+    workflow_id: Optional[str] = None
+    # What permitted the close; "not recorded" when none is stored.
+    authority: str
+
+
+class DisagreementPerson(BaseModel):
+    name: Optional[str] = None
+    at: datetime
+    # Dev mode's local account, labelled as such.
+    local_account: bool = False
+    reason: Optional[str] = None
+    # given, none (none given), erased, or not_recorded.
+    reason_state: str
+    # The reason they gave when reopening, once they have also concluded.
+    reopen_reason: Optional[str] = None
+
+
+class DisagreementRow(BaseModel):
+    """One disagreement at its latest stage."""
+
+    case_id: str
+    title: Optional[str] = None
+    # The case was deleted: no link.
+    deleted: bool = False
+    source: str
+    # reopened, concluded, agreed, no_side or closed_again.
+    stage: str
+    # For closed_again: who closed it (run, chat, api_token, ...).
+    ended_by: Optional[str] = None
+    agent: DisagreementAgent
+    person: DisagreementPerson
+    # What the person closed it as, once they have.
+    closed: Optional[DisagreementConclusion] = None
+    disagreed_at: datetime
+    reopened_at: Optional[datetime] = None
+    latest_at: datetime
+
+
+class DisagreementListResponse(BaseModel):
+    rows: list[DisagreementRow]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    # Rows left out because the caller may not read the case.
+    left_out: int = 0
+    # The audit trail's oldest entry: nothing earlier can be established.
+    history_starts: Optional[datetime] = None
+    since: datetime
+    until: datetime
 
 
 class CaseOwner(BaseModel):
