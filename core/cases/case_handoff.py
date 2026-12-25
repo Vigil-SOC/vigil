@@ -550,11 +550,10 @@ def _claimer_refusal(session: Session, user: User) -> Optional[SOCError]:
 
 def claim_refusal(session: Session, case: Case, user: User) -> Optional[Exception]:
     """Why ``user`` may not take ``case`` with Assign to me; None when they may.
-    ``claim_case`` raises it, and the case read answers ``can_claim`` from it."""
+    ``claim_case`` raises it, and the case read answers ``can_claim`` from it. A
+    closed case is left to the route's seal, whose refusal offers to reopen."""
     if (refused := _claimer_refusal(session, user)) is not None:
         return refused
-    if case.status == CLOSED:  # the route's gate refuses it as sealed
-        return MoveRefused("A closed case can't be claimed.", 409, "CASE_CLOSED")
     if not _member(session, user.username, case.team_id):
         team_name = case.team.name if case.team is not None else case.team_id
         return _off_team(session, case.case_id, team_name, user)
