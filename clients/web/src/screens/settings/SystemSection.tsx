@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { Field, PasswordInput, Select, SettingsCard, TextInput, ToggleRow } from '../../shared/ui'
 import { usePlatformDatabase, type ProxyType } from './useSettings'
-import type { SectionProps } from './types'
 import HiddenIdentitiesCard from './HiddenIdentitiesCard'
+import type { SectionProps } from './types'
 
 const PROXY_OPTIONS = [
   { value: 'none', label: 'None (direct connection)' },

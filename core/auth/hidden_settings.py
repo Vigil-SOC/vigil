@@ -52,16 +52,21 @@ def how_addresses_read(session: Session) -> Dict[str, Any]:
     """How the newest findings' addresses read: each distinct address counted once
     as internal by the built-in rule, internal only by a declared site zone, or
     external, and the most frequent external ones. Loopback, link-local and
-    multicast stay readable and are left out. Real addresses: for ``entities.clear`` only."""
+    multicast stay readable and are left out. Real addresses: for ``entities.clear`` only.
+    """
     from core import site
     from core.memory.entity_keys import is_internal_address, normalise_key
 
-    rows = session.execute(
-        select(Finding.ip_addresses)
-        .where(Finding.ip_addresses.isnot(None))
-        .order_by(Finding.timestamp.desc().nullslast(), Finding.finding_id)
-        .limit(SAMPLE)
-    ).scalars().all()
+    rows = (
+        session.execute(
+            select(Finding.ip_addresses)
+            .where(Finding.ip_addresses.isnot(None))
+            .order_by(Finding.timestamp.desc().nullslast(), Finding.finding_id)
+            .limit(SAMPLE)
+        )
+        .scalars()
+        .all()
+    )
     seen: Counter = Counter()  # findings each address appears in
     for addresses in rows:
         seen.update(set(addresses))

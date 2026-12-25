@@ -38,7 +38,7 @@ Every emergency rotation also stops every running agent run (reason "emergency k
 | `mfa` | Authenticator secrets move under a new key. This does not help if the database was copied (see 4). |
 | `pepper` | Every earlier pepper key is retired and nothing is re-encrypted, so every stored password and recovery-code hash becomes unreadable. Everyone must reset their password (see 4a). |
 | `identifier` | A new key starts. The old one is kept, because it still matches the hashes of erased people's usernames and emails; those hashes are never recomputed. |
-| `pseudonym` | Every user, host, address and email shown to a hidden-identity role gets a new pseudonym, so "the same user again" no longer links across the change. Nothing is stored under it; the old key is retired at once. A normal `rotate pseudonym` does the same. |
+| `pseudonym` | Every user, host, address and email shown to a hidden-identity role gets a new pseudonym, so "the same user again" no longer links across the change. Nothing is stored under it; the old key is retired at once. A normal `rotate pseudonym` does the same, and so does Settings > System > Hidden identities ([what it changes](hidden-identities.md#changing-every-pseudonym)). |
 
 Choose by what leaked:
 

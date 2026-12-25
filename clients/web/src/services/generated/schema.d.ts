@@ -7118,6 +7118,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/hidden-identities/pseudonyms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pseudonyms Changed
+         * @description When the current pseudonym key was made: the last time continuity broke.
+         */
+        get: operations["get_api_hidden-identities_pseudonyms"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/pseudonyms/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Every Pseudonym
+         * @description Change every pseudonym now. Nobody's earlier pseudonym matches the new one.
+         */
+        post: operations["post_api_hidden-identities_pseudonyms_rotate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/hidden-identities/settings": {
         parameters: {
             query?: never;
@@ -22703,6 +22743,11 @@ export interface components {
             class: "local_by_address" | "your_cloud" | "hosted" | "unknown";
             /** Reason */
             reason?: string | null;
+        };
+        /** PseudonymsChanged */
+        PseudonymsChanged: {
+            /** Changed At */
+            changed_at?: string | null;
         };
         /** PullTry */
         PullTry: {
@@ -39880,6 +39925,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AddressReading"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_pseudonyms": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PseudonymsChanged"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_hidden-identities_pseudonyms_rotate": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PseudonymsChanged"];
                 };
             };
             /** @description Validation Error */

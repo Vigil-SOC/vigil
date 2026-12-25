@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { SettingsCard, ToggleRow } from '../../shared/ui'
+import { Icon } from '../../shared/icons'
+import { ConfirmDialog, SettingsCard, ToggleRow } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import api from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import type { SectionProps } from './types'
 
 interface Reading {
@@ -14,28 +16,69 @@ interface Reading {
 }
 
 /**
- * What people whose role lacks entities.clear are shown of network addresses,
+ * When pseudonyms last changed, the action that changes every one of them now,
+ * what people whose role lacks entities.clear are shown of network addresses,
  * and how Vigil reads the addresses in recent findings. Real addresses appear
- * here, so the card is for holders of entities.clear only.
+ * here, so the address panel is for holders of entities.clear only.
  */
 export default function HiddenIdentitiesCard({ notify }: SectionProps) {
   const { can } = useAuth()
   const canSave = can('put /api/hidden-identities/settings')
+  const canReadSettings = can('get /api/hidden-identities/settings')
+  const canReadAddresses = can('get /api/hidden-identities/address-reading')
+  const [changedAt, setChangedAt] = useState<string | null | undefined>(undefined)
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [hideExternal, setHideExternal] = useState<boolean | null>(null)
   const [reading, setReading] = useState<Reading | null>(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(() => {
-    setError('')
-    Promise.all([api.get('/hidden-identities/settings'), api.get('/hidden-identities/address-reading')])
-      .then(([s, r]) => {
-        setHideExternal(s.data.hide_external_ips)
-        setReading(r.data)
-      })
-      .catch((e) => setError(e?.response?.data?.detail || e?.message || 'request failed'))
+  const loadPseudonyms = useCallback(() => {
+    api
+      .get<{ changed_at: string | null }>('/hidden-identities/pseudonyms')
+      .then(({ data }) => setChangedAt(data.changed_at))
+      .catch(() => setChangedAt(null))
   }, [])
-  useEffect(load, [load])
+
+  const loadSettings = useCallback(() => {
+    if (!canReadSettings && !canReadAddresses) return
+    setError('')
+    const jobs: Promise<void>[] = []
+    if (canReadSettings) {
+      jobs.push(
+        api.get('/hidden-identities/settings').then((s) => {
+          setHideExternal(s.data.hide_external_ips)
+        }),
+      )
+    }
+    if (canReadAddresses) {
+      jobs.push(
+        api.get('/hidden-identities/address-reading').then((r) => {
+          setReading(r.data)
+        }),
+      )
+    }
+    Promise.all(jobs).catch((e) => setError(e?.response?.data?.detail || e?.message || 'request failed'))
+  }, [canReadSettings, canReadAddresses])
+
+  useEffect(loadPseudonyms, [loadPseudonyms])
+  useEffect(loadSettings, [loadSettings])
+
+  const rotate = async () => {
+    setBusy(true)
+    try {
+      const { data } = await api.post<{ changed_at: string | null }>('/hidden-identities/pseudonyms/rotate')
+      setChangedAt(data.changed_at)
+      setAsking(false)
+      notify('ok', 'Every pseudonym changed.')
+    } catch (e) {
+      // the confirmation dialog handles a step-up; its retry resolves this call
+      if (!stepUpDetailOf(e)) notify('err', 'Couldn’t change the pseudonyms. Nothing changed.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const toggle = async (value: boolean) => {
     setSaving(true)
@@ -55,57 +98,93 @@ export default function HiddenIdentitiesCard({ notify }: SectionProps) {
   return (
     <SettingsCard
       title="Hidden identities"
-      desc="What people whose role hides identities see of network addresses. Internal addresses are always hidden; loopback, link-local and multicast stay readable."
+      desc="People whose role hides identities see pseudonyms in place of real names and addresses. A pseudonym stays the same until it is changed here. Internal addresses are always hidden; loopback, link-local and multicast stay readable."
+      actions={
+        can('post /api/hidden-identities/pseudonyms/rotate') && (
+          <button className="btn" onClick={() => setAsking(true)}>
+            <Icon name="refresh" /> Change every pseudonym
+          </button>
+        )
+      }
     >
-      {error ? (
-        <div className="flex items-center gap-2.5 text-sm text-tx-3">
-          Couldn’t load hidden-identity settings: {error}
-          <button className="btn ghost" onClick={load}>Retry</button>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5 max-w-[640px]">
-          <ToggleRow
-            label="Hide external IPs too"
-            hint="Off, an external address stays readable. On, every address reads as internal · IP-… or external · IP-…, with no zone or role words."
-            checked={hideExternal === true}
-            disabled={hideExternal === null || saving || !canSave}
-            onChange={toggle}
-          />
-          <div className="flex flex-col gap-2">
-            <h4 className="text-sm font-semibold">How addresses read</h4>
-            {reading === null ? (
-              <span className="text-sm text-tx-3">Loading…</span>
-            ) : (
-              <>
-                <p className="text-sm text-tx-2">
-                  From the addresses in the {reading.sampled_findings} most recent findings:{' '}
-                  <b>{reading.internal_builtin}</b> read as internal by the built-in rule (private and shared
-                  address space), <b>{reading.internal_declared}</b> as internal by a declared site zone, and{' '}
-                  <b>{reading.external}</b> as external.
-                </p>
-                {reading.top_external.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <span className="text-xs text-tx-3">Most frequent external addresses, by findings</span>
-                    <ul className="flex flex-col gap-1 list-none p-0 m-0">
-                      {reading.top_external.map((a) => (
-                        <li key={a.address} className="flex justify-between gap-3 text-sm">
-                          <span className="mono break-all">{a.address}</span>
-                          <span className="text-tx-3">{a.findings}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                <p className="text-xs text-tx-3">
-                  IPv6 ranges and public ranges your organisation owns read as external until they are declared in{' '}
-                  <Link className="underline" to="/settings?section=autoinvestigate">Site context</Link>{' '}
-                  (Limits &amp; autonomy › Advanced) as a <span className="mono">cidr:</span> zone.
-                </p>
-              </>
-            )}
+      <div className="flex flex-col gap-5 max-w-[640px]">
+        <p className="text-sm text-tx-2 m-0">
+          {changedAt === undefined
+            ? 'Loading…'
+            : changedAt
+              ? `Pseudonyms last changed on ${new Date(changedAt).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' })}.`
+              : 'When pseudonyms last changed isn’t known.'}
+        </p>
+        {(canReadSettings || canReadAddresses) &&
+          (error ? (
+            <div className="flex items-center gap-2.5 text-sm text-tx-3">
+              Couldn’t load hidden-identity settings: {error}
+              <button className="btn ghost" onClick={loadSettings}>Retry</button>
+            </div>
+          ) : (
+            <>
+              {canReadSettings && (
+                <ToggleRow
+                  label="Hide external IPs too"
+                  hint="Off, an external address stays readable. On, every address reads as internal · IP-… or external · IP-…, with no zone or role words."
+                  checked={hideExternal === true}
+                  disabled={hideExternal === null || saving || !canSave}
+                  onChange={toggle}
+                />
+              )}
+              {canReadAddresses && (
+                <div className="flex flex-col gap-2">
+                  <h4 className="text-sm font-semibold">How addresses read</h4>
+                  {reading === null ? (
+                    <span className="text-sm text-tx-3">Loading…</span>
+                  ) : (
+                    <>
+                      <p className="text-sm text-tx-2">
+                        From the addresses in the {reading.sampled_findings} most recent findings:{' '}
+                        <b>{reading.internal_builtin}</b> read as internal by the built-in rule (private and shared
+                        address space), <b>{reading.internal_declared}</b> as internal by a declared site zone, and{' '}
+                        <b>{reading.external}</b> as external.
+                      </p>
+                      {reading.top_external.length > 0 && (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-xs text-tx-3">Most frequent external addresses, by findings</span>
+                          <ul className="flex flex-col gap-1 list-none p-0 m-0">
+                            {reading.top_external.map((a) => (
+                              <li key={a.address} className="flex justify-between gap-3 text-sm">
+                                <span className="mono break-all">{a.address}</span>
+                                <span className="text-tx-3">{a.findings}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <p className="text-xs text-tx-3">
+                        IPv6 ranges and public ranges your organisation owns read as external until they are declared in{' '}
+                        <Link className="underline" to="/settings?section=autoinvestigate">Site context</Link>{' '}
+                        (Limits &amp; autonomy › Advanced) as a <span className="mono">cidr:</span> zone.
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+            </>
+          ))}
+      </div>
+      <ConfirmDialog
+        open={asking}
+        title="Change every pseudonym?"
+        danger
+        body={
+          <div className="flex flex-col gap-2.5">
+            <span>Everyone gets a new pseudonym. This breaks “the same user again” across everything people have seen: a pseudonym someone noted before no longer matches the one they see now.</span>
+            <span>Replicas may briefly show different pseudonyms while the change settles.</span>
           </div>
-        </div>
-      )}
+        }
+        confirmLabel="Change every pseudonym"
+        busy={busy}
+        onConfirm={rotate}
+        onClose={() => !busy && setAsking(false)}
+      />
     </SettingsCard>
   )
 }

@@ -34,7 +34,6 @@ from core.storage.entity_context import (
     context_candidates,
 )
 
-
 _SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # carrier-grade NAT
 
 
