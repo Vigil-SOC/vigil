@@ -306,6 +306,9 @@ class EpisodicDistilMarker(Base):
     # A Case's ``ioc_marks_at`` as this write saw it (naive UTC, like the Case's
     # own columns). Null on a hunt, and on a Case no mark has reached.
     ioc_marks_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # A Case's ``updated_at`` as this write saw it (naive UTC): the edit trigger,
+    # kept apart from ``concluded_at``, which dates the Verdict (#7079). Null on a hunt.
+    case_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     distilled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

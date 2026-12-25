@@ -1637,6 +1637,7 @@ def _closure(case_id: str, run_id: Optional[str] = None) -> Optional[Any]:
                 CaseClosureInfo.closure_category,
                 CaseClosureInfo.close_channel,
                 CaseClosureInfo.closed_at,
+                CaseClosureInfo.concluded_at,
             )
             .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
             .where(Case.case_id == case_id)
@@ -1743,6 +1744,8 @@ def _note_after_close(
             "closed_by": closure.closed_by,
             "channel": closure.close_channel,
             "closed_at": _iso_utc(closure.closed_at),
+            # When the person made the conclusion; an Agree moves it, not closed_at.
+            "concluded_at": _iso_utc(closure.concluded_at),
             "answered": False,
         }
     # Each line a sentence: the Record shows the note on one line.

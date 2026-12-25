@@ -1,11 +1,11 @@
-"""Index a late run's note on the audit trail, for the disagreements list (#7074).
+"""A closure's conclusion has its own time, apart from when the case closed (#7079).
 
 Chains after ``0214_closure_draw_answer``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0215_audit_trail_late_run_index"
+revision = "0215_closure_concluded_at"
 down_revision = "0214_closure_draw_answer"
 
 

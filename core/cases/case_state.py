@@ -148,6 +148,9 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         "closed_by": shown or closure.closed_by or "",
         "closed_by_kind": kind,
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
+        "concluded_at": (
+            closure.concluded_at.isoformat() if closure.concluded_at else None
+        ),
         # An agent's note is its whole report, shown below; the banner gets its first sentence.
         "verdict": headline(verdict) if kind == "agent" else verdict,
         "verdict_by": _reason_giver(closure) if verdict else "",

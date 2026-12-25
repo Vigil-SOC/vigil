@@ -230,8 +230,11 @@ class CaseExpected(BaseModel):
     refuse every edit made during a run.
 
     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
-    case read). It is compared as a time with the standing close, so a second
-    close of a closed case, or a reopen, is caught where the status alone is not.
+    case read). It is compared as a time with the standing close, so a reopen is
+    caught where the status alone is not. ``concluded_at`` names the conclusion
+    the caller saw (``closure.concluded_at``): it moves on every close that
+    determines, so a second close of a closed case and an Agree are caught too
+    (#7079).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -242,6 +245,7 @@ class CaseExpected(BaseModel):
     priority: Optional[str] = None
     assignee: Optional[str] = None
     closed_at: Optional[datetime] = None
+    concluded_at: Optional[datetime] = None
 
 
 class CaseMove(BaseModel):
@@ -1130,6 +1134,7 @@ def _stale_fields(
     """
     seen = expected.model_dump(exclude_unset=True)
     seen_close = seen.pop("closed_at", None)
+    seen_conclusion = seen.pop("concluded_at", None)
     closed = case.get("status") == "closed"
     closure = (
         session.get(CaseClosureInfo, case["case_id"])
@@ -1149,18 +1154,19 @@ def _stale_fields(
         for field, value in seen.items()
         if (case.get(field) or "") != (value or "")
     ]
-    if seen_close is not None and (
-        not closed
-        or (closure and _naive_utc(seen_close) != _naive_utc(closure.closed_at))
-    ):
-        conflicts.append(
-            CaseFieldConflict(
-                field="closed_at",
-                expected=seen_close.isoformat(),
-                current=standing["closed_at"] if standing else "reopened",
-                standing_close=standing,
+    for field, saw in (("closed_at", seen_close), ("concluded_at", seen_conclusion)):
+        if saw is not None and (
+            not closed
+            or (closure and _naive_utc(saw) != _naive_utc(getattr(closure, field)))
+        ):
+            conflicts.append(
+                CaseFieldConflict(
+                    field=field,
+                    expected=saw.isoformat(),
+                    current=standing[field] if standing else "reopened",
+                    standing_close=standing,
+                )
             )
-        )
     return conflicts
 
 

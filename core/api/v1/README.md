@@ -57,12 +57,16 @@ a caller that sends no `expected` sees no change, and two people editing
 different fields both land.
 
 `POST /api/v1/cases/{case_id}/close` takes the same `expected`. Either route
-also takes `expected.closed_at`: the `closure.closed_at` of the close the caller
-saw. It is compared as a time with the standing close, so a second close of a
-closed case and a reopen are both caught; a case reopened since is reported with
-`current: "reopened"`. A closure conflict, and a status conflict on a case that
-is closed now, carry `standing_close` (`closed_by`, `closed_by_kind`,
-`closure_category`, `closed_at`): who decided what and when. The console sends
+also takes `expected.concluded_at`: the `closure.concluded_at` of the conclusion
+the caller saw. It moves on every close that determines, an Agree included, so a
+second close of a closed case, an Agree and a reopen are all caught; a case
+reopened since is reported with `current: "reopened"`. `closed_at` moves only
+when a case goes from open to closed. `expected.closed_at` is still accepted and
+is compared with that close time, so it catches a reopen but not an Agree. A
+closure conflict (`field` is `closed_at` or `concluded_at`), and a status
+conflict on a case that is closed now, carry `standing_close` (`closed_by`,
+`closed_by_kind`, `closure_category`, `closed_at`, `concluded_at`): who decided
+what and when. The console sends
 these on Close, Agree, Disagree and Reopen and offers to go ahead anyway, which
 resends without `expected`. Demo cases keep no closure record, so there only a
 reopen is caught.

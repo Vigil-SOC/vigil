@@ -196,6 +196,9 @@ class CaseClosureView(BaseModel):
     closed_by: str
     closed_by_kind: str
     closed_at: Optional[str] = None
+    # When the standing conclusion was made: moves on an Agree, which closed_at
+    # does not (#7079).
+    concluded_at: Optional[str] = None
     verdict: str = ""
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
     verdict_by: str = ""
@@ -210,8 +213,9 @@ class CaseClosureView(BaseModel):
 class CaseFieldConflict(BaseModel):
     """One field whose stored value is not what the caller last saw.
 
-    ``closed_at`` is the close the caller saw: ``current`` is the standing
-    close's time, or ``reopened`` when the case is no longer closed.
+    ``closed_at`` is the close the caller saw and ``concluded_at`` the conclusion
+    (#7079): ``current`` is the standing one's time, or ``reopened`` when the
+    case is no longer closed.
     ``standing_close`` is who decided what and when, on a closure conflict and
     on a status conflict over a case that is closed now. ``unsettled`` is the
     fingerprint of the open work a person's close saw (#7151): the response
@@ -225,6 +229,7 @@ class CaseFieldConflict(BaseModel):
         "priority",
         "assignee",
         "closed_at",
+        "concluded_at",
         "unsettled",
     ]
     expected: Optional[str] = None

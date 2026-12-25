@@ -872,6 +872,12 @@ class CaseClosureInfo(Base):
     closed_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=utcnow, server_default=text("now()")
     )
+    # When the conclusion that stands was made (#7079). ``closed_at`` moves only
+    # when the case goes from open to closed; this moves on every close that
+    # determines, an Agree included.
+    concluded_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utcnow, server_default=text("now()")
+    )
     # Set when a run's not-real close is drawn into the sample (one in twenty). A
     # later close does not draw again, and a reopen keeps it (#7057).
     sampled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

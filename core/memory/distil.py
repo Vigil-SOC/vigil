@@ -766,6 +766,7 @@ def write_marker(
     concluded_at: datetime,
     origin: Optional[Origin] = None,
     ioc_marks_at: Optional[datetime] = None,
+    case_updated_at: Optional[datetime] = None,
 ) -> None:
     """Record that this investigation was processed, at this version.
 
@@ -788,6 +789,7 @@ def write_marker(
         "gaps_written": counts.get("gaps", 0),
         "concluded_at": concluded_at,
         "ioc_marks_at": ioc_marks_at,
+        "case_updated_at": case_updated_at,
     }
     session.execute(
         insert(EpisodicDistilMarker)
