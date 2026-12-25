@@ -15,10 +15,10 @@ from sqlalchemy.orm import object_session
 from core.agents.projections import run_id_for
 from core.cases.case_record import headline
 from core.cases.closure import (
+    AGENT_KINDS,
     CHANNEL_AGENT,
     REASON_NONE,
     api_category,
-    AGENT_KINDS,
     closer_kind,
     exact_outcome,
     person_concluded,
