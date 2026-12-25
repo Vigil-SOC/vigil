@@ -16,7 +16,7 @@ contract); the console router does not use them.
 
 import logging
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -143,6 +143,7 @@ from core.storage.schemas.case_api import (
     CaseUpdateResponse,
     ChallengeAnswerResponse,
     ClosureDispositionsResponse,
+    DisagreementListResponse,
 )
 from core.storage.service import (
     DECISION,
@@ -150,6 +151,7 @@ from core.storage.service import (
     OPEN,
     case_for_write,
     landed_after_close,
+    landed_merged_into,
 )
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -404,6 +406,9 @@ class MergeRequest(BaseModel):
 
     source_case_id: str
     merged_by: str = "system"
+    # Reopens a closed target in the same save, with this reason (#7104);
+    # ignored when the target is open. Without one a closed target is sealed.
+    reopen_reason: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
@@ -702,6 +707,64 @@ def get_cases(
         "strip": asdict(strip),
         "restricted_not_counted": hidden,
     }
+
+
+@router.get(
+    "/disagreements",
+    response_model=DisagreementListResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+@covered(hides=True)
+def get_disagreements(
+    session: UnitOfWorkSession,
+    period: Optional[Literal["24h", "7d", "30d"]] = None,
+    since: Optional[date] = None,
+    until: Optional[date] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    """Where a person overruled an agent, newest first, read from the case trail (#7060).
+
+    Two kinds: a person reopened a Vigil run's close, and a person closed a case on
+    the other side of what an agent concluded. Each is one row at its latest stage.
+    The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
+    goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+    who acted makes no row, and ``history_starts`` is the trail's oldest entry.
+    Restricted cases the caller may not read are left out of the rows and the total;
+    ``left_out`` says how many. There is no figure by person.
+    """
+    from core.cases.disagreements import listing
+
+    if data_service.is_demo_mode() or not data_service.is_using_database():
+        # Sample cases keep no trail to read.
+        now = utcnow().replace(tzinfo=timezone.utc)
+        return {
+            "rows": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+            "has_more": False,
+            "left_out": 0,
+            "history_starts": None,
+            "since": now,
+            "until": now,
+        }
+
+    def day(value: Optional[date]) -> Optional[datetime]:
+        return (
+            None
+            if value is None
+            else datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+        )
+
+    return listing(
+        session,
+        period=period,
+        since=day(since),
+        until=day(until),
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/owners", response_model=CaseOwnersResponse)
@@ -1342,6 +1405,7 @@ def update_case(
     result: dict = {
         "success": True,
         "after_close": landed_after_close(session, case_id),
+        "merged_into": landed_merged_into(session, case_id),
         **kept,
     }
     if reason and not change:
@@ -2085,6 +2149,10 @@ def merge_cases(
     Moves all findings, timeline entries, activities, IOCs, evidence, tasks,
     and comments from the source case into the target. The source case is
     closed with a note and linked via a 'merged_into' relationship.
+
+    A closed target is reopened first, in the same save, when
+    ``reopen_reason`` is given; a target that was itself merged away is
+    refused, naming the case it went into.
     """
     if case_id == data.source_case_id:
         raise HTTPException(status_code=400, detail="Cannot merge a case into itself")
@@ -2094,7 +2162,11 @@ def merge_cases(
     # A missing case surfaces as NotFoundError, which the shared handler
     # renders as a 404 naming which of the two it was.
     moved_findings = CaseWorkflowService().merge_cases(
-        case_id, data.source_case_id, current_user.username, current_user
+        case_id,
+        data.source_case_id,
+        current_user.username,
+        current_user,
+        reopen_reason=data.reopen_reason,
     )
 
     result_case = _for(current_user, data_service.get_case(case_id))
