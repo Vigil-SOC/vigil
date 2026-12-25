@@ -145,6 +145,8 @@ export interface CaseFilters {
   unassigned: boolean
   workflow: string
   dataSource: string
+  // a declared site zone (#7208): cases holding a finding placed in it
+  zone: string
   limit: number
   offset: number
 }
@@ -165,6 +167,7 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   unassigned: false,
   workflow: '',
   dataSource: '',
+  zone: '',
   limit: CASE_PAGE_LIMIT,
   offset: 0,
 }
@@ -211,6 +214,7 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   if (f.workflow.trim()) params.workflow = f.workflow.trim()
   if (f.dataSource.trim()) params.data_source = f.dataSource.trim()
   if (f.query.trim()) params.query = f.query.trim()
+  if (f.zone) params.zone = f.zone
   if (teamIds.length) params.team = teamIds
   return params
 }

@@ -539,52 +539,51 @@ def _off_team(session: Session, case_id: str, team_name: str, user: User):
     )
 
 
-def _claimer_refusal(session: Session, user: User) -> Optional[SOCError]:
+def _require_person(session: Session, user: User) -> None:
     if (
         user.service_account
         or owner_states(session, [user.username]).get(user.username) != CURRENT
     ):
-        return MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
-    return None
+        raise MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
 
 
-def claim_refusal(session: Session, case: Case, user: User) -> Optional[Exception]:
-    """Why ``user`` may not take ``case`` with Assign to me; None when they may.
-    ``claim_case`` raises it, and the case read answers ``can_claim`` from it. A
-    closed case is left to the route's seal, whose refusal offers to reopen."""
-    if (refused := _claimer_refusal(session, user)) is not None:
-        return refused
+def claim_check(session: Session, case: Case, user: User) -> Optional[str]:
+    """Raise why ``user`` may not take ``case`` with Assign to me; else the
+    current owner it displaces, if any. ``claim_case`` and the case read
+    (``can_claim``) both ask this."""
+    _require_person(session, user)
+    team_name = case.team.name if case.team is not None else case.team_id
     if not _member(session, user.username, case.team_id):
-        team_name = case.team.name if case.team is not None else case.team_id
-        return _off_team(session, case.case_id, team_name, user)
+        raise _off_team(session, case.case_id, team_name, user)
     stored = _blank(case.assignee)
+    displaced = None
     if stored and owner_states(session, [stored]).get(stored) == CURRENT:
         if stored == user.username or not case_alarm.owed_by(session, case, stored):
-            return MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
-        # Displacing an owner who owes the attack's acknowledgment.
-        if missing := missing_permission(user.user_id, "cases.assign", session):
-            return HTTPException(403, detail=f"Permission denied: {missing} required")
+            raise MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
+        deny_unless(user.user_id, "cases.assign", session)
+        displaced = stored
+    require_owner_can_write(session, user.username)
+    require_owner_reads(session, case, user.username)
+    return displaced
+
+
+def may_claim(session: Session, case: Case, user: User) -> bool:
+    """The case read's answer to Assign to me: ``claim_check`` passes. A closed
+    case still answers yes: its seal refusal offers "Reopen and save" (#6968)."""
     try:
-        require_owner_can_write(session, user.username)
-        require_owner_reads(session, case, user.username)
-    except SOCError as refused:
-        return refused
-    return None
+        claim_check(session, case, user)
+    except (SOCError, HTTPException):
+        return False
+    return True
 
 
 def claim_case(session: Session, case_id: str, user: User):
     """Assign to me: a current member takes an unowned or stale case, or, with
     cases.assign, one whose owner has not acknowledged its confirmed attack."""
-    if (refused := _claimer_refusal(session, user)) is not None:
-        raise refused
+    _require_person(session, user)
     case = _taken(session, case_id)  # an owner change: sealed when closed
-    if (refused := claim_refusal(session, case, user)) is not None:
-        raise refused
+    displaced = claim_check(session, case, user)
     stored = _blank(case.assignee)
-    displaced = None
-    if stored and owner_states(session, [stored]).get(stored) == CURRENT:
-        deny_unless(user.user_id, "cases.assign", session)  # asks to confirm it's you
-        displaced = stored
     case.assignee = user.username
     case.updated_at = utcnow()
     session.flush()

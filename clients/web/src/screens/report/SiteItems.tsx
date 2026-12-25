@@ -168,7 +168,7 @@ function itemFacts(item: Item): string {
   return parts.join(' · ')
 }
 
-const NOT_READ_WORD: Record<string, string> = {
+export const NOT_READ_WORD: Record<string, string> = {
   cut_off: 'cut off at the row limit',
   source_failed: 'the source failed',
   no_records: 'no network records',
@@ -195,7 +195,7 @@ function dayText(day?: string): string {
   return day ? reportStamp(`${day}T00:00:00Z`).replace(/ 00:00 UTC$/, '') : ''
 }
 
-const FIRST_PASS = 'only crown jewel traffic and admin-type access were read'
+export const FIRST_PASS = 'only crown jewel traffic and admin-type access were read'
 
 function trafficSourceLine(s: NonNullable<Traffic['sources']>[number]): string {
   const parts = [`${s.source}: read ${s.read} of ${s.of} days`]

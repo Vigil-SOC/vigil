@@ -546,7 +546,7 @@
 }
 .filter-row-summary button:hover { text-decoration: underline; }
 @container main (max-width: 699px) {
-  .filter-row-summary { flex-basis: 100%; margin-left: 0; }
+  .filter-row-summary { flex-basis: 100%; margin-left: 0; white-space: normal; }
 }
 
 /* Saved views (Cases, Triage): the toolbar trigger opens a Filters-style panel listing Mine and each team's views */

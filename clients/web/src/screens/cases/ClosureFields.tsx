@@ -8,9 +8,9 @@ import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
 import { caseConflicts, errorDetail, refusedText } from './caseFormat'
+import { useAuth } from '../../contexts/AuthContext'
 import { API_CATEGORY, CLOSURE_CATEGORIES, closureLabel } from './useCases'
 import { UtcTime } from '../../shared/UtcTime'
-import { useAuth } from '../../contexts/AuthContext'
 
 /** What a closer says a Case turned out to be. `duplicate` is bookkeeping rather
  *  than a determination, so it records a category and mints no verdict. */

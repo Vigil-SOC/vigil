@@ -60,8 +60,8 @@ from core.cases.case_handoff import (
     acknowledge_case,
     assignee_needs_assign,
     claim_case,
-    claim_refusal,
     handoff_handed_back,
+    may_claim,
     may_move,
     may_take_from,
 )
@@ -838,12 +838,13 @@ def get_case(
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if session is not None and (row := session.get(Case, case_id)) is not None:
         case["opencti"] = opencti_send.case_view(session, row)
+        # The move, merge and claim routes' own checks, for this reader.
         name, user_id = current_user.username, current_user.user_id
         case["can_move"] = may_move(session, row, name, user_id)
         case["can_merge_across"] = may_take_from(
             session, name, row.team_id, user_id=user_id
         )
-        case["can_claim"] = claim_refusal(session, row, current_user) is None
+        case["can_claim"] = may_claim(session, row, current_user)
     if data_service.is_demo_mode():
         from core.findings.demo_reads import (
             demo_challenge,

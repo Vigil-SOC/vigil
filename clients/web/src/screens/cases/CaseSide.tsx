@@ -442,7 +442,8 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
       {read?.peerSite && <p className="muted">{read.peerSite === 'none' ? 'No peer history: no site is declared.' : 'No peer history: the declared site could not be read.'}</p>}
       {standing.error && <p className="muted">Couldn’t load notes: {standing.error}</p>}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
-      {canTell && keys.length > 0 && (writing
+      {/* an open form stays across a refusal, with what was typed */}
+      {(canTell || writing) && keys.length > 0 && (writing
         ? <NoteForm keys={keys} onSaved={saved} onCancel={() => setWriting(false)} />
         : <button type="button" className="side-tell" onClick={() => setWriting(true)}>+ Tell the agents something</button>)}
     </Block>
