@@ -2766,7 +2766,7 @@ _KNOWN_ASKED = frozenset(
 )
 _ALARM_CALLS = frozenset({"malicious", "suspicious"})
 _DISMISSAL_CALLS = frozenset({"benign", "false_positive", "blocked_attempt"})
-_HELD_CHECKS = frozenset({"held", "held_by_cap", "held_by_bar"})
+_HELD_CHECKS = frozenset({"held", "held_by_cap", "held_by_bar", "held_by_merge"})
 # Group 2, every declared outcome except a run that completed.
 _NOT_SETTLED = frozenset(outcome for outcome in RUN_OUTCOMES if outcome != "completed")
 # sign_in_runs stops a run as this actor. It is not a person, even if a username matches.
@@ -3711,6 +3711,10 @@ def _group_entries(
                 said = _classify_run(run, people)
                 if said is None:
                     continue
+                # A close a merge held waits out the merge's look (#7078).
+                score = run.step_score if isinstance(run.step_score, dict) else {}
+                if score.get("check") == "held_by_merge" and _look_waits(case_id):
+                    continue
                 # Run again since: no longer offered to start again, nor put first.
                 if said.get("interrupted") and any(
                     one.started_at
@@ -4200,6 +4204,14 @@ def _jira_entries(
 # Keep open. Held only by what Vigil is settling, it shows once this old.
 READY_AFTER = timedelta(hours=24)
 READY_GROUP = "ready_to_close"
+
+
+def _look_waits(case_id: str) -> bool:
+    """The look a merge queued on the case is still to come or running (#7078)."""
+    from core.cases import merge_refusal
+
+    with get_db_manager().session_scope() as session:
+        return merge_refusal.look_waits(session, case_id)
 
 
 def _review_pending(case_id: str) -> bool:

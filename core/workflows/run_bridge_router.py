@@ -21,7 +21,7 @@ from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
-from core.cases import case_alarm, held_challenges, ticket_resolution
+from core.cases import case_alarm, held_challenges, merge_refusal, ticket_resolution
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.closure import (
     CHANNEL_AGENT,
@@ -1529,6 +1529,9 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
             activities = list(case.activities or [])
             if any(a.get("activity_type") == TITLE_EDITED for a in activities):
                 return "a person has edited the title"
+            # A run from before a merge, or while one that came with it works (#7078).
+            if why := merge_refusal.refusal(session, case_id, run_id):
+                return why
             old = str(case.title or "")
             if new == old:
                 return None
@@ -2038,6 +2041,10 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     if stands := _conclusion_held(case_id, category):
         _left_open_by_conclusion(case_id, run_id, disposition, stands, None)
         return
+    # A merge keeps this run from closing the case (#7078): held for a person.
+    if why := _merge_held(case_id, run_id):
+        _left_open_by_merge(case_id, run_id, disposition, why)
+        return
     # Another run's waiting close stands: this run's ending agrees with it or drops
     # it (settle_case, after this), and the case closes on that stored conclusion.
     if any(other != run_id for _c, other in _waiting_runs(case_id)):
@@ -2247,6 +2254,38 @@ def _left_open_by_conclusion(
     )
 
 
+def _merge_held(case_id: str, run_id: str) -> Optional[str]:
+    """Why a merge keeps this run from closing the case (#7078); None when it may,
+    or unread: the close checks again under the lock."""
+    from core.cases.agent_closure import service_session
+
+    try:
+        with service_session() as session:
+            return merge_refusal.refusal(session, case_id, run_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not read the merges of case %s", case_id)
+        return None
+
+
+def _left_open_by_merge(
+    case_id: str, run_id: str, disposition: Optional[str], why: str
+) -> None:
+    """A merge keeps the run's close off the case: stored as a held close, which
+    Needs you lists once the merge's look is over, and said on the case."""
+    _store_step_score(run_id, None, {"check": HELD_BY_MERGE, "reason": why})
+    _add_activity(
+        case_id,
+        "agent_run_left_open",
+        f"Left open for a person: {_concluded(disposition)}, but {why}",
+        {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": _category(disposition).value,
+            "reason": why,
+        },
+    )
+
+
 def _left_open_by_person(
     case_id: str,
     run_id: str,
@@ -2286,7 +2325,7 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
-    from core.cases.closure import ChallengeOpen, ConclusionStands
+    from core.cases.closure import ChallengeOpen, ConclusionStands, MergeHeld
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
@@ -2295,6 +2334,7 @@ def _close_by_run(
         CLOSES[disposition][:2] if disposition else (_category(None), None)
     )
     stood: Optional[Dict[str, Any]] = None
+    merged: Optional[str] = None
     with service_session() as session:
         # A closed case is left as it stands, below: not refused, not retried.
         case = case_for_write(session, case_id, write=OPEN)
@@ -2324,6 +2364,9 @@ def _close_by_run(
                 stood = {"closure_category": exc.category, "closed_by": exc.author}
                 if isinstance(exc, ChallengeOpen):
                     stood["challenge"] = True
+            except MergeHeld as exc:
+                # A merge since the checks before the lock (#7078): nothing written.
+                merged = exc.why
             else:
                 # In the close's own transaction: an entry of the close, not after it.
                 _add_activity(
@@ -2343,6 +2386,9 @@ def _close_by_run(
     if stood:
         _left_open_by_conclusion(case_id, run_id, disposition, stood, quoted)
         return False
+    if merged:
+        _left_open_by_merge(case_id, run_id, disposition, merged)
+        return False
     if held:
         _left_open_by_person(case_id, run_id, disposition, held["status"], quoted)
         return False
@@ -2355,6 +2401,8 @@ def _close_by_run(
 WAITING_CLOSE = "close"
 # #6153's held blocked attempt, stored before the upgrade: a waiting close as it is.
 AWAITING = "response"
+# A close a merge keeps off the case (#7078), held for a person like a cap's.
+HELD_BY_MERGE = "held_by_merge"
 WAITING_ACTIVITY = "agent_run_waiting_to_close"
 DROPPED_ACTIVITY = "agent_run_close_dropped"
 # Why a waiting close a person kept open was dropped: their answer, asked no more.
@@ -2640,6 +2688,10 @@ def settle_waiting(case_id: str, run_id: str) -> bool:
     score, disposition = hold["score"], hold["disposition"]
     if why := _dropped_by(case_id, run_id, hold):
         _end_hold(case_id, run_id, disposition, why, "dropped")
+        return False
+    # A merge since the close was stored keeps it off the case (#7078).
+    if why := _merge_held(case_id, run_id):
+        _end_hold(case_id, run_id, disposition, why, HELD_BY_MERGE)
         return False
     items = unsettled(case_id, closing_run=run_id, agent=True)
     _queue_review(case_id, run_id, score, items)
