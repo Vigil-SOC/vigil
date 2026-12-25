@@ -1722,12 +1722,14 @@ def _late_case_id(run_id: str, case_id: str) -> str:
 
 def _late_reading(case_id: str, run_id: str, new_id: str) -> Dict[str, Any]:
     """What the late branch decides on: the closed case's standing conclusion,
-    readers and title, whether it was merged away, whether this run's note is
-    already on it, and whether ``new_id`` exists. Raises when unread: the
-    delivery retries."""
+    readers, title and alerts, whether it was merged away, whether this run's
+    note is already on it, and whether ``new_id`` exists. Raises when unread:
+    the delivery retries."""
+    from sqlalchemy import select
+
     from core.cases.agent_closure import service_session
     from core.storage.case_merges import edges
-    from core.storage.models import Case, CaseClosureInfo
+    from core.storage.models import Case, CaseClosureInfo, case_findings
 
     with service_session() as session:
         case = session.get(Case, case_id)
@@ -1737,6 +1739,14 @@ def _late_reading(case_id: str, run_id: str, new_id: str) -> Dict[str, Any]:
             "readers": list(case.reader_principal_ids or []) or None,
             "reader_teams": list(case.reader_team_ids or []) or None,
             "title": case.title,
+            # Read only: the new case gets its own rows, the sealed ones stay.
+            "findings": list(
+                session.execute(
+                    select(case_findings.c.finding_id)
+                    .where(case_findings.c.case_id == case_id)
+                    .order_by(case_findings.c.added_at, case_findings.c.finding_id)
+                ).scalars()
+            ),
             # A merged-away case's survivor already holds its alerts.
             "merged": case_id in edges(session),
             "noted": any(
@@ -1827,8 +1837,10 @@ def _after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         opened = open_case(
             data,
             title=case_title(f"Attack found after {case_id} closed: {what}"),
+            # What the run cited, else the closed case's alerts (#7243); those
+            # are not new evidence, so held_call below still gets only cited.
             # create_case links only the ids that name a finding.
-            finding_ids=cited,
+            finding_ids=cited or seen["findings"],
             priority="high",
             description=(
                 f"{update.summary}\n\n_Run {run_id} upheld this attack after "
