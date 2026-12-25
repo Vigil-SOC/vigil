@@ -35,6 +35,15 @@ from core.storage.entity_context import (
 )
 
 
+_SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # carrier-grade NAT
+
+
+def is_internal_address(ip: "ipaddress._BaseAddress") -> bool:
+    """The built-in rule for an internal address: private or shared space. The one
+    copy; a declared site zone is read apart (``core.site``)."""
+    return ip.is_private or (ip.version == 4 and ip in _SHARED_SPACE)
+
+
 def _fold(kind: str, text: str) -> str:
     """Case-fold ``text`` as an Entity Key value of ``kind``.
 

@@ -3,6 +3,7 @@ import { Icon } from '../../shared/icons'
 import { Field, PasswordInput, Select, SettingsCard, TextInput, ToggleRow } from '../../shared/ui'
 import { usePlatformDatabase, type ProxyType } from './useSettings'
 import type { SectionProps } from './types'
+import HiddenIdentitiesCard from './HiddenIdentitiesCard'
 
 const PROXY_OPTIONS = [
   { value: 'none', label: 'None (direct connection)' },
@@ -11,6 +12,15 @@ const PROXY_OPTIONS = [
 ]
 
 export default function SystemSection({ notify }: SectionProps) {
+  return (
+    <>
+      <PlatformProxyCard notify={notify} />
+      <HiddenIdentitiesCard notify={notify} />
+    </>
+  )
+}
+
+function PlatformProxyCard({ notify }: SectionProps) {
   const { form, setForm, hasPassword, hasPassphrase, phase, error, reload, save } =
     usePlatformDatabase()
   const [saving, setSaving] = useState(false)

@@ -7097,6 +7097,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/hidden-identities/address-reading": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Address Reading
+         * @description How addresses in recent findings read: real values, for ``entities.clear`` only.
+         */
+        get: operations["get_api_hidden-identities_address-reading"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Settings
+         * @description Whether hidden-identity people also see no external address.
+         */
+        get: operations["get_api_hidden-identities_settings"];
+        /**
+         * Put Settings
+         * @description Replace the setting. It applies at the next request.
+         */
+        put: operations["put_api_hidden-identities_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ingest/history/connected": {
         parameters: {
             query?: never;
@@ -13958,6 +14002,26 @@ export interface components {
             /** Url */
             url?: string | null;
         };
+        /** AddressCount */
+        AddressCount: {
+            /** Address */
+            address: string;
+            /** Findings */
+            findings: number;
+        };
+        /** AddressReading */
+        AddressReading: {
+            /** External */
+            external: number;
+            /** Internal Builtin */
+            internal_builtin: number;
+            /** Internal Declared */
+            internal_declared: number;
+            /** Sampled Findings */
+            sampled_findings: number;
+            /** Top External */
+            top_external: components["schemas"]["AddressCount"][];
+        };
         /** AgentEnabledRequest */
         AgentEnabledRequest: {
             /** Enabled */
@@ -18839,6 +18903,14 @@ export interface components {
             title: string;
             /** Unanswered At */
             unanswered_at?: string | null;
+        };
+        /** HiddenSettings */
+        HiddenSettings: {
+            /**
+             * Hide External Ips
+             * @default false
+             */
+            hide_external_ips: boolean;
         };
         /** HistoryBand */
         HistoryBand: {
@@ -39779,6 +39851,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_address-reading": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddressReading"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_settings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_hidden-identities_settings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HiddenSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
