@@ -12270,7 +12270,13 @@
                     "agent",
                     "person",
                     "jira",
-                    "draw"
+                    "draw",
+                    "run",
+                    "chat",
+                    "api_token",
+                    "mcp",
+                    "local",
+                    "unrecorded"
                   ],
                   "type": "string"
                 },
