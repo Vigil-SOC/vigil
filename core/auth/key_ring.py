@@ -931,9 +931,9 @@ def wrapped_since(session=None) -> Optional[datetime]:
 def wrapping_secret_is_stored() -> bool:
     """True when the secret in use is the one in ``secrets.enc``, which Vigil
     can replace. One from the environment or ``.env`` is the operator's."""
-    from core.secrets_manager import EncryptedFileBackend, secret_writes_refused
+    from core.secrets_manager import EncryptedFileBackend, state_dir_ephemeral
 
-    if secret_writes_refused():
+    if state_dir_ephemeral():
         return False
     backend = EncryptedFileBackend()
     return bool(

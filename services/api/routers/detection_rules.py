@@ -37,6 +37,7 @@ from core.detections.inventory.sync import sync_repos
 from core.integrations.mcp.registry import MCPRegistry, register_connected
 from core.integrations.mcp.surface import acting_as
 from core.routing import Auth, RouterMeta
+from core.secrets import RULE_SOURCE_WRITE_REFUSED_DETAIL, state_dir_ephemeral
 from core.skills.skill_library import SkillConflict, SkillError
 from core.storage.config_service import (
     audited_change,
@@ -54,6 +55,15 @@ router = APIRouter()
 # Sources are what the security-detections server indexes, and reload restarts it.
 _SETTINGS_WRITE = [permission_gate("detections.write")]
 router.dependencies.append(permission_gate("detections.read"))
+
+
+def _sources_writable() -> None:
+    # A per-pod State Directory: a source written here is one only this pod knows.
+    if state_dir_ephemeral():
+        raise HTTPException(status_code=409, detail=RULE_SOURCE_WRITE_REFUSED_DETAIL)
+
+
+_SOURCE_WRITE = [*_SETTINGS_WRITE, Depends(_sources_writable)]
 
 ROUTER_META = RouterMeta(
     prefix="/api/detection-rules",
@@ -145,7 +155,14 @@ def list_sources(
         }
         for s in service.list_sources()
     ]
-    return {"sources": sources, "count": len(sources)}
+    # writes_refused: why Add, Update and Import are refused here, shown before a click.
+    return {
+        "sources": sources,
+        "count": len(sources),
+        "writes_refused": (
+            RULE_SOURCE_WRITE_REFUSED_DETAIL if state_dir_ephemeral() else None
+        ),
+    }
 
 
 @router.get("/sources/{source_id}")
@@ -169,7 +186,7 @@ def get_source(
     return source
 
 
-@router.post("/sources", dependencies=_SETTINGS_WRITE)
+@router.post("/sources", dependencies=_SOURCE_WRITE)
 def add_source(
     request: AddSourceRequest,
     background: BackgroundTasks,
@@ -291,7 +308,7 @@ def _library_http(exc: Exception) -> HTTPException:
     )
 
 
-@router.post("/sources/{source_id}/update", dependencies=_SETTINGS_WRITE)
+@router.post("/sources/{source_id}/update", dependencies=_SOURCE_WRITE)
 async def update_source(
     source_id: str,
     background: BackgroundTasks,
@@ -367,7 +384,7 @@ async def read_library(
         raise _library_http(e)
 
 
-@router.post("/libraries/import", dependencies=_SETTINGS_WRITE)
+@router.post("/libraries/import", dependencies=_SOURCE_WRITE)
 async def import_library_rules(
     request: ImportRulesRequest,
     background: BackgroundTasks,
@@ -445,7 +462,7 @@ def set_deploy_target(
     return {"success": True, "source": source}
 
 
-@router.post("/update-all", dependencies=_SETTINGS_WRITE)
+@router.post("/update-all", dependencies=_SOURCE_WRITE)
 async def update_all_sources(
     background: BackgroundTasks,
     service: DetectionRulesService = Depends(provide_detection_rules),
