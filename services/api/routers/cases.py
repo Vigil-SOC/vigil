@@ -815,12 +815,17 @@ async def get_case_record(
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    investigations = case_records_service.list_case_investigations(session, case_id)
-    case_runs = case_records_service.list_case_runs(session, case_id)
+    found = case_records_service.case_runs(session, case_id)
+    investigations, case_runs = found.investigations, found.runs
     facts = case_records_service.list_run_facts(
         session, run_ids(investigations, case_runs)
     )
-    refs = [ref for ref, _ in case_run_refs(investigations, case_runs, facts=facts)]
+    refs = [
+        ref
+        for ref, _ in case_run_refs(
+            investigations, case_runs, facts=facts, origins=found.origins
+        )
+    ]
     primary, basis = primary_choice(refs)
     uid = current_user.user_id
     missing = next(

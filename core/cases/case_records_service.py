@@ -22,9 +22,12 @@ from typing import (
 from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
+from core.agents.projections import run_id_for
 from core.auth.permissions import case_read_clause, may_read_case
 from core.cases import case_trail
-from core.exceptions import NotFoundError
+from core.cases.case_state import withheld_ref
+from core.exceptions import NotFoundError, RelationshipReserved
+from core.storage import case_merges as merges
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
     AIDecisionLog,
@@ -114,15 +117,113 @@ def case_to_read(session: Session, case_id: str, what: str = "Case") -> Case:
     return case
 
 
-def list_case_investigations(session: Session, case_id: str) -> List[Investigation]:
-    """Newest first. The audit run is ``run_id_for`` of the first row."""
-    return (
+class CaseRuns(NamedTuple):
+    """What a case's page lists as its runs, newest first."""
+
+    investigations: List[Investigation]
+    runs: List[WorkflowRun]
+    # run id -> the case it ran on, for a run a merge moved here.
+    origins: Dict[str, str]
+    # Runs whose case is gone: id, state and origin, nothing that describes the work.
+    withheld: List[dict]
+
+
+def _working_at(finished: Optional[datetime], when: datetime) -> bool:
+    return finished is None or merges.naive(finished) > when
+
+
+def _fate(
+    edges: merges.Edges,
+    cases: Dict[str, Case],
+    case_id: str,
+    origin: str,
+    started: Optional[datetime],
+    finished: Optional[datetime],
+) -> Optional[str]:
+    """Whether a run that ran on ``origin`` is listed on ``case_id``: ``"read"``,
+    ``"withheld"`` (a case it ran on is deleted) or None (not here, or not for this
+    reader). A run goes where ``merges.follow`` takes it. It follows its own case's
+    readers; one still working at a merge also needs the case that merge entered."""
+    hops, home = merges.follow(edges, origin, merges.naive(started) or datetime.min)
+    path = [hop[0] for hop in hops] + [home]
+    if case_id not in path:
+        return None
+    here = path.index(case_id)
+    needed = [path[0]] + [
+        path[i + 1] for i in range(here - 1) if _working_at(finished, hops[i][2])
+    ]
+    # A deleted case has no readers to ask: its runs are listed for all, withheld.
+    if not all(may_read_case(cases[one]) for one in needed if one in cases):
+        return None
+    return "withheld" if any(one not in cases for one in path[:here]) else "read"
+
+
+def case_runs(session: Session, case_id: str, withheld: bool = False) -> CaseRuns:
+    """Runs started on this case, and those a merge moved onto it from a case merged
+    into it, through any number of merges (#7076). The ``trigger_context`` is how a
+    run with no ``Investigation`` row (``/hunt``, a bridge handoff) is found; a merge
+    does not move an investigation, and a deleted case's investigation has lost its
+    case, so that one is found by its run row. ``withheld``: also list the runs of a
+    deleted case, as ``CaseRuns.withheld``; the chat brief reads without them."""
+    edges = merges.edges(session)
+    ids = {case_id} | merges.merged_into(edges, case_id)
+    run_case = WorkflowRun.trigger_context["case_id"].astext
+    investigations = (
         session.query(Investigation)
-        .filter(Investigation.case_id == case_id)
+        .filter(Investigation.case_id.in_(ids))
         .order_by(
             Investigation.created_at.desc(), Investigation.investigation_id.desc()
         )
         .all()
+    )
+    runs = (
+        session.query(WorkflowRun)
+        .filter(run_case.in_(ids), WorkflowRun.deleted_at.is_(None))
+        .order_by(WorkflowRun.started_at.desc(), WorkflowRun.run_id.desc())
+        .all()
+    )
+    if len(ids) == 1:
+        return CaseRuns(investigations, runs, {}, [])
+    cases = {c.case_id: c for c in session.query(Case).filter(Case.case_id.in_(ids))}
+    fates: Dict[str, Optional[str]] = {}
+
+    def fate(run_id, origin, started, finished) -> Optional[str]:
+        # A run's investigation and run row are one run: judged once.
+        if origin == case_id:
+            return "read"
+        if run_id not in fates:
+            fates[run_id] = _fate(edges, cases, case_id, origin, started, finished)
+        return fates[run_id]
+
+    def ended(i: Investigation) -> Optional[datetime]:
+        live = i.status in LIVE_INVESTIGATION_STATUSES
+        return None if live else i.completed_at or i.created_at
+
+    seen = [  # (run id, origin, state, started, row) for every candidate
+        (run_id_for(i.investigation_id), i.case_id, i.status, i.created_at, ended(i), i)
+        for i in investigations
+    ] + [
+        (
+            r.run_id,
+            str(r.trigger_context["case_id"]),
+            r.status,
+            r.started_at,
+            r.finished_at,
+            r,
+        )
+        for r in runs
+    ]
+    read = {one[5] for one in seen if fate(one[0], one[1], one[3], one[4]) == "read"}
+    origins = {one[0]: one[1] for one in seen if one[5] in read and one[1] != case_id}
+    held: List[dict] = []
+    for run_id, origin, state, started, _finished, _row in seen if withheld else ():
+        if fates.get(run_id) == "withheld" and all(h["run_id"] != run_id for h in held):
+            held.append(withheld_ref(run_id, state, started, origin))
+    return CaseRuns(
+        [i for i in investigations if i in read],
+        [r for r in runs if r in read],
+        origins,
+        held,
     )
 
 
@@ -143,6 +244,32 @@ def run_liveness(session: Session, case_ids: Iterable[str]) -> Dict[str, bool]:
         run_case.in_(ids), WorkflowRun.deleted_at.is_(None)
     ):
         live[case_id] = live.get(case_id, False) or status in RUN_CASE_STATE
+    # A run still working on a case merged into one of these is working on that one.
+    edges = merges.edges(session)
+    feeders = {one: merges.merged_into(edges, one) for one in ids}
+    sources = set().union(*feeders.values())
+    if not sources:
+        return live
+    working = [
+        (i.case_id, i.created_at)
+        for i in session.query(Investigation).filter(
+            Investigation.case_id.in_(sources),
+            Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
+        )
+    ] + [
+        (origin, started)
+        for origin, started in session.query(run_case, WorkflowRun.started_at).filter(
+            run_case.in_(sources),
+            WorkflowRun.deleted_at.is_(None),
+            WorkflowRun.status.in_(list(RUN_CASE_STATE)),
+        )
+    ]
+    for origin, started in working:
+        _hops, home = merges.follow(
+            edges, origin, merges.naive(started) or datetime.min
+        )
+        if home in feeders and origin in feeders[home]:
+            live[home] = True
     return live
 
 
@@ -271,23 +398,6 @@ def review_volume_due(
         .scalar()
     )
     return unread if unread >= held - unread else None
-
-
-def list_case_runs(session: Session, case_id: str) -> List[WorkflowRun]:
-    """Runs started on this case, newest first, found by ``trigger_context``.
-
-    ``/hunt`` and a bridge handoff start a run with the case id in its trigger
-    context and no ``Investigation`` row.
-    """
-    return (
-        session.query(WorkflowRun)
-        .filter(
-            WorkflowRun.trigger_context["case_id"].astext == case_id,
-            WorkflowRun.deleted_at.is_(None),
-        )
-        .order_by(WorkflowRun.started_at.desc(), WorkflowRun.run_id.desc())
-        .all()
-    )
 
 
 def list_run_facts(session: Session, run_ids: Sequence[str]) -> Dict[str, dict]:
@@ -575,7 +685,11 @@ def add_relationship(
     not there, as one that doesn't exist. ``wait``: the gate's, for Vigil's own
     link that nothing would retry. A link made by hand is sealed on a closed
     case; Vigil's link to a new case passes ``write=OPEN`` (#6967).
+    ``merged_into`` is refused: only ``merge_cases`` writes it, and the merge rule
+    follows it (#7076).
     """
+    if relationship_type == merges.MERGED_INTO:
+        raise RelationshipReserved(relationship_type)
     # Both through the gate, in case-id order, so a link the other way waits.
     for one in sorted({case_id, related_case_id}):
         case_to_write(

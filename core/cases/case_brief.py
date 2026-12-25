@@ -312,8 +312,8 @@ def _case_reads(case_id: str) -> tuple:
         return None, [], []
     alerts = data_service.get_findings_by_case(case_id) or []
     with unit_of_work() as session:
-        investigations = case_records_service.list_case_investigations(session, case_id)
-        runs = case_records_service.list_case_runs(session, case_id)
+        found = case_records_service.case_runs(session, case_id)
+        investigations, runs = found.investigations, found.runs
         facts = case_records_service.list_run_facts(
             session, run_ids(investigations, runs)
         )
