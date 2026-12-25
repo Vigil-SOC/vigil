@@ -226,6 +226,13 @@ class ApprovalAttempt(BaseModel):
         default=None, description="When the attempt with no recorded answer started."
     )
     unanswered_by: Optional[str] = None
+    timed_out: bool = Field(
+        default=False,
+        description=(
+            "The attempt with no recorded answer timed out: the tool did not answer "
+            "within the act timeout, so it may have acted."
+        ),
+    )
 
 
 class ApprovalInForce(BaseModel):
@@ -443,6 +450,45 @@ class NeedsYouJira(BaseModel):
     )
 
 
+class NeedsYouUnsettled(BaseModel):
+    kind: Literal["run", "step", "alerts", "keep_open", "unchecked"]
+    reason: str
+    run_id: Optional[str] = None
+    action_id: Optional[str] = None
+    status: Optional[str] = None
+    finding_ids: Optional[List[str]] = None
+    part: Optional[str] = None
+
+
+class NeedsYouReadyClose(BaseModel):
+    category: str = Field(description="The closure category the agent's close records.")
+    reason: Optional[str] = None
+
+
+class NeedsYouReadyToClose(BaseModel):
+    run_id: str = Field(description="The run whose close waits.")
+    disposition: Optional[str] = Field(
+        default=None, description="What the agent concluded; null when it stated none."
+    )
+    conclusion: str = Field(description="The agent's conclusion, in words.")
+    summary: Optional[str] = None
+    held_at: Optional[str] = None
+    person: List[NeedsYouUnsettled] = Field(
+        default_factory=list, description="What only a person can settle."
+    )
+    vigil: List[NeedsYouUnsettled] = Field(
+        default_factory=list, description="What Vigil is still settling."
+    )
+    prepared: NeedsYouReadyClose
+    steps: List["NeedsYouItem"] = Field(
+        default_factory=list,
+        description="The case's items about the held steps, answered here rather than listed on their own.",
+    )
+    can_keep_open: bool = Field(
+        default=True, description="False in demo mode, which stores no answer."
+    )
+
+
 class NeedsYouContainmentReview(BaseModel):
     action_type: str
     target: Optional[str] = None
@@ -490,7 +536,8 @@ class NeedsYouItem(BaseModel):
             "waiting on a person to lift it; answered with Stop on its case, not Keep going. "
             "Its source_id is the run id. "
             "open_case: a case that waits on a person, answered by opening it, or a "
-            "demo-mode case that is not closed. Its source_id is the case id. "
+            "demo-mode case that is not closed. Its source_id is the case id "
+            "(a ready_to_close one's is the waiting run's id). "
             "It offers no approve or reject. "
             "containment_review: a containment carried out with no end time, due for "
             "review; its source_id is the action id. Answered with "
@@ -569,14 +616,20 @@ class NeedsYouItem(BaseModel):
     )
     group: Optional[
         Literal[
-            "alarm", "not_settled", "held_dismissal", "challenge", "jira_resolution"
+            "alarm",
+            "not_settled",
+            "held_dismissal",
+            "challenge",
+            "jira_resolution",
+            "ready_to_close",
         ]
     ] = Field(
         default=None,
         description=(
             "Which wait an open_case is: an alarm, a run that did not settle, a "
-            "held dismissal, an agent's open challenge to a person's conclusion, or "
-            "a Jira issue of the case resolved. Absent on an ask, a demo case and a "
+            "held dismissal, an agent's open challenge to a person's conclusion, "
+            "a Jira issue of the case resolved, or an agent's close waiting on a "
+            "person (ready_to_close). Absent on an ask, a demo case and a "
             "restricted placeholder."
         ),
     )
@@ -585,6 +638,14 @@ class NeedsYouItem(BaseModel):
         description=(
             "A jira_resolution open_case: each Jira issue of the case, the close "
             "its resolutions prepare, and what is unsettled on the case."
+        ),
+    )
+    ready_to_close: Optional[NeedsYouReadyToClose] = Field(
+        default=None,
+        description=(
+            "A ready_to_close open_case: the agent's waiting close, what only a person "
+            "can settle and what Vigil still is. Close posts prepared when person is "
+            "empty; Keep open is POST /cases/{case_id}/close/keep-open."
         ),
     )
     containment_review: Optional[NeedsYouContainmentReview] = Field(
@@ -653,6 +714,9 @@ class NeedsYouItem(BaseModel):
         default=None,
         description="Why can_approve is false: the caller lacks the permission to decide, or four-eyes refuses the proposer. None when nothing blocks.",
     )
+
+
+NeedsYouReadyToClose.model_rebuild()
 
 
 class NeedsYouResponse(BaseModel):
@@ -781,8 +845,14 @@ async def list_needs_you(
     """
     await containment.refresh_open(await containment.live_registry(registry))
     found = needs_you(case_id)
+    # The steps a Ready to close item answers inside it are decided as any other.
+    nested = [
+        step
+        for item in found["items"]
+        for step in (item.get("ready_to_close") or {}).get("steps") or []
+    ]
     add_decision_answers(
-        found["items"],
+        found["items"] + nested,
         current_user.user_id,
         getattr(current_user, "principal_id", None) or current_user.user_id,
     )
@@ -1169,4 +1239,13 @@ async def reject_action(
     if decided is None:
         raise HTTPException(status_code=500, detail="Failed to reject action")
     updated, resume_result = decided
+    # A waiting close may have stood on this step alone (#7152): looked at again now.
+    try:
+        import contextvars
+
+        from core.workflows.run_bridge_router import settle_on_receipt
+
+        await asyncio.to_thread(contextvars.Context().run, settle_on_receipt, updated)
+    except Exception:  # noqa: BLE001 - the daemon's tick looks again
+        logger.exception("waiting closes of %s not looked at again", action_id)
     return {"action": asdict(updated), "resume_result": resume_result}

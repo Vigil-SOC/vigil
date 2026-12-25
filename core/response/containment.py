@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.integrations import bindings
 from core.response.approval_service import (
     CONTAINMENT_TYPES,
+    TIMED_OUT,
     ActionStatus,
     ApprovalService,
     PendingAction,
@@ -73,6 +74,12 @@ _READ_TIMEOUT_MS = 10_000
 # A requested row's state is read from the vendor at most this often per process.
 _REREAD_SECONDS = 10.0
 _last_read: Dict[str, float] = {}
+
+
+class TimedOut(str):
+    """An error that is a call with no answer in time: the tool may have acted."""
+
+
 # An enabled vendor server this process has not connected is dialled at most this often.
 _DIAL_SECONDS = 60.0
 _DIAL_TIMEOUT_S = 10.0
@@ -194,7 +201,7 @@ async def _call(
     except MCPFailure as exc:
         return None, exc.detail
     except asyncio.TimeoutError:
-        return None, f"{tool} timed out"
+        return None, TimedOut(f"{tool} timed out")
     except TrailWriteError:
         return None, "the action could not be recorded"
     except Exception as exc:  # noqa: BLE001 — the row records what went wrong
@@ -699,6 +706,8 @@ async def _carry_out(
         return held or action
     updated = await _record_result(action, answer, error, base, service)
     if updated is None or updated.status not in ("executed", "failed"):
+        if updated is not None and isinstance(error, TimedOut):
+            record_execution(updated, by)  # the case says it timed out
         return updated or action
     record_execution(updated, by)
     await _settle(updated)
@@ -715,6 +724,13 @@ async def _record_result(
     """What the tool answered, recorded on its running row: failed, or executed in
     the state the carrier reads off the answer. ``base`` is the result's fixed part."""
     tool = base["tool"]
+    if isinstance(error, TimedOut) and not _undoes(action):
+        # No answer is no outcome: the act stays approved and running, so it
+        # reads started, then interrupted, as a lost answer does (#7169). An
+        # undo is never repeated, so one that times out is failed as before.
+        return await asyncio.to_thread(
+            service.mark_unanswered, action.action_id, TIMED_OUT
+        )
     if error:
         return await asyncio.to_thread(
             service.mark_failed, action.action_id, error, {**base, "state": FAILED}
@@ -1979,7 +1995,7 @@ async def finish_direct(
     answer = None
     if exc is not None:
         error = (
-            f"{tool} timed out"
+            TimedOut(f"{tool} timed out")
             if isinstance(exc, asyncio.TimeoutError)
             else str(exc) or type(exc).__name__
         )
@@ -1994,6 +2010,8 @@ async def finish_direct(
         if updated is not None and updated.status in ("executed", "failed"):
             await asyncio.to_thread(record_execution, updated, by)
             await _settle(updated)
+        elif updated is not None and isinstance(error, TimedOut):
+            await asyncio.to_thread(record_execution, updated, by)
     except Exception:  # noqa: BLE001 — the call has been made either way
         logger.exception("result of direct call %s not recorded", action.action_id)
 
