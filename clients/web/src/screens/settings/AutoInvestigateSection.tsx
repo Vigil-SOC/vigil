@@ -624,6 +624,12 @@ const pct = (rate: number) => `${Math.round(rate * 100)}%`
 
 /** The row's last change: who raised it and on what agreement, or Vigil taking it back. */
 function lastChange(entry: WorkflowTier | undefined): string {
+  const line = lastChangeLine(entry)
+  // Vigil's lowering, when no lead could be told of it
+  return line && entry?.notice === 'not_sent' ? `${line} · notice not sent` : line
+}
+
+function lastChangeLine(entry: WorkflowTier | undefined): string {
   if (!entry) return ''
   // the ceiling stores naive UTC stamps; without an offset a browser reads them as local time
   const at = utcDayClock(/(Z|[+-]\d\d:?\d\d)$/.test(entry.at) ? entry.at : `${entry.at}Z`) ?? ''

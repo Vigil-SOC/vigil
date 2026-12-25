@@ -7,7 +7,10 @@ in ``default_channel`` and is kept as the case's ``slack`` row in
 it. Teams gets one card per notice. Every two minutes :func:`poll` reads the
 thread of each open, unrestricted case and turns new replies, other than the
 bot's own, into case comments marked ``source='slack'``; ``cursor`` is the ts
-of the last reply read.
+of the last reply read. A reply that mentions the bot is a question
+(core/cases/slack_ask.py): from a person whose Slack user ID is bound to an
+active account it is kept as a ``slack_ask`` row in the same transaction;
+anyone else gets one fixed reply.
 """
 
 from __future__ import annotations
@@ -46,6 +49,8 @@ _WAIT = ("ratelimited", "missing_scope")
 _logged: set[str] = set()
 # The bot's own user and bot IDs, from auth.test: its posts are not replies.
 _self_ids: Optional[set[str]] = None
+# The bot's user ID alone: a reply holding <@it> asks Vigil a question.
+bot_user: Optional[str] = None
 # The link a rate limit stopped at: the next tick starts there, so later
 # threads are not starved by the ones before them.
 _resume_at = 0
@@ -290,13 +295,18 @@ def read_notice(
     if act:
         lines.append(f"Waiting for approval: {act}")
     lines.append(message)
-    base = get_settings().vigil_frontend_url.strip().rstrip("/")
-    link = f"{base}/cases?case={quote(case_id, safe='')}" if base and case_id else None
+    link = case_link(case_id)
     if link:
         lines.append(f"Open in Vigil: {link}")
     elif case_id:
         lines.append("No link: VIGIL_FRONTEND_URL is not set.")
     return Notice(case_id, "\n".join(lines), link, thread)
+
+
+def case_link(case_id: Optional[str]) -> Optional[str]:
+    """The case's page in the console, or None without VIGIL_FRONTEND_URL."""
+    base = get_settings().vigil_frontend_url.strip().rstrip("/")
+    return f"{base}/cases?case={quote(case_id, safe='')}" if base and case_id else None
 
 
 def _add_thread(case_id: str, ref: str) -> None:
@@ -412,15 +422,20 @@ def _open_links() -> list[tuple[int, str, Optional[str]]]:
         ]
 
 
-async def _bot_ids() -> Optional[set[str]]:
-    global _self_ids
+async def bot_ids() -> Optional[set[str]]:
+    global _self_ids, bot_user
     if _self_ids is None:
         data = await _call(SLACK, "slack_auth_test", {})
         if data.get("error"):
             _once("auth", "Slack read-back waits: auth.test failed: %s", data["error"])
             return None
+        bot_user = data.get("user_id") or None
         _self_ids = {i for i in (data.get("user_id"), data.get("bot_id")) if i}
     return _self_ids
+
+
+def mentions_bot(text: Optional[str]) -> bool:
+    return bool(bot_user) and f"<@{bot_user}" in (text or "")
 
 
 async def poll() -> int:
@@ -430,7 +445,7 @@ async def poll() -> int:
     links = await asyncio.to_thread(_open_links)
     if not links:
         return 0
-    own = await _bot_ids()
+    own = await bot_ids()
     if own is None:
         return 0
     global _resume_at
@@ -463,9 +478,10 @@ async def poll() -> int:
             if r.get("user") and r.get("user") not in own and r.get("bot_id") not in own
         ]
         try:
-            written += await asyncio.to_thread(
+            done, unbound = await asyncio.to_thread(
                 _apply, link_id, replies, data.get("replies") or []
             )
+            written += done
         # One thread's failure is not the tick's.
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -473,21 +489,33 @@ async def poll() -> int:
                 link_id,
                 exc,
             )
+            continue
+        # After the commit, so a retried tick does not answer twice.
+        from core.cases.slack_ask import UNBOUND, post
+
+        for _ in unbound:
+            await post(channel, thread_ts, UNBOUND)
     return written
+
+
+def bound_user(session, slack_user: Optional[str]):
+    """The active account an admin bound to this Slack user (#7102), or None."""
+    from core.storage.models import User
+
+    if not slack_user:
+        return None
+    return session.execute(
+        select(User).where(User.slack_user_id == slack_user, User.is_active.is_(True))
+    ).scalar()
 
 
 def _author(session, reply: dict) -> str:
     from core.storage.models import User
 
     # An account an admin bound to this Slack user wins (#7102).
-    if reply.get("user"):
-        username = session.execute(
-            select(User.username).where(
-                User.slack_user_id == reply["user"], User.is_active.is_(True)
-            )
-        ).scalar()
-        if username:
-            return username[:_NAME_MAX]
+    user = bound_user(session, reply.get("user"))
+    if user is not None:
+        return user.username[:_NAME_MAX]
     email = (reply.get("email") or "").strip()
     if email:
         username = session.execute(
@@ -501,12 +529,18 @@ def _author(session, reply: dict) -> str:
     return f"{name} ({reply.get('user')})"[:_NAME_MAX]
 
 
-def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
-    """Write the new replies and the cursor in one transaction."""
+def _apply(
+    link_id: int, replies: list[dict], seen: list[dict]
+) -> tuple[int, list[str]]:
+    """Write the new replies, their questions and the cursor in one transaction.
+    Returns how many comments were written and the ts of each question from
+    someone with no bound account, to be answered after the commit."""
     from core.cases.case_collaboration_service import CaseCollaborationService
+    from core.cases.slack_ask import ASK
     from core.platform.notices import send_notices
 
     notices: list[int] = []
+    unbound: list[str] = []
     written = 0
     with builtin_reader(), unit_of_work() as session:
         # Another replica reading the same thread skips it this tick.
@@ -517,10 +551,10 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
             .one_or_none()
         )
         if link is None:
-            return 0
+            return 0, []
         case = session.get(Case, link.case_id)
         if case is None or case.status == "closed" or case_restricted(case):
-            return 0
+            return 0, []
         from core.storage.service import OPEN, in_database
 
         # The comment's gate takes the Postgres case whatever the demo toggle.
@@ -543,9 +577,24 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
                     f"reply {reply.get('ts')} on {link.case_id} not written"
                 )
             written += 1
+            if mentions_bot(reply["text"]):
+                if bound_user(session, reply.get("user")) is None:
+                    unbound.append(str(reply["ts"]))
+                    continue
+                channel = link.external_ref.partition(":")[0]
+                # The unique key: a question is kept once, whoever reads it.
+                session.execute(
+                    insert(CaseExternalLink)
+                    .values(
+                        case_id=link.case_id,
+                        system=ASK,
+                        external_ref=f"{channel}:{reply['ts']}",
+                    )
+                    .on_conflict_do_nothing()
+                )
         # Past the bot's own posts too, so they are not read again.
         newest = max((_ts(r.get("ts")) for r in seen), default=last)
         if newest > last:
             link.cursor = str(max(seen, key=lambda r: _ts(r.get("ts")))["ts"])
     send_notices(notices)  # the comments have committed
-    return written
+    return written, unbound
