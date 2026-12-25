@@ -38178,7 +38178,7 @@ export interface operations {
         parameters: {
             query?: {
                 health?: ("attention" | "fails_to_run" | "data_silent" | "missing_field" | "never_fired" | "fires" | "disabled" | "no_fire_data") | null;
-                tool?: ("elastic" | "splunk" | "wazuh") | null;
+                tool?: ("elastic" | "splunk" | "wazuh" | "azure_sentinel" | "microsoft_defender") | null;
                 q?: string | null;
                 offset?: number;
                 sort?: "worst" | "most_fires" | "fewest_fires" | "name";
