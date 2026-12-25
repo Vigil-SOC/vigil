@@ -32,6 +32,8 @@ from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_JIRA,
+    ENDED_ATTACK_GONE,
+    ENDED_REOPENED,
     REASON_GIVEN,
     REASON_NONE,
     ChallengeOpen,
@@ -251,6 +253,13 @@ def _challenge_to_answer(closure, raised_at: Optional[str]) -> dict:
             409,
             answer=answer_view(object_session(closure), answered),
         )
+    if challenge.get("ended"):
+        raise ChallengeAnswerRefused(
+            "This challenge has ended, so there is nothing to answer: reload the "
+            "case to see how it ended. Nothing was changed.",
+            "challenge_ended",
+            409,
+        )
     if raised_at is not None and raised_at != challenge.get("raised_at"):
         raise ChallengeAnswerRefused(
             "The challenge on this case is not the one you answered: reload the "
@@ -270,13 +279,15 @@ def _seen_evidence(
     """What answered challenges cited, raising ``no_new_evidence`` when this one
     cites nothing else (D19, #7006). The case that raised an answered one counts
     as cited, and so does this one's raising case (#7170, decision 8)."""
-    answered = (
+    prior = (
         closure.challenge
-        if current is None
-        and isinstance(closure.challenge, dict)
-        and closure.challenge.get("answered")
+        if current is None and isinstance(closure.challenge, dict)
         else None
     )
+    answered = prior if prior and prior.get("answered") else None
+    # One that ended unanswered keeps what answered ones before it cited (#7172).
+    if not answered and prior and prior.get("seen_ids"):
+        answered = {"seen_ids": prior["seen_ids"]}
     if not answered:
         return set()
     seen = {
@@ -371,6 +382,60 @@ def _raise(
         **({"stood": stood} if current is None else {}),
     )
     return raised
+
+
+def _end(
+    session: Session, case_id: str, closure, current: dict, reason: str, **said
+) -> None:
+    """End ``current`` unanswered on the locked closure row, with its one
+    ``case.challenge`` entry (#7172): ``open_challenge`` no longer reads it."""
+    ended = {"reason": reason, "at": utcnow().isoformat() + "Z", **said}
+    closure.challenge = {**current, "ended": ended}
+    case_trail.append_case(
+        session,
+        case_trail.CHALLENGE,
+        case_id,
+        event="ended",
+        reason=reason,
+        raised_at=current.get("raised_at"),
+        conclusion=current.get("conclusion"),
+        **said,
+    )
+
+
+def _end_rested_on(session: Session, case_id: str) -> None:
+    """``case_id`` closed saying no attack: every open question it raised on
+    another case ends, the attack it rested on no longer standing (#7172)."""
+    from sqlalchemy import text
+
+    from core.storage.models import CaseClosureInfo
+
+    ids = session.scalars(
+        select(CaseClosureInfo.case_id)
+        .where(
+            CaseClosureInfo.challenge["from_case"].astext == case_id,
+            CaseClosureInfo.case_id != case_id,
+        )
+        .order_by(CaseClosureInfo.case_id)
+    ).all()
+    if not ids:
+        return
+    # Each questioned case's lock, as every challenge writer takes it, in id
+    # order; whoever closes this case need not read those cases.
+    session.execute(
+        text(
+            "SELECT 1 FROM cases WHERE case_id = ANY(:ids) ORDER BY case_id FOR UPDATE"
+        ),
+        {"ids": list(ids)},
+    )
+    for cid in ids:
+        row = session.get(CaseClosureInfo, cid, populate_existing=True)
+        if (current := open_challenge(row)) is not None and (
+            current.get("from_case") == case_id
+        ):
+            _end(
+                session, row.case_id, row, current, ENDED_ATTACK_GONE, from_case=case_id
+            )
 
 
 class CaseWorkflowService:
@@ -795,6 +860,9 @@ class CaseWorkflowService:
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
+        # The questions this case raised end when it says no attack (#7172).
+        if not reopens and closure_says_real(closure.closure_category) is False:
+            _end_rested_on(session, case_id)
         # Every close stops the runs working the case once this commits (#7150),
         # but the one that closed it, which finishes its report. Not a merge's.
         if reopens:
@@ -927,6 +995,10 @@ class CaseWorkflowService:
                 reason=reason.strip(),
                 reopened=True,
             )
+        # A plain reopen withdraws a question over a conclusion that is not a
+        # person's (#7172); a person's keeps its question.
+        elif not stands and not challenge and (current := open_challenge(closure)):
+            _end(session, case_id, closure, current, ENDED_REOPENED)
         if closure is not None and not kept:
             # The reason went with the determination it explained.
             closure.standing_reason = None

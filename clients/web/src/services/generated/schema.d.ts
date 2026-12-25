@@ -16407,6 +16407,20 @@ export interface components {
             replaced?: string | null;
         };
         /**
+         * ChallengeEndedView
+         * @description How a challenge ended with no answer (#7172): its conclusion was
+         *     reopened, or the attack it rested on no longer stands.
+         */
+        ChallengeEndedView: {
+            /** At */
+            at?: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "reopened" | "attack_gone";
+        };
+        /**
          * ChallengeEvidenceView
          * @description One piece of an agent's evidence for its challenge.
          */
@@ -16434,6 +16448,7 @@ export interface components {
             answered?: components["schemas"]["ChallengeAnswerView"] | null;
             /** Conclusion */
             conclusion?: string | null;
+            ended?: components["schemas"]["ChallengeEndedView"] | null;
             /**
              * Evidence
              * @default []
@@ -16444,6 +16459,13 @@ export interface components {
              * @default []
              */
             finding_ids: string[];
+            /** From Case */
+            from_case?: string | null;
+            /**
+             * From Case Hidden
+             * @default false
+             */
+            from_case_hidden: boolean;
             /** Raised At */
             raised_at?: string | null;
             /**
