@@ -796,6 +796,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/close-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Close Counts
+         * @description Agent closes held by the close check, by what held them, and closes made
+         *     over open work, over the last 30 days, each with its cases (#7153).
+         *
+         *     From ``audit_trail`` alone. A case the caller can't read is counted but
+         *     shown with no id, title or kinds. The dev-mode local account's closes are
+         *     left out. In demo mode, worked out from the demo cases.
+         */
+        get: operations["get_api_analytics_close-counts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/analytics/cost": {
         parameters: {
             query?: never;
@@ -14181,7 +14206,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -14193,7 +14221,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -14207,7 +14238,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -14227,7 +14261,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -14237,7 +14274,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -14249,22 +14289,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -16578,6 +16630,52 @@ export interface components {
         CitedFindings: {
             /** Finding Ids */
             finding_ids?: string[];
+        };
+        /**
+         * CloseCountCase
+         * @description A case's entries; a case the caller can't read has only ``restricted`` and ``count``.
+         */
+        CloseCountCase: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Count */
+            count: number;
+            /** Kinds */
+            kinds?: string[] | null;
+            /**
+             * Restricted
+             * @default false
+             */
+            restricted: boolean;
+            /** Title */
+            title?: string | null;
+            /** Words */
+            words?: string | null;
+        };
+        /** CloseCountKind */
+        CloseCountKind: {
+            /** Count */
+            count: number;
+            /** Kind */
+            kind: string;
+            /** Word */
+            word: string;
+        };
+        /** CloseCountTally */
+        CloseCountTally: {
+            /** By Kind */
+            by_kind: components["schemas"]["CloseCountKind"][];
+            /** Cases */
+            cases: components["schemas"]["CloseCountCase"][];
+            /** Total */
+            total: number;
+        };
+        /** CloseCountsResponse */
+        CloseCountsResponse: {
+            closed_over: components["schemas"]["CloseCountTally"];
+            /** Days */
+            days: number;
+            held: components["schemas"]["CloseCountTally"];
         };
         /**
          * ClosureCategory
@@ -27825,6 +27923,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_analytics_close-counts": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloseCountsResponse"];
                 };
             };
             /** @description Validation Error */

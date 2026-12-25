@@ -8,11 +8,14 @@ export type CaseConflict = Schema<'CaseFieldConflict'>
 type ConflictField = CaseConflict['field']
 type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & { closed_at?: string | null; outcome?: string | null }
 
+// The console offers Open and Closed only (#7153); a stored new or investigating case reads as Open.
 export const CASE_STATUS_OPTIONS = [
   { value: 'open', label: 'Open' },
-  { value: 'investigating', label: 'Investigating' },
   { value: 'closed', label: 'Closed' },
 ]
+
+/** A stored status as the console's picker value: closed, else open. */
+export const statusWord = (status: string): 'open' | 'closed' => (status === 'closed' ? 'closed' : 'open')
 
 export const CASE_PRIO_OPTIONS: { value: CaseRow['prio']; label: string }[] = [
   { value: 'critical', label: 'Critical' },
@@ -54,7 +57,7 @@ const CONFLICT_NAME: Record<ConflictField, string> = {
 }
 
 export function conflictValue(field: ConflictField, value: string): string {
-  if (field === 'status') return CASE_STATUS_OPTIONS.find((o) => o.value === value)?.label ?? (value || 'blank')
+  if (field === 'status') return value ? (statusWord(value) === 'closed' ? 'Closed' : 'Open') : 'blank'
   if (field === 'priority') return CASE_PRIO_OPTIONS.find((o) => o.value === value)?.label ?? (value || 'blank')
   if (field === 'assignee') return value || 'Unassigned'
   return value ? `“${value}”` : 'empty'
