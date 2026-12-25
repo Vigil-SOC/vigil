@@ -11,7 +11,7 @@ import { ScrubField } from '../../shared/ScrubField'
 import { ConfirmDialog, Field, NumberInput, Select, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { utcDayClock, utcWhen } from '../../shared/utc'
-import { agreementText, dropWhy, falseCloseText, modelsInOrder, workflowTier, type WorkflowTier } from '../../shared/autonomy'
+import { agreementText, dropWhy, falseCloseText, modelsInOrder, notCheckedText, sampleText, uncheckedText, workflowTier, type WorkflowTier } from '../../shared/autonomy'
 import {
   matchesProfile,
   useCeiling,
@@ -1638,6 +1638,8 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
     const choices = WORKFLOW_CHOICES.filter((c) => c.to === current || (raises(c.to) ? canRaise : canLower))
     const shown = agreementText(w.agreement)
     const close = falseCloseText(w.agreement)
+    const notChecked = notCheckedText(w.agreement)
+    const evidenceLine = uncheckedText(w.agreement)
     const change = lastChange(entry)
     const unattributed = w.agreement?.unattributed ?? 0
     const replayed = replayLine(replay, w.id)
@@ -1650,7 +1652,10 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
             {shown ? shown.text : <NotMeasured />}
             {' · '}
             {close ?? <NotMeasured label="False close" />}
+            {notChecked && ` · ${notChecked}`}
           </span>
+          {sampleText(w.agreement) && <span className="lim-wf-model">{sampleText(w.agreement)}</span>}
+          {evidenceLine && <span className="lim-wf-model">{evidenceLine}</span>}
           {/* each model's own record, the tier's model first; the blended line above is the workflow's */}
           {entry?.model && !w.agreement?.by_model.some((m) => m.model === entry.model) && (
             <span className="lim-wf-model">
@@ -1664,6 +1669,8 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
               {agreementText(m)?.text ?? 'agreement not measured'}
               {' · '}
               {falseCloseText(m)?.replace(/^30 days · /, '') ?? 'false close not measured'}
+              {notCheckedText(m) && ` · ${notCheckedText(m)}`}
+              {uncheckedText(m) && ` · ${uncheckedText(m)}`}
             </span>
           ))}
           {unattributed > 0 && (

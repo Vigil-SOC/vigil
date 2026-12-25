@@ -2349,7 +2349,7 @@ export function CasePage({
   )
 
   // The close on screen, for Agree, Disagree and Reopen to name: refused if it is no longer standing.
-  const seenClose: Schema<'CaseExpected'> = { status: 'closed', ...(closure?.closed_at ? { closed_at: closure.closed_at } : {}) }
+  const seenClose: Schema<'CaseExpected'> = { status: 'closed', ...(closure?.concluded_at ? { concluded_at: closure.concluded_at } : {}) }
 
   // A 409 keeps the body: "Go ahead anyway" sends it again without `expected`.
   const refused = (e: unknown, lead: string, again: () => void) => {

@@ -1795,6 +1795,39 @@
             ],
             "title": "Root Cause"
           },
+          "sample_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answer"
+          },
+          "sample_answered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answered At"
+          },
+          "sample_answered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answered By"
+          },
           "sampled_at": {
             "anyOf": [
               {
@@ -1878,6 +1911,17 @@
           "closure_category": {
             "title": "Closure Category",
             "type": "string"
+          },
+          "concluded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concluded At"
           },
           "false_positive_cause": {
             "anyOf": [
@@ -2624,7 +2668,7 @@
       },
       "CaseExpected": {
         "additionalProperties": false,
-        "description": "The values a caller last saw, for the fields it means to change.\n\nA field left out is not compared. Per field, not ``updated_at``: agents and\nruns touch a case throughout an investigation, so a whole-row version would\nrefuse every edit made during a run.\n\n``closed_at`` names the close the caller saw (``closure.closed_at`` on the\ncase read). It is compared as a time with the standing close, so a second\nclose of a closed case, or a reopen, is caught where the status alone is not.",
+        "description": "The values a caller last saw, for the fields it means to change.\n\nA field left out is not compared. Per field, not ``updated_at``: agents and\nruns touch a case throughout an investigation, so a whole-row version would\nrefuse every edit made during a run.\n\n``closed_at`` names the close the caller saw (``closure.closed_at`` on the\ncase read). It is compared as a time with the standing close, so a reopen is\ncaught where the status alone is not. ``concluded_at`` names the conclusion\nthe caller saw (``closure.concluded_at``): it moves on every close that\ndetermines, so a second close of a closed case and an Agree are caught too\n(#7079).",
         "properties": {
           "assignee": {
             "anyOf": [
@@ -2648,6 +2692,18 @@
               }
             ],
             "title": "Closed At"
+          },
+          "concluded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concluded At"
           },
           "description": {
             "anyOf": [
@@ -2698,7 +2754,7 @@
         "type": "object"
       },
       "CaseFieldConflict": {
-        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now. ``unsettled`` is the\nfingerprint of the open work a person's close saw (#7151): the response\ncarries the list as it is now.",
+        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw and ``concluded_at`` the conclusion\n(#7079): ``current`` is the standing one's time, or ``reopened`` when the\ncase is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now. ``unsettled`` is the\nfingerprint of the open work a person's close saw (#7151): the response\ncarries the list as it is now.",
         "properties": {
           "current": {
             "anyOf": [
@@ -2730,6 +2786,7 @@
               "priority",
               "assignee",
               "closed_at",
+              "concluded_at",
               "unsettled"
             ],
             "title": "Field",

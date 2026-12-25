@@ -1444,7 +1444,13 @@ export interface AgreementTally {
   closed_by_mcp: number
   closed_by_unrecorded: number
   agreed_unchecked: number
+  /** Agreed where Vigil does not know whether the person opened the evidence; out of the rate. */
+  agreed_unknown: number
+  /** Drawn into the sample in the window, open cases included. */
+  draws: number
   answered: number
+  /** Draws no person has answered yet. */
+  not_checked_yet: number
   false_closes: number
   false_close_rate: number | null
   wilson_low: number | null

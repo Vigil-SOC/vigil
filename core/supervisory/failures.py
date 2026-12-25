@@ -366,7 +366,7 @@ def _closed_real(case_id, after):
         CaseClosureInfo.case_id == case_id,
         CaseClosureInfo.close_channel.in_(PERSON_CHANNELS),
         CaseClosureInfo.closure_category.in_(_REAL),
-        CaseClosureInfo.closed_at >= after,
+        CaseClosureInfo.concluded_at >= after,  # a person's Agree counts (#7079)
         # A reopen may keep a person's category (#7004): closed cases only.
         Case.case_id == CaseClosureInfo.case_id,
         Case.status == "closed",

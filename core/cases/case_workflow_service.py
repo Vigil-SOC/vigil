@@ -920,11 +920,12 @@ class CaseWorkflowService:
             and (why := merge_refusal.refusal(session, case_id, closer_run))
         ):
             raise MergeHeld(why)
-        if (
+        answers_challenge = (
             on_trail
             and closer_is_person()
             and (answers is not None or open_challenge(closure))
-        ):
+        )
+        if answers_challenge:
             current = _challenge_to_answer(closure, answers)
             said = _said(
                 reason,
@@ -1062,6 +1063,19 @@ class CaseWorkflowService:
             closure.evidence_opened = (
                 evidence_opened if closed_by_person(channel) else None
             )
+            # A console person's attack or no-attack conclusion answers the case's
+            # draw, once. A duplicate, an undecided close, Jira's, and the close
+            # that answers a challenge do not (#7057).
+            if (
+                closure.sampled_at is not None
+                and closure.sample_answer is None
+                and channel == CHANNEL_COOKIE
+                and not answers_challenge
+                and closure_says_real(category.value) is not None
+            ):
+                closure.sample_answer = category.value
+                closure.sample_answered_by = stored_by
+                closure.sample_answered_at = utcnow()
             # A console person's attack or no-attack conclusion answers the
             # case's drawn dismissals; a close that takes neither side, none.
             if channel == CHANNEL_COOKIE and (
@@ -1084,11 +1098,15 @@ class CaseWorkflowService:
             elif stated_cause is not _CAUSE_OMITTED:
                 closure.false_positive_cause = stated_cause
 
-        # A kept conclusion keeps its close time too: the row is still the
-        # person's close, and readers date their judgment by it (#7004).
-        # A correction leaves the case closed when it was (#7170).
-        if not kept and from_case is None:
-            closure.closed_at = utcnow()
+        # The close time moves only when the case goes from open to closed; the
+        # conclusion's own time moves on every close that determines, an Agree
+        # included (#7079). A correction leaves the case closed when it was (#7170), and
+        # still concludes.
+        now = utcnow()
+        if moved and from_case is None:
+            closure.closed_at = now
+        if determining:
+            closure.concluded_at = now
         # Stated fields only. None means this call had nothing to say about the
         # field, which is not the same as saying it is empty. A conclusion that
         # did not stand writes none of its own: its reason is on its entry.
@@ -1226,13 +1244,13 @@ class CaseWorkflowService:
         lessons learned and the executive summary are work, not a verdict, and
         deleting them is a data loss nobody asked for.
 
-        What must not survive is the category, or the sample drawn from it.
+        What must not survive is the category.
         Left standing, the next status edit -- which states no category of its
         own -- would close the Case back into the determination the reopen
         retracted, and episodic memory would re-derive the Verdict the analyst
-        reopened the Case to overturn. ``sampled_at`` is cleared so a later
-        agent dismissal can be drawn again. The cause is cleared with the
-        category. ``evidence_opened`` stays.
+        reopened the Case to overturn. The cause is cleared with the
+        category. ``evidence_opened`` stays, and so do the draw and its answer:
+        a run's error is not forgiven by a later run that gets it right (#7057).
 
         **A person's conclusion is kept** (#7004): its category, closer and
         standing reason stay on the open case unless a person reopening says
@@ -1286,8 +1304,6 @@ class CaseWorkflowService:
             closure.standing_reason_by = None
             closure.standing_reason_state = None
             closure.closure_category = ClosureCategory.UNSPECIFIED.value
-            # The draw does not outlive the determination it was taken from.
-            closure.sampled_at = None
             closure.false_positive_cause = None
         # One entry, with the reason beside the hash and any archived-team move.
         record_reopen(session, case_id, reason, kept=kept if stands else None)
@@ -1956,6 +1972,13 @@ class CaseWorkflowService:
                     on_trail=False,
                     write=OPEN,
                 )
+
+            # The source's queued requests follow to an open target (#7080). A
+            # closed target (an API merge) leaves them: the daemon drops them.
+            if target.status != "closed":
+                from core.storage.intake_queue import move_queued_requests
+
+                move_queued_requests(session, source_case_id, target_case_id)
 
             if alerts_move and source_finding_ids:
                 elastic_alert_sync.queue(
