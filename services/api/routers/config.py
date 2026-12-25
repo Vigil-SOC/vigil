@@ -17,6 +17,7 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Tuple,
     Union,
 )
 from urllib.parse import urlsplit
@@ -25,7 +26,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, create_model
-from sqlalchemy import exists, select, text
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -846,6 +847,19 @@ class SetupStep(BaseModel):
     state_line: str
     done: bool
     href: str
+    # The milestone this step moves toward, or None.
+    milestone: Optional[str] = None
+
+
+class SetupMilestone(BaseModel):
+    id: str
+    title: str
+    gives: str
+    state: Literal["met", "not_yet", "not_checked", "sample_only"]
+    reason: Optional[str] = None
+    # When a read first saw it met; kept when it stops being met.
+    reached_at: Optional[str] = None
+    next: bool
 
 
 class SurveyCommand(BaseModel):
@@ -869,6 +883,8 @@ class SetupStepsResponse(BaseModel):
     deployment_survey: Optional[SurveyHelp] = None
     alerts_exist: int
     demo_enabled: bool
+    milestones: List[SetupMilestone] = Field(default_factory=list)
+    line: str = ""
 
 
 _SURVEY_LABELS = {
@@ -1080,6 +1096,293 @@ def build_setup_steps(
     }
 
 
+# Setup milestones (#7212): what Vigil can do now, checked from records. Order
+# matters: the first one not met is next.
+SETUP_MILESTONES_KEY = "setup.milestones"
+SETUP_MILESTONES_LOCK = 48754
+# id -> (title, what it gives, present clause for the line, missing clause)
+MILESTONES = {
+    "connected": (
+        "Connected",
+        "Vigil collects alerts from your sources.",
+        "collects alerts from your sources",
+        "collect alerts from your sources",
+    ),
+    "seeing": (
+        "Seeing",
+        "Vigil triages your alerts and gives each a verdict.",
+        "triages your alerts",
+        "triage alerts of your own",
+    ),
+    "placed": (
+        "Placed",
+        "Vigil knows your zones and crown jewels, and weighs alerts by what they touch.",
+        "knows your crown jewels",
+        "know your crown jewels",
+    ),
+    "checked": (
+        "Checked",
+        "Vigil has rechecked its verdicts against your own past tickets.",
+        "has checked itself against your history",
+        "check itself against your history",
+    ),
+    "acting": (
+        "Acting",
+        "Your team decides the actions Vigil proposes on real cases.",
+        "acts on your team's decisions",
+        "act on a decision from your team",
+    ),
+}
+# Each step moves at most one milestone; the rest have none.
+STEP_MILESTONE = {
+    "connect_tools": "connected",
+    "rules": "seeing",
+    "history": "checked",
+    "notify": "acting",
+}
+
+
+def build_setup_milestones(
+    checks: Dict[str, Tuple[str, Optional[str]]],
+    reached: Dict[str, str],
+    steps: Optional[List[dict]] = None,
+) -> dict:
+    """Milestones, in order, and one line from ``checks`` (id -> (state, reason))
+    and the stored ``reached`` dates. Tags each of ``steps`` with its milestone."""
+    out: List[dict] = []
+    next_id = next((m for m in MILESTONES if checks[m][0] != "met"), None)
+    for mid, (title, gives, _, _) in MILESTONES.items():
+        state, reason = checks[mid]
+        out.append(
+            {
+                "id": mid,
+                "title": title,
+                "gives": gives,
+                "state": state,
+                "reason": reason,
+                "reached_at": reached.get(mid),
+                "next": mid == next_id,
+            }
+        )
+    can = [MILESTONES[m][2] for m in MILESTONES if checks[m][0] == "met"]
+    if not can:
+        line = "Vigil is not doing anything with your own data yet."
+    elif len(can) == 1:
+        line = f"Vigil {can[0]}."
+    else:
+        line = f"Vigil {', '.join(can[:-1])} and {can[-1]}."
+    # Not checked is no lack Vigil can name, so the line skips it.
+    lack = next(
+        (m for m in MILESTONES if checks[m][0] in ("not_yet", "sample_only")), None
+    )
+    if lack:
+        line += f" It does not yet {MILESTONES[lack][3]}."
+    for step in steps or []:
+        step["milestone"] = STEP_MILESTONE.get(step["id"])
+    return {"milestones": out, "line": line}
+
+
+def _practice():
+    """Practice findings: the sample alerts and the probe. One place, as
+    ``step_confidence._title_counts`` reads them."""
+    from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+    from core.reporting.production_tuning import PROBE
+    from core.storage.models import Finding
+
+    return Finding.data_source.in_((SAMPLE_DATA_SOURCE, PROBE))
+
+
+def _seeing(session: Session) -> Tuple[str, Optional[str]]:
+    from core.storage.models import Finding
+
+    triaged = Finding.first_verdict_at.isnot(None)
+    if session.scalar(select(exists().where(triaged, ~_practice()))):
+        return "met", None
+    if session.scalar(select(exists().where(triaged, _practice()))):
+        return "sample_only", None
+    return "not_yet", None
+
+
+def _placed() -> Tuple[str, Optional[str]]:
+    from core.site import SITE_APPLIED_KEY
+    from core.site_example import is_example
+
+    row = get_config_service().read_system_config(SITE_APPLIED_KEY) or {}
+    items = row.get("items") if isinstance(row.get("items"), dict) else {}
+    if (
+        not row.get("revision")
+        or not items.get("zones")
+        or not items.get("crown_jewels")
+    ):
+        return "not_yet", None
+    return ("sample_only", None) if is_example(row) else ("met", None)
+
+
+def _checked(session: Session) -> Tuple[str, Optional[str]]:
+    from core.storage.models import CappedRecheckBatch
+
+    if not session.scalar(select(exists().where(HistoryImport.status == "done"))):
+        return (
+            "not_checked",
+            "No alert or ticket history imported, so Vigil has no past verdicts to check itself against.",
+        )
+    if session.scalar(select(exists().where(CappedRecheckBatch.status == "complete"))):
+        return "met", None
+    return "not_yet", None
+
+
+# Rows the newest of which Acting reads; a site past this many decisions has
+# long since reached it.
+_ACTING_ROWS = 500
+
+
+def _acting(session: Session) -> Tuple[str, Optional[str]]:
+    """A person accepted or rejected an action on a case that is not practice."""
+    from core.auth.principals import PERSON
+    from core.response import approval_service as aps
+    from core.response.containment import CEILING_APPROVER
+    from core.storage.models import (
+        ApprovalAction,
+        Case,
+        Finding,
+        Principal,
+        case_findings,
+    )
+
+    rows = (
+        session.query(ApprovalAction)
+        .join(
+            Principal, Principal.principal_id == ApprovalAction.approved_by_principal_id
+        )
+        .filter(
+            Principal.kind == PERSON,
+            ApprovalAction.status.notin_(
+                (aps.ActionStatus.PENDING.value, aps.ActionStatus.NOT_TAKEN.value)
+            ),
+            ApprovalAction.approved_by.notin_(
+                ("system", "agent", aps.SETTLED_BY, CEILING_APPROVER)
+            ),
+            # a run's direct call (containment._direct_by)
+            ~ApprovalAction.approved_by.startswith("run "),
+        )
+        .order_by(ApprovalAction.approved_at.desc().nullslast())
+        .limit(_ACTING_ROWS)
+        .all()
+    )
+    rows = [r for r in rows if aps.disposition_of(r) in (aps.ACCEPTED, aps.REJECTED)]
+    if not rows:
+        return "not_yet", None
+    lookups = aps._case_lookups(rows, session)
+    cases = {c for r in rows for c in aps._case_ids_for_action(r, *lookups[:3])}
+    if not cases:
+        return "not_yet", None
+    # A case is practice when it has findings and every one is practice.
+    counts = (
+        session.query(
+            case_findings.c.case_id,
+            func.count(),
+            func.count().filter(_practice()),
+        )
+        .join(Finding, Finding.finding_id == case_findings.c.finding_id)
+        .filter(case_findings.c.case_id.in_(cases))
+        .group_by(case_findings.c.case_id)
+    )
+    practice = {case_id for case_id, total, fake in counts if total and total == fake}
+    # only cases that exist; a row can name one since deleted
+    cases = {c for (c,) in session.query(Case.case_id).filter(Case.case_id.in_(cases))}
+    if cases - practice:
+        return "met", None
+    return ("sample_only", None) if cases else ("not_yet", None)
+
+
+def milestone_checks(
+    session: Session, tools_done: Optional[bool]
+) -> Dict[str, Tuple[str, Optional[str]]]:
+    """Each milestone's (state, reason) from records. ``tools_done`` is
+    ``sources_settled``: None on the desktop app, which does not judge sources."""
+    if tools_done is None:
+        connected = ("not_checked", "The desktop app does not check its sources.")
+    else:
+        connected = ("met", None) if tools_done else ("not_yet", None)
+    return {
+        "connected": connected,
+        "seeing": _seeing(session),
+        "placed": _placed(),
+        "checked": _checked(session),
+        "acting": _acting(session),
+    }
+
+
+def _reached(raw: Any) -> Dict[str, str]:
+    reached = raw.get("reached_at") if isinstance(raw, dict) else None
+    return {
+        k: v
+        for k, v in (reached or {}).items()
+        if k in MILESTONES and isinstance(v, str)
+    }
+
+
+def record_milestones(checks: Dict[str, Tuple[str, Optional[str]]]) -> Dict[str, str]:
+    """The stored reached dates, adding today's for any milestone met for the
+    first time, with one notice per such milestone to each active
+    ``platform.write`` holder. A read that finds nothing new writes nothing."""
+    from core.auth.principals import holders
+    from core.platform.notices import notify, send_notices
+
+    met = {m for m, (state, _) in checks.items() if state == "met"}
+    reached = _reached(get_config_service().get_system_config(SETUP_MILESTONES_KEY))
+    if met <= reached.keys():
+        return reached
+    sent: List[int] = []
+    with unit_of_work() as session:
+        # Re-read under the lock, so two reads cannot both record and notify.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": SETUP_MILESTONES_LOCK}
+        )
+        row = (
+            session.query(SystemConfig)
+            .filter_by(key=SETUP_MILESTONES_KEY)
+            .one_or_none()
+        )
+        reached = _reached(row.value if row is not None else None)
+        new = [m for m in MILESTONES if m in met and m not in reached]
+        if not new:
+            return reached
+        now = utcnow().isoformat()
+        reached.update({m: now for m in new})
+        payload = {"reached_at": reached}
+        if row is None:
+            session.add(
+                SystemConfig(
+                    key=SETUP_MILESTONES_KEY,
+                    value=payload,
+                    description="When each Home setup milestone was first met",
+                    config_type="setup",
+                    updated_by="system",
+                )
+            )
+        else:
+            row.value = payload
+            row.updated_by = "system"
+        people = sorted(holders(session, "platform.write"))
+        for m in new:
+            title, gives, _, _ = MILESTONES[m]
+            for principal_id in people:
+                notice = notify(
+                    principal_id,
+                    "setup_milestone",
+                    f"Vigil reached {title}",
+                    gives,
+                    link="/",
+                    metadata={"milestone": m},
+                    session=session,
+                )
+                if notice is not None:
+                    sent.append(notice)
+    send_notices(sent)  # the row and its notices have committed
+    return reached
+
+
 @router.get(
     "/setup-steps",
     response_model=SetupStepsResponse,
@@ -1100,6 +1403,7 @@ async def get_setup_steps(
         logger.warning("Could not count custom skills", exc_info=True)
         custom_skills = 0
     survey_shape = _survey_shape(session, current_user)
+    tools_done = sources_settled(await evaluate(processes))
     result = build_setup_steps(
         loaded=loaded,
         secrets_set=_secrets_set_map(loaded.get("integrations") or {}),
@@ -1114,7 +1418,7 @@ async def get_setup_steps(
         history_imported=bool(
             session.scalar(select(exists().where(HistoryImport.status == "done")))
         ),
-        tools_done=sources_settled(await evaluate(processes)),
+        tools_done=tools_done,
         survey_shape=survey_shape,
         # Any kept survey counts, an old one too: an upgrade does not reopen the step.
         survey_kept=survey_shape is not None
@@ -1126,6 +1430,14 @@ async def get_setup_steps(
     )
     result["not_needed"] = [s["id"] for s in result["steps"] if s["id"] in not_needed]
     result["steps"] = [s for s in result["steps"] if s["id"] not in not_needed]
+    checks = milestone_checks(session, tools_done)
+    try:
+        # notices may mail on this thread: keep it off the event loop
+        reached = await run_in_threadpool(record_milestones, checks)
+    except Exception:  # a failed record must not fail the setup read
+        logger.exception("setup milestones were not recorded")
+        reached = _reached(get_config_service().get_system_config(SETUP_MILESTONES_KEY))
+    result.update(build_setup_milestones(checks, reached, result["steps"]))
     return result
 
 
