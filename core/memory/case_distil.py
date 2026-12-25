@@ -46,6 +46,7 @@ from core.cases.closure import (
     says_false,
     trust_word,
 )
+from core.ingestion.sample_alerts import practice_case_sql
 from core.memory.distil import (
     DEFAULT_BATCH,
     FailureKey,
@@ -598,6 +599,24 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
         return _withdraw(session, case_id, "has its conclusion under an open challenge")
 
     closed = _accept(session, case)
+
+    # A practice case (epic #7196) is marked as processed and teaches nothing.
+    # Read live, so one that gains a real finding and closes again is derived.
+    if session.execute(
+        text(f"SELECT {practice_case_sql('CAST(:case_id AS varchar)')}"),
+        {"case_id": case_id},
+    ).scalar():
+        counts = {"verdicts": 0}
+        write_marker(
+            session,
+            kind=kind,
+            investigation_id=case_id,
+            version=CASE_DISTIL_MAPPING_VERSION,
+            counts=counts,
+            concluded_at=closed.concluded_at,
+            ioc_marks_at=case.ioc_marks_at,
+        )
+        return counts | {"derived": 1, "withdrawn": 0}
 
     category = closed.category
     outcome = CLOSURE_OUTCOMES.get(category) if category is not None else None

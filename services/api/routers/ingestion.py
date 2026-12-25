@@ -480,6 +480,8 @@ class SampleAlertsStatus(BaseModel):
     kinds: List[SampleKind] = []
     # site.applied holds Vigil's example site (revision example:<kind>).
     example_site: Optional[SampleKind] = None
+    # Memory rows practice wrote, which a clear removes (epic #7196).
+    learned: int = 0
 
 
 class SampleAlertsLoaded(SampleAlertsStatus):
@@ -495,6 +497,9 @@ class SampleAlertsCleared(BaseModel):
     restricted_cases_kept: int = 0
     # site.applied held an example site and was cleared.
     example_site_cleared: bool = False
+    # Memory rows practice wrote, removed, by table, and their total.
+    memory_deleted: Dict[str, int] = {}
+    learned_deleted: int = 0
 
 
 # Clearing deletes the cases that held only sample alerts.
@@ -515,6 +520,7 @@ def _sample_db():
 
 
 def _sample_status(db) -> Dict:
+    from core.memory.practice_sweep import learned
     from core.site import applied_site
     from core.site_example import EXAMPLE_PREFIX, is_example
 
@@ -528,6 +534,7 @@ def _sample_status(db) -> Dict:
         "example_site": (
             row["revision"].removeprefix(EXAMPLE_PREFIX) if is_example(row) else None
         ),
+        "learned": learned(SAMPLE_DATA_SOURCE),
     }
 
 
@@ -580,13 +587,17 @@ async def load_sample_alerts(
 async def clear_sample_alerts(
     current_user: User = Depends(get_current_user),
 ):
-    """Delete the sample alerts and the cases that held only them, and the
-    example site when it is the one applied."""
+    """Delete the sample alerts and the cases that held only them, what
+    practice wrote to memory, and the example site when it is the one applied."""
+    from core.memory.practice_sweep import sweep_cleared_cases
     from core.site_example import clear_example
     from core.storage.config_service import get_config_service
 
     db = _sample_db()
-    result = await run_in_threadpool(db.delete_findings_from_source, SAMPLE_DATA_SOURCE)
+    # Also removes what practice taught memory, in the same transaction.
+    result = await run_in_threadpool(
+        db.delete_findings_from_source, SAMPLE_DATA_SOURCE, sweep_cleared_cases
+    )
     live = result["live"]
     if live:
         plural = "s" if len(live) != 1 else ""
@@ -601,7 +612,11 @@ async def clear_sample_alerts(
         config_type="findings",
         config_key=SAMPLE_DATA_SOURCE,
         action="delete",
-        old_value={"findings": result["findings"], "cases": result["cases"]},
+        old_value={
+            "findings": result["findings"],
+            "cases": result["cases"],
+            "memory": result["swept"],
+        },
         new_value=None,
         change_reason="Sample alerts cleared via API",
     )
@@ -611,4 +626,6 @@ async def clear_sample_alerts(
         cases_deleted=result["cases"],
         restricted_cases_kept=result["kept"],
         example_site_cleared=cleared,
+        memory_deleted=result["swept"],
+        learned_deleted=sum(result["swept"].values()),
     )
