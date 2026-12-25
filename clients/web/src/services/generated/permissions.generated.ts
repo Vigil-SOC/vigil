@@ -702,6 +702,7 @@ export const HIDDEN_IDENTITY_ROUTES: ReadonlySet<string> = new Set([
   "post /api/auth/login",
   "post /api/auth/logout",
   "post /api/auth/me/console-tour-seen",
+  "post /api/auth/me/setup-guide-seen",
   "post /api/auth/mfa/keys",
   "post /api/auth/mfa/keys/assertion-options",
   "post /api/auth/mfa/keys/options",

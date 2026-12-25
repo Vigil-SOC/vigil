@@ -565,6 +565,9 @@ def _user_payload(user: User, session: Session, sid: Optional[str] = None) -> di
     payload["sso_only"] = sso.sso_only(session, user)
     payload["sso_provider"] = step_up._provider_name() if payload["sso_only"] else None
     payload[CONSOLE_TOUR_SEEN] = console_tour_seen(session, user.user_id)
+    payload[SETUP_GUIDE_SEEN] = console_tour_seen(
+        session, user.user_id, SETUP_GUIDE_SEEN
+    )
     # Where `/` sends this person: their own choice, else the Site map at an OT site (#7209).
     payload[LANDING_SCREEN] = landing_screen(session, user.user_id)
     payload["site_has_levels"] = site_has_levels()
@@ -574,16 +577,23 @@ def _user_payload(user: User, session: Session, sid: Optional[str] = None) -> di
 # Kept on the account, not in the browser: signing out clears site storage, so
 # a browser-only flag showed the console tour again at every sign-in.
 CONSOLE_TOUR_SEEN = "console_tour_seen"
+# The setup guide opens by itself once; closing it sets this (#7213).
+SETUP_GUIDE_SEEN = "setup_guide_seen"
 
 
-def console_tour_seen(session: Session, user_id: str) -> bool:
+def console_tour_seen(
+    session: Session, user_id: str, key: str = CONSOLE_TOUR_SEEN
+) -> bool:
     row = session.get(UserPreference, user_id)
     preferences = row.preferences if row else None
-    return isinstance(preferences, dict) and preferences.get(CONSOLE_TOUR_SEEN) is True
+    return isinstance(preferences, dict) and preferences.get(key) is True
 
 
-def mark_console_tour_seen_for(session: Session, user_id: str) -> None:
-    """Set the flag, keeping every other preference key. Idempotent."""
+def mark_console_tour_seen_for(
+    session: Session, user_id: str, key: str = CONSOLE_TOUR_SEEN
+) -> None:
+    """Set the flag (the tour's, or ``key``), keeping every other preference
+    key. Idempotent."""
     session.execute(
         pg_insert(UserPreference)
         .values(user_id=user_id, preferences={})
@@ -591,8 +601,8 @@ def mark_console_tour_seen_for(session: Session, user_id: str) -> None:
     )
     row = session.get(UserPreference, user_id, with_for_update=True)
     kept = row.preferences if isinstance(row.preferences, dict) else {}
-    if kept.get(CONSOLE_TOUR_SEEN) is not True:
-        row.preferences = {**kept, CONSOLE_TOUR_SEEN: True}
+    if kept.get(key) is not True:
+        row.preferences = {**kept, key: True}
 
 
 # A person's own landing screen (#7209); absent follows the console's rule.
@@ -2910,6 +2920,29 @@ def mark_console_tour_seen(
             detail="Signed-in account changed",
         )
     mark_console_tour_seen_for(session, current_user.user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/me/setup-guide-seen", status_code=status.HTTP_204_NO_CONTENT)
+@covered
+def mark_setup_guide_seen(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: UnitOfWorkSession,
+    body: Optional[ConsoleTourSeenRequest] = None,
+) -> Response:
+    """Record that this account has closed the setup guide, so the console
+    does not open it by itself again. ``setup_guide_seen`` on ``GET /me``
+    reads it back. ``user_id`` is checked as for the console tour."""
+    if (
+        body is not None
+        and body.user_id is not None
+        and body.user_id != current_user.user_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Signed-in account changed",
+        )
+    mark_console_tour_seen_for(session, current_user.user_id, SETUP_GUIDE_SEEN)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
