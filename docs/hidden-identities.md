@@ -10,7 +10,7 @@ Hidden in every reply the console and the REST API send to such a person:
 - an identity enrichment's display, first and last names, login, user principal name, manager and job title;
 - the raw source event of a finding, which is replaced whole.
 
-Kept clear: everything else, including severities, states, timestamps, rule and technique names, public IP addresses, domains, URLs, file hashes and the text people write that names none of the values above. The same value gets the same pseudonym everywhere (a user's linked identities share one), so a person can still see that "the same user" appears in two findings.
+Kept clear: everything else, including severities, states, timestamps, rule and technique names, public IP addresses (unless **Hide external IPs too** is on), domains, URLs, file hashes and the text people write that names none of the values above. The same value gets the same pseudonym everywhere (a user's linked identities share one), so a person can still see that "the same user" appears in two findings.
 
 Agents are not covered: they work with real values, and what they write into a case is hidden when a hidden-identity person reads it.
 
@@ -27,6 +27,10 @@ Every reply the reply edge hides or refuses carries the header `X-Vigil-Identiti
 - **The operating system keeps what it showed.** A desktop or browser notification shown before hiding was turned on stays in the OS notification history with the text it had. Clear it on those machines.
 - **Search is off for them.** A search by a real value would confirm it, so free-text search is refused on routes that hide identities.
 - **Dev mode makes everyone an Admin.** With `DEV_MODE=true` every request runs as an admin, so nothing is hidden. Do not use it where hiding matters.
+
+## Hiding every IP
+
+**Settings > System > Hidden identities > Hide external IPs too** is off by default. On, every address a hidden-identity person would otherwise read is a pseudonym: `internal · IP-…` or `external · IP-…`, with no zone or role words. Loopback, link-local, unspecified and multicast stay readable. The card's **How addresses read** panel counts the newest 500 findings' addresses as internal by the built-in rule, internal by a declared `cidr:` zone, or external, and lists the ten most frequent external ones. IPv6 ranges and public ranges the organisation owns read as external until they are declared as a `cidr:` zone in Site context.
 
 ## Changing every pseudonym
 
