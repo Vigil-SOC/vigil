@@ -2280,6 +2280,11 @@
             ],
             "title": "Owner State"
           },
+          "practice": {
+            "default": false,
+            "title": "Practice",
+            "type": "boolean"
+          },
           "primary_basis": {
             "anyOf": [
               {
@@ -3891,6 +3896,11 @@
               }
             ],
             "title": "Owner State"
+          },
+          "practice": {
+            "default": false,
+            "title": "Practice",
+            "type": "boolean"
           },
           "priority": {
             "anyOf": [
@@ -13020,7 +13030,13 @@
                     "agent",
                     "person",
                     "jira",
-                    "draw"
+                    "draw",
+                    "run",
+                    "chat",
+                    "api_token",
+                    "mcp",
+                    "local",
+                    "unrecorded"
                   ],
                   "type": "string"
                 },

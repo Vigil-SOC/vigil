@@ -84,8 +84,9 @@ from core.cases.case_status import (
     record_status_change,
     status_change,
 )
+from core.cases.closer_filter import ClosedBy, closed_by_clause, closure_is
 from core.cases.closure import (
-    PERSON_CHANNELS,
+    KIND_RUN,
     ClosureCategory,
     FalsePositiveCause,
     api_closure,
@@ -537,7 +538,7 @@ def get_cases(
     needs_you_only: bool = Query(default=False, alias="needs_you"),
     working: bool = False,
     idle: bool = False,
-    closed_by: Optional[Literal["agent", "person", "jira", "draw"]] = None,
+    closed_by: Optional[ClosedBy] = None,
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
@@ -561,9 +562,13 @@ def get_cases(
     workflow has it); both compose with the other filters. ``working=true``
     keeps open cases with an assigned or executing run (the Status column's
     live states) that do not need you, ``idle=true`` keeps the other open cases
-    that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
-    closed cases by who closed them (``draw`` is a sampled dismissal still on
-    the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
+    that do not need you (the Overview's idle count), ``closed_by`` keeps
+    closed cases by who closed them: ``person``, ``run`` (a Vigil workflow run),
+    ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
+    mode's account) or ``unrecorded`` (the agent channel with no run on the row).
+    ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
+    before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+    And ``alerts_from=today|24h|all`` keeps cases holding an
     alert created that UTC day, in the last 24 hours, or ever.
     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
     the range that hold no alert and were not merged away: the cases the Overview
@@ -655,8 +660,7 @@ def get_cases(
             workflow_ids=workflow_ids,
             working=working,
             idle=idle,
-            closed_by=closed_by,
-            person_channels=PERSON_CHANNELS,
+            closed_by=closed_by_clause(closed_by) if closed_by else None,
             alerts_span=alerts_span,
             counted_span=counted_span,
             team_ids=team_ids,
@@ -669,6 +673,7 @@ def get_cases(
             alerts_span=alerts_span,
             counted_span=counted_span,
             team_ids=team_ids,
+            run_closed=closure_is(KIND_RUN),
         )
         cases = []
         for row in rows:

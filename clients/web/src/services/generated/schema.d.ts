@@ -2646,9 +2646,13 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
-         *     closed cases by who closed them (``draw`` is a sampled dismissal still on
-         *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
+         *     that do not need you (the Overview's idle count), ``closed_by`` keeps
+         *     closed cases by who closed them: ``person``, ``run`` (a Vigil workflow run),
+         *     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
+         *     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
+         *     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
+         *     before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+         *     And ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
          *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
          *     the range that hold no alert and were not merged away: the cases the Overview
@@ -11706,9 +11710,13 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
-         *     closed cases by who closed them (``draw`` is a sampled dismissal still on
-         *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
+         *     that do not need you (the Overview's idle count), ``closed_by`` keeps
+         *     closed cases by who closed them: ``person``, ``run`` (a Vigil workflow run),
+         *     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
+         *     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
+         *     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
+         *     before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+         *     And ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
          *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
          *     the range that hold no alert and were not merged away: the cases the Overview
@@ -31526,7 +31534,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw" | "run" | "chat" | "api_token" | "mcp" | "local" | "unrecorded") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -47953,7 +47961,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw" | "run" | "chat" | "api_token" | "mcp" | "local" | "unrecorded") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
