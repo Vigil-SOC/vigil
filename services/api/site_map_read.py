@@ -125,8 +125,13 @@ def _contained() -> List[Tuple[str, List[str]]]:
     return [(a.target, site.target_keys(a.target)) for a in _readable(held)]
 
 
-def _level(end: str, levels: Dict[str, Optional[str]]) -> Optional[str]:
+def _level(
+    end: str, levels: Dict[str, Optional[str]], jewel_zone: Dict[str, Optional[str]]
+) -> Optional[str]:
+    """A zone's level; a crown jewel's is its declared zone's. Else none."""
     kind, _, name = end.partition(":")
+    if kind == "crown_jewel":
+        name, kind = jewel_zone.get(name) or "", "zone"
     return levels.get(name) if kind == "zone" else None
 
 
@@ -289,15 +294,17 @@ def site_map(user_id: str, days: int) -> Dict[str, Any]:
         for line in section[kind]:
             if kind == "blocked":
                 line = {**line, "blocked": True}
+            # Set once, before the line is listed under any jewel's zone.
+            line["skips_level"] = skips_level(
+                _level(line["from"], levels, jewel_zone),
+                _level(line["to"], levels, jewel_zone),
+            )
             jewels = [
                 e.partition(":")[2]
                 for e in (line["from"], line["to"])
                 if e.startswith(_JEWEL_ENDS)
             ]
             if not jewels:
-                line["skips_level"] = skips_level(
-                    _level(line["from"], levels), _level(line["to"], levels)
-                )
                 out[kind].append(line)
                 continue
             # A crown jewel or its administrators: listed under the jewel's zone.
