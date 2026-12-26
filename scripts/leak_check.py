@@ -48,6 +48,12 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    alert or case does. They read the run's routes (the covered walk, and its call read
    below) as pseudonyms; a directive naming a pseudonym is queued with the real
    value, one naming nothing on the run is refused, and a holder's runs unchanged.
+8. More value types (#7130): a profile path (C:\\Users\\<name>\\, /home/<name>/), an
+   account SID, a MAC address in any spelling, a phone number in a phone-named field,
+   an AWS ARN's account and IAM names, an Azure subscription ID, each written in a
+   title, a description, a JSON key and the raw event, in a case variant and URL-encoded.
+   The same walk must see SID-, MAC-, PHONE-, ACCT- and SUB- pseudonyms, and a role name
+   in an ARN and a well-known SID (S-1-5-18) left readable.
 """
 
 from __future__ import annotations
@@ -94,7 +100,10 @@ API = "http://127.0.0.1:6987"
 PLACEHOLDER = "leak-check"
 METHODS = ("get", "post", "put", "patch", "delete")
 # Pseudonyms the reply edge writes (core/auth/hidden_identities.py).
-PSEUDONYM = re.compile(r"\b(?:USER|HOST|IP|EMAIL)-[A-Z2-7]{8}\b")
+PSEUDONYM = re.compile(r"\b(?:USER|HOST|IP|EMAIL|SID|MAC|PHONE|ACCT|SUB)-[A-Z2-7]{8}\b")
+# The kinds #7130 adds; each must be seen in a reply, or its seed proved nothing.
+NEW_PREFIXES = ("SID", "MAC", "PHONE", "ACCT", "SUB")
+NEW_PSEUDONYM = re.compile(r"\b(SID|MAC|PHONE|ACCT|SUB)-[A-Z2-7]{8}\b")
 DEFANGED = (
     ("[.]", "."),
     ("(.)", "."),
@@ -116,6 +125,11 @@ REAL = {
         "restricted_ruth",
         "ioc_only_user",  # an IOC recorded on the case, in no alert (#7120)
         "ledger_only_user",  # in a run's tool result alone (#7129)
+        # Only in a profile path or an ARN: the new patterns must find them (#7130).
+        "pathuser_nadia",
+        "pathuser_olek",
+        "iamuser_pat",
+        "samlsession_bob",
     ],
     "hosts": [
         "wks-0042",
@@ -139,9 +153,17 @@ REAL = {
         "svc_backup@corp.example",
         "jordan.smithers@corp.example",
     ],
+    "sids": ["s-1-5-21-1004336348-1177238915-682003330-1105"],
+    # One MAC in its three spellings.
+    "macs": ["00:1a:2b:3c:4d:5e", "00-1a-2b-3c-4d-5e", "001a.2b3c.4d5e"],
+    "phones": ["+14155550123"],  # hidden as the value of a phone-named field
+    "accounts": ["123456789012"],  # an AWS account ID
+    "subscriptions": ["5f3a9c1e-7b24-4d68-9e0a-2c1b8d4f6a73"],  # an Azure one
     "entra": ["jordan smithers", "priya ramanathan", "principal payroll architect"],
 }
 SEEDED = [v for vs in REAL.values() for v in vs]
+# Left readable on purpose: a role name in an ARN, a well-known SID (#7130).
+KEPT = ("role/keepvisiblerole", "s-1-5-18")
 # Public, in no declared zone: readable until the setting hides it, so not in SEEDED.
 # Not a documentation range (198.51.100.0/24): Python counts those as private.
 EXTERNAL = "8.8.4.4"
@@ -350,9 +372,11 @@ def seed(tag: str) -> dict:
                 "host": "rawonly-host-77",
                 "src_ip": "10.99.88.77",
                 "CORP\\jsmith": "logon",
+                "mac": "00-1A-2B-3C-4D-5E",
+                "path": "C:\\Users\\pathuser_nadia\\Desktop",
             }
         ],
-        "raw": "rawuser_zed@rawonly-host-77 from 10.99.88.77",
+        "raw": "rawuser_zed@rawonly-host-77 from 10.99.88.77 /home/pathuser_olek/x",
     }
     entra = {
         "entity": "user:corp\\jsmith",
@@ -367,13 +391,31 @@ def seed(tag: str) -> dict:
     }
     findings = {
         "open": dict(
-            title="Logon by CORP\\jsmith from 10[.]20[.]3[.]4 to WKS-0042",
+            title=(
+                "Logon by CORP\\jsmith from 10[.]20[.]3[.]4 to WKS-0042; "
+                "C:\\Users\\pathuser_nadia\\Desktop\\invoice.exe, "
+                "+14155550123 called"
+            ),
             description=(
                 "ADM-KOWALSKI and Jordan Smithers (Principal Payroll Architect, reports "
                 "to Priya Ramanathan) used fileserver01.corp.example; mail went to "
                 "svc_backup[at]corp[.]example and j.doe@corp.example. IPv6 FD12:3456::42 "
                 "and fd12[:]3456[:][:]42. Seen in http://portal/q?u=CORP%5Cjsmith&m="
-                "j.doe%40corp.example&ip=10%2E20%2E3%2E4&h=fileserver01%2Ecorp%2Eexample"
+                "j.doe%40corp.example&ip=10%2E20%2E3%2E4&h=fileserver01%2Ecorp%2Eexample. "
+                # Profile paths (either slash, a case variant, URL-encoded), a
+                # command line with known values, SIDs, MACs, an ARN, an Azure ID.
+                "Dropped c:\\USERS\\PathUser_Nadia\\AppData\\x.dll and "
+                "/home/pathuser_olek/.ssh/id_rsa (C%3A%5CUsers%5Cpathuser_nadia%5Cx); "
+                "profiles C:\\Users\\Public\\x and /Users/Shared/y are built in. "
+                "net use \\\\fileserver01.corp.example\\c$ /user:CORP\\jsmith. "
+                "SID S-1-5-21-1004336348-1177238915-682003330-1105 "
+                "(%53-1-5-21-1004336348-1177238915-682003330-1105), "
+                "well-known S-1-5-18. MAC 00:1A:2B:3C:4D:5E, 00-1a-2b-3c-4d-5e, "
+                "001a.2b3c.4d5e. Called from +14155550123. "
+                "arn:aws:iam::123456789012:user/eng/iamuser_pat acted via "
+                "arn:aws:sts::123456789012:assumed-role/KeepVisibleRole/samlsession_bob "
+                "(arn%3Aaws%3Aiam%3A%3A123456789012%3Auser%2Fiamuser_pat); "
+                "/subscriptions/5F3A9C1E-7B24-4D68-9E0A-2C1B8D4F6A73/resourceGroups/rg"
             ),
             entity_context={
                 "usernames": ["jsmith", "CORP\\jsmith", "adm-kowalski"],
@@ -384,6 +426,14 @@ def seed(tag: str) -> dict:
                 "emails": ["j.doe@corp.example", "svc_backup@corp.example"],
                 "enrichment": {
                     "ip_10.20.3.4": {"asn": "private"},
+                    "sid_S-1-5-21-1004336348-1177238915-682003330-1105": {"n": 1},
+                    "mac_00:1a:2b:3c:4d:5e": {"vendor": "example"},
+                    "arn_arn:aws:iam::123456789012:user/iamuser_pat": {"n": 1},
+                    "owner": {"mobile phone": "+14155550123"},
+                    "process": {
+                        "command_line": "net use \\\\fileserver01.corp.example\\c$ "
+                        "/user:CORP\\jsmith"
+                    },
                     "ip_fd12:3456::42": {"asn": "private"},
                     "ip_FD12:3456::42": {"note": "upper case key"},
                 },
@@ -1100,6 +1150,7 @@ def inside(routes: list) -> int:
     for who, token in (("session", session), ("API token", seeded["api_token"])):
         saw_findings, saw_evidence, refused, hiding = set(), 0, 0, 0
         saw_external = False
+        saw_new, saw_kept = set(), set()
         for route in covered:
             for path in fill(route, seeded, True):
                 code, text = call("GET", path, token)
@@ -1121,6 +1172,9 @@ def inside(routes: list) -> int:
                         )
                 if code == 200 and leaked(text, [EXTERNAL]):
                     saw_external = True
+                if code == 200:  # the new kinds hidden, the rest left readable (#7130)
+                    saw_new |= {m.group(1) for m in NEW_PSEUDONYM.finditer(text)}
+                    saw_kept |= {k for k in KEPT if k in text.lower()}
                 if code == 200:
                     saw_findings |= {
                         f for f in seeded["findings"].values() if f in text
@@ -1159,6 +1213,11 @@ def inside(routes: list) -> int:
             errors.append(
                 f"{who}: no covered reply held a pseudonym: nothing was hidden"
             )
+        for kind in NEW_PREFIXES:
+            if kind not in saw_new:
+                errors.append(f"{who}: no covered reply held a {kind}- pseudonym")
+        for kept in set(KEPT) - saw_kept:
+            errors.append(f"{who}: no covered reply left {kept!r} readable")
         print(
             f"{who}: covered walk done; findings seen {len(saw_findings)}, raw events "
             f"{saw_evidence}, hiding routes {hiding} ({refused} refused search)",

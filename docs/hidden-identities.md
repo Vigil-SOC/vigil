@@ -7,6 +7,10 @@ A person whose role does not hold `entities.clear` (the Junior Analyst and Case 
 Hidden in every reply the console and the REST API send to such a person:
 
 - user names, account names (including `DOMAIN\user`), host names, email addresses (the local part) and internal IP addresses, shown as pseudonyms such as `USER-3FJ8P2LA`, `HOST-91C2VW0E` and `IP-7KQ2M9XD`;
+- the user name in a profile path (`C:\Users\<name>\`, `/home/<name>/`, `/Users/<name>/`; the built-in Public, Default, All Users and Shared profiles stay), shown as that user's pseudonym with the rest of the path kept;
+- account SIDs (`S-1-5-21-…`, as `SID-…`; well-known ones such as `S-1-5-18` stay) and MAC addresses in colon, hyphen or dotted form (as `MAC-…`, one pseudonym whatever the spelling);
+- in an AWS ARN, the 12-digit account (`ACCT-…`), the IAM user name and an assumed role's session name (role names and the rest of the ARN stay), and an Azure subscription GUID in a resource ID (`SUB-…`);
+- an E.164 phone number (`+14155550123`) in a field named for a phone or mobile (`PHONE-…`), and the same number elsewhere in that reply. A number written alone in prose is not found;
 - an identity enrichment's display, first and last names, login, user principal name, manager and job title;
 - the raw source event of a finding, which is replaced whole.
 
