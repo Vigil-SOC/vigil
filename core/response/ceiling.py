@@ -1996,13 +1996,17 @@ def _string_values(value: Any) -> Iterable[str]:
 def _act_values(args: Any) -> list[str]:
     """An act's string values, plus the agent key a scoped block_tool target
     names (#6229): the identity alone may not be the declared crown jewel; and
-    the identity a revoke_grant target names (#6585)."""
-    from core.response.proposal_targets import grant_identity, tool_scope
+    the identity a revoke_grant target names (#6585); and the hosts a
+    block_request expression is limited to (#7385)."""
+    from core.response.proposal_targets import grant_identity, rule_hosts, tool_scope
 
     values = list(_string_values(args))
-    return values + [
-        k for f in (tool_scope, grant_identity) for k in map(f, values) if k
-    ]
+    hosts = [h for v in values for h in (rule_hosts(v)[0] or [])]
+    return (
+        values
+        + [k for f in (tool_scope, grant_identity) for k in map(f, values) if k]
+        + hosts
+    )
 
 
 def unattended_refusal(

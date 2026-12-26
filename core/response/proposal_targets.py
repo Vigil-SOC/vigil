@@ -55,6 +55,27 @@ REASON_SENTENCES = {
         " where a Google Cloud tool is bound, or azure_resource:/subscriptions/..."
         " where an Azure tool is bound)"
     ),
+    "rule_unreadable": (
+        "the rule's expression could not be read: a quote or bracket is not"
+        " closed, or a word is not a field, value or operator (an or glued to"
+        " a value, as in 80or)"
+    ),
+    "rule_raw_string": (
+        'the rule\'s expression holds a raw string (r"..."): write it as a quoted'
+        " string"
+    ),
+    "rule_top_level_or": (
+        "the rule's expression has or, ||, xor or ^^ outside brackets, so it can"
+        " match requests to any host"
+    ),
+    "rule_without_host": (
+        'the rule\'s expression does not hold http.host eq "<host>" joined by and'
+        " outside brackets, so it is not limited to one application"
+    ),
+    "rule_host_not_listed": (
+        "the rule's host is not a listed test target"
+        " (Settings → Limits & autonomy → Emulators)"
+    ),
     "fix_refused": (
         "a fix is proposed with create_approval_action, which carries its files"
         " or text and checks them"
@@ -73,6 +94,7 @@ ACTION_PHRASES = {
     "slow_agent": "slow an agent",
     "block_tool": "block a tool",
     "revoke_grant": "revoke a grant",
+    "block_request": "block requests to an application",
     "open_fix": "open a fix for a cloud resource",
     "custom": "take an action",
 }
@@ -99,6 +121,11 @@ _ACCOUNT = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _POSIX = re.compile(r"^/(?!/)[^\x00-\x1fA-Za-z0-9]*[A-Za-z0-9][^\x00-\x1f]*")
 _WINDOWS = re.compile(r"^[A-Za-z]:[\\/][^\x00-\x1fA-Za-z0-9]*[A-Za-z0-9][^\x00-\x1f]*")
 _UNC = re.compile(r"^\\\\[^\\\x00-\x1f]+\\[^\x00-\x1f]+")
+# A rule expression: a dotted field compared, as http.host eq or ip.src in.
+_EXPRESSION = re.compile(
+    r"\b[a-z][a-z0-9_]*(\.[a-z0-9_]+)+(\[[^\]]*\])*\s*"
+    r"(eq|ne|lt|le|gt|ge|contains|matches|wildcard|in|==|!=|<=?|>=?|~)(?=[\s\"{(]|$)"
+)
 _URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]{0,63}://")
 # A Google Cloud full resource name, bare or as its `gcp_resource:` key.
 _GCP_RESOURCE = re.compile(r"(?:gcp_resource:)?//[a-z0-9-]+\.googleapis\.com/", re.I)
@@ -250,6 +277,168 @@ def _cloud_resource(t: str) -> Optional[str]:
     return "target_is_a_pattern" if "*" in value else None
 
 
+# ---- block_request: a Cloudflare Rules language expression (#7385) ----------
+# Cloudflare's own limit on a custom rule's expression.
+RULE_LIMIT = 4096
+_GROUP = {"(": ")", "[": "]", "{": "}"}
+_SYMBOL = set("&|^!=<>~,")
+# Each operator on its own, longest first, so "||!" is two tokens, not one.
+_OPERATOR = re.compile(r"&&|\|\||\^\^|==|!=|<=|>=|[!<>~,]")
+# A word is a field or function name, a number, an address or network, a list
+# name or a wildcard: "80or" is none, so an or glued to a literal is refused.
+_WORD = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_.]*|[0-9A-Fa-f:.]+(/[0-9]{1,3})?|\$[A-Za-z0-9_]+|\*"
+)
+_ORS = {"or", "||", "xor", "^^"}
+_ANDS = {"and", "&&"}
+
+
+def _lex(t: str) -> Tuple[Optional[list], Optional[str]]:
+    """(tokens as (kind, text, depth), None) or (None, code). Kinds: str (the
+    unescaped literal), word, op, open, close."""
+    out: list = []
+    stack: list = []
+    i, n = 0, len(t)
+    while i < n:
+        c = t[i]
+        if c.isspace():
+            i += 1
+        elif c == '"':
+            # A literal touching a word (r"..", r#"..") is a raw string: refused.
+            if i and not t[i - 1].isspace() and t[i - 1] not in _SYMBOL | set("([{"):
+                return None, "rule_raw_string"
+            j, value = i + 1, []
+            while j < n and t[j] != '"':
+                if t[j] == "\\":
+                    j += 1
+                    if j == n:
+                        break
+                value.append(t[j])
+                j += 1
+            if j >= n:
+                return None, "rule_unreadable"
+            out.append(("str", "".join(value), len(stack)))
+            i = j + 1
+        elif c in _GROUP:
+            out.append(("open", c, len(stack)))
+            stack.append(_GROUP[c])
+            i += 1
+        elif c in _GROUP.values():
+            if not stack or stack.pop() != c:
+                return None, "rule_unreadable"
+            out.append(("close", c, len(stack)))
+            i += 1
+        elif c == "#":
+            return None, "rule_raw_string"
+        elif c in _SYMBOL:
+            op = _OPERATOR.match(t, i)
+            if not op:
+                return None, "rule_unreadable"
+            out.append(("op", op.group(), len(stack)))
+            i = op.end()
+        else:
+            j = i
+            while (
+                j < n
+                and not t[j].isspace()
+                and t[j] not in '"#'
+                and t[j] not in _GROUP
+                and t[j] not in _GROUP.values()
+                and t[j] not in _SYMBOL
+            ):
+                j += 1
+            if not _WORD.fullmatch(t[i:j]):
+                return None, "rule_unreadable"
+            out.append(("word", t[i:j], len(stack)))
+            i = j
+    return (None, "rule_unreadable") if stack else (out, None)
+
+
+def _unwrap(tokens: list) -> list:
+    """``tokens`` without parentheses around the whole expression."""
+    while (
+        len(tokens) >= 2 and tokens[0][:2] == ("open", "(") and tokens[-1][0] == "close"
+    ):
+        # The opening one must close at the very end, not earlier: (a) and (b).
+        depth = tokens[0][2]
+        close = next(
+            k for k, tok in enumerate(tokens) if tok[0] == "close" and tok[2] == depth
+        )
+        if close != len(tokens) - 1:
+            break
+        tokens = [(k, x, d - 1) for k, x, d in tokens[1:-1]]
+    return tokens
+
+
+def rule_hosts(t: str) -> Tuple[Optional[list], Optional[str]]:
+    """(the hosts in its ``http.host eq "<host>"`` clauses, None) when ``t`` is
+    limited by one, or (None, code). Cloudflare's precedence is not > and > xor >
+    or, so no or-like operator may stand outside brackets and one operand of
+    the top-level and must be the host clause exactly."""
+    tokens, code = _lex(t)
+    if code:
+        return None, code
+    tokens = _unwrap(tokens)
+    top = [tok for tok in tokens if tok[2] == 0 and tok[0] in ("word", "op")]
+    if any(x.lower() in _ORS for _, x, _ in top):
+        return None, "rule_top_level_or"
+    operands: list = [[]]
+    for tok in tokens:
+        if tok[2] == 0 and tok[0] in ("word", "op") and tok[1].lower() in _ANDS:
+            operands.append([])
+        else:
+            operands[-1].append(tok)
+    # Exactly http.host eq "<host>": not in {...}, contains, matches or wildcard.
+    hosts = [
+        op[2][1]
+        for op in map(_unwrap, operands)
+        if len(op) == 3
+        and op[0][:2] == ("word", "http.host")
+        and op[1][1] in ("eq", "==")
+        and op[2][0] == "str"
+        and _host_literal(op[2][1])
+    ]
+    return (hosts, None) if hosts else (None, "rule_without_host")
+
+
+def _host_literal(value: str) -> bool:
+    # A bare hostname or address: never a URL, a port, or an agent: key.
+    return bool(_HOST.fullmatch(value) or _is_ip(value))
+
+
+def unlisted_rule_hosts(hosts: list) -> Tuple[list, Tuple[str, ...]]:
+    """(the hosts not in emulation ``test_targets``, the listed targets).
+    Blocking (the stored row): call off the loop."""
+    from core.response.emulation import AGENT_KEY, read_emulation
+
+    limits = read_emulation()
+    listed = tuple(
+        x for x in limits.test_targets if not x.lower().startswith(AGENT_KEY)
+    )
+    return [h for h in hosts if not limits.listed_target(h)], listed
+
+
+def _request(t: str) -> Optional[str]:
+    hosts, code = rule_hosts(t)
+    if code:
+        return code
+    return "rule_host_not_listed" if unlisted_rule_hosts(hosts)[0] else None
+
+
+def reason_sentence(code: str) -> str:
+    """``REASON_SENTENCES[code]``, naming the listed test targets for a rule's
+    host that is not one. Blocking for that code: call off the loop."""
+    sentence = REASON_SENTENCES[code]
+    if code != "rule_host_not_listed":
+        return sentence
+    listed = unlisted_rule_hosts([])[1]
+    return (
+        f"{sentence}; listed: {', '.join(listed)}"
+        if listed
+        else (f"{sentence}; none is listed")
+    )
+
+
 def _custom(t: str) -> Optional[str]:
     return None
 
@@ -268,6 +457,8 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     # An identity (256) and a grant: a resource and scope or a role and its scope.
     "revoke_grant": (1024, _grant),
     "open_fix": (2048, _cloud_resource),
+    # The target is the whole expression, so two rules on one host are two acts.
+    "block_request": (RULE_LIMIT, _request),
     "custom": (1000, _custom),
 }
 
@@ -279,8 +470,11 @@ def check_target(action_type: str, target: Any) -> Tuple[Optional[str], Optional
     if not isinstance(target, str) or not target.strip():
         return None, "target_missing"
     t = target.strip()
-    # Template markers first, while <hostname> still reads as one.
-    if any(m in t.lower() for m in _TEMPLATE_MARKERS):
+    # Template markers first, while <hostname> still reads as one. Not in an
+    # expression: it compares with < and >, its strings may hold ${ (a Log4Shell
+    # block), and its host must be a listed one.
+    markers = () if action_type == "block_request" else _TEMPLATE_MARKERS
+    if any(m in t.lower() for m in markers):
         return None, "target_is_placeholder"
     bare = " ".join(t.strip(_EDGE).lower().split())
     if bare in _NON_ANSWERS or not any(c.isalnum() for c in bare):
@@ -301,6 +495,8 @@ def target_kind(target: Any) -> str:
     # Longer than any action allows: name it without reading it.
     if len(t) > max(limit for limit, _ in TARGET_RULES.values()):
         return "oversized"
+    if _EXPRESSION.search(t):
+        return "expression"
     bare = " ".join(t.strip(_EDGE).lower().split())
     if (
         any(m in t.lower() for m in _TEMPLATE_MARKERS)
@@ -370,6 +566,7 @@ TARGET_KIND_NOUNS = {
     "arn": "a cloud resource's key",
     "gcp_resource": "a Google Cloud resource's key",
     "azure_resource": "an Azure resource's key",
+    "expression": "a rule expression",
 }
 
 
@@ -389,6 +586,7 @@ DONE_STATE = {
     "slow_agent": "slowed",
     "block_tool": "blocked",
     "revoke_grant": "revoked",
+    "block_request": "blocked",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
 # reports it, and the lookup's word (a carrier's ``state``) for that state when
@@ -403,6 +601,7 @@ UNDONE_STATE = {
     "slow_agent": "restored",
     "block_tool": "unblocked",
     "revoke_grant": "restored",
+    "block_request": "unblocked",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
 # The undo's verb on the case and in its row's title.
@@ -416,6 +615,7 @@ UNDO_VERBS = {
     "slow_agent": "Unblock",
     "block_tool": "Unblock",
     "revoke_grant": "Restore",
+    "block_request": "Unblock",
 }
 
 

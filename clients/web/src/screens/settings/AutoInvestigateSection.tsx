@@ -115,8 +115,11 @@ const BIND_SHIPPED = ':shipped'
 const BIND_ACT = ':act'
 // A tool bound to emulation is an emulator (#5315), held to the host list under Emulators
 const EMULATION = 'emulation'
-const capLabel = (c: string) => (c === EMULATION ? 'Emulator' : c)
-const answers = (c: string) => (c === EMULATION ? 'Runs as an emulator' : `Answers ${c}`)
+// An outside test tool (#7380), held to the test targets under Emulators
+const WEAKNESS_TEST = 'weakness_test'
+const capLabel = (c: string) => (c === EMULATION ? 'Emulator' : c === WEAKNESS_TEST ? 'Weakness test' : c)
+const answers = (c: string) =>
+  c === EMULATION ? 'Runs as an emulator' : c === WEAKNESS_TEST ? 'Tests listed targets for weaknesses' : `Answers ${c}`
 const bindValue = (t: ToolClass) =>
   t.binding_source === 'file' ? BIND_SHIPPED : t.binding?.act ? BIND_ACT : (t.binding?.capability ?? BIND_NOTHING)
 // An act tool's binding is its carrier (#5313): it carries the act, answering nothing
@@ -130,8 +133,9 @@ const bindingNote = (t: ToolClass) => {
   // set in Vigil: a person binds; a person or a machine may unbind
   return t.binding ? `${said(t.binding)}, bound here${was}` : `${shipped?.act ? 'Carries' : 'Answers'} nothing, unbound here${was}`
 }
-// A capability binding entity facts may read through (#5422); never a carrier or an emulator
-const readsFacts = (t: ToolClass) => Boolean(t.binding?.capability && !t.binding.emulation && !t.binding.act)
+// A capability binding entity facts may read through (#5422); never a carrier, an emulator or a weakness test
+const readsFacts = (t: ToolClass) =>
+  Boolean(t.binding?.capability && t.binding.capability !== WEAKNESS_TEST && !t.binding.emulation && !t.binding.act)
 type Facts = Record<string, unknown>
 const factsOf = (b: ToolClass['binding'] | undefined) => (b?.facts ?? null) as Facts | null
 // Whether the row reads facts, and whose fact read: the same one as shipped, or one bound here
@@ -752,7 +756,12 @@ const pendingCopy = (pending: PendingSave): { title: string; body: string } => {
               title: `Bind ${pending.name} as an emulator?`,
               body: 'Vigil will refuse its calls on any host not listed under Emulators, send it the list, and keep it out of chat. The red team loop holds it from its next run.',
             }
-          : {
+          : pending.capability === WEAKNESS_TEST
+            ? {
+                title: `Bind ${pending.name} as a weakness test?`,
+                body: 'Vigil will refuse its calls on any target not listed under Emulators › Test targets, and send it the list when it takes one.',
+              }
+            : {
               title: `Bind ${pending.name} to ${pending.capability}?`,
               body: `The next hunt, investigation or root-cause trace that needs ${pending.capability} holds it and may call it.`,
             }
@@ -1380,7 +1389,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
           ? `${name} is back on its shipped binding.`
           : capability === EMULATION
             ? `${name} is now an emulator.`
-            : capability
+            : capability === WEAKNESS_TEST
+              ? `${name} now tests listed targets for weaknesses.`
+              : capability
               ? `${name} now answers ${capability}.`
               : `${name} is bound to nothing.`,
       )
@@ -1569,7 +1580,8 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
           {t.definition && <ToolDefinition label={t.withdrawn ? 'Now' : undefined} def={t.definition} />}
         </div>
         <span className={`lim-row-tag${t.effect_class && t.effect_class !== 'read_unverified' ? '' : ' fair'}`}>
-          {t.binding?.emulation && <span className="lim-emu-mark">Emulator</span>}{' '}
+          {t.binding?.emulation && <span className="lim-emu-mark">Emulator</span>}
+          {t.binding?.capability === WEAKNESS_TEST && <span className="lim-emu-mark">Weakness test</span>}{' '}
           {t.withdrawn
             ? 'Withdrawn: its definition changed since it was classified. Agents are not offered it until a person classifies it again'
             : t.effect_class

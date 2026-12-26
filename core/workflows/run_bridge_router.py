@@ -1026,6 +1026,7 @@ PROPOSAL_TITLES = {
     "slow_agent": "Slow agent",
     "block_tool": "Block tool",
     "revoke_grant": "Revoke grant",
+    "block_request": "Block requests matching",
     "open_fix": "Open a fix for",
     "custom": "Act on",
 }
@@ -1453,7 +1454,7 @@ def _note_shared(case_id: str, description: str, details: Dict[str, Any]) -> Non
 def _record_rejection(
     case_id: str, run_id: str, index: int, raw: Any, code: str, kind: str
 ) -> None:
-    from core.response.proposal_targets import ACTION_PHRASES, REASON_SENTENCES
+    from core.response.proposal_targets import ACTION_PHRASES, reason_sentence
     from core.storage.database_data_service import DatabaseDataService
 
     action_type = raw.get("action_type") if isinstance(raw, dict) else None
@@ -1472,7 +1473,7 @@ def _record_rejection(
         _add_activity(
             case_id,
             "proposal_rejected",
-            f"The run asked to {asked} and nothing was filed: {REASON_SENTENCES[code]}",
+            f"The run asked to {asked} and nothing was filed: {reason_sentence(code)}",
             {
                 "run_id": run_id,
                 "index": index,

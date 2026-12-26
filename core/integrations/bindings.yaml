@@ -189,6 +189,17 @@ crowdstrike:
               last seen: last_seen
   query: telemetry_search
   search: telemetry_search
+# Federated search engines the operator runs and connects as a remote server under
+# these names (docs/federated-search.md). txn2/mcp-trino's query tool runs only
+# SELECT, SHOW and DESCRIBE, so it also lists catalogs, schemas and tables.
+trino:
+  trino_query: telemetry_search
+# Cribl's official cribl/cribl-mcp-server. The dataset list is uncounted by the
+# investigate guard: a list of datasets is context, not a source.
+cribl-search:
+  cribl_runSearchQuery: telemetry_search
+  cribl_getSearchJobResults: telemetry_search
+  cribl_listDatasets: telemetry_search
 
 # Indicators.
 misp:
@@ -530,6 +541,17 @@ cloudflare:
     note_arg: reason
     act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
     undo: cf_waf_unblock_ip
+    undo_from: rule_id
+  # Requests to one listed application (#7385): the target is the custom rule's
+  # whole expression, checked against the test targets before it is asked.
+  cf_waf_block_request:
+    act: block_request
+    carrier: Cloudflare WAF
+    takes: [expression]
+    id_arg: expression
+    note_arg: description
+    act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
+    undo: cf_waf_unblock_request
     undo_from: rule_id
   # The domain goes into the rule's expression: only a bare name passes.
   cf_gateway_block_domain:

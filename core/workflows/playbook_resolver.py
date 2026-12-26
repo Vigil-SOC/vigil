@@ -94,6 +94,7 @@ EMIT_ATTEMPTS = 2
 
 REMOTE = "remote"
 EMULATION = bindings.EMULATION
+WEAKNESS_TEST = bindings.WEAKNESS_TEST
 
 # What the investigate arch's lead asks for. Only telemetry_search needs an
 # integration; the rest are native tools. Naming them as capabilities is what lets
@@ -251,6 +252,9 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     EMULATION: {"timeout_ms": 240_000, "max_rows": 200},
     # A read of one YAML file in the operator's atomics folder.
     "emulation_tests": {"timeout_ms": 30_000, "max_rows": 200},
+    # A test of one target, held as an emulator's call is; a longer test answers
+    # a handle and is read again (docs/emulators.md).
+    WEAKNESS_TEST: {"timeout_ms": 240_000, "max_rows": 200},
 }
 
 

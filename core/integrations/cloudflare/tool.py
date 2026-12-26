@@ -21,6 +21,7 @@ if _REPO_ROOT not in sys.path:
 import asyncio
 import json
 import logging
+import uuid
 from typing import Any, Dict, Optional
 
 import httpx
@@ -86,6 +87,41 @@ async def handle_list_tools():
         types.Tool(
             name="cf_waf_unblock_ip",
             description="Remove an IP Access Rule by rule_id (returned from cf_waf_block_ip).",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "rule_id": {"type": "string"},
+                },
+                "required": ["rule_id"],
+            },
+        ),
+        types.Tool(
+            name="cf_waf_block_request",
+            description=(
+                "Block requests matching a WAF custom rule expression in the zone's "
+                "http_request_firewall_custom phase. The expression must hold "
+                'http.host eq "<host>" joined by and, with no or/xor outside '
+                "brackets. Requires `zone_id` configured and a token with Zone WAF "
+                "edit. Reversible with cf_waf_unblock_request."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "Cloudflare Rules language expression",
+                    },
+                    "description": {"type": "string"},
+                },
+                "required": ["expression"],
+            },
+        ),
+        types.Tool(
+            name="cf_waf_unblock_request",
+            description=(
+                "Remove a WAF custom rule by rule_id "
+                "(returned from cf_waf_block_request)."
+            ),
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -208,6 +244,25 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     rule_id=args.get("rule_id"),
                 )
             )
+        if name == "cf_waf_block_request":
+            return _result(
+                await asyncio.to_thread(
+                    _waf_block_request,
+                    api_token=api_token,
+                    zone_id=zone_id,
+                    expression=args.get("expression"),
+                    description=args.get("description", "Vigil SOC block"),
+                )
+            )
+        if name == "cf_waf_unblock_request":
+            return _result(
+                await asyncio.to_thread(
+                    _waf_unblock_request,
+                    api_token=api_token,
+                    zone_id=zone_id,
+                    rule_id=args.get("rule_id"),
+                )
+            )
         if name == "cf_gateway_block_domain":
             return _result(
                 await asyncio.to_thread(
@@ -311,6 +366,126 @@ def _waf_unblock_ip(
         return {"error": "account_id required"}
     resp = httpx.delete(
         f"{CF_API_BASE}/accounts/{account_id}/firewall/access_rules/rules/{rule_id}",
+        headers=_headers(api_token),
+        timeout=DEFAULT_TIMEOUT,
+    )
+    data = resp.json() if resp.content else {}
+    return {
+        "success": resp.status_code in (200, 204) and data.get("success", True),
+        "status_code": resp.status_code,
+        "rule_id": rule_id,
+        "errors": data.get("errors"),
+    }
+
+
+def _entrypoint(zone_id: str) -> str:
+    return (
+        f"{CF_API_BASE}/zones/{zone_id}/rulesets/phases/"
+        "http_request_firewall_custom/entrypoint"
+    )
+
+
+def _waf_block_request(
+    api_token: str,
+    zone_id: Optional[str],
+    expression: Optional[str],
+    description: str,
+) -> Dict[str, Any]:
+    from core.response.proposal_targets import REASON_SENTENCES, RULE_LIMIT, rule_hosts
+
+    if not expression:
+        return {"error": "expression required"}
+    if not zone_id:
+        return {"error": "zone_id required for WAF custom rules"}
+    # The same limit the proposal is held to; whether the host is listed was
+    # checked where the stored list is read.
+    hosts, code = rule_hosts(expression)
+    if len(expression) > RULE_LIMIT or code:
+        return {"error": REASON_SENTENCES[code or "target_too_long"]}
+    # The answer is the whole ruleset: the ref finds the rule just added.
+    ref = f"vigil-{uuid.uuid4().hex}"
+    rule = {
+        "action": "block",
+        "expression": expression,
+        "description": description[:500],
+        "ref": ref,
+        "enabled": True,
+    }
+    headers = _headers(api_token)
+    resp = httpx.get(_entrypoint(zone_id), headers=headers, timeout=DEFAULT_TIMEOUT)
+    if resp.status_code == 404:
+        # No custom rules in the zone yet: create the entrypoint holding this one.
+        # Cloudflare refuses a second entrypoint for the phase, so a block made
+        # meanwhile is never replaced: then the entrypoint is read again.
+        resp = httpx.post(
+            f"{CF_API_BASE}/zones/{zone_id}/rulesets",
+            headers=headers,
+            json={
+                "name": "default",
+                "kind": "zone",
+                "phase": "http_request_firewall_custom",
+                "rules": [rule],
+            },
+            timeout=DEFAULT_TIMEOUT,
+        )
+        if resp.status_code not in (200, 201):
+            resp = httpx.get(
+                _entrypoint(zone_id), headers=headers, timeout=DEFAULT_TIMEOUT
+            )
+    if resp.request.method == "GET" and resp.status_code == 200:
+        ruleset_id = ((resp.json() or {}).get("result") or {}).get("id")
+        resp = httpx.post(
+            f"{CF_API_BASE}/zones/{zone_id}/rulesets/{ruleset_id}/rules",
+            headers=headers,
+            json=rule,
+            timeout=DEFAULT_TIMEOUT,
+        )
+    data = resp.json() if resp.content else {}
+    rules = (data.get("result") or {}).get("rules") or []
+    rule_id = next((r.get("id") for r in rules if r.get("ref") == ref), None)
+    return {
+        "success": bool(
+            resp.status_code in (200, 201) and data.get("success") and rule_id
+        ),
+        "status_code": resp.status_code,
+        "rule_id": rule_id,
+        "ruleset_id": (data.get("result") or {}).get("id"),
+        "host": hosts[0],
+        "expression": expression,
+        "errors": data.get("errors"),
+    }
+
+
+def _waf_unblock_request(
+    api_token: str, zone_id: Optional[str], rule_id: Optional[str]
+) -> Dict[str, Any]:
+    if not rule_id:
+        return {"error": "rule_id required"}
+    if not zone_id:
+        return {"error": "zone_id required for WAF custom rules"}
+    # The undo has only the rule id: the entrypoint names its ruleset.
+    resp = httpx.get(
+        _entrypoint(zone_id),
+        headers=_headers(api_token),
+        timeout=DEFAULT_TIMEOUT,
+    )
+    data = resp.json() if resp.content else {}
+    if resp.status_code == 404:
+        # No custom rules in the zone at all: nothing blocks any more.
+        return {"success": True, "status_code": 404, "rule_id": rule_id, "gone": True}
+    if resp.status_code != 200 or not data.get("success"):
+        return {
+            "success": False,
+            "status_code": resp.status_code,
+            "rule_id": rule_id,
+            "errors": data.get("errors"),
+        }
+    ruleset = data.get("result") or {}
+    if not any(r.get("id") == rule_id for r in ruleset.get("rules") or []):
+        # Removed outside Vigil: nothing blocks any more.
+        return {"success": True, "status_code": 200, "rule_id": rule_id, "gone": True}
+    resp = httpx.delete(
+        f"{CF_API_BASE}/zones/{zone_id}/rulesets/{ruleset['id']}/rules/{rule_id}",
         headers=_headers(api_token),
         timeout=DEFAULT_TIMEOUT,
     )

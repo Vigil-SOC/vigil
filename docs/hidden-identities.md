@@ -28,6 +28,10 @@ Every reply the reply edge hides or refuses carries the header `X-Vigil-Identiti
 - **Search is off for them.** A search by a real value would confirm it, so free-text search is refused on routes that hide identities.
 - **Dev mode makes everyone an Admin.** With `DEV_MODE=true` every request runs as an admin, so nothing is hidden. Do not use it where hiding matters.
 
+## Runs
+
+A hidden-identity person with `automation.read` (the Junior Analyst preset holds it; roles copied from the preset before this keep what they had, so add it to them) can open an agent run: its record, steps, results, and call, frame and replay reads, with identities hidden against the run's own tool results and the values of the case it started from. They can write a note to a run, or give a reason when they stop one they started; a pseudonym they type there is turned into the real value before the run reads it, and one that names nothing on the run (or more than one thing) refuses the text. Approving a checkpoint still needs `ai_decisions.approve`. The detection proposals a hunt led to and the approvals list stay refused to them.
+
 ## Hiding every IP
 
 **Settings > System > Hidden identities > Hide external IPs too** is off by default. On, every address a hidden-identity person would otherwise read is a pseudonym: `internal · IP-…` or `external · IP-…`, with no zone or role words. Loopback, link-local, unspecified and multicast stay readable. The card's **How addresses read** panel counts the newest 500 findings' addresses as internal by the built-in rule, internal by a declared `cidr:` zone, or external, and lists the ten most frequent external ones. IPv6 ranges and public ranges the organisation owns read as external until they are declared as a `cidr:` zone in Site context.

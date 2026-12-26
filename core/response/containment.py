@@ -53,7 +53,10 @@ from core.response.proposal_targets import (
     UNDONE_LOOKUP,
     UNDONE_STATE,
     _is_ip,
+    reason_sentence,
+    rule_hosts,
     tool_target,
+    unlisted_rule_hosts,
 )
 from core.time import utcnow
 
@@ -364,6 +367,16 @@ def agent_identities(
     return out, None
 
 
+def _rule_refusal(target: str) -> Optional[str]:
+    """Why a ``block_request`` rule may not be carried now, or None: the test
+    targets are read again, so a host taken off them since the ask stops it."""
+    hosts, code = rule_hosts(target)
+    if not code and unlisted_rule_hosts(hosts)[0]:
+        code = "rule_host_not_listed"
+    why = reason_sentence(code) if code else None
+    return why[0].upper() + why[1:] if why else None
+
+
 def _ran_on(action: PendingAction) -> str:
     """What to look an executed row's machine up by: its target, or for an
     address the candidate's name, as an address is never looked up."""
@@ -434,6 +447,10 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                     _candidate(entry, action, key, f"{key} for {name}", None, identity)
                     for identity, name in found
                 ]
+            elif action.action_type == "block_request" and (
+                why := await asyncio.to_thread(_rule_refusal, action.target)
+            ):
+                refusals.append(why)
             else:
                 candidates.append(
                     _candidate(entry, action, action.target, action.target, None)

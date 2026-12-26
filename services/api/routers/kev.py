@@ -280,6 +280,20 @@ def _kind(user: User, session) -> str:
     return kev.PERSON if kind in (principals.PERSON, None) else kev.AGENT
 
 
+@router.get("/site")
+def site_list(
+    session: UnitOfWorkSession, _: User = Depends(require_permission("platform.read"))
+) -> list[dict[str, Any]]:
+    """This site's entries, current and removed, newest add first: who added each
+    (person or run) and why, and who removed it and why."""
+    entries = sorted(
+        kev.site_entries(kev._site(session)).items(),
+        key=lambda item: item[1]["at"],
+        reverse=True,
+    )
+    return [{"cve": cve, **kev._site_view(session, e)} for cve, e in entries]
+
+
 @router.post("/site")
 def add_to_site(
     body: SiteAdd,

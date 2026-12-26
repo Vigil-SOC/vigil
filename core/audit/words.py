@@ -657,6 +657,9 @@ def _emulation(p: Mapping[str, Any]) -> str:
             ("tools_removed", "unmarked emulator"),
             ("hosts_added", "listed host"),
             ("hosts_removed", "removed host"),
+            # The targets a weakness_test tool may test (#7380).
+            ("targets_added", "listed test target"),
+            ("targets_removed", "removed test target"),
         )
         if p.get(key)
     ]
@@ -947,6 +950,10 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "autonomy.emulation_changed": _emulation,
     "emulation.unlisted_host": lambda p: f"{p.get('tool') or 'An emulator'} reported steps "
     f"on hosts not listed for emulation: {', '.join(p.get('hosts') or []) or 'unknown'}",
+    "weakness.unlisted_target": lambda p: f"{p.get('tool') or 'A weakness test'} "
+    "reported weaknesses on targets not listed for weakness tests: "
+    f"{', '.join(p.get('targets') or []) or 'unknown'}"
+    + (f" (run {p['run_id']})" if p.get("run_id") else ""),
     "detections.rule_staged": _staged,
     # Engagements (core/detections/engagements.py)
     "engagement.recorded": lambda p: f"Recorded engagement {p.get('name') or ''}".strip(),
