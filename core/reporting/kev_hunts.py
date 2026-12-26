@@ -163,6 +163,8 @@ class Row(NamedTuple):
     keys: List[str]
     investigation_id: Optional[str]
     decided_at: Optional[datetime]
+    # The catalogs listing the CVE when it was offered; None on rows from before #7367.
+    catalogs: Optional[Tuple[str, ...]] = None
 
 
 class Due(NamedTuple):
@@ -330,8 +332,24 @@ def kev_rows(session) -> List[Row]:
             for k in v
             if isinstance(k, str)
         ]
-        rows.append(Row(state, str(payload.get("cve") or ""), keys, inv_id, decided_at))
+        rows.append(
+            Row(
+                state,
+                str(payload.get("cve") or ""),
+                keys,
+                inv_id,
+                decided_at,
+                names(payload["catalogs"]) if "catalogs" in payload else None,
+            )
+        )
     return rows
+
+
+def names(value) -> Tuple[str, ...]:
+    """Catalog names as stored on an offer or a gap; anything malformed is dropped."""
+    return tuple(
+        n for n in (value if isinstance(value, list) else []) if isinstance(n, str)
+    )
 
 
 def _hunts(session, rows: List[Row]) -> Tuple[Dict[str, tuple], Dict[str, str]]:

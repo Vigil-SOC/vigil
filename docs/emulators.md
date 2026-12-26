@@ -555,7 +555,38 @@ Each weakness:
 The list bounds what Vigil asks, not what the tool reports. A weakness on a
 target that is not listed writes one `weakness.unlisted_target` trail entry
 per answer, naming the tool, the run and those targets; the answer reaches the
-agent unchanged. Nothing is stored from it yet.
+agent unchanged, and nothing from a weakness on such a target is stored.
+
+### What is stored
+
+Each weakness on a listed target with `proven: true` is kept in the table
+`weaknesses`, one row per (tool, `id`, listed target): its title, `change`,
+steps, `state` and `history`. A first proof reads `proven`; a weakness proven
+again after it read `blocked`, `fixed` or `closed` reads `reopened`. Each state
+change appends `{state, at, source}` to `history`, the source the run id. A
+weakness proven again updates its steps and `last_tested_at`, never a second
+row. A `proven: false` entry is counted and never stored. Every stored text,
+inside the steps too, is redacted of secret shapes (an AWS access key ID, an
+API key, a JWT, a connection string with credentials, and a whole private key
+block from its BEGIN line to its END line), each replaced by
+`[redacted: <what it was>]`; the weakness is stored either way. An answer that
+stores any writes one `weakness.recorded` trail entry per target.
+
+The steps of every weakness on a listed target, proven or not, go into one
+engagement per test, recorded by the system principal and named
+"`<tool>` test of `<target>`", its window the steps' earliest start to latest
+end and its scope the target (`host:` and its listed addresses, or the
+`agent:` key). Each read of one `handle` adds its steps to the same engagement
+and widens its window when a step runs past it, so the steps of a `done: false`
+read are scored too. A test without a handle gets an engagement per answer.
+The weakness row's `engagement_id` names the latest test that proved it. From
+there it is an engagement like any other: **Detections → Engagements** shows
+its steps by layer, and a missed step reaches the gaps report.
+
+The agent sees what was stored beside the answer, in `vigil_stored`
+(`stored`, `reopened`, `not_proven`, `engagement_ids`). The stored rows are
+read with the agent tool `list_weaknesses(target?, state?)` and
+`GET /api/v1/weaknesses?target=&state=`, both under `findings.read`.
 
 ## Changes
 

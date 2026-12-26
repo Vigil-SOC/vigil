@@ -351,3 +351,55 @@ async def cve_state(
         return await asyncio.to_thread(_cve_state, cve, user.user_id, daemon)
     except kev.Refused as exc:
         raise _refused(exc) from None
+
+
+# --- What each catalog is worth at this site (#7370) --------------------------------
+
+
+class KevHunts(BaseModel):
+    proven: int = 0
+    disproven: int = 0
+    handed_off: int = 0
+    inconclusive: int = 0
+
+
+class KevRules(BaseModel):
+    drafted: int = 0
+    live: int = 0
+
+
+class KevSiteActs(BaseModel):
+    adds_by_people: int = 0
+    adds_by_agents: int = 0
+    removals: int = 0
+
+
+class KevCatalogWorth(BaseModel):
+    name: str
+    # False: removed, kept for its past hunts and rules.
+    current: bool
+    entries: int
+    on_hosts: int
+    # None on the desktop app, which runs no hunts or gaps run.
+    hunts: Optional[KevHunts] = None
+    rules: Optional[KevRules] = None
+    # This site only.
+    site: Optional[KevSiteActs] = None
+
+
+class KevPerCatalog(BaseModel):
+    catalogs: list[KevCatalogWorth]
+    hunts_line: Optional[str] = None
+    rules_line: Optional[str] = None
+
+
+@router.get("/per-catalog", response_model=KevPerCatalog)
+def per_catalog(
+    session: UnitOfWorkSession, _: User = Depends(require_permission("platform.read"))
+):
+    """Per catalog, counted when read: entries and those found on a host, KEV hunts by
+    how they ended, KEV rules drafted and live, and This site's adds and removals.
+    Counts only: no CVE, host or Case."""
+    from core.reporting.kev_follow import per_catalog as worth
+
+    return worth(session)
