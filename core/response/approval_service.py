@@ -4105,6 +4105,64 @@ _LOOK_REFUSED = {
 _LOOK_NOT_STARTED = "No agent has looked yet: the queued look has not started"
 
 
+_AGENT_TEXT_CAP = 2000
+
+
+def _agent_look(
+    case_id: str,
+    since: Optional[datetime],
+    every: List["_GroupedRun"],
+    jira_category: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """What the look concluded (#7183): the case's latest finished investigation
+    run that began after the resolution, with its disposition, the category that
+    would close as (``CLOSES``), and why it was left open or its report's text.
+    None when no such run ended with a disposition, or ``since`` is unknown."""
+    from core.workflows.run_bridge_router import CLOSES
+
+    if since is None:
+        return None
+    looks = []
+    for run in every:
+        ending = run.ending if isinstance(run.ending, dict) else {}
+        started = _naive(run.started_at)
+        if (
+            run.case_id == case_id
+            and not run.origin
+            and run.run_kind == _INVESTIGATE
+            and run.status not in LIVE_RUN_STATUSES
+            and started is not None
+            and started > since
+            and _ending_text(ending.get("disposition"))
+        ):
+            looks.append((started, run, _ending_text(ending["disposition"])))
+    if not looks:
+        return None
+    started, run, disposition = max(looks, key=lambda one: one[0])
+    with get_db_manager().session_scope() as session:
+        activities = (
+            session.query(Case.activities).filter(Case.case_id == case_id).scalar()
+        ) or []
+    said: Dict[str, str] = {}
+    for a in activities:
+        details = a.get("details") or {}
+        if details.get("run_id") != run.run_id:
+            continue
+        if a.get("activity_type") == "agent_run_left_open" and details.get("reason"):
+            said["left_open"] = str(details["reason"])
+        elif a.get("activity_type") == "agent_run_report":
+            said["report"] = str(a.get("description") or "")
+    reason = said.get("left_open") or said.get("report") or None
+    return {
+        "run_id": run.run_id,
+        "at": _iso_utc(_naive(run.finished_at) or started),
+        "disposition": disposition,
+        "category": CLOSES[disposition][0].value if disposition in CLOSES else None,
+        "jira_category": jira_category,
+        "reason": reason[:_AGENT_TEXT_CAP] if reason else None,
+    }
+
+
 def _jira_entries(
     wanted: Optional[str],
     every: List["_GroupedRun"],
@@ -4235,6 +4293,20 @@ def _jira_entries(
         ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in named]
         started = max((t for t in ticks if t), default=None)
         created = _iso_utc(started) if started else ""
+        prepared = _prepared_close(links, mapping)
+        # A look that began after the resolution. One that concluded anything but
+        # Jira's category leaves the close empty: the evidence outranks the ticket.
+        agent = _agent_look(case_id, started, every, prepared["category"])
+        if (
+            agent
+            and prepared["category"] in CLOSE_CHOICES
+            and agent["category"] != prepared["category"]
+        ):
+            prepared = _unprepared(
+                "An agent looked at this after Jira resolved it and concluded "
+                f"something else ({agent['disposition'].replace('_', ' ')}): "
+                "pick what was found."
+            )
         key, cursor = named[0]
         reason = (
             f"Jira {key} resolved as {cursor['resolution']} by "
@@ -4263,9 +4335,10 @@ def _jira_entries(
                 "hypotheses": [],
                 "jira": {
                     "issues": [jira_readback.ticket_view(k, c) for k, c in links],
-                    "prepared": _prepared_close(links, mapping),
+                    "prepared": prepared,
                     "unsettled": unsettled_,
                     "look": why_no_look,
+                    "agent": agent,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),
             }

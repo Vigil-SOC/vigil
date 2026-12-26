@@ -456,6 +456,23 @@ class NeedsYouJiraClose(BaseModel):
     )
 
 
+class NeedsYouJiraAgent(BaseModel):
+    run_id: str
+    at: str = Field(description="When the look ended (UTC).")
+    disposition: str = Field(description="What the run concluded.")
+    category: Optional[str] = Field(
+        default=None,
+        description="The category that disposition would close as; null when it closes nothing (malicious, suspicious, inconclusive).",
+    )
+    jira_category: Optional[str] = Field(
+        default=None, description="The category Jira's resolutions map to, if one."
+    )
+    reason: Optional[str] = Field(
+        default=None,
+        description="Why the run left the case open, or its report's text; capped.",
+    )
+
+
 class NeedsYouJira(BaseModel):
     issues: List[NeedsYouJiraIssue]
     prepared: NeedsYouJiraClose
@@ -466,6 +483,10 @@ class NeedsYouJira(BaseModel):
     look: Optional[str] = Field(
         default=None,
         description="Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.",
+    )
+    agent: Optional[NeedsYouJiraAgent] = Field(
+        default=None,
+        description="What the agent's look at this resolution concluded, when one began after it and ended with a disposition. When it concluded anything but Jira's category, prepared is empty.",
     )
 
 
