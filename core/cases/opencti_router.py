@@ -47,6 +47,20 @@ class OpenCTIReport(BaseModel):
     url: Optional[str] = None
 
 
+class OpenCTIOutgoingContext(BaseModel):
+    ioc_id: int
+    context: Optional[str] = None
+
+
+class OpenCTIOutgoing(BaseModel):
+    """The text as OpenCTI will receive it (#7248)."""
+
+    # The report's name: the stored one, or this title with the case id.
+    name: str
+    summary: str
+    contexts: List[OpenCTIOutgoingContext] = []
+
+
 class OpenCTIReviewResponse(BaseModel):
     # Why the case may not be sent; null when it may.
     refused: Optional[str] = None
@@ -56,6 +70,12 @@ class OpenCTIReviewResponse(BaseModel):
     withheld: int = 0
     listed: List[OpenCTIListedValue] = []
     report: Optional[OpenCTIReport] = None
+    # "Hide identities in shared channels" is on: internal addresses are left
+    # out and the outgoing text is hidden.
+    identities_hidden: bool = False
+    # How many indicators hiding left out (internal addresses).
+    hidden_out: int = 0
+    outgoing: Optional[OpenCTIOutgoing] = None
     markings: List[str] = list(opencti_send.MARKINGS)
     default_marking: str = opencti_send.DEFAULT_MARKING
 
@@ -103,17 +123,37 @@ def review_opencti_send(
         raise HTTPException(
             status_code=503, detail="The declared site could not be read; try again"
         )
-    rows, withheld = opencti_send.offered(session, case_id, selectors)
+    title = opencti_send.sent_title(session, case_id, body.title)
+    report = opencti_send.report_view(session, case_id)
+    try:
+        hidden = opencti_send.hide_in_shared_channels()
+        rows, withheld, left = opencti_send.offered(session, case_id, selectors, hidden)
+        out_title, out_summary, contexts = opencti_send.outgoing(
+            case_id, title, body.summary, rows
+        )
+    except Exception:  # noqa: BLE001 - no values in the log
+        raise HTTPException(
+            status_code=503,
+            detail="Identity hiding could not be applied; try again",
+        )
     return {
         "refused": refused,
         "offered_ioc_ids": [] if refused else [r["ioc_id"] for r in rows],
         "withheld": withheld,
         "listed": opencti_send.listed_text(
-            selectors,
-            title=opencti_send.sent_title(session, case_id, body.title),
-            summary=body.summary,
+            selectors, title=title, summary=body.summary
         ),
-        "report": opencti_send.report_view(session, case_id),
+        "report": report,
+        "identities_hidden": hidden,
+        "hidden_out": len(left),
+        "outgoing": {
+            # A stored name stays as it is (#7248).
+            "name": report["name"] if report else f"{out_title} ({case_id})",
+            "summary": out_summary,
+            "contexts": [
+                {"ioc_id": r["ioc_id"], "context": c} for r, c in zip(rows, contexts)
+            ],
+        },
     }
 
 

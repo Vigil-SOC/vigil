@@ -22024,6 +22024,28 @@ export interface components {
             /** Value */
             value: string;
         };
+        /**
+         * OpenCTIOutgoing
+         * @description The text as OpenCTI will receive it (#7248).
+         */
+        OpenCTIOutgoing: {
+            /**
+             * Contexts
+             * @default []
+             */
+            contexts: components["schemas"]["OpenCTIOutgoingContext"][];
+            /** Name */
+            name: string;
+            /** Summary */
+            summary: string;
+        };
+        /** OpenCTIOutgoingContext */
+        OpenCTIOutgoingContext: {
+            /** Context */
+            context?: string | null;
+            /** Ioc Id */
+            ioc_id: number;
+        };
         /** OpenCTIReport */
         OpenCTIReport: {
             /** Name */
@@ -22054,6 +22076,16 @@ export interface components {
              */
             default_marking: string;
             /**
+             * Hidden Out
+             * @default 0
+             */
+            hidden_out: number;
+            /**
+             * Identities Hidden
+             * @default false
+             */
+            identities_hidden: boolean;
+            /**
              * Listed
              * @default []
              */
@@ -22074,6 +22106,7 @@ export interface components {
              * @default []
              */
             offered_ioc_ids: number[];
+            outgoing?: components["schemas"]["OpenCTIOutgoing"] | null;
             /** Refused */
             refused?: string | null;
             report?: components["schemas"]["OpenCTIReport"] | null;
