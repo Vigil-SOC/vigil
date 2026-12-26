@@ -182,6 +182,11 @@ _ALL_TIME_HOURS = 876_000
 _summary_cache: Optional[str] = None
 # The indexes the summary found holding data, cached with it (#6492).
 _held_indexes: Optional[list] = None
+# The standard-mode federated indexes this account may read, cached with the summary:
+# (name, provider) pairs, [] when there are none.
+_federated: list = []
+# Every federated provider's name, whatever its mode, cached with the summary.
+_providers: set = set()
 
 # Index and sourcetype names come from whoever sends events (a HEC token holder can pick
 # any sourcetype), and this description is read as Vigil's own documentation. Only names
@@ -310,6 +315,115 @@ def _render_index(index: str, held: dict) -> str:
     return f"{line}\n    {types}{more}".rstrip()
 
 
+# Federated search (#7377). A standard-mode provider's datasets are searched only
+# through a ``federated:<name>`` index; index=* and a role's defaults never reach them.
+# How each dataset type is searched (forms tried against a real search head); other
+# types are listed without syntax.
+_FED_SYNTAX = {
+    "index": "index=federated:{name}",
+    "metricindex": "| mstats ... WHERE index=federated:{name}",
+    "datamodel": "| from federated:{name}",
+}
+
+
+def _read_federated(service) -> Optional[dict]:
+    """Federated providers and the indexes this account may read; None when that
+    could not be read. A Splunk without the endpoints, or that refuses them, has none.
+    """
+    from core.integrations.splunk.client import SplunkSearchError
+
+    try:
+        providers = (
+            service._get_json("/services/data/federated/provider", count=0).get("entry")
+            or []
+        )
+        if not providers:
+            return {"providers": [], "indexes": [], "withheld": 0}
+        entries = (
+            service._get_json("/services/data/federated/index", count=0).get("entry")
+            or []
+        )
+    except SplunkSearchError as exc:
+        if exc.status_code in (403, 404):
+            return {"providers": [], "indexes": [], "withheld": 0}
+        logger.info("Splunk federated providers unread: %s", exc)
+        return None
+    except Exception as exc:  # noqa: BLE001 -- the local list still stands
+        logger.info("Splunk federated providers unread: %s", exc)
+        return None
+    # A role grants ``federated:<name>``; ``*`` covers it too (tried live).
+    patterns = service.allowed_index_patterns()
+    if patterns is None:
+        return None
+    modes = {}
+    for e in providers:
+        c = e.get("content") or {}
+        modes[e.get("name")] = str(c.get("mode") or "standard").lower()
+    indexes, withheld = [], 0
+    for e in entries:
+        c = e.get("content") or {}
+        # Splunk names the entry ``federated:<name>``, the form a search and a role use.
+        full = str(e.get("name") or "")
+        if str(c.get("disabled")).lower() in ("1", "true") or not _in_scope(
+            full, patterns
+        ):
+            continue
+        dataset_type, _, dataset = str(c.get("federated.dataset") or "").partition(":")
+        name = _plain(full.removeprefix("federated:"))
+        provider = _plain(c.get("federated.provider"))
+        if not (name and provider and _plain(dataset) and _plain(dataset_type)):
+            withheld += 1
+            continue
+        indexes.append(
+            {
+                "name": name,
+                "provider": provider,
+                "type": dataset_type.lower(),
+                "dataset": dataset,
+                "mode": modes.get(c.get("federated.provider"), "standard"),
+            }
+        )
+    named = [(_plain(n), m) for n, m in modes.items()]
+    return {
+        "providers": sorted((n, m) for n, m in named if n),
+        "indexes": sorted(indexes, key=lambda i: (i["provider"], i["name"])),
+        "withheld": withheld + sum(1 for n, _ in named if not n),
+    }
+
+
+def _render_federated(fed: dict) -> str:
+    """The federated section of the summary; "" when there are no providers."""
+    if not fed["providers"]:
+        return ""
+    lines = [
+        "\n\nFederated search providers (remote Splunk deployments this search head "
+        "searches on your behalf): "
+        + ", ".join(f"{n} ({m} mode)" for n, m in fed["providers"])
+        + "."
+    ]
+    standard = [i for i in fed["indexes"] if i["mode"] != "transparent"]
+    if standard:
+        lines.append(
+            "Federated indexes this account may read. index=* and an index-less "
+            "search do not reach them; search each by its federated name:"
+        )
+        for i in standard:
+            form = _FED_SYNTAX.get(i["type"])
+            how = f" search: {form.format(name=i['name'])}" if form else ""
+            lines.append(
+                f"  federated:{i['name']} provider={i['provider']} "
+                f"dataset={i['type']}:{i['dataset']}{how}"
+            )
+    elif any(m != "transparent" for _, m in fed["providers"]):
+        lines.append("This account may read none of their federated indexes.")
+    if fed["withheld"]:
+        lines.append(
+            f"  +{fed['withheld']} federated indexes or providers with unusual names "
+            "(not shown)"
+        )
+    return "\n".join(lines)
+
+
 # Best effort, but never silent: a list that cannot be read says so (_UNREAD). Only a
 # whole summary is kept for good -- this server starts before a credential may have
 # been entered, and keeping that first failure would leave every hunt for the life of
@@ -326,7 +440,7 @@ def _keep(text: str, for_s: Optional[float] = None) -> str:
 
 
 def _telemetry_summary() -> str:
-    global _held_indexes
+    global _held_indexes, _federated, _providers
     if _summary_cache and (_cache_until is None or time.monotonic() < _cache_until):
         return _summary_cache
 
@@ -341,10 +455,19 @@ def _telemetry_summary() -> str:
 
     ordered = sorted(by_index.items(), key=lambda pair: -pair[1]["count"])
     _held_indexes = [index for index, _ in ordered]
+    fed = _read_federated(service)
+    # An unread federated list costs only that section, retried like the sourcetypes.
+    federated = _render_federated(fed) if fed else ""
+    _providers = {n for n, _ in (fed or {}).get("providers", [])}
+    _federated = [
+        (i["name"], i["provider"])
+        for i in (fed or {}).get("indexes", [])
+        if i["mode"] != "transparent"
+    ]
     if not ordered:
         return _keep(
-            "\n\nNo index this Splunk account can see holds events yet.\n\n"
-            + _WHY_THE_SPAN_MATTERS,
+            "\n\nNo index this Splunk account can see holds events yet."
+            f"{federated}\n\n" + _WHY_THE_SPAN_MATTERS,
             _RETRY_AFTER_S,
         )
     typed = _add_types(service, by_index)
@@ -362,8 +485,8 @@ def _telemetry_summary() -> str:
     return _keep(
         f"\n\nWhat this deployment holds, per index: events and UTC date span, "
         f"{types}. Counts approximate.\n"
-        f"{body}\n\n{_WHY_THE_SPAN_MATTERS}",
-        None if typed else _TYPES_RETRY_S,
+        f"{body}{federated}\n\n{_WHY_THE_SPAN_MATTERS}",
+        None if typed and fed is not None else _TYPES_RETRY_S,
     )
 
 
@@ -389,6 +512,91 @@ def _first_clause_indexes(spl: str) -> Optional[list]:
 
 def _names_no_index(spl: str) -> bool:
     return _first_clause_indexes(spl) == []
+
+
+_FROM_FEDERATED = re.compile(r"^\s*from\s+\"?federated:", re.I)
+
+
+def _names_federated(spl: str) -> bool:
+    """Whether any stage names a ``federated:`` index: ``index=federated:x``, an
+    ``mstats ... WHERE index=federated:x`` or ``| from federated:x``."""
+    from core.integrations.splunk.client import spl_terms, split_spl
+
+    return any(
+        _FROM_FEDERATED.match(part)
+        or any(i.lower().startswith("federated:") for i in spl_terms(part)["index"])
+        for part in split_spl(spl, "|")
+    )
+
+
+def _federated_note(spl: str) -> str:
+    """For an empty result: the standard-mode federated indexes the search did not
+    read, or "" when there are none, it named one, or its scope cannot be told."""
+    if _held_indexes is None:
+        _telemetry_summary()
+    if not _federated or _names_federated(spl) or _first_clause_indexes(spl) is None:
+        return ""
+    named = ", ".join(f"federated:{n} (provider {p})" for n, p in _federated)
+    return (
+        f"The search named no federated index, so it did not read [{named}]. An empty "
+        "result is not evidence the activity is absent from them: search them by "
+        "name, as this tool's description shows."
+    )
+
+
+def _nothing_read(found) -> bool:
+    """No rows, or only the zero row a bare count gives over nothing. A tstats or
+    mstats row reports no events, so rows, not the event count, decide."""
+    rows = found.results
+    return not rows or (
+        not found.event_count
+        and len(rows) == 1
+        and all(str(v) == "0" for v in rows[0].values())
+    )
+
+
+def _empty_scope(splunk, spl: str, found) -> Optional[str]:
+    """The one ``index_scope`` note for an empty result, or None."""
+    notes = []
+    # The index-less note keeps its own test (#6492); the federated one reads rows.
+    if not found.event_count and _names_no_index(spl):
+        try:
+            notes.append(_scope_note(splunk))
+        except Exception as exc:  # noqa: BLE001 -- a note, never an error
+            logger.info("Splunk index scope unread: %s", exc)
+    if _nothing_read(found):
+        try:
+            notes.append(_federated_note(spl))
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Splunk federated scope unread: %s", exc)
+    return " ".join(n for n in notes if n) or None
+
+
+# What a finished job says when a federated provider did not answer, as Splunk 10
+# wrote it with the provider stopped: the first for index= and mstats searches, the
+# second for ``| from``. The first is also how a down distributed peer reads, so only a
+# known provider's name counts.
+_PROVIDER_DOWN = (
+    re.compile(r"Unknown error for indexer: \[([^\]]+)\]"),
+    re.compile(r"from deployment providerName='([^']+)'"),
+)
+
+
+def _unanswered(errors: list) -> list:
+    """Each federated provider a finished job's errors say did not answer."""
+    if not errors:
+        return []
+    if _held_indexes is None:
+        _telemetry_summary()
+    # Several unanswered providers share one message: ``[apac_tp,emea_prov]``.
+    found = {
+        name.strip()
+        for e in errors
+        for p in _PROVIDER_DOWN
+        for m in p.finditer(e)
+        for name in m.group(1).split(",")
+    }
+    return sorted(found & _providers)
 
 
 # The window and index scope a timed-out search ran over, without echoing the SPL.
@@ -552,6 +760,19 @@ async def handle_list_tools():
     return tools
 
 
+async def _with_federated_note(payload: dict, found, spl: str) -> dict:
+    """The federated part of the scope note on an empty result of a fixed-SPL tool."""
+    if _nothing_read(found):
+        try:
+            note = await asyncio.to_thread(_federated_note, spl)
+        except Exception as exc:  # noqa: BLE001 -- a note, never an error
+            logger.info("Splunk federated scope unread: %s", exc)
+            note = ""
+        if note:
+            payload["index_scope"] = note
+    return payload
+
+
 async def handle_call_tool(name: str, arguments: dict | None):
     args = arguments or {}
 
@@ -587,15 +808,27 @@ async def handle_call_tool(name: str, arguments: dict | None):
                 "event_count": found.event_count,
                 "results": found.results,
             }
-            if found.warnings:
-                payload["warnings"] = found.warnings
-            if not found.event_count and _names_no_index(spl):
-                try:
-                    payload["index_scope"] = await asyncio.to_thread(
-                        _scope_note, splunk
-                    )
-                except Exception as exc:  # noqa: BLE001 -- a note, never an error
-                    logger.info("Splunk index scope unread: %s", exc)
+            down = await asyncio.to_thread(_unanswered, found.errors)
+            # A provider did not answer and nothing was read: a visibility gap, not
+            # an empty result.
+            if down and _nothing_read(found):
+                return result(
+                    {
+                        "error": f"Federated provider {', '.join(down)} did not "
+                        f"answer, so this search read nothing"
+                        f"{' from it' if len(down) == 1 else ' from them'}: "
+                        f"{'; '.join(found.errors)}",
+                        "kind": "unavailable",
+                    }
+                )
+            # A finished job's errors join its warnings where a provider can be
+            # partial; elsewhere the result stays as it was.
+            warnings = found.warnings + (found.errors if _providers else [])
+            if warnings:
+                payload["warnings"] = warnings
+            note = await asyncio.to_thread(_empty_scope, splunk, spl, found)
+            if note:
+                payload["index_scope"] = note
             return result(payload)
         except SplunkSearchTimeout as e:
             # Typed, so it reads as the timeout it is (run_tool carries the kind).
@@ -622,14 +855,13 @@ async def handle_call_tool(name: str, arguments: dict | None):
             found = await asyncio.to_thread(
                 splunk.search_by_ip, ip, args.get("hours") or _ALL_TIME_HOURS
             )
-            return result(
-                {
-                    "success": True,
-                    "ip": ip,
-                    "count": len(found.results),
-                    "results": found.results,
-                }
-            )
+            payload = {
+                "success": True,
+                "ip": ip,
+                "count": len(found.results),
+                "results": found.results,
+            }
+            return result(await _with_federated_note(payload, found, "index=*"))
         except Exception as e:
             return result({"error": str(e)})
 
@@ -644,14 +876,13 @@ async def handle_call_tool(name: str, arguments: dict | None):
             found = await asyncio.to_thread(
                 splunk.search_by_hostname, host, args.get("hours") or _ALL_TIME_HOURS
             )
-            return result(
-                {
-                    "success": True,
-                    "hostname": host,
-                    "count": len(found.results),
-                    "results": found.results,
-                }
-            )
+            payload = {
+                "success": True,
+                "hostname": host,
+                "count": len(found.results),
+                "results": found.results,
+            }
+            return result(await _with_federated_note(payload, found, "index=*"))
         except Exception as e:
             return result({"error": str(e)})
 
@@ -671,15 +902,16 @@ async def handle_call_tool(name: str, arguments: dict | None):
                 str(args.get("latest") or "now"),
                 args.get("max_results", 100),
             )
+            payload = {
+                "success": True,
+                "query": query,
+                "spl": spl_result["spl_query"],
+                "pattern": spl_result["pattern"],
+                "count": len(found.results),
+                "results": found.results,
+            }
             return result(
-                {
-                    "success": True,
-                    "query": query,
-                    "spl": spl_result["spl_query"],
-                    "pattern": spl_result["pattern"],
-                    "count": len(found.results),
-                    "results": found.results,
-                }
+                await _with_federated_note(payload, found, spl_result["spl_query"])
             )
         except Exception as e:
             return result({"error": str(e)})
