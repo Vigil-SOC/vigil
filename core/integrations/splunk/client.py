@@ -283,6 +283,9 @@ class SearchResult:
     # The job's full result count; ``results`` holds at most ``max_count``.
     result_count: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
+    # A finished job's ERROR messages: a federated provider that did not answer
+    # leaves the job done, with only what the others returned.
+    errors: List[str] = field(default_factory=list)
 
 
 def _messages(content: dict, *types: str) -> List[str]:
@@ -652,6 +655,7 @@ class SplunkService:
                     event_count=_as_int(content.get("eventCount")),
                     result_count=_as_int(content.get("resultCount")),
                     warnings=_messages(content, "WARN", "INFO"),
+                    errors=_messages(content, "FATAL", "ERROR"),
                 )
 
             time.sleep(_POLL_INTERVAL_S)
@@ -712,7 +716,10 @@ class SplunkService:
             "GET", f"{self.server_url}{path}", params={"output_mode": "json", **params}
         )
         if response.status_code != 200:
-            raise SplunkSearchError(f"GET {path} refused: {_refusal(response)}")
+            raise SplunkSearchError(
+                f"GET {path} refused: {_refusal(response)}",
+                status_code=response.status_code,
+            )
         return response.json()
 
     def list_saved_searches(self, search: str, per_page: int = 500) -> List[Dict]:
@@ -756,13 +763,9 @@ class SplunkService:
         epoch = _as_int(content.get("startup_time"))
         return datetime.fromtimestamp(epoch, timezone.utc) if epoch else None
 
-    def can_search_index(self, index: str) -> Optional[bool]:
-        """Whether this user's roles may search ``index``; None when Splunk won't say.
-
-        REST reads only. ``*`` covers no internal (``_``) index, as in Splunk.
-        """
-        import fnmatch
-
+    def allowed_index_patterns(self) -> Optional[List[str]]:
+        """``srchIndexesAllowed`` over this user's roles and imported roles; None
+        when Splunk won't say. REST reads only."""
         try:
             context = self._get_json("/services/authentication/current-context")
             roles = (context["entry"][0]["content"] or {}).get("roles") or []
@@ -775,6 +778,18 @@ class SplunkService:
                     patterns.extend(content.get(field_name) or [])
         except (SplunkSearchError, KeyError, IndexError, *_HTTP_ERRORS) as e:
             logger.info("Splunk index access unreadable: %s", e)
+            return None
+        return patterns
+
+    def can_search_index(self, index: str) -> Optional[bool]:
+        """Whether this user's roles may search ``index``; None when Splunk won't say.
+
+        REST reads only. ``*`` covers no internal (``_``) index, as in Splunk.
+        """
+        import fnmatch
+
+        patterns = self.allowed_index_patterns()
+        if patterns is None:
             return None
         return any(
             fnmatch.fnmatchcase(index, p)

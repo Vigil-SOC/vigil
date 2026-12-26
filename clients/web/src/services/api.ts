@@ -1242,6 +1242,11 @@ export const kevHuntsApi = {
   setPerDay: (perDay: number) => api.put<Schema<'KevHuntsPerDay'>>('/kev-hunts/per-day', { per_day: perDay }),
 }
 
+// What a CVE is, read live from each tool bound to vulnerability_record (#7371). Nothing is stored.
+export const vulnerabilitiesApi = {
+  get: (cve: string) => api.get<Schema<'VulnerabilityRecord'>>(`/v1/vulnerabilities/${encodeURIComponent(cve)}`),
+}
+
 export interface PlatformDatabaseProxyConfig {
   proxy_type: string
   proxy_host: string
