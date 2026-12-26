@@ -979,6 +979,24 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     f"weakness{'' if p.get('proven') == 1 else 'es'} of {p.get('target') or 'a target'} "
     f"from {p.get('tool') or 'a weakness test'}"
     + (f" (run {p['run_id']})" if p.get("run_id") else ""),
+    # A weakness tested again, and a weakness's fix merged or resolved (#7383).
+    "weakness.retested": lambda p: f"Retested weakness {p.get('weakness_id') or ''} "
+    f"of {p.get('target') or 'a target'} with {p.get('tool') or 'a weakness test'}: "
+    + (
+        "the test could not be read, so it reads unknown"
+        if p.get("state") == "unknown" and not p.get("outcome")
+        else f"{'proven again' if p.get('outcome') == 'failed' else 'not proven'}, "
+        f"it reads {p.get('state') or 'unchanged'}"
+    )
+    + (
+        f" (was {p['before']})"
+        if p.get("before") and p.get("before") != p.get("state")
+        else ""
+    )
+    + (f" (run {p['run_id']})" if p.get("run_id") else ""),
+    "weakness.fixed": lambda p: f"Weakness {p.get('weakness_id') or ''} of "
+    f"{p.get('target') or 'a target'} reads fixed: its fix "
+    f"{p.get('where') or p.get('action_id') or ''} merged or resolved",
     "detections.rule_staged": _staged,
     # Engagements (core/detections/engagements.py)
     "engagement.recorded": lambda p: f"Recorded engagement {p.get('name') or ''}".strip(),
