@@ -1270,6 +1270,7 @@ def _close_check(
     expected: Optional[CaseExpected],
     seen: Optional[str],
     over: Optional[bool],
+    outcome: Optional[str] = None,
 ) -> tuple[Optional[list], Optional[JSONResponse]]:
     """A person's or an outside caller's close, under the case's lock (#7151).
 
@@ -1285,7 +1286,7 @@ def _close_check(
     kind = close_check.closer_kind()
     if kind is None or case.get("status") == CLOSED or data_service.is_demo_mode():
         return None, _conflict_response(conflicts) if conflicts else None
-    items = close_check.unsettled(case["case_id"])
+    items = close_check.unsettled(case["case_id"], outcome=outcome)
     now = close_check.fingerprint(items)
     if kind == close_check.PERSON and seen is not None and seen != now:
         conflicts.append(
@@ -2043,6 +2044,7 @@ def close_case(
         data.expected,
         data.unsettled_fingerprint,
         data.close_over_open_work,
+        data.outcome or data.closure_category,
     )
     if refused:
         return refused

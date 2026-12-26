@@ -241,24 +241,44 @@ answer says the end time the row holds. An ask whose end time passes while it
 waits can no longer be approved. Nothing sets one by default; to keep an act
 longer, propose it again.
 
-Once carried out, the act ends, undone through the same path as a person's
-Unblock, Release or Enable, with the decider `system`:
-
-- **At its end time**, with the reason `ended at <until>`.
-- **When its case closes**, with the reason `case closed`. An act on several
-  cases ends once every one of them is closed. The close marks the act
-  `parameters.ended`; the undo itself runs from the daemon.
+Once carried out, the act ends at its end time, undone through the same path
+as a person's Unblock, Release or Enable, with the decider `system` and the
+reason `ended at <until>`. Closing its case does not end it. What a close does
+about containment in force is in [Containment a close leaves](#containment-a-close-leaves).
+An act an earlier version marked `parameters.ended` when its case closed still
+ends.
 
 A merge is not a close. Merging a case into another moves all its acts that are
 not pending, with an end time or not (approved, carried out, failed, an undo,
 or an ask already settled), to the surviving case, however they were tied to
 the merged case (by the cases they name, or only through their run or
 investigation), in place of the merged case and once. They are listed there and
-can be released there. Those with an end time then end by the rules above; one
-with none stays in force until a person releases it, also on a case that is
-already closed. Merged into a case that is already closed, a timed act whose
-every case is closed ends at once. Acts of merges made before this stay on the
-merged-away case.
+can be released there. Those with an end time end at it; one with none stays in
+force until a person releases it, also on a case that is already closed. Acts of
+merges made before this stay on the merged-away case.
+
+### Containment a close leaves
+
+An act is *answered for* when a person is named in `parameters.responsible`
+(`who`, `set_by`, `at`) with a review date, or a person answered **Keep** to its
+review (`parameters.review_answers`). The `review_at` stamped when it was carried
+out never counts. The check a close asks (`core/cases/close_check.py`) lists, as
+kind `containment`, each act in force that no other open case also names:
+
+- **With no end time:** unless it is answered for.
+- **With an end time:** never for an attack (`attack_confirmed`, `attack_blocked`,
+  `resolved`); otherwise until it has ended, or a person answered it after the
+  close began waiting.
+
+An agent's close waits for what is listed. An API token or outside MCP close is
+refused only over an act with no end time that is not answered for; one with an
+end time, or answered for, does not refuse it. A person's close over an act with
+no end time and no one answering for it writes the closer as `responsible` with a
+review a week out when they may approve (`ai_decisions.approve`); otherwise the
+review is due at once and nobody is named. An API or MCP close that goes through
+without concluding an attack puts each act in force that no person has answered
+in front of a person at once, timed or not. Needs you lists them as
+**Containment to review**; a person keeps, gives an end time or releases.
 
 The daemon looks every minute (`end_acts` in `services/daemon/scheduler.py`).
 An act still `requested` waits until it reads done. An undo that fails stays on

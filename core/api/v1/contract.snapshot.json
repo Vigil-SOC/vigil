@@ -8798,6 +8798,7 @@
             "enum": [
               "run",
               "step",
+              "containment",
               "alerts",
               "keep_open",
               "unchecked"

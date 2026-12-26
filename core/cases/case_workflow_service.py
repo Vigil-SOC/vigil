@@ -1217,6 +1217,13 @@ class CaseWorkflowService:
         # The disposition block is appended after that, in this same transaction,
         # including a close that leaves a standing determination (#6483).
         settle_for_close(session, case_id, closing_person() or actor_text, principal)
+        # Containment the close went over goes in front of a person (#7194).
+        if closed_over:
+            from core.cases.close_check import put_before_person
+
+            put_before_person(
+                session, closed_over, category.value, actor_text, principal
+            )
         append_closure_block(session, case_id)
         # A merge's close holds no alerts: its findings moved before it.
         if moved:
@@ -1594,7 +1601,9 @@ class CaseWorkflowService:
         if not was_closed and (keep or close):
             from core.cases.close_check import unsettled
 
-            closed_over = unsettled(case_id)
+            closed_over = unsettled(
+                case_id, outcome=standing if keep else category.value
+            )
         answered = self._answer(
             session,
             case_id,
@@ -2012,7 +2021,6 @@ class CaseWorkflowService:
             # decide what stays on the source. A closed source is never closed
             # again: its closer, time and reason stand.
             from core.response.approval_service import (
-                _end_for_close,
                 reparent_acts_for_merge,
                 reparent_for_merge,
             )
@@ -2049,12 +2057,8 @@ class CaseWorkflowService:
                 )
 
             # Moved asks no longer name the source. On an already-closed target
-            # they would otherwise never appear in any closure notes (#6483). After
-            # the source's close, so the block reads the acts that close ended.
+            # they would otherwise never appear in any closure notes (#6483).
             if target.status == "closed":
-                # The timed acts moved there end by the close rule, as the
-                # source's close no longer finds them.
-                _end_for_close(session, target_case_id)
                 append_closure_block(session, target_case_id, settling=False)
 
             # Both Cases changed what they hold, whether or not the close ran.
