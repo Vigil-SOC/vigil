@@ -44,7 +44,6 @@ import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import type { LastTest } from './integrationHealth'
 import { notifyAgentModelsChanged } from './modelPrompt'
-import { readFailure } from './access'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 
 export type Phase = 'loading' | 'ready' | 'error'
