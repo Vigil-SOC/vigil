@@ -85,6 +85,8 @@ _MCP_ONLY = frozenset(
         "get_engagement",
         # Read through the failing_controls binding, inside its limits (#6709).
         "read_failing_controls",
+        # Taking a CVE off This site's list is a person's act (#7368).
+        "remove_kev_site_cve",
     }
 )
 

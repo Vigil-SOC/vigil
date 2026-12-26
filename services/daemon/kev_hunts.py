@@ -272,11 +272,22 @@ def _document(
 ) -> str:
     """The KEV entry, the hosts and the CVE's vulnerability record, as material
     for the hunt: the brief fences it as data."""
+    with unit_of_work() as session:
+        site = kev.site_entry(session, cve)
     listed = kev.listed_by(entry) if entry.get("catalogs") else "no catalog now"
     lines = [f"Known-exploited entry {cve}, listed by {listed}"]
     if entry.get("knownRansomwareCampaignUse") == "Known":
         known = [c["name"] for c in entry["catalogs"] if c.get("ransomware") == "Known"]
         lines.append(f"Known ransomware campaign use: yes ({', '.join(known)})")
+    if site and not site["removed"]:
+        # The adder's own words: inside the document the brief fences as data.
+        source = site["source"]
+        lines += [
+            f"Listed by {kev.SITE_NAME}: added {site['added_at'][:10]} by "
+            f"{site['added_by']} ({site['added_by_kind']})",
+            f"Reason given: {site['reason']}",
+            f"Source: {source['kind']} {source.get('id') or source.get('text')}",
+        ]
     lines += [
         "",
         "Hosts this vulnerability was detected on, with the source that saw it:",
