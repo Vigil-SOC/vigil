@@ -115,8 +115,9 @@ class TuneRequest(BaseModel):
 
 
 class ConvertRequest(BaseModel):
-    # The native copies a person pastes, by SIEM: splunk (YAML), elastic (TOML), wazuh (XML).
-    pasted: Dict[Literal["splunk", "elastic", "wazuh"], str]
+    # The native copies a person pastes, by SIEM: splunk (YAML), elastic (TOML), wazuh
+    # (XML), microsoft_defender (plain KQL).
+    pasted: Dict[Literal["splunk", "elastic", "wazuh", "microsoft_defender"], str]
     accept_reason: str = Field(default="", max_length=2000)
 
 

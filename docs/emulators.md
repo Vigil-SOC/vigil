@@ -611,6 +611,50 @@ The agent sees what was stored beside the answer, in `vigil_stored`
 read with the agent tool `list_weaknesses(target?, state?)` and
 `GET /api/v1/weaknesses?target=&state=`, both under `findings.read`.
 
+### Strix
+
+Strix (`core/integrations/strix/`, Apache 2.0, <https://github.com/usestrix/strix>)
+is an AI pentester that files a weakness only with a working proof of concept.
+Vigil ships no Strix code. The operator installs Strix where the backend's tool
+servers run (`pipx install strix-agent`, or the release binary) and makes Docker
+reachable for its sandbox container (Docker's default socket, or **DOCKER_HOST**
+on the card). The sandbox must be able to resolve the listed target's name; a
+wrapper set as **Strix path** may export `STRIX_DOCKER_SANDBOX_NETWORK` to put it
+on the target's network. On Compose, tool servers run in the `mcp-runner`
+container, which has neither Strix nor Docker: run the backend outside Compose
+(`./start.sh`) or build a runner image with both. Test runs Strix from the
+backend, so Strix must be on the same path there. Settings → Integrations → **Strix** takes the path,
+the model as Bifrost serves it (`<provider>/<model>`), a runs directory, and the
+scan mode (`-m`); it is off until toggled, and `strix_test` is bound to
+`weakness_test` as shipped. It has no class, so a test waits for a person, as
+any unclassified tool does.
+
+A call with `target` starts one `strix -n -t <url>` run, detached, in its own
+folder `<runs dir>/<handle>/`, and answers `done: false` with the handle. A URL
+is tested as sent; a bare host as `https://<host>`. Strix has no scope flag, so
+its `--instruction` names the host and the listed targets; that tells Strix its
+scope, it does not enforce it. A call with only `handle` reads the reports
+Strix has filed (`strix_runs/*/vulnerabilities.json`); `done` is true once the
+Strix process has exited, with an `error` when it exited without writing its
+report. An unknown handle is an error.
+
+Each report is one weakness: `id` is `strix:` with the report's CWE (or its
+normalised title), method and endpoint path, so the same weakness keeps its id
+across runs (Strix's own `vuln-NNNN` restarts each run); `target` the host of
+the report's target or endpoint, as Strix reported it; `proven` true when it
+carries a PoC or evidence; `change` its remediation steps. Its one step is
+`T1190` on that host at the report's time, `id` `<handle>/<report id>`.
+
+Every model call goes through Bifrost: `LLM_API_BASE` is Vigil's Bifrost and
+`STRIX_LLM` is `openai/<provider>/<model>`. The child's environment is built,
+not inherited, so no search, tracing or provider key in the backend reaches it;
+`STRIX_TELEMETRY=0` and `STRIX_NO_UPDATE_CHECK=1` turn telemetry and update
+checks off. Each run reads an empty config and MCP list from its own folder
+(`--config`, `--mcp-config`, and `HOME` set there), so the operator's
+`~/.strix` neither feeds a run nor is written by one. Vigil never runs
+`strix cloud` or `--update`. Test runs `<path> --version` and checks Bifrost
+lists the model (`GET <bifrost>/v1/models`), spending no tokens.
+
 ## Changes
 
 This shape changes only by addition: a field is never removed or given a new

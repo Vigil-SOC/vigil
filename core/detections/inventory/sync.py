@@ -131,9 +131,11 @@ ESCU_NAME = re.compile(r"^ESCU - (.+) - Rule$")
 # The check and stage reason on a copy a failed skill import's undo removed.
 IMPORT_FAILED = "import_failed"
 IMPORT_FAILED_REASON = "import failed"
-STAGED_LANGUAGES = ("splunk", "elastic", "wazuh")
-# Overlay copies linted on each sync: every staged one, Wazuh's included.
-LINTED_LANGUAGES = STAGED_LANGUAGES
+# Overlay copies with stage rows. A Defender (kql) copy is staged but has no linter
+# (its lint reads 'none', never a pass), so the sweep never promotes it on its own.
+STAGED_LANGUAGES = ("splunk", "elastic", "wazuh", "kql")
+# Overlay copies linted on each sync, and before a save: Wazuh's included.
+LINTED_LANGUAGES = ("splunk", "elastic", "wazuh")
 
 
 @dataclass

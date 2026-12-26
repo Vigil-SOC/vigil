@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -53,6 +54,7 @@ from core.integrations.palo_alto.descriptor import PALO_ALTO
 from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK
 from core.integrations.sqs_relay.descriptor import SQS_RELAY
+from core.integrations.strix.descriptor import STRIX
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 from core.platform.url_safety import destination_refusal
 
@@ -835,6 +837,53 @@ async def _caldera(iid: Optional[str] = None) -> Check:
     return True, f"Caldera accepted the API key and lists {count} agent(s)"
 
 
+async def _strix(iid: Optional[str] = None) -> Check:
+    """``strix --version`` and the model in Bifrost's list: spends no tokens.
+    Strix has no sign-in of its own, so there is no default credential."""
+    config = resolve(STRIX, iid)
+    if missing(config, "path"):
+        return NotChecked("not checked: the integration is not configured")
+    path = config["path"].strip()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            path,
+            "--version",
+            # Not the backend's environment: a wrapper sees no key or password.
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},  # noqa: ENV001
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+    except OSError:
+        return failed(f"Strix not found at {path}", kind="config")
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), _REQUEST_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return failed(f"{path} --version gave no answer", kind="config")
+    version = out.decode(errors="replace").strip()[:80]
+    if proc.returncode != 0:
+        return failed(f"{path} --version exited {proc.returncode}", kind="config")
+    model = (config.get("model") or "").strip()
+    if not model:
+        return failed(f"{version}; no model is set", kind="config")
+    from core.config import get_settings
+
+    try:
+        resp = await asyncio.to_thread(
+            httpx.get,
+            get_settings().bifrost_url.rstrip("/") + "/v1/models",
+            timeout=_REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        served = {m.get("id") for m in resp.json().get("data") or []}
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        return failed("Bifrost's model list could not be read", exc=exc)
+    if model not in served:
+        return failed(f"{version}; Bifrost does not serve {model}", kind="config")
+    return True, f"{version}; Bifrost serves {model}"
+
+
 async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     """Reads the running config only: blocking works once a dynamic address
     group on the vigil-block tag is used by an enabled deny/drop rule."""
@@ -1044,6 +1093,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Check]]] = {
     PALO_ALTO.id: _palo_alto,
     AGENTGATEWAY.id: _agentgateway,
     CALDERA.id: _caldera,
+    STRIX.id: _strix,
     "github": _github,
 }
 
