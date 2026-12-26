@@ -24,8 +24,9 @@ const GAPS_RUN = 'gaps run'
 /** The origin from_rule puts on a proposal to prove an inventory rule (Propose on the Rules tab). */
 const INVENTORY = 'inventory'
 const fromInventory = (p: ProposalRow) => p.origin?.source === INVENTORY
-// A Defender copy is a proposal's microsoft_defender paste, saved as an overlay kql rule.
-const LANG: Record<string, string> = { splunk: 'Splunk', elastic: 'Elastic', wazuh: 'Wazuh', kql: 'Defender', microsoft_defender: 'Defender', sigma: 'Sigma' }
+// A Defender or Sentinel copy is a proposal's microsoft_defender or azure_sentinel paste,
+// saved as an overlay kql rule under defender/ or sentinel/ (copyLang reads the folder).
+const LANG: Record<string, string> = { splunk: 'Splunk', elastic: 'Elastic', wazuh: 'Wazuh', kql: 'Defender', microsoft_defender: 'Defender', azure_sentinel: 'Sentinel', sigma: 'Sigma' }
 const STAGE_WORD: Record<Stage, string> = { shadow: 'Shadow', live: 'Live', off: 'Off' }
 const KIND: Record<ProposalGap['kind'], { word: string; tone: string }> = {
   missed: { word: 'Missed', tone: 'poor' },
@@ -43,6 +44,8 @@ const RUN_ENDED: Record<string, string> = { completed: 'ended', failed: 'failed'
 const plural = (v: number, one: string, many: string) => `${v.toLocaleString()} ${v === 1 ? one : many}`
 const short = (id: string) => id.slice(0, 8)
 const lang = (l: string) => LANG[l] ?? l
+/** A listed copy's language: a kql copy's target is its overlay folder. */
+const copyLang = (r: RuleDetail) => (r.source === 'kql' && r.file_path?.startsWith('sentinel/') ? 'Sentinel' : lang(r.source))
 
 /** A rule copy as the rule listing sends it: only the fields this tab reads. */
 interface Listed extends StageFields {
@@ -237,7 +240,7 @@ export default function ProposedRules() {
 
 /** A copy's name: its language, and its rule id when another attached copy shares it. */
 function copyName(r: RuleDetail, all: RuleDetail[]): string {
-  return all.filter((o) => o.source === r.source).length > 1 ? `${lang(r.source)} ${r.rule_id}` : lang(r.source)
+  return all.filter((o) => copyLang(o) === copyLang(r)).length > 1 ? `${copyLang(r)} ${r.rule_id}` : copyLang(r)
 }
 
 type Decision = 'switch-off' | 'revert' | 'dismiss'
@@ -314,7 +317,7 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
   const texts: [string, string, string][] = shown.length
     ? shown.map((r) => [String(r.rule_id), copyName(r, shown), r.query])
     : [...Object.entries(proposal.copies), ...(proposal.sigma ? [['sigma', proposal.sigma] as [string, string]] : [])].map(([l, t]) => [l, lang(l), t])
-  const langs = [...new Set(shown.length ? shown.map((r) => lang(r.source)) : texts.map(([, n]) => n))].join(' + ')
+  const langs = [...new Set(shown.length ? shown.map(copyLang) : texts.map(([, n]) => n))].join(' + ')
   const on = texts.find(([k]) => k === copy) ?? (main && texts.find(([k]) => k === String(main.rule_id))) ?? texts[0]
   // The main copy's moves: from its rule read, else (a removed copy) from the proposal's record.
   const moves = main?.stages ?? proposal.stages.filter((m) => m.rule_id === (proposal.rule_id ?? proposal.rule_ids[0]))

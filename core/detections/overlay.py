@@ -8,7 +8,9 @@ Wazuh 5 manager, ``wazuh/<id>.yml`` (one Wazuh 5 Sigma rule, a uuid id, its
 product an integration the install has and every detection field one of
 ``wazuh-events-v5*``'s, checked on the indexer before anything is written) or
 ``defender/<id>.yaml`` (KQL YAML run on Defender XDR's Advanced Hunting, saved
-only while microsoft-defender is configured). Every
+only while microsoft-defender is configured) or ``sentinel/<id>.yaml`` (the same
+KQL YAML, run on the Sentinel workspace's Log Analytics, saved only while
+azure-sentinel is configured). Every
 copy is parsed with the inventory readers, and the Sigma form and each Splunk
 and Elastic query linted, before any file is written; one bad part writes nothing. A copy keeps the id it
 carries, so a change to a rule lands on that rule as a new version; a copy
@@ -78,7 +80,7 @@ from core.storage.models import (
 
 logger = logging.getLogger(__name__)
 
-# Copy language: (overlay subdirectory, file suffix).
+# Copy slot (its language, but for a Sentinel copy): (overlay subdirectory, file suffix).
 LAYOUT = {
     "splunk": ("splunk", ".yml"),
     "elastic": ("elastic", ".toml"),
@@ -87,7 +89,33 @@ LAYOUT = {
     # A Defender XDR copy: KQL YAML (id, name, query, relevantTechniques). The
     # folder is the only record of its target; rollout runs it on Advanced Hunting.
     "kql": ("defender", ".yaml"),
+    # The same KQL YAML, for a Sentinel workspace: its folder is its target.
+    "sentinel": ("sentinel", ".yaml"),
 }
+# A slot that is not its copy's language: a Sentinel copy is KQL.
+SLOT_LANGUAGE = {"sentinel": "kql"}
+
+
+def language_of(slot: str) -> str:
+    return SLOT_LANGUAGE.get(slot, slot)
+
+
+def slot_of(language: str, path: Optional[str]) -> Optional[str]:
+    """A saved copy's slot: a KQL copy's is its folder's (defender/ or sentinel/), and
+    None outside both."""
+    if language != "kql":
+        return language
+    folder = Path(path or "").parts[:1]
+    return next(
+        (
+            s
+            for s, (f, _) in LAYOUT.items()
+            if (f,) == folder and language_of(s) == "kql"
+        ),
+        None,
+    )
+
+
 # The [rule] header line, with any comment or CR after it.
 _RULE_TABLE = re.compile(r"^[ \t]*\[[ \t]*rule[ \t]*\][^\n]*$", re.MULTILINE)
 # A leading YAML document marker: the id goes under it, not above.
@@ -261,11 +289,12 @@ def _wazuh_with_id(text: str) -> str:
     return text
 
 
-def _layout(language: str, text: str) -> Tuple[str, str]:
-    """(folder, suffix) of a copy: a Wazuh 5 copy is YAML, a 4.x one XML."""
-    if language == "wazuh" and wazuh_shadow.is_sigma(text):
+def _layout(slot: str, text: str) -> Tuple[str, str]:
+    """(folder, suffix) of a copy: a Wazuh 5 copy is YAML, a 4.x one XML; a KQL copy's
+    folder is its slot's (defender/ or sentinel/), never its language's alone."""
+    if slot == "wazuh" and wazuh_shadow.is_sigma(text):
         return "wazuh", ".yml"
-    return LAYOUT[language]
+    return LAYOUT[slot]
 
 
 def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
@@ -320,9 +349,11 @@ def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
     return None
 
 
-def _parse(language: str, text: str) -> RuleRecord:
-    """The copy as the overlay's own reader will see it; Refused unless it reads as ``language``."""
-    folder, suffix = _layout(language, text)
+def _parse(slot: str, text: str) -> RuleRecord:
+    """The copy as the overlay's own reader will see it, its path in its slot's folder;
+    Refused unless it reads as the slot's language."""
+    language = language_of(slot)
+    folder, suffix = _layout(slot, text)
     rel = f"{folder}/draft{suffix}"
     try:
         records = readers.parse_file("auto", Path(rel), rel, text)
@@ -459,19 +490,26 @@ def _record_replay(key: str, replay: Dict[str, Any]) -> None:
 
 
 def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
-    if not ({"splunk", "elastic", "wazuh", "kql"} & copies.keys()):
-        raise Refused("a rule needs a splunk, an elastic, a wazuh or a defender copy")
-    if "kql" in copies:
-        from core.detections.engineering import siem_replay
+    if not ({"splunk", "elastic", "wazuh", "kql", "sentinel"} & copies.keys()):
+        raise Refused(
+            "a rule needs a splunk, an elastic, a wazuh, a defender or a sentinel copy"
+        )
+    from core.detections.engineering import siem_replay
 
-        # Vigil runs it on Advanced Hunting: with no Defender to run on, nothing would.
-        if not siem_replay._defender_ready():
-            raise Refused(
-                "defender copy is refused: microsoft-defender is not enabled with its "
-                "credentials, so Vigil could not run it"
-            )
+    # Vigil runs each KQL copy on its own target only: with none to run on, nothing would.
+    if "kql" in copies and not siem_replay._defender_ready():
+        raise Refused(
+            "defender copy is refused: microsoft-defender is not enabled with its "
+            "credentials, so Vigil could not run it"
+        )
+    if "sentinel" in copies and not siem_replay._sentinel_ready():
+        raise Refused(
+            "sentinel copy is refused: azure-sentinel is not enabled with its "
+            "credentials and workspace, so Vigil could not run it"
+        )
     prepared = []
-    for language, text in copies.items():
+    for slot, text in copies.items():
+        language = language_of(slot)
         if language == "wazuh" and wazuh_shadow.is_sigma(text):
             # A Wazuh 5 copy keeps a uuid: the custom numeric range is 4.x's.
             text = _with_id(language, text)
@@ -480,13 +518,13 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
         elif language == "wazuh":
             text = _wazuh_with_id(text)
         else:
-            text = _with_id(language, text)
+            text = _with_id(slot, text)
         if language == "elastic":
             # Vigil runs the copy itself (rollout): only languages it can run.
             why = rollout.runnable(tomllib.loads(text).get("rule") or {})
             if why:
                 raise Refused(f"elastic copy is refused: {why}")
-        record = _parse(language, text)
+        record = _parse(slot, text)
         if language in sync.LINTED_LANGUAGES:
             lint = lint_record(record)
             if lint and not lint["passed"]:
@@ -494,7 +532,7 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
                     f"{language} copy fails lint: {lint.get('rewrite_guidance')}",
                     lint=lint,
                 )
-        prepared.append((language, text, record))
+        prepared.append((slot, text, record))
     if "sigma" in copies:
         lint = lint_sigma(rule_yaml=copies["sigma"])
         if not lint.get("passed"):
@@ -530,12 +568,15 @@ def _targets(
             ).all()
         }
     targets = []
-    for language, text, record in prepared:
+    for slot, text, record in prepared:
+        language = language_of(slot)
         held, path = stored.get(record.native_key, (language, None))
-        folder, suffix = _layout(language, text)
+        # _parse put the record in its slot's folder: a KQL copy's target.
+        folder, suffix = str(Path(record.path).parent), Path(record.path).suffix
         if held != language:
             raise Refused(f"id {record.native_key} already names a {held} copy")
-        if path and Path(path).suffix != suffix:
+        moved = language == "kql" and Path(path or folder).parts[0] != folder
+        if path and (Path(path).suffix != suffix or moved):
             raise Refused(
                 f"id {record.native_key} already names a {held} copy as {path}"
             )
@@ -608,7 +649,7 @@ def _add_exceptions(
     who = excepts._who() if wanted else None
     added = []
     with get_db_manager().session_scope() as session:
-        for language, _, record in prepared:
+        for slot, _, record in prepared:
             rid = _rule_id(session, record.native_key)
             if rid is None:
                 continue
@@ -617,8 +658,8 @@ def _add_exceptions(
                 proof_events.replace(session, rid, events)
                 if events:
                     proof_events.check(session, rid, True, too_large)
-            if wanted.get(language):
-                added += excepts.add_many(session, rid, wanted[language], who)
+            if wanted.get(slot):
+                added += excepts.add_many(session, rid, wanted[slot], who)
             too_large = kept.get(record.native_key, (None, None))[1]
             proof_events.check(session, rid, too_large=too_large)
     return added
@@ -660,11 +701,11 @@ def _replaced(
             author["run_id"],
             [
                 {
-                    "language": language,
+                    "language": language_of(slot),
                     "native_key": record.native_key,
                     "techniques": list(record.techniques),
                 }
-                for language, _, record in prepared
+                for slot, _, record in prepared
             ],
         )
     except Exception:  # noqa: BLE001 -- the save stands without the link
@@ -687,12 +728,13 @@ def _answer_gaps(
     copies = [
         {
             "rule_id": rule_ids[record.native_key],
-            "language": language,
+            "language": language_of(slot),
+            "path": record.path,  # a KQL copy's folder names its target
             "native_key": record.native_key,
             "techniques": list(record.techniques),
             "text": text,
         }
-        for language, text, record in prepared
+        for slot, text, record in prepared
         if record.native_key in rule_ids
     ]
     try:
@@ -716,6 +758,7 @@ def save_rule(
     wazuh_xml: Optional[str] = None,
     all_or_nothing: bool = False,
     defender_yaml: Optional[str] = None,
+    sentinel_yaml: Optional[str] = None,
     proven_event_ids: Optional[Dict[str, Any]] = None,
     attack_started_at: Optional[str] = None,
     attack_ended_at: Optional[str] = None,
@@ -733,8 +776,9 @@ def save_rule(
     leaves is marked as removed by a failed import, and the same skill can be
     imported again.
 
-    ``defender_yaml`` is a Defender copy as KQL YAML, saved as ``defender/<id>.yaml``.
-    The proposal's Shadow step passes it; the agent tool does not."""
+    ``defender_yaml`` is a Defender copy as KQL YAML, saved as ``defender/<id>.yaml``;
+    ``sentinel_yaml`` a Sentinel one, saved as ``sentinel/<id>.yaml``. The proposal's
+    Shadow step passes them; the agent tool does not."""
     # A per-pod State Directory: an overlay only this pod knows has its rules
     # marked removed by every other pod's sync, so nothing is written.
     if state_dir_ephemeral():
@@ -747,6 +791,7 @@ def save_rule(
             ("sigma", sigma_yaml),
             ("wazuh", wazuh_xml),
             ("kql", defender_yaml),
+            ("sentinel", sentinel_yaml),
         )
         if text and text.strip()
     }

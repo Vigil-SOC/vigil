@@ -2005,13 +2005,19 @@ async def create_approval_action(
     ``weakness`` names the stored weakness the act answers: the ``id`` a
     weakness_test tool's answer gives under ``vigil_stored.weaknesses``. The
     act is kept on that weakness, and a block naming one with no ``until``
-    ends 14 days ahead, which the approver may change.
+    ends 14 days ahead, which the approver may change. An open_fix naming a
+    weakness is the fix for it: its target is the weakness's target (a host
+    or ``agent:<name>``), and ``fix`` needs only files or text, depends_on and
+    not_read (no control_id, tool or resource_type). Once it merges, Vigil
+    tests the weakness again. Before proposing, list_approval_actions shows
+    how earlier blocks and fixes held in each row's ``weakness_outcome``.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
     run take the act, in which case it is carried out at once.
     """
     from core.auth.tool_principal import current_claims
+    from core.detections import weaknesses
     from core.response import containment
     from core.response.proposal_targets import (
         check_target,
@@ -2019,17 +2025,39 @@ async def create_approval_action(
         reason_sentence,
     )
 
-    # Only the kinds a run may propose, and the target must fit the kind; a
-    # fix's reads the bindings, a request block's the listed test targets.
-    checked, code = (
-        await asyncio.to_thread(check_target, action_type, target)
-        if action_type in ("open_fix", "block_request")
-        else check_target(action_type, target)
-    )
-    if code:
-        why = await asyncio.to_thread(reason_sentence, code)
-        return jdump({"error": why, "reason_code": code})
-    target = checked
+    # The weakness first: a fix naming one is that weakness's fix (#7383).
+    linked = found = None
+    if weakness not in (None, ""):
+        linked = await asyncio.to_thread(weaknesses.resolve, weakness)
+        found = linked and await asyncio.to_thread(weaknesses.get_weakness, linked)
+        if not found:
+            why = await asyncio.to_thread(reason_sentence, "weakness_unknown")
+            return jdump({"error": why, "reason_code": "weakness_unknown"})
+    if action_type == "open_fix" and found:
+        from core.response.emulation import target_key
+
+        # On the weakness's own target, a host or an agent: key, not a cloud key.
+        if target_key(str(target or "")) != found["target"].lower():
+            return jdump(
+                {
+                    "error": f"an open_fix naming weakness {found['weakness_id']} "
+                    f"is on its target, {found['target']}",
+                    "reason_code": "fix_refused",
+                }
+            )
+        target = found["target"]
+    else:
+        # Only the kinds a run may propose, and the target must fit the kind; a
+        # fix's reads the bindings, a request block's the listed test targets.
+        checked, code = (
+            await asyncio.to_thread(check_target, action_type, target)
+            if action_type in ("open_fix", "block_request")
+            else check_target(action_type, target)
+        )
+        if code:
+            why = await asyncio.to_thread(reason_sentence, code)
+            return jdump({"error": why, "reason_code": code})
+        target = checked
     drafted = None
     if action_type == "open_fix":
         from core.response import open_fix
@@ -2040,6 +2068,7 @@ async def create_approval_action(
                 target,
                 fix,
                 asyncio.get_running_loop(),
+                found,
                 title=title,
                 description=description,
             )
@@ -2054,14 +2083,7 @@ async def create_approval_action(
         ends, why = check_until(action_type, until)
         if why:
             return jdump({"error": why, "reason_code": "until_refused"})
-    linked = None
-    if weakness not in (None, ""):
-        from core.detections import weaknesses
-
-        linked = await asyncio.to_thread(weaknesses.resolve, weakness)
-        if linked is None:
-            why = await asyncio.to_thread(reason_sentence, "weakness_unknown")
-            return jdump({"error": why, "reason_code": "weakness_unknown"})
+    if linked:
         ends = ends or weaknesses.default_until(action_type)
     run_claims = containment.unattended(current_claims())
     try:
@@ -2090,10 +2112,15 @@ async def create_approval_action(
             parameters=params,
             # A run no person started asks each act once, as its conclusion does:
             # a retried call finds the row and is not carried out twice.
-            # A fix is one per control: a resource may fail several.
+            # A fix is one per control, or per weakness: a resource may fail
+            # several, a target hold several weaknesses.
             idempotency_key=(
                 f"run-proposal:{run_claims.run_id}:{action_type}:{target}"
-                + (f":{drafted['control_id']}" if drafted else "")
+                + (
+                    f":{drafted['control_id'] or 'weakness:' + linked}"
+                    if drafted
+                    else ""
+                )
                 if run_claims
                 else None
             ),
@@ -2130,6 +2157,7 @@ def list_approval_actions(
     action_type: Optional[str] = None,
     control_id: Optional[str] = None,
     tool: Optional[str] = None,
+    weakness: Optional[str] = None,
 ) -> str:
     """List approval actions.
 
@@ -2153,8 +2181,17 @@ def list_approval_actions(
     ``open_fix`` row carries ``fix``: its control, tool, resource type,
     repository, PR URL or Jira key, and how it ended (``outcome`` cleared,
     reopened or rejected, with ``reason``; null while unconfirmed).
+
+    ``weakness`` (the stored weakness's id, or the tool's id when one row
+    holds it) keeps the blocks and fixes
+    proposed for it; a weakness's fix has no control and reads ``fixed`` once
+    merged or resolved. A row on a weakness carries ``weakness`` and, once
+    Vigil tested it again, ``weakness_outcome``: ``held`` (not proven again)
+    or ``failed`` (proven again), with the retest's ``run_id`` and ``at``.
+    Read them before proposing a block or fix like one that failed.
     """
     try:
+        from core.detections.weaknesses import resolve as resolve_weakness
         from core.response.approval_service import FIX_TOOL_BEFORE, screen_actions
 
         def fix_of(a) -> Optional[dict]:
@@ -2165,7 +2202,9 @@ def list_approval_actions(
             outcome = a.parameters.get("fix_outcome") or {}
             return {
                 "control_id": fix.get("control_id"),
-                "tool": fix.get("tool") or FIX_TOOL_BEFORE,
+                # A weakness's fix has no control and no tool (#7383).
+                "tool": fix.get("tool")
+                or (FIX_TOOL_BEFORE if fix.get("control_id") else None),
                 "resource_type": fix.get("resource_type"),
                 "repository": (fix.get("repository") or {}).get("name"),
                 "pr_url": result.get("pr_url"),
@@ -2181,6 +2220,10 @@ def list_approval_actions(
                 action_type=ActionType(action_type) if action_type else None,
                 control_id=control_id or None,
                 tool=tool or None,
+                # Its stored id, or the tool's id when one row alone holds it.
+                weakness=(
+                    (resolve_weakness(weakness) or weakness) if weakness else None
+                ),
             )
         )
         return jdump(
@@ -2200,6 +2243,11 @@ def list_approval_actions(
                         "attempt": a.attempt,
                         "review": a.review,
                         **({"fix": fix} if (fix := fix_of(a)) else {}),
+                        **{
+                            k: (a.parameters or {})[k]
+                            for k in ("weakness", "weakness_outcome")
+                            if (a.parameters or {}).get(k)
+                        },
                     }
                     for a in actions
                 ],

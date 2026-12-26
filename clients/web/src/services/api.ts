@@ -2527,10 +2527,12 @@ export interface KeptEvent {
 export interface RuleDetail {
   rule_id: number
   title: string
-  /** The copy's language: splunk, elastic, wazuh or sigma. */
+  /** The copy's language: splunk, elastic, wazuh, kql or sigma. */
   source: string
   /** 'overlay' for Vigil's own rules. */
   tool: string
+  /** Its file in the overlay or repo; a kql copy's folder (defender/, sentinel/) is its target. */
+  file_path?: string | null
   version: number
   description: string
   query: string

@@ -46,6 +46,26 @@ def _subject(target: str) -> Optional[str]:
     return host_key(target) or None
 
 
+def build_payload(
+    listed: str, tool: str, claim: str, document: str, extra: Dict[str, Any]
+) -> Dict[str, Any]:
+    """A ``weakness_test`` intake row's payload: the hunt, its one claim keyed to
+    the target's subject, the document it reads, and ``extra`` (who asked, or the
+    weakness a retest names)."""
+    subject = _subject(listed)
+    return {
+        "workflow_id": SCHEDULED_WORKFLOW,
+        "trigger_type": TRIGGER,
+        "finding_ids": [],
+        "hypothesis": claim,
+        **({"hypothesis_subjects": {claim: [subject]}} if subject else {}),
+        "document": document,
+        "target": listed,
+        "tool": tool,
+        **extra,
+    }
+
+
 def queue(target: str, tool: Optional[str], person: Dict[str, str]) -> Dict[str, Any]:
     """Offer the hunt that tests ``target`` with ``tool`` (the one bound tool when
     None). ``person`` is who clicked, as a Human Ask carries it. Raises
@@ -69,28 +89,18 @@ def queue(target: str, tool: Optional[str], person: Dict[str, str]) -> Dict[str,
     if not is_enabled(SCHEDULED_WORKFLOW):
         raise TestRefused(409, "The threat hunt workflow is off")
     tool = tool or tools[0]
-    # One line, as a KEV hunt's: the claim and its subject are keyed by it.
-    claim = (
+    payload = build_payload(
+        listed,
+        tool,
+        # One line, as a KEV hunt's: the claim and its subject are keyed by it.
         f"{listed} has weaknesses that {tool} can prove, and the steps of each "
-        "one proven were used here before."
+        "one proven were used here before.",
+        f"A person asked Vigil to test the listed test target {listed} with "
+        f"{tool}, the tool bound to weakness_test, and to hunt the steps of "
+        "each weakness it proves. Its answer's vigil_stored names each "
+        "weakness Vigil stored, by the id a proposal names it with.",
+        person,
     )
-    subject = _subject(listed)
-    payload: Dict[str, Any] = {
-        "workflow_id": SCHEDULED_WORKFLOW,
-        "trigger_type": TRIGGER,
-        "finding_ids": [],
-        "hypothesis": claim,
-        **({"hypothesis_subjects": {claim: [subject]}} if subject else {}),
-        "document": (
-            f"A person asked Vigil to test the listed test target {listed} with "
-            f"{tool}, the tool bound to weakness_test, and to hunt the steps of "
-            "each weakness it proves. Its answer's vigil_stored names each "
-            "weakness Vigil stored, by the id a proposal names it with."
-        ),
-        "target": listed,
-        "tool": tool,
-        **person,
-    }
     trigger_id = insert_intake_trigger(
         kind="schedule", priority="medium", payload=payload
     )

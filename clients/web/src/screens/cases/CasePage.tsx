@@ -581,26 +581,65 @@ function JiraNeed({ jira, onClose, onKeepOpen }: {
     await onKeepOpen?.()
     setKeeping(false)
   }
+  const { agent } = jira
+  const issueRows = jira.issues.map((issue) => (
+    <Fragment key={issue.key}>
+      <dt className="mono">{issue.key}</dt>
+      <dd>{jiraIssueSaid(issue)}</dd>
+    </Fragment>
+  ))
+  const leaves = unsettled.length > 0 && (
+    <>
+      <dt>A close leaves</dt>
+      <dd>
+        <ul className="needs-list">
+          {unsettled.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+      </dd>
+    </>
+  )
   return (
     <>
-      <dl className="needs-facts">
-        {jira.issues.map((issue) => (
-          <Fragment key={issue.key}>
-            <dt className="mono">{issue.key}</dt>
-            <dd>{jiraIssueSaid(issue)}</dd>
-          </Fragment>
-        ))}
-        {unsettled.length > 0 && (
-          <>
-            <dt>A close leaves</dt>
-            <dd>
-              <ul className="needs-list">
-                {unsettled.map((line) => <li key={line}>{line}</li>)}
-              </ul>
-            </dd>
-          </>
-        )}
-      </dl>
+      {agent ? (
+        <>
+          {/* Jira's answer and the agent's own, side by side; stacked on a narrow screen. */}
+          <div className="needs-sides">
+            <section aria-label="Jira's answer">
+              <h4>Jira</h4>
+              <dl className="needs-facts">
+                {issueRows}
+                {agent.jira_category && (
+                  <>
+                    <dt>Maps to</dt>
+                    <dd>{closureLabel(agent.jira_category)}</dd>
+                  </>
+                )}
+              </dl>
+            </section>
+            <section aria-label="The agent's look">
+              <h4>Agent’s look</h4>
+              <dl className="needs-facts">
+                <dt>Concluded</dt>
+                <dd>{agent.disposition.replace(/_/g, ' ')}{agent.category ? ` (would close as ${closureLabel(agent.category)})` : ''}</dd>
+                <dt>Looked</dt>
+                <dd>{utcWhen(agent.at)} UTC</dd>
+                {agent.reason && (
+                  <>
+                    <dt>Why</dt>
+                    <dd className="clamp6" title={agent.reason}>{agent.reason}</dd>
+                  </>
+                )}
+              </dl>
+            </section>
+          </div>
+          {leaves && <dl className="needs-facts">{leaves}</dl>}
+        </>
+      ) : (
+        <dl className="needs-facts">
+          {issueRows}
+          {leaves}
+        </dl>
+      )}
       {!closureCategoryOf(prepared.category) && prepared.note && <p className="needs-why">{prepared.note}</p>}
       {(onClose || onKeepOpen) && (
         <div className="needs-actions">

@@ -326,6 +326,16 @@ class TaskScheduler:
             )
         )
 
+        # Hourly, no setting (#7383): returns at once with no weakness whose act
+        # changed since it was last tested.
+        self._tasks.append(
+            ScheduledTask(
+                name="weakness_retest",
+                func=self._run_weakness_retest,
+                interval=FIX_CONFIRM_INTERVAL,
+            )
+        )
+
         # Fixed, no setting (#6224): each tick returns at once with Slack disabled.
         self._tasks.append(
             ScheduledTask(
@@ -819,6 +829,14 @@ class TaskScheduler:
         changed = await asyncio.to_thread(confirm, asyncio.get_running_loop())
         if changed:
             logger.info("Recorded %d cloud fix outcome(s)", changed)
+
+    async def _run_weakness_retest(self):
+        """Offer a retest of each weakness whose block or fix changed (#7383)."""
+        from core.detections.weakness_retests import queue_due
+
+        queued = await asyncio.to_thread(queue_due)
+        if queued:
+            logger.info("Offered %d weakness retest(s) to intake", queued)
 
     async def _run_opencti_sightings(self):
         """Keep each confirmed indicator's OpenCTI sighting on Vigil's totals (#7247)."""

@@ -100,7 +100,10 @@ microsoft-defender's budget; a 403 or any other failure is a failed run with its
 reason. Its rows' ids are ``DeviceId:ReportId:Timestamp`` (a digest of the row
 when the query projects them away). It is never linted, so the sweep never
 promotes it, and it is never deployed.
-Nothing is written to Elasticsearch, Kibana, Splunk or Defender.
+A Sentinel copy (``kql`` under ``sentinel/``) runs the same way on the workspace's
+Log Analytics (its window as ``timespan``, azure-sentinel's budget), never on
+Defender. A ``kql`` copy outside both folders is unrunnable.
+Nothing is written to Elasticsearch, Kibana, Splunk, Defender or Sentinel.
 """
 
 from __future__ import annotations
@@ -180,6 +183,13 @@ WAZUH = "wazuh"
 KQL = "kql"
 DEFENDER = "microsoft-defender"
 DEFENDER_FOLDER = "defender/"  # the only record that a kql copy targets Defender
+SENTINEL = "azure-sentinel"
+SENTINEL_FOLDER = "sentinel/"  # ... and that one targets Sentinel
+# Why a kql copy in neither folder never runs: each KQL step says the same.
+KQL_ELSEWHERE = (
+    "a kql copy runs only from the overlay's defender/ (Defender XDR) or sentinel/ "
+    "(Microsoft Sentinel)"
+)
 DEFENDER_CALL_S = 60.0
 # What a Wazuh deploy says while Vigil cannot run Wazuh rules in shadow.
 UNTESTED = "not shadow-tested: Vigil has not validated this Wazuh copy in shadow"
@@ -202,7 +212,7 @@ class Copy:
     rule_id: int
     version: int
     name: str
-    language: str  # "elastic", "splunk", "wazuh" or "kql" (a Defender copy)
+    language: str  # "elastic", "splunk", "wazuh" or "kql" (a Defender or Sentinel copy)
     stage: str  # "" for a Wazuh copy: Vigil runs none in shadow yet
     stage_at: datetime  # NO_STAGE_AT with no stage
     checks: Dict[str, Any]
@@ -616,6 +626,13 @@ def _entities(source: Mapping[str, Any], language: str) -> Dict[str, List[str]]:
     return out
 
 
+def _data_source(copy: Copy) -> str:
+    if copy.language != KQL:
+        return copy.language
+    sentinel = (copy.path or "").startswith(SENTINEL_FOLDER)
+    return "azure_sentinel" if sentinel else "microsoft_defender"
+
+
 def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any]:
     hit_id = _doc_id(doc)
     digest = hashlib.sha256(f"{copy.rule_id}:{hit_id}".encode()).hexdigest()[:32]
@@ -636,7 +653,7 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
     return {
         "finding_id": f"overlay-{digest}",
         "external_id": fit_id("", f"overlay:{copy.rule_id}:{hit_id}", EXTERNAL_ID_MAX),
-        "data_source": "microsoft_defender" if copy.language == KQL else copy.language,
+        "data_source": _data_source(copy),
         "timestamp": stamp,
         "severity": severity,
         "title": str(copy.rule.get("name") or copy.name),
@@ -2541,13 +2558,20 @@ def run_copies(live: bool) -> RolloutReport:
     report.handed_off = len(skip)
     copies = [c for c in copies if c.rule_id not in skip]
     report.copies = len(copies)
-    for language, step in (
-        ("elastic", _run_elastic_copies),
-        ("splunk", _run_splunk_copies),
-        ("wazuh", _run_wazuh_copies),
-        (KQL, _run_defender_copies),
+    for language, step, elsewhere in (
+        ("elastic", _run_elastic_copies, None),
+        ("splunk", _run_splunk_copies, None),
+        ("wazuh", _run_wazuh_copies, None),
+        # A kql copy goes by its folder; each step takes the ones in neither too.
+        (KQL, _run_defender_copies, SENTINEL_FOLDER),
+        (KQL, _run_sentinel_copies, DEFENDER_FOLDER),
     ):
-        mine = [c for c in copies if c.language == language]
+        mine = [
+            c
+            for c in copies
+            if c.language == language
+            and not (elsewhere and (c.path or "").startswith(elsewhere))
+        ]
         if not mine:
             continue
         try:  # one SIEM unreachable leaves the other's runs standing
@@ -2698,7 +2722,7 @@ def _run_defender_copies(
 
     def why(c: Copy) -> Optional[str]:
         if not (c.path or "").startswith(DEFENDER_FOLDER):
-            return "a kql copy runs on Defender XDR only from the overlay's defender/"
+            return KQL_ELSEWHERE
         if not str(c.rule.get("query") or "").strip():
             return "a defender copy needs a query: add query: <KQL> to its YAML"
         return None
@@ -2718,6 +2742,67 @@ def _run_defender_copies(
                 DEFENDER,
                 MicrosoftDefenderIngestion(),
                 _defender_query,
+                ready,
+                sees.DEFAULT_PER_HOUR,
+                now,
+                report,
+            )
+        )
+    report.written += _write_unrunnable(blocked, now)
+    _finish(ready, results, now, report)
+
+
+async def _sentinel_query(
+    config: Any, copy: Copy, start: datetime, end: datetime
+) -> Tuple[int, List[Dict[str, Any]]]:
+    """The stored KQL, unchanged, on Log Analytics with ``timespan`` [start, end).
+    The workspace keeps what its own retention keeps: no clamp."""
+    from core.detections.engineering.siem_replay import _iso_z
+    from core.integrations.azure_sentinel import logs
+
+    try:
+        rows, _ = await asyncio.to_thread(
+            logs.query,
+            config,
+            str(copy.rule.get("query") or ""),
+            f"{_iso_z(start)}/{_iso_z(end)}",
+            DEFENDER_CALL_S,
+        )
+    except logs.LogsError as exc:  # a 403 included: a failed run, never zero hits
+        raise RuntimeError(str(exc)) from exc
+    return len(rows), [_defender_doc(r) for r in rows[:MAX_DOCS]]
+
+
+def _run_sentinel_copies(
+    copies: List[Copy], now: datetime, report: RolloutReport
+) -> None:
+    """Sentinel copies on Log Analytics only: never on Defender, whatever the table."""
+    from core.detections.engineering import siem_replay
+    from core.integrations._base.config import resolve
+    from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
+
+    if not siem_replay._sentinel_ready():
+        report.skipped.append("azure-sentinel not enabled or missing its login")
+        return
+
+    def why(c: Copy) -> Optional[str]:
+        if not (c.path or "").startswith(SENTINEL_FOLDER):
+            return KQL_ELSEWHERE
+        if not str(c.rule.get("query") or "").strip():
+            return "a sentinel copy needs a query: add query: <KQL> to its YAML"
+        return None
+
+    blocked = [(c, w) for c in copies if (w := why(c))]
+    blocked += _held([c for c in copies if not why(c)])
+    held = {id(c) for c, _ in blocked}
+    ready = [c for c in copies if id(c) not in held]
+    results: Dict[int, tuple] = {}
+    if ready:
+        results = asyncio.run(
+            _run_all(
+                SENTINEL,
+                resolve(AZURE_SENTINEL),
+                _sentinel_query,
                 ready,
                 sees.DEFAULT_PER_HOUR,
                 now,

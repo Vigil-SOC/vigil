@@ -309,6 +309,24 @@ def resolve(ref: Any) -> Optional[str]:
     return ids[0] if ids and (ids[0] == ref or len(ids) == 1) else None
 
 
+def get_weakness(weakness: str) -> Optional[Dict[str, Any]]:
+    """The stored weakness by its id: id, tool, weakness_id, target, title,
+    state, case_id; None when there is none."""
+    with get_db_manager().session_scope() as session:
+        row = (
+            session.execute(
+                text("""
+                SELECT id, tool, weakness_id, target, title, state, case_id
+                FROM public.weaknesses WHERE id = :id
+            """),
+                {"id": str(weakness or "")[:MAX_TEXT]},
+            )
+            .mappings()
+            .first()
+        )
+    return dict(row) if row else None
+
+
 def default_until(action_type: str) -> Optional[str]:
     """BLOCK_DAYS ahead as ``check_until`` writes it; None for a kind with no undo."""
     from core.response.proposal_targets import check_until

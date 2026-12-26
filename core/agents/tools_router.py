@@ -40,7 +40,7 @@ from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO, Claims
 from core.cases.case_access import lost_reader, run_home
 from core.deps import provide_mcp_registry
-from core.detections import weaknesses
+from core.detections import weakness_retests, weaknesses
 from core.exceptions import CaseClosed
 from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
@@ -848,11 +848,25 @@ async def _run(
                 SOURCE_SYSTEM,
                 None,
             )
+        # A retest's own test call (#7383): the weakness its intake row names, as
+        # it reads before the answer.
+        retest = (
+            await asyncio.to_thread(weakness_retests.retest_of, run_id, tool, raw)
+            if targets is not None and run_id
+            else None
+        )
         try:
             result, handled = await asyncio.wait_for(
                 execute_mcp_tool(tool, args, seconds, registry), timeout=seconds
             )
         except Exception as exc:  # noqa: BLE001 — recorded, then raised as before
+            if retest is not None:  # the tool could not be read: unknown
+                await asyncio.to_thread(
+                    weakness_retests.record,
+                    retest,
+                    run_id,
+                    error=str(exc) or type(exc).__name__,
+                )
             if action is not None:
                 await containment.finish_direct(action, claims, exc=exc)
             if approved:
@@ -895,6 +909,15 @@ async def _run(
             )
             if stored is not None:
                 result = _with_note(result, stored)
+        if retest is not None:
+            failed = _errored(result) if handled else f"{tool} was not reached"
+            await asyncio.to_thread(
+                weakness_retests.record,
+                retest,
+                run_id,
+                None if failed else result,
+                failed,
+            )
         if not handled:
             outcome = "refused"
         elif _errored(result) is not None:
