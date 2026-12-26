@@ -36,13 +36,13 @@ const statusWord = (status: string) => PHASE_WORD[status] ?? moveWord(status)
 /** The case's runs, newest first, as /replay finds them; re-read so a run started elsewhere shows up. */
 function useCaseRuns(caseId: string, refresh: number): CaseRead {
   const [read, setRead] = useState<CaseRead>({ kind: 'loading' })
-  // a role without entities.clear is refused the case and its runs: said once, not polled (#6999)
+  // a role the case read refuses (no cases.read) is told once, not polled (#6999)
   const readable = useAuth().can('get /api/cases/{case_id}')
   // a new case starts blank; a refresh of the same one keeps the block, and what is typed in it, on screen
   useEffect(() => { setRead({ kind: 'loading' }) }, [caseId])
   useEffect(() => {
     if (!readable) {
-      setRead({ kind: 'refused', message: 'your role hides identities, and cases don’t hide them yet' })
+      setRead({ kind: 'refused', message: 'your role doesn’t hold cases.read' })
       return
     }
     let live = true
@@ -86,7 +86,10 @@ export function CaseRunBlock({ caseId, refresh }: { caseId: string; refresh: num
 
 function RunBlock({ runId, caseId, folded, onFold }: { runId: string; caseId: string; folded: boolean; onFold: () => void }) {
   const { detail: d, dphase, load } = useRunDetail(runId, true)
-  useEffect(() => { void load() }, [load])
+  // a hidden role sees the run where its routes are covered; one without automation.read is told so
+  const readable = useAuth().can('get /api/workflows/runs/{run_id}')
+  useEffect(() => { if (readable) void load() }, [load, readable])
+  if (!readable) return <OneLine>Your role can’t read the run on this case: reading runs needs automation.read.</OneLine>
   if (!d) return dphase === 'error' ? <OneLine>Couldn’t read the run on this case.</OneLine> : null
   const live = IN_FLIGHT.includes(d.status)
   const kind = runKindOf(d)

@@ -318,6 +318,7 @@ PRESETS = {
                 "cases.read",
                 "ai_decisions.read",
                 "ai_chat.use",
+                "automation.read",
                 "cases.write",
                 "cases.assign",
                 "cases.move",
