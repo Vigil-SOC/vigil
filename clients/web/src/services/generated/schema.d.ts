@@ -2296,7 +2296,9 @@ export interface paths {
          *     ``ai_autonomy.write`` alone. The schedule is held as hosts are, with no
          *     refusal of a service account: turning it on, a shorter interval or more
          *     techniques is ``ai_autonomy.write``, refused while stopped; the reverse is
-         *     ``ai_autonomy.stop``. One trail entry names who changed what.
+         *     ``ai_autonomy.stop``. The test targets a weakness_test tool may test
+         *     (#7380) are held as hosts are, a service account's add refused alike. One
+         *     trail entry names who changed what.
          */
         put: operations["put_api_autonomy_emulation"];
         post?: never;
@@ -7824,7 +7826,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Site List
+         * @description This site's entries, current and removed, newest add first: who added each
+         *     (person or run) and why, and who removed it and why.
+         */
+        get: operations["get_api_kev_site"];
         put?: never;
         /**
          * Add To Site
@@ -18591,6 +18598,8 @@ export interface components {
             on?: boolean | null;
             /** Techniques */
             techniques?: number | null;
+            /** Test Targets */
+            test_targets?: string[] | null;
             /** Tools */
             tools?: unknown[] | null;
         };
@@ -18608,6 +18617,8 @@ export interface components {
             on: boolean;
             /** Techniques */
             techniques: number;
+            /** Test Targets */
+            test_targets: string[];
         };
         /**
          * EmulationResponse
@@ -18630,6 +18641,8 @@ export interface components {
             on: boolean;
             /** Techniques */
             techniques: number;
+            /** Test Targets */
+            test_targets: string[];
         };
         /**
          * EndSignInsRequest
@@ -41806,6 +41819,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_kev_site: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
                 };
             };
             /** @description Validation Error */

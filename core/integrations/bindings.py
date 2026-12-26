@@ -11,6 +11,10 @@ A tool bound to ``emulation`` is an emulator (#5315): stored as
 ``{"emulation": true, "server": ...}``, held to the host list in
 ``core/response/emulation.py``. A tool has one binding: emulation, a capability,
 or a carrier.
+
+A tool bound to ``weakness_test`` (#7380) is an outside test tool: an ordinary
+capability, stored as ``{"capability": "weakness_test", "server": ...}``, never
+an emulator, held to the ``test_targets`` list on the same row.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ STATE_READS_FILE = Path(__file__).with_name("state_reads.yaml")
 # Vigil's own tools sit under this key and bind by bare name.
 VIGIL = "vigil"
 EMULATION = "emulation"
+WEAKNESS_TEST = "weakness_test"
 
 # Every capability a need may name, and a person may bind.
 CAPABILITY_NAMES: Tuple[str, ...] = (
@@ -67,6 +72,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "emulation_tests",
     # What a CVE is, from a vulnerability database (#7371): data about the flaw.
     "vulnerability_record",
+    # An outside test tool that proves weaknesses on listed targets (#7380).
+    WEAKNESS_TEST,
 )
 BINDABLE: Tuple[str, ...] = CAPABILITY_NAMES
 
@@ -256,6 +263,11 @@ def emulators(*, fresh: bool = False) -> frozenset:
 
 def is_emulator(tool: str, *, fresh: bool = False) -> bool:
     return tool in emulators(fresh=fresh)
+
+
+def is_weakness_test(tool: str, *, fresh: bool = False) -> bool:
+    """Whether ``tool`` is bound to ``weakness_test`` now; ``fresh`` as for emulators."""
+    return any(b.tool == tool for b in tools_for(WEAKNESS_TEST, fresh=fresh))
 
 
 # ---- Act carriers (#5313) ---------------------------------------------------
@@ -1658,6 +1670,9 @@ def requested_binding(
         body.act or body.emulation or body.capability in (None, EMULATION)
     ):
         raise InvalidBinding("facts, the fact read, goes beside a capability only")
+    # A fact read would call the tool outside its target check (#7380).
+    if body.facts is not None and body.capability == WEAKNESS_TEST:
+        raise InvalidBinding("A weakness test is not read for facts")
     # Sent as null: no fact read, not the shipped one (#5423).
     no_facts = "facts" in body.model_fields_set and body.facts is None
     if body.emulation:

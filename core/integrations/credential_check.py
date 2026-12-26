@@ -40,6 +40,7 @@ from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LA
 from core.integrations.aws_mcp.descriptor import AWS_MCP
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
+from core.integrations.caldera.descriptor import CALDERA
 from core.integrations.cloudforce_one.descriptor import CLOUDFORCE_ONE
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC
@@ -53,6 +54,7 @@ from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK
 from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
+from core.platform.url_safety import destination_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -787,6 +789,52 @@ async def _http_feed(iid: Optional[str] = None) -> Outcome:
     return True, "HTTP feed answered with contract 1"
 
 
+# Caldera's shipped default red key (conf/default.yml): anyone can use it.
+_CALDERA_DEFAULT_KEY = "ADMIN123"
+
+
+async def _caldera(iid: Optional[str] = None) -> Check:
+    """One list of agents. A saved key that is Caldera's shipped default reads
+    failed: a reading only, never a refusal of the tools' calls."""
+    config = resolve(CALDERA, iid)
+    if missing(config, "url", "api_key"):
+        return NotChecked("not checked: the integration is not configured")
+    if config["api_key"].strip() == _CALDERA_DEFAULT_KEY:
+        return failed(
+            "The API key is Caldera's shipped default (ADMIN123); change "
+            "api_key_red in Caldera's conf/local.yml and save the new key",
+            kind="config",
+        )
+    url = f"{config['url'].strip().rstrip('/')}/api/v2/agents"
+    if why := await asyncio.to_thread(destination_refusal, url):
+        return failed(f"Caldera: {why}", kind="config")
+
+    def read() -> httpx.Response:
+        return httpx.get(
+            url,
+            headers={"KEY": config["api_key"].strip(), "Accept": "application/json"},
+            timeout=_REQUEST_TIMEOUT,
+        )
+
+    try:
+        resp = await asyncio.to_thread(read)
+    except httpx.HTTPError as exc:
+        logger.warning("Credential check for caldera failed (%s)", type(exc).__name__)
+        return failed(f"Caldera could not be reached ({type(exc).__name__})", exc=exc)
+    status = resp.status_code
+    # Caldera sends an unauthenticated request to its login page.
+    if status in (401, 403) or resp.is_redirect:
+        return failed("Caldera rejected the API key", status=401)
+    if resp.is_error:
+        return failed(f"Caldera answered {status}", status=status)
+    try:
+        agents = resp.json()
+    except ValueError:
+        return failed("Caldera's answer was not JSON", kind="upstream")
+    count = len(agents) if isinstance(agents, list) else 0
+    return True, f"Caldera accepted the API key and lists {count} agent(s)"
+
+
 async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     """Reads the running config only: blocking works once a dynamic address
     group on the vigil-block tag is used by an enabled deny/drop rule."""
@@ -995,6 +1043,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Check]]] = {
     RSS.id: _rss,
     PALO_ALTO.id: _palo_alto,
     AGENTGATEWAY.id: _agentgateway,
+    CALDERA.id: _caldera,
     "github": _github,
 }
 

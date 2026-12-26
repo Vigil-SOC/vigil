@@ -17,7 +17,9 @@ description: Test a hunt's hypotheses against the estate's telemetry, to a suppo
 # account from the connected identity provider (Azure AD or Okta), never a write;
 # host_record one host or address record from an EDR or a system of record.
 # Mirrors HUNT_CAPABILITIES in core/workflows/playbook_resolver.py, less
-# challenge_conclusion (#7005), which is bound by id and so is not a need.
+# challenge_conclusion (#7005) and read_vulnerability_record (#7372), what a CVE is
+# from the site's vulnerability databases: HUNT_ONLY_CAPABILITIES binds both by id,
+# so neither is a need.
 needs: [findings_search, get_finding, telemetry_search, indicator_lookup, entity_recall,
         detection_coverage, intel_observable, intel_indicator, intel_entities,
         intel_relationships, identity_lookup, host_record]

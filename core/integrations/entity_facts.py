@@ -164,12 +164,13 @@ def sources() -> List[Source]:
     out: Dict[str, Source] = {}
     for b in bindings.merged().values():
         # A failing-controls tool is read by its own reader (control_sources),
-        # a vulnerability record tool by read_vulnerability.
+        # a vulnerability record tool by read_vulnerability. A weakness test is
+        # never read for facts: its calls are held to test_targets (#7380).
         if (
             not b.facts
             or not b.server
             or b.server in out
-            or b.capability in (CONTROLS, VULNERABILITY)
+            or b.capability in (CONTROLS, VULNERABILITY, bindings.WEAKNESS_TEST)
         ):
             continue
         ship = bindings.shipped().get(b.tool)
