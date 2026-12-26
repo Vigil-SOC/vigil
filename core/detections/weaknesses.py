@@ -287,20 +287,26 @@ BLOCK_DAYS = 14
 
 
 def resolve(ref: Any) -> Optional[str]:
-    """The stored weakness ``ref`` names, by its id or else by the tool's weakness
-    id (the most recently tested); None when it names none."""
+    """The stored weakness ``ref`` names, by its id, or by the tool's weakness id
+    when one row alone holds it (a row is per tool and target); else None."""
     ref = str(ref).strip() if isinstance(ref, (str, int)) else ""
     if not ref:
         return None
     with get_db_manager().session_scope() as session:
-        return session.execute(
-            text("""
-                SELECT id FROM public.weaknesses
-                WHERE id = :ref OR weakness_id = :ref
-                ORDER BY (id = :ref) DESC, last_tested_at DESC LIMIT 1
+        ids = (
+            session.execute(
+                text("""
+                SELECT id FROM public.weaknesses WHERE id = :ref
+                UNION ALL
+                (SELECT id FROM public.weaknesses WHERE weakness_id = :ref LIMIT 2)
             """),
-            {"ref": ref[:MAX_TEXT]},
-        ).scalar()
+                {"ref": ref[:MAX_TEXT]},
+            )
+            .scalars()
+            .all()
+        )
+    # Its own id first; a weakness id on two rows names neither.
+    return ids[0] if ids and (ids[0] == ref or len(ids) == 1) else None
 
 
 def default_until(action_type: str) -> Optional[str]:

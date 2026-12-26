@@ -234,7 +234,7 @@ function TestTargets({
     autonomyApi
       .testTarget({ target: testing, ...(pick ? { tool } : {}) })
       .then(({ data: r }) =>
-        notify('ok', `Test of ${r.target} with ${r.tool} queued. Its hunt asks first in Approvals before it calls.`),
+        notify('ok', `Test of ${r.target} with ${r.tool} queued: a threat hunt starts on it shortly.`),
       )
       .catch((err) => notify('err', errorText(err, `The test of ${testing} did not start.`)))
       .finally(() => {
@@ -333,7 +333,7 @@ function TestTargets({
           <>
             <p>
               A threat hunt asks {pick ? 'the tool you choose' : (tools[0] ?? 'the bound tool')} to test this target,
-              searches retention for the steps of each weakness it proves, and proposes a block that ends in 14 days
+              searches retention for the steps of each weakness it proves, and can propose a block that ends in 14 days
               and a fix. Each waits in Approvals unless the autonomy ceiling lets it through.
             </p>
             {pick && (

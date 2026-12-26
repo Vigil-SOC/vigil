@@ -14,6 +14,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from core.integrations import bindings
+from core.reporting.kev_hunts import host_key
 from core.response import emulation
 from core.storage.intake_queue import insert_intake_trigger
 from core.workflows.enablement import is_enabled
@@ -40,8 +41,9 @@ def bound_tools() -> List[str]:
 
 def _subject(target: str) -> Optional[str]:
     """The target's Entity Key as a hunt subject, or None when it is not one."""
-    key = target.lower() if target.lower().startswith("agent:") else f"host:{target}"
-    return None if subject_refusal(key) else key
+    if target.lower().startswith("agent:"):
+        return None if subject_refusal(target.lower()) else target.lower()
+    return host_key(target) or None
 
 
 def queue(target: str, tool: Optional[str], person: Dict[str, str]) -> Dict[str, Any]:
@@ -53,7 +55,7 @@ def queue(target: str, tool: Optional[str], person: Dict[str, str]) -> Dict[str,
         raise TestRefused(
             409,
             "No tool is bound to weakness_test: bind one under Settings → "
-            "Limits & autonomy → Tools first",
+            "Limits & autonomy → Outside tools first",
         )
     listed = emulation.read_stored().listed_target(target or "")
     if listed is None:
