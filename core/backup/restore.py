@@ -1266,6 +1266,7 @@ def _record_restore(
     abandoned: dict | None,
     failure: BackupError | None,
     legacy: bool,
+    notice_error: str | None = None,
 ) -> None:
     """One trail entry, or today's config audit row when the trail is absent.
 
@@ -1295,6 +1296,8 @@ def _record_restore(
             if failure is not None:
                 payload[trail.OUTCOME] = trail.OUTCOME_FAILED
                 payload["reason"] = str(failure)
+            if notice_error is not None:
+                payload["notice"] = f"not sent: {notice_error}"
             # Poll's reset returns the newest entry with this action. Written
             # before the pause is set, so the gate never refuses it.
             entry = trail.append(session, payload, operator_text=actor)
@@ -1364,13 +1367,25 @@ def _settle_restored(
         failure = exc if isinstance(exc, BackupError) else BackupError(str(exc))
     # Apart from the key step: a failed key step still ends the sign-ins, and a
     # failed ending is still reported and recorded.
+    sessions_ended = False
     try:
-        ended, stopped = _end_restored_sessions(
-            created_at, apps_cleared, resets_needed, live_erased
-        )
+        ended, stopped = _end_restored_sessions()
+        sessions_ended = True
     except Exception as exc:
         ending = BackupError(f"could not end the restored sign-ins: {exc}")
         failure = BackupError(f"{failure}\n{ending}") if failure else ending
+    # The notice is its own step: the sign-ins are already ended, so a failed
+    # notice (e.g. an older users table read through the new model) is
+    # reported, not fatal.
+    notice_error: str | None = None
+    if sessions_ended:
+        try:
+            _tell_session_holders(
+                created_at, ended, stopped, apps_cleared, resets_needed, live_erased
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("could not tell the session managers about the restore")
+            notice_error = (str(exc).splitlines() or [repr(exc)])[0]
     try:
         _record_restore(
             snapshot_id,
@@ -1385,6 +1400,7 @@ def _settle_restored(
             abandoned,
             failure,
             legacy,
+            notice_error,
         )
     except BackupError:
         raise
@@ -1402,6 +1418,11 @@ def _settle_restored(
         f"runs stopped: {stopped}",
         "integration credentials and user accounts date from the backup",
     ]
+    if notice_error is not None:
+        lines.append(
+            "could not tell the holders of sessions.manage about the restore: "
+            f"{notice_error}"
+        )
     if apps_cleared:
         lines.insert(
             4, f"people who must set up their authenticator app: {apps_cleared}"
@@ -1419,15 +1440,10 @@ def _settle_restored(
     return lines
 
 
-def _end_restored_sessions(
-    created_at: str,
-    apps_cleared: int = 0,
-    resets_needed: int = 0,
-    live_erased: list[str] = (),
-) -> tuple[int, int]:
-    """End every open sign-in, stop every in-flight run, open the dormancy grace
-    and tell the holders of ``sessions.manage`` once; returns (sign-ins ended,
-    runs stopped).
+def _end_restored_sessions() -> tuple[int, int]:
+    """End every open sign-in, stop every in-flight run and open the dormancy
+    grace; returns (sign-ins ended, runs stopped). The caller tells the holders
+    of ``sessions.manage`` as a separate step.
 
     This host process may have no workers, Redis or orchestrator, so the runs are
     contained (``sign_in_runs.contain``): each gets its terminal in the ledger now,
@@ -1445,9 +1461,6 @@ def _end_restored_sessions(
             "they may count a reminder sent before it"
         ) from exc
     stopped = sign_in_runs.contain(runs, sign_in_runs.STOP_REASON)
-    _tell_session_holders(
-        created_at, ended, len(stopped), apps_cleared, resets_needed, live_erased
-    )
     return ended, len(stopped)
 
 
