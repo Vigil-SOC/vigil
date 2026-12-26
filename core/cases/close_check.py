@@ -129,16 +129,26 @@ def closer_kind() -> Optional[str]:
     return OUTSIDE if seal_caller() == SEAL_OUTSIDE else None
 
 
-def outside_refusal(items: List[Dict[str, Any]], over: bool) -> Optional[str]:
+def outside_refusal(
+    items: List[Dict[str, Any]], over: bool, console: bool = False
+) -> Optional[str]:
     """Why an outside close of the case is refused, or None when it goes ahead.
-    A part that couldn't be checked refuses even with ``OVER_FIELD``."""
+    A part that couldn't be checked refuses even with ``OVER_FIELD``. With
+    ``console`` (an outside /mcp client) open work refuses whatever ``over`` is,
+    and the message points to the console without naming the field."""
     unchecked = [i for i in items if i["kind"] == UNCHECKED]
     if unchecked:
         return (
             f"Not closed: {said(unchecked)}, so what the close would go over is "
             "unknown. Try again. Nothing was changed."
         )
-    if (open_ := holding(items)) and not over:
+    if (open_ := holding(items)) and (console or not over):
+        if console:
+            return (
+                f"Not closed: work is still open on the case: {said(open_)}. "
+                "A person closes over open work from the case's Close dialog, "
+                "which lists it. Nothing was changed."
+            )
         return (
             f"Not closed: work is still open on the case: {said(open_)}. Send "
             f"{OVER_FIELD}: true to close over it; live runs then stop and "
