@@ -129,8 +129,8 @@ from core.secrets import (
     delete_secret,
     get_secret,
     secret_write_failure_detail,
-    secret_writes_refused,
     set_secret,
+    state_dir_ephemeral,
 )
 from core.secrets_manager import get_secrets_manager
 from core.setup_steps import (
@@ -1629,7 +1629,7 @@ def set_integrations_config(
 
     # A per-pod state directory would keep the credential on one pod until it
     # restarts; refuse before anything is written.
-    if secret_writes_refused() and any(
+    if state_dir_ephemeral() and any(
         value
         for integration_id, raw_config in config.integrations.items()
         for value in split_secrets(integration_id, raw_config)[0].values()

@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from core.auth import trail_events
-from core.secrets_manager import get_secret, secret_writes_refused, set_secret
+from core.secrets_manager import get_secret, set_secret, state_dir_ephemeral
 
 KEY_SECRET = "VIGIL_PROOF_SIGNING_KEY"
 # The trail action for the key being made. Its stored name predates the key
@@ -61,7 +61,7 @@ def _private_key(
         stored = get_secret(KEY_SECRET)
         if stored:
             return Ed25519PrivateKey.from_private_bytes(base64.b64decode(stored))
-        if secret_writes_refused():
+        if state_dir_ephemeral():
             raise SigningKeyUnavailable(
                 f"No proof signing key: this Vigil can't store one. Set {KEY_SECRET} "
                 "(a base64 Ed25519 private key) in its environment."
