@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StringConstraints
 
 from core.audit import trail
-from core.auth.permissions import permission_gate
+from core.auth.permissions import covered, permission_gate
 from core.cases import case_trail
 from core.cases.agent_closure import close_channel
 from core.cases.closure import CHANNEL_COOKIE, ClosedByKind, FalsePositiveCause
@@ -311,6 +311,7 @@ _LINKS_TIMEOUT = 15.0
 
 
 @router.get("/{finding_id}/feed-links")
+@covered  # OpenCTI links, no identity values
 async def feed_match_links(
     finding_id: str,
     key: Annotated[str, Query(min_length=1, max_length=600)],

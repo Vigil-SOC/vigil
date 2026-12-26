@@ -464,6 +464,23 @@ def seed(tag: str) -> dict:
             )
         )
 
+    # A triage row for the open alert, and an approval on the open case: both
+    # name a seeded host in a title with no field beside it (#7128).
+    from core.response.approval_service import ActionType, ApprovalService
+    from core.storage.intake_queue import insert_intake_trigger
+
+    if insert_intake_trigger(kind="detection", finding_id=ids["open"]) is None:
+        sys.exit("::error::could not queue the triage row")
+    approval = ApprovalService().create_action(
+        ActionType.ISOLATE_HOST,
+        "Isolate WKS-0042",
+        "WKS-0042 logged on as CORP\\jsmith and reached 10.20.3.4",
+        "wks-0042",
+        "jsmith's host beaconed to fileserver01.corp.example",
+        [ids["open"]],
+        parameters={"case_id": cases["open"], "note": "adm-kowalski asked"},
+    )
+
     token = mcp_credential_service.mint(user_id, "leak check")
     run = tool_principal.mint(
         username, timedelta(minutes=10), person_id=principal, origin="person"
@@ -477,6 +494,7 @@ def seed(tag: str) -> dict:
         "internal": get_secret("AGENT_INTERNAL_TOKEN") or "",
         "findings": ids,
         "cases": cases,
+        "approval": approval.action_id,
         "hide_external_was": original,  # put back after pass 2
         "display": display,
         "password_display": password,
@@ -569,6 +587,7 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
     pool = {
         "finding_id": list(seeded["findings"].values()),
         "case_id": list(seeded["cases"].values()),
+        "action_id": [seeded["approval"]],
     }
     out = [path]
     for name in names:
@@ -951,7 +970,7 @@ def inside(routes: list) -> int:
 
     for who, token in (("session", session), ("API token", seeded["api_token"])):
         saw_findings, saw_evidence, refused, hiding = set(), 0, 0, 0
-        saw_external = False
+        saw_external = saw_triage = saw_approval = False
         for route in covered:
             for path in fill(route, seeded, True):
                 code, text = call("GET", path, token)
@@ -973,6 +992,10 @@ def inside(routes: list) -> int:
                         )
                 if code == 200 and leaked(text, [EXTERNAL]):
                     saw_external = True
+                if code == 200 and route == "/api/triage":
+                    saw_triage |= seeded["findings"]["open"] in text
+                if code == 200 and route.startswith("/api/approvals"):
+                    saw_approval |= seeded["approval"] in text
                 if code == 200:
                     saw_findings |= {
                         f for f in seeded["findings"].values() if f in text
@@ -998,6 +1021,11 @@ def inside(routes: list) -> int:
             errors.append(
                 f"{who}: the covered walk never saw {sorted(missing)}: it proves nothing"
             )
+        for seen, what in ((saw_triage, "triage row"), (saw_approval, "approval")):
+            if not seen:
+                errors.append(
+                    f"{who}: the covered walk never saw the seeded {what}: it proves nothing"
+                )
         if not saw_evidence:
             errors.append(
                 f"{who}: no covered reply held a raw event: it proves nothing"

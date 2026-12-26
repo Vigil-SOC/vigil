@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import covered, permission_gate
 from core.routing import Auth, RouterMeta
 from core.storage.database_data_service import get_database_data_service
 from core.threat_intel.mitre_lookup import TECHNIQUE_ID, iter_techniques, top_technique
@@ -74,6 +74,7 @@ class TimelineResponse(BaseModel):
 
 
 @router.get("/range", response_model=TimelineResponse)
+@covered(hides=True)
 def get_timeline_range(
     start: Optional[datetime] = Query(None, description="Start time (ISO format)"),
     end: Optional[datetime] = Query(None, description="End time (ISO format)"),

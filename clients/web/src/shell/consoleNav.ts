@@ -43,7 +43,7 @@ export const SCREEN_ROUTES: Partial<Record<ConsoleScreenKey, RouteKey>> = {
   dashboard: 'get /api/findings',
   detections: 'get /api/detection-rules/rules',
   health: 'get /api/processes',
-  // a hidden-identity person's Home is its Assigned to you card; needs-you is not covered
+  // a hidden-identity person's Home is its Assigned to you card; Needs you and Triage are covered too, each offered by its own can()
   home: 'get /api/cases',
   medic: 'get /api/medic/status',
   metrics: 'get /api/analytics',
