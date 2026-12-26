@@ -7776,6 +7776,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev/cves/{cve}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cve State
+         * @description One CVE's state: the catalogs listing it, the hosts carrying it per source,
+         *     whether a working rule names it, and its hunt. Host names need findings.read.
+         */
+        get: operations["get_api_kev_cves_cve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kev/download": {
         parameters: {
             query?: never;
@@ -7791,6 +7812,47 @@ export interface paths {
         put: operations["put_api_kev_download"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/site": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add To Site
+         * @description Put one CVE on This site's list with a reason and its source. The host read
+         *     starts once it is saved; the answer does not wait for it.
+         */
+        post: operations["post_api_kev_site"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/site/{cve}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove From Site
+         * @description Take one CVE off This site's list, with why. Refused for a run or an agent.
+         */
+        delete: operations["delete_api_kev_site_cve"];
         options?: never;
         head?: never;
         patch?: never;
@@ -20519,6 +20581,10 @@ export interface components {
             name: string;
             /** Newest */
             newest?: string | null;
+            /** Site */
+            site?: {
+                [key: string]: number;
+            } | null;
             /**
              * Stale
              * @default false
@@ -24890,6 +24956,20 @@ export interface components {
             /** Started At */
             started_at: string;
         };
+        /** SiteAdd */
+        SiteAdd: {
+            /** Cve */
+            cve: string;
+            /** Reason */
+            reason: string;
+            /** Source */
+            source: string;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "case" | "finding" | "vulnerability record" | "note";
+        };
         /**
          * SiteAgent
          * @description One agent of the agents read (#5660): declared, sighted, or both.
@@ -25530,6 +25610,11 @@ export interface components {
             source: string;
             /** Value */
             value: string;
+        };
+        /** SiteRemove */
+        SiteRemove: {
+            /** Why */
+            why: string;
         };
         /**
          * SiteRepository
@@ -41689,6 +41774,41 @@ export interface operations {
             };
         };
     };
+    get_api_kev_cves_cve: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                cve: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     put_api_kev_download: {
         parameters: {
             query?: never;
@@ -41711,6 +41831,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_kev_site: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteAdd"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_kev_site_cve: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                cve: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteRemove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

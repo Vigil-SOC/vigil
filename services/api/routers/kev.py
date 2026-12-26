@@ -3,19 +3,30 @@
 Read under ``platform.read`` so the Settings card shows read-only to everyone
 who sees Settings › Data & uploads. Every change is ``platform.write``, which
 asks "Confirm it's you" by itself (``STEP_UP``).
+
+``This site``'s list (#7368) takes one CVE at a time under ``ai_chat.use``, the
+permission a run needs, and anyone with that reads one CVE's state; host names
+need ``findings.read`` as well.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+import asyncio
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core import kev
-from core.auth.permissions import require_permission
+from core.auth import principals
+from core.auth.acting import principal_kind
+from core.auth.permissions import missing_permission, require_permission
+from core.deps import provide_process_health
+from core.platform.process_health import ProcessHealth
+from core.reporting import kev_cve
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
+from core.storage.unit_of_work import unit_of_work
 
 router = APIRouter()
 
@@ -54,6 +65,8 @@ class KevCatalog(BaseModel):
     download: KevDownload
     stale: bool = False
     stale_text: Optional[str] = None
+    # This site only: adds_by_people, adds_by_agents, removed.
+    site: Optional[dict[str, int]] = None
 
 
 class KevStatus(BaseModel):
@@ -71,7 +84,7 @@ class KevStatus(BaseModel):
     stale_text: Optional[str] = None
     shipped_date_released: str
     download: KevDownload
-    # CISA's first, then each added catalog.
+    # CISA's first, then each added catalog, then This site.
     catalogs: list[KevCatalog] = []
 
 
@@ -244,3 +257,83 @@ def remove_catalog(
     except kev.Refused as exc:
         raise _refused(exc) from None
     return kev.status(session)
+
+
+# --- This site's list and one CVE's state (#7368) ---------------------------------
+
+
+class SiteAdd(BaseModel):
+    cve: str
+    reason: str = Field(max_length=kev.MAX_REASON)
+    # Where the information came from; an id, or the note's text.
+    source_kind: Literal["case", "finding", "vulnerability record", "note"]
+    source: str = Field(max_length=2000)
+
+
+class SiteRemove(BaseModel):
+    why: str = Field(max_length=kev.MAX_REASON)
+
+
+def _kind(user: User, session) -> str:
+    """A person's own sign-in or token is a person; an agent's or a service account's is not."""
+    kind = principal_kind(user, session)
+    return kev.PERSON if kind in (principals.PERSON, None) else kev.AGENT
+
+
+@router.post("/site")
+def add_to_site(
+    body: SiteAdd,
+    session: UnitOfWorkSession,
+    user: User = Depends(require_permission("ai_chat.use")),
+) -> dict[str, Any]:
+    """Put one CVE on This site's list with a reason and its source. The host read
+    starts once it is saved; the answer does not wait for it."""
+    try:
+        return kev.site_add(
+            session,
+            body.cve,
+            user.principal_id,
+            body.reason,
+            body.source_kind,
+            body.source,
+            _kind(user, session),
+        )
+    except kev.Refused as exc:
+        raise _refused(exc) from None
+
+
+@router.delete("/site/{cve}")
+def remove_from_site(
+    cve: str,
+    body: SiteRemove,
+    session: UnitOfWorkSession,
+    user: User = Depends(require_permission("ai_chat.use")),
+) -> dict[str, Any]:
+    """Take one CVE off This site's list, with why. Refused for a run or an agent."""
+    try:
+        return kev.site_remove(
+            session, cve, user.principal_id, body.why, _kind(user, session)
+        )
+    except kev.Refused as exc:
+        raise _refused(exc) from None
+
+
+def _cve_state(cve: str, user_id: str, daemon: Optional[str]) -> dict[str, Any]:
+    with unit_of_work() as session:
+        names = missing_permission(user_id, "findings.read", session) is None
+        return kev_cve.state(session, cve, names, user_id, daemon)
+
+
+@router.get("/cves/{cve}")
+async def cve_state(
+    cve: str,
+    user: User = Depends(require_permission("ai_chat.use")),
+    processes: ProcessHealth = Depends(provide_process_health),
+) -> dict[str, Any]:
+    """One CVE's state: the catalogs listing it, the hosts carrying it per source,
+    whether a working rule names it, and its hunt. Host names need findings.read."""
+    daemon = (await processes.read())["daemon"]
+    try:
+        return await asyncio.to_thread(_cve_state, cve, user.user_id, daemon)
+    except kev.Refused as exc:
+        raise _refused(exc) from None

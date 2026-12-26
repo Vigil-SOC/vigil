@@ -12,6 +12,10 @@ An added catalog is one ``system_config`` row ``kev.catalog.<lower-case name>``
 holding a reduced copy (CISA-shaped, or a set of GCVE BCP-07 assertions through
 ``reduce_bcp07``), its address, download switch and last download. ``effective``
 is the one place catalogs merge: every consumer reads its ``vulnerabilities``.
+
+``This site`` (#7368) is the row ``kev.catalog.this site``: a log of one-CVE adds
+and removals by people and runs, and a BCP-07 ``copy`` computed from it, so it
+merges like any catalog. It has no file, address or download.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ COPY_LOCK = 59141
 FIELDS = ("cveID", "dateAdded", "knownRansomwareCampaignUse")
 CHANGED = "kev.copy_changed"
 CATALOG_CHANGED = "kev.catalog_changed"
+SITE_ADDED, SITE_REMOVED = "kev.site_added", "kev.site_removed"
 SHIPPED_SOURCE, UPLOADED, DOWNLOADED = "shipped", "uploaded", "downloaded"
 CATALOG_PREFIX = "kev.catalog."
 CISA_NAME, SITE_NAME = "CISA KEV", "This site"
@@ -63,6 +68,9 @@ RESERVED = {CISA_NAME.lower(), SITE_NAME.lower()}
 CISA_SHAPE, BCP07 = "cisa", "bcp-07"
 # Exploited true with no reason or ``confirmed`` acts; any other reason is held.
 ACTING = (None, "confirmed")
+PERSON, AGENT = "person", "agent"
+SOURCE_KINDS = ("case", "finding", "vulnerability record", "note")
+MAX_REASON = 500
 
 _CVE = re.compile(r"^CVE-\d{4}-\d{4,}$")
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -477,7 +485,7 @@ def _catalog_date(row: dict) -> Optional[str]:
 
 
 def _catalog_stale(row: dict) -> Optional[str]:
-    when = _catalog_date(row)
+    when = None if row.get("site") else _catalog_date(row)
     if when and is_stale(when):
         return (
             f"The {row['name']} catalog was last updated {_released(when):%Y-%m-%d}; "
@@ -667,7 +675,12 @@ def clean_name(name: Optional[str]) -> str:
 
 
 def _catalog(session: Session, name: str) -> tuple[str, dict]:
-    key = _key(" ".join((name or "").split()))
+    name = " ".join((name or "").split())
+    if name.lower() == SITE_NAME.lower():
+        raise Refused(
+            f"{SITE_NAME!r} takes one CVE at a time; it has no file or address"
+        )
+    key = _key(name)
     row = _row(session, key)
     if not row:
         raise Missing(f"There is no catalog named {name!r}")
@@ -788,6 +801,235 @@ def remove_catalog(session: Session, name: str, actor: str) -> None:
     )
 
 
+# --- This site: one CVE at a time (#7368) -------------------------------------------
+
+SITE_KEY = _key(SITE_NAME)
+
+
+def caller_kind(kind: str = PERSON) -> dict:
+    """A run when the bound claims name a run or an agent (a hunt's, an investigation's,
+    triage's or chat's), whatever person they act for; else ``kind`` as the door judged it.
+    """
+    from core.auth.tool_principal import current_claims
+
+    claims = current_claims()
+    if claims is not None and (claims.run_id or claims.agent_id):
+        return {"kind": AGENT, "run_id": claims.run_id, "agent_id": claims.agent_id}
+    return {"kind": kind}
+
+
+def _site(session: Session) -> dict:
+    """The row; on an install nobody has added to yet, the empty list it starts as."""
+    return _row(session, SITE_KEY) or {"name": SITE_NAME, "site": True, "log": []}
+
+
+def site_entries(row: dict) -> dict[str, dict]:
+    """Per CVE, its newest add, with ``removed`` set when a removal followed it."""
+    out: dict[str, dict] = {}
+    for e in row.get("log", []):
+        if e["act"] == "add":
+            out[e["cve"]] = {**e, "removed": None}
+        elif e["cve"] in out:
+            out[e["cve"]]["removed"] = e
+    return out
+
+
+def _site_copy(entries: dict[str, dict]) -> dict:
+    """The BCP-07 copy ``effective`` merges: each CVE added and not removed, confirmed."""
+    kept = [
+        {"cveID": cve, "reason": None, "date": e["at"]}
+        for cve, e in sorted(entries.items())
+        if not e["removed"]
+    ]
+    return {
+        "format": BCP07,
+        "sha256": "",
+        "assertions": len(kept),
+        "newest": max((e["date"] for e in kept), default=None),
+        "withdrawn": 0,
+        "unmatchable": 0,
+        "entries": kept,
+    }
+
+
+def _site_cve(cve: Optional[str]) -> str:
+    found = _cve(cve)
+    if found is None:
+        raise Refused(f"{str(cve)[:40]!r} is not a CVE ID (CVE-YYYY-NNNN)")
+    return found
+
+
+def _text(value: Optional[str], what: str, limit: int) -> str:
+    value = " ".join((value or "").split())
+    if not value:
+        raise Refused(f"An entry on {SITE_NAME}'s list needs {what}")
+    if len(value) > limit:
+        raise Refused(f"{what[0].upper()}{what[1:]} is at most {limit} characters")
+    return value
+
+
+def _save_site(session: Session, row: dict, event: dict, actor: str) -> dict:
+    entries = site_entries({"log": row["log"] + [event]})
+    copy = _site_copy(entries)
+    if event["act"] == "add":
+        _ceiling(
+            session,
+            _sources(
+                session, _cisa(session), skip=SITE_NAME.lower(), extra=(SITE_NAME, copy)
+            ),
+        )
+    now = event["at"]
+    value = {**row, "log": row["log"] + [event], "copy": copy}
+    value.update(arrived="added", arrived_at=now, arrived_by=actor)
+    _write(session, SITE_KEY, value, f"KEV catalog: {SITE_NAME}")
+    # The release fingerprint changes, so the pass this starts reads every source again.
+    _refresh_after_commit(session)
+    return entries[event["cve"]]
+
+
+def _host_read(read: bool) -> str:
+    """What the add's refresh does, in the answer's words. It is never waited for.
+    ``read``: another catalog listed the CVE already, so the sources read it already."""
+    from core.reporting import kev_hosts
+    from core.reporting.checks import KEV
+    from core.reporting.enablement import disabled_module_ids
+
+    if KEV.id in disabled_module_ids():
+        return "not started: the KEV module is switched off"
+    set_up = [label for s, label in kev_hosts.SOURCES.items() if kev_hosts._set_up(s)]
+    if not set_up:
+        return "not started: no host source is set up"
+    if read:
+        return (
+            f"not needed: {', '.join(set_up)} already read this CVE, which another "
+            "catalog lists. Read the CVE's state for the result"
+        )
+    return (
+        f"started: {', '.join(set_up)} will be read again for this CVE once the add "
+        "is saved; the add does not wait for it. Read the CVE's state for the result"
+    )
+
+
+def site_add(
+    session: Session,
+    cve: str,
+    actor: str,
+    reason: str,
+    source_kind: str,
+    source: str,
+    kind: str = PERSON,
+) -> dict:
+    """Put one CVE on ``This site``'s list; it acts as a confirmed entry. Refused for a
+    run when a person removed it; a person may add it back."""
+    cve = _site_cve(cve)
+    reason = _text(reason, "a reason", MAX_REASON)
+    if source_kind not in SOURCE_KINDS:
+        raise Refused(f"The source is one of: {', '.join(SOURCE_KINDS)}")
+    note = source_kind == "note"
+    source = _text(
+        source,
+        "the note's text" if note else f"the {source_kind}'s id",
+        2000 if note else 200,
+    )
+    by = caller_kind(kind)
+    _lock(session)
+    before = effective(session)
+    read = any(e["cveID"] == cve for e in before["vulnerabilities"] + before["held"])
+    row = _site(session)
+    current = site_entries(row).get(cve)
+    if current and not current["removed"]:
+        raise Exists(
+            f"{cve} is already on {SITE_NAME}'s list, added {current['at'][:10]}"
+        )
+    if current and by["kind"] == AGENT:
+        gone = current["removed"]
+        raise Refused(
+            f"A person removed {cve} from {SITE_NAME}'s list on {gone['at'][:10]} "
+            f"(why: {gone['why']}); an agent does not add it back, a person may"
+        )
+    event = {
+        "act": "add",
+        "cve": cve,
+        "by": actor,
+        **by,
+        "at": _iso(datetime.now(timezone.utc)),
+    }
+    event.update(
+        reason=reason, source={"kind": source_kind, ("text" if note else "id"): source}
+    )
+    added = _save_site(session, row, event, actor)
+    trail_events.record(
+        session,
+        SITE_ADDED,
+        actor=actor,
+        catalog=SITE_NAME,
+        cve=cve,
+        by_kind=by["kind"],
+        run_id=by.get("run_id"),
+        agent_id=by.get("agent_id"),
+        source_kind=source_kind,
+    )
+    entry = next(e for e in effective(session)["vulnerabilities"] if e["cveID"] == cve)
+    return {
+        "cve": cve,
+        "added": _site_view(session, added),
+        "catalogs": [c["name"] for c in entry["catalogs"]],
+        "host_read": _host_read(read),
+    }
+
+
+def site_remove(
+    session: Session, cve: str, actor: str, why: str, kind: str = PERSON
+) -> dict:
+    """Take one CVE off ``This site``'s list, with why. Only a person does."""
+    cve = _site_cve(cve)
+    why = _text(why, "why it is removed", MAX_REASON)
+    if caller_kind(kind)["kind"] == AGENT:
+        raise Refused(f"Only a person removes an entry from {SITE_NAME}'s list")
+    _lock(session)
+    row = _site(session)
+    current = site_entries(row).get(cve)
+    if not current or current["removed"]:
+        raise Missing(f"{cve} is not on {SITE_NAME}'s list")
+    event = {
+        "act": "remove",
+        "cve": cve,
+        "by": actor,
+        "at": _iso(datetime.now(timezone.utc)),
+        "why": why,
+    }
+    removed = _save_site(session, row, event, actor)
+    trail_events.record(session, SITE_REMOVED, actor=actor, catalog=SITE_NAME, cve=cve)
+    return {"cve": cve, "entry": _site_view(session, removed)}
+
+
+def _site_view(session: Session, entry: dict) -> dict:
+    """One CVE's add (and removal) for an answer: who by name, and whether a person or a run."""
+    out = {
+        "added_by": _name(session, entry["by"]),
+        "added_by_kind": entry["kind"],
+        "run_id": entry.get("run_id"),
+        "agent_id": entry.get("agent_id"),
+        "added_at": entry["at"],
+        "reason": entry["reason"],
+        "source": entry["source"],
+        "removed": None,
+    }
+    if gone := entry.get("removed"):
+        out["removed"] = {
+            "by": _name(session, gone["by"]),
+            "at": gone["at"],
+            "why": gone["why"],
+        }
+    return out
+
+
+def site_entry(session: Session, cve: str) -> Optional[dict]:
+    """``This site``'s newest add of ``cve`` (and its removal, if any), or None."""
+    found = site_entries(_site(session)).get(cve)
+    return _site_view(session, found) if found else None
+
+
 # --- status -------------------------------------------------------------------------
 
 
@@ -842,6 +1084,18 @@ def _catalog_status(session: Session, row: dict) -> dict:
         "download": _download_state(session, row),
         "stale": stale is not None,
         "stale_text": stale,
+        "site": _site_counts(row) if row.get("site") else None,
+    }
+
+
+def _site_counts(row: dict) -> dict:
+    """``This site``'s adds by people and by runs, and the entries a person removed."""
+    log = row.get("log", [])
+    adds = [e for e in log if e["act"] == "add"]
+    return {
+        "adds_by_people": sum(e["kind"] == PERSON for e in adds),
+        "adds_by_agents": sum(e["kind"] == AGENT for e in adds),
+        "removed": sum(1 for e in site_entries(row).values() if e["removed"]),
     }
 
 
@@ -883,7 +1137,10 @@ def status(session: Session) -> dict:
         "stale_text": cisa["stale_text"],
         "shipped_date_released": shipped()["dateReleased"],
         "download": state,
-        "catalogs": [cisa] + [_catalog_status(session, r) for r in _catalogs(session)],
+        # CISA's first, the added catalogs, then This site, which every install has.
+        "catalogs": [cisa]
+        + [_catalog_status(session, r) for r in _catalogs(session) if not r.get("site")]
+        + [_catalog_status(session, _site(session))],
     }
 
 
