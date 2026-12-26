@@ -948,6 +948,10 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "reported weaknesses on targets not listed for weakness tests: "
     f"{', '.join(p.get('targets') or []) or 'unknown'}"
     + (f" (run {p['run_id']})" if p.get("run_id") else ""),
+    "weakness.recorded": lambda p: f"Stored {p.get('proven') or 0} proven "
+    f"weakness{'' if p.get('proven') == 1 else 'es'} of {p.get('target') or 'a target'} "
+    f"from {p.get('tool') or 'a weakness test'}"
+    + (f" (run {p['run_id']})" if p.get("run_id") else ""),
     "detections.rule_staged": _staged,
     # Engagements (core/detections/engagements.py)
     "engagement.recorded": lambda p: f"Recorded engagement {p.get('name') or ''}".strip(),

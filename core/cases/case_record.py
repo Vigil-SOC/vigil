@@ -172,6 +172,7 @@ _ASKED = {
     "lookup_indicators": "Looked up in threat intel",
     "list_rss_entries": "Read RSS feed entries",
     "read_vulnerability_record": "Read the vulnerability record",
+    "list_weaknesses": "Read the proven weaknesses",
     "recall_entity": "Recalled from memory",
     "validate_hypothesis": "Put up for a verdict",
     "conclude_hunt": "Asked to conclude the hunt",

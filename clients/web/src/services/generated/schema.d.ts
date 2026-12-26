@@ -13166,6 +13166,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/weaknesses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Weaknesses */
+        get: operations["get_api_v1_weaknesses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows": {
         parameters: {
             query?: never;
@@ -27593,6 +27610,48 @@ export interface components {
             } | null;
             /** User Id */
             user_id: string;
+        };
+        /** Weakness */
+        Weakness: {
+            /** Act Ids */
+            act_ids: string[];
+            /** Case Id */
+            case_id?: string | null;
+            /** Change */
+            change?: string | null;
+            /** Engagement Id */
+            engagement_id?: string | null;
+            /** First Proven At */
+            first_proven_at: string;
+            /** History */
+            history: {
+                [key: string]: unknown;
+            }[];
+            /** Id */
+            id: string;
+            /** Last Tested At */
+            last_tested_at: string;
+            /** State */
+            state: string;
+            /** Steps */
+            steps: {
+                [key: string]: unknown;
+            }[];
+            /** Target */
+            target: string;
+            /** Title */
+            title?: string | null;
+            /** Tool */
+            tool: string;
+            /** Weakness Id */
+            weakness_id: string;
+        };
+        /** WeaknessList */
+        WeaknessList: {
+            /** Count */
+            count: number;
+            /** Weaknesses */
+            weaknesses: components["schemas"]["Weakness"][];
         };
         /**
          * WebAuthnOptions
@@ -51374,6 +51433,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnerabilityRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_weaknesses: {
+        parameters: {
+            query?: {
+                /** @description One listed target, ignoring case */
+                target?: string | null;
+                /** @description One state */
+                state?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeaknessList"];
                 };
             };
             /** @description Validation Error */

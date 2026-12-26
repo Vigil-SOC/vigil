@@ -113,13 +113,37 @@ def _name(value: Any) -> str:
     return name
 
 
-def _scope(selectors: Sequence[Any], emulation_hosts: Sequence[Any] = ()) -> List[str]:
+def _scope(
+    selectors: Sequence[Any],
+    emulation_hosts: Sequence[Any] = (),
+    test_targets: Sequence[Any] = (),
+) -> List[str]:
     """Stored-form selectors; each listed emulation host adds its ``host:`` key
-    and an ``ip:`` key per address listed for it. ``ValueError`` names a bad one."""
+    and an ``ip:`` key per address listed for it. Each listed test target (#7381)
+    adds its ``agent:`` key, or its ``host:`` (``ip:`` for an address) key and
+    the addresses listed for it. ``ValueError`` names a bad one."""
     from core.response.emulation import read_emulation
     from core.site import parse_selector
 
     out = [parse_selector(str(s)) for s in selectors or ()]
+    if test_targets:
+        emulation = read_emulation()
+        for target in test_targets:
+            listed = emulation.listed_target(str(target))
+            if listed is None:
+                raise ValueError(
+                    f"target {target!r} is not listed for weakness tests "
+                    f"(listed: {', '.join(emulation.test_targets) or 'none'})"
+                )
+            if listed.lower().startswith("agent:"):
+                out.append(parse_selector(listed))
+                continue
+            # A step may name an address target as its hostname or its address.
+            out.append(parse_selector(f"host:{listed}"))
+            address = normal_address(listed)
+            if address:
+                out.append(parse_selector(f"ip:{address}"))
+            out += [parse_selector(f"ip:{a}") for a in emulation.addresses_of(listed)]
     if emulation_hosts:
         emulation = read_emulation()
         for host in emulation_hosts:
@@ -133,7 +157,9 @@ def _scope(selectors: Sequence[Any], emulation_hosts: Sequence[Any] = ()) -> Lis
             out += [parse_selector(f"ip:{a}") for a in emulation.addresses_of(listed)]
     out = list(dict.fromkeys(out))
     if not out:
-        raise ValueError("scope must name at least one selector or emulation host")
+        raise ValueError(
+            "scope must name at least one selector, emulation host or test target"
+        )
     if len(out) > MAX_SELECTORS:
         raise ValueError(
             f"scope has {len(out)} selectors; the limit is {MAX_SELECTORS}"
@@ -264,6 +290,7 @@ def _draft(
     scope: Sequence[Any] = (),
     attacker: Sequence[Any] = (),
     emulation_hosts: Sequence[Any] = (),
+    test_targets: Sequence[Any] = (),
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
     """Each field in its stored form, and each refused field's reason, in the
     order record() names them. Emulation hosts are refused under ``scope``."""
@@ -284,7 +311,7 @@ def _draft(
             _check_window(values["start"], values["end"])
         except ValueError as e:
             errors["end"] = str(e)
-    field("scope", _scope, scope, emulation_hosts)
+    field("scope", _scope, scope, emulation_hosts, test_targets)
     field("attacker", _attacker, attacker)
     return values, errors
 
@@ -318,10 +345,13 @@ def record(
     scope: Sequence[Any] = (),
     attacker: Sequence[Any] = (),
     emulation_hosts: Sequence[Any] = (),
+    test_targets: Sequence[Any] = (),
 ) -> Dict[str, Any]:
     """Record an engagement. The answer names every crown jewel its scope
     touches; none is refused."""
-    values, errors = _draft(name, start, end, scope, attacker, emulation_hosts)
+    values, errors = _draft(
+        name, start, end, scope, attacker, emulation_hosts, test_targets
+    )
     if errors:
         raise ValueError(next(iter(errors.values())))
     name, starts, ends = values["name"], values["start"], values["end"]

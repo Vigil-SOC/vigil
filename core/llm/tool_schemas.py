@@ -1348,6 +1348,38 @@ THREAT_INTEL_TOOLS = [
             "required": ["cve"],
         },
     },
+    # Weaknesses a weakness_test tool proved (#7381): core/detections/weaknesses.py.
+    {
+        "name": "list_weaknesses",
+        "description": (
+            "Weaknesses an outside weakness test proved on a listed target, the "
+            "most recently tested first: tool, its weakness id, target (a "
+            "hostname or an agent: Entity Key), title, change, steps, state "
+            "(proven, blocked, fixed, closed, reopened, unknown) with the history "
+            "of each state's time and source, and the engagement that scored "
+            "its steps. Not-proven results are never stored."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Only this listed target, ignoring case",
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "proven",
+                        "blocked",
+                        "fixed",
+                        "closed",
+                        "reopened",
+                        "unknown",
+                    ],
+                },
+            },
+        },
+    },
 ]
 
 # Episodic memory (#732). Reading it is a backend tool rather than an MCP server

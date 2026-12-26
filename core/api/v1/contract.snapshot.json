@@ -8575,6 +8575,57 @@
         "title": "OpenCTIListedValue",
         "type": "object"
       },
+      "OpenCTIOutgoing": {
+        "description": "The text as OpenCTI will receive it (#7248).",
+        "properties": {
+          "contexts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OpenCTIOutgoingContext"
+            },
+            "title": "Contexts",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "summary"
+        ],
+        "title": "OpenCTIOutgoing",
+        "type": "object"
+      },
+      "OpenCTIOutgoingContext": {
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "ioc_id": {
+            "title": "Ioc Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ioc_id"
+        ],
+        "title": "OpenCTIOutgoingContext",
+        "type": "object"
+      },
       "OpenCTIReport": {
         "properties": {
           "name": {
@@ -8633,6 +8684,16 @@
             "title": "Default Marking",
             "type": "string"
           },
+          "hidden_out": {
+            "default": 0,
+            "title": "Hidden Out",
+            "type": "integer"
+          },
+          "identities_hidden": {
+            "default": false,
+            "title": "Identities Hidden",
+            "type": "boolean"
+          },
           "listed": {
             "default": [],
             "items": {
@@ -8662,6 +8723,16 @@
             },
             "title": "Offered Ioc Ids",
             "type": "array"
+          },
+          "outgoing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenCTIOutgoing"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "refused": {
             "anyOf": [
@@ -10837,6 +10908,140 @@
           "read_at"
         ],
         "title": "VulnerabilitySource",
+        "type": "object"
+      },
+      "Weakness": {
+        "properties": {
+          "act_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Act Ids",
+            "type": "array"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          },
+          "engagement_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engagement Id"
+          },
+          "first_proven_at": {
+            "title": "First Proven At",
+            "type": "string"
+          },
+          "history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_tested_at": {
+            "title": "Last Tested At",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "weakness_id": {
+            "title": "Weakness Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tool",
+          "weakness_id",
+          "target",
+          "steps",
+          "state",
+          "history",
+          "act_ids",
+          "first_proven_at",
+          "last_tested_at"
+        ],
+        "title": "Weakness",
+        "type": "object"
+      },
+      "WeaknessList": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "weaknesses": {
+            "items": {
+              "$ref": "#/components/schemas/Weakness"
+            },
+            "title": "Weaknesses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "weaknesses",
+          "count"
+        ],
+        "title": "WeaknessList",
         "type": "object"
       },
       "WorkflowDetailResponse": {
@@ -16611,6 +16816,103 @@
         "summary": "Get Vulnerability",
         "tags": [
           "vulnerabilities"
+        ]
+      }
+    },
+    "/api/v1/weaknesses": {
+      "get": {
+        "operationId": "get_api_v1_weaknesses",
+        "parameters": [
+          {
+            "description": "One listed target, ignoring case",
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One listed target, ignoring case",
+              "title": "Target"
+            }
+          },
+          {
+            "description": "One state",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One state",
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeaknessList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Weaknesses",
+        "tags": [
+          "weaknesses"
         ]
       }
     },

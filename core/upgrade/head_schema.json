@@ -2841,6 +2841,11 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column engagements.test_key": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column entity_facts.case_id": {
   "default": null,
   "nullable": true,
@@ -6156,6 +6161,86 @@
   "nullable": false,
   "type": "character varying(100)"
  },
+ "column weaknesses.act_ids": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column weaknesses.case_id": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(50)"
+ },
+ "column weaknesses.change": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column weaknesses.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column weaknesses.engagement_id": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(36)"
+ },
+ "column weaknesses.first_proven_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column weaknesses.history": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column weaknesses.id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column weaknesses.last_tested_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column weaknesses.state": {
+  "default": "'proven'::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column weaknesses.steps": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column weaknesses.target": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column weaknesses.title": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column weaknesses.tool": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column weaknesses.updated_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column weaknesses.weakness_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column workflow_run_phases.agent_id": {
   "default": null,
   "nullable": false,
@@ -6651,6 +6736,11 @@
  "constraint users.users_role_id_fkey": "FOREIGN KEY (role_id) REFERENCES roles(role_id)",
  "constraint users.users_slack_user_id_key": "UNIQUE (slack_user_id)",
  "constraint users.users_username_key": "UNIQUE (username)",
+ "constraint weaknesses.weaknesses_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE SET NULL",
+ "constraint weaknesses.weaknesses_engagement_id_fkey": "FOREIGN KEY (engagement_id) REFERENCES engagements(engagement_id) ON DELETE SET NULL",
+ "constraint weaknesses.weaknesses_key": "UNIQUE (tool, weakness_id, target)",
+ "constraint weaknesses.weaknesses_pkey": "PRIMARY KEY (id)",
+ "constraint weaknesses.weaknesses_state_check": "CHECK ((state = ANY (ARRAY['proven'::text, 'blocked'::text, 'fixed'::text, 'closed'::text, 'reopened'::text, 'unknown'::text])))",
  "constraint workflow_run_phases.workflow_run_phases_pkey": "PRIMARY KEY (run_id, phase_id)",
  "constraint workflow_run_phases.workflow_run_phases_run_id_fkey": "FOREIGN KEY (run_id) REFERENCES workflow_runs(run_id) ON DELETE CASCADE",
  "constraint workflow_run_phases.workflow_run_phases_status_check": "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying, 'skipped'::character varying, 'pending_approval'::character varying])::text[])))",
@@ -6848,6 +6938,7 @@
  "index directory_groups_pkey": "CREATE UNIQUE INDEX directory_groups_pkey ON public.directory_groups USING btree (group_id)",
  "index directory_pending_pkey": "CREATE UNIQUE INDEX directory_pending_pkey ON public.directory_pending USING btree (pending_id)",
  "index dismissal_samples_pkey": "CREATE UNIQUE INDEX dismissal_samples_pkey ON public.dismissal_samples USING btree (finding_id)",
+ "index engagements_test_key_idx": "CREATE UNIQUE INDEX engagements_test_key_idx ON public.engagements USING btree (test_key) WHERE (test_key IS NOT NULL)",
  "index entity_facts_pkey": "CREATE UNIQUE INDEX entity_facts_pkey ON public.entity_facts USING btree (id)",
  "index entity_links_pkey": "CREATE UNIQUE INDEX entity_links_pkey ON public.entity_links USING btree (id)",
  "index episodic_coverage_entries_pkey": "CREATE UNIQUE INDEX episodic_coverage_entries_pkey ON public.episodic_coverage_entries USING btree (id)",
@@ -7148,6 +7239,9 @@
  "index users_principal_id_key": "CREATE UNIQUE INDEX users_principal_id_key ON public.users USING btree (principal_id)",
  "index users_slack_user_id_key": "CREATE UNIQUE INDEX users_slack_user_id_key ON public.users USING btree (slack_user_id)",
  "index users_username_key": "CREATE UNIQUE INDEX users_username_key ON public.users USING btree (username)",
+ "index weaknesses_key": "CREATE UNIQUE INDEX weaknesses_key ON public.weaknesses USING btree (tool, weakness_id, target)",
+ "index weaknesses_last_tested_idx": "CREATE INDEX weaknesses_last_tested_idx ON public.weaknesses USING btree (last_tested_at DESC)",
+ "index weaknesses_pkey": "CREATE UNIQUE INDEX weaknesses_pkey ON public.weaknesses USING btree (id)",
  "index workflow_run_phases_pkey": "CREATE UNIQUE INDEX workflow_run_phases_pkey ON public.workflow_run_phases USING btree (run_id, phase_id)",
  "index workflow_runs_pkey": "CREATE UNIQUE INDEX workflow_runs_pkey ON public.workflow_runs USING btree (run_id)",
  "relation agent_directives": {
@@ -10279,6 +10373,28 @@
   "sequence": null
  },
  "relation users": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation weaknesses": {
   "acl": [
    "app:DELETE",
    "app:INSERT",
