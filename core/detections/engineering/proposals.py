@@ -409,10 +409,12 @@ def _target_proof(
     row = next(
         (s for s in evidence.get("siems") or () if s.get("siem") == target), None
     )
-    name = target.title()
+    name = siem_replay.siem_name(target)
     if row is None:
         return None, f"{name} was not read."
     if "hits" not in row:
+        if row.get("skipped"):
+            return None, f"{name} was not read: {row['skipped']}."
         if row.get("deferred"):
             return None, f"{name} was not read: {row['deferred']}."
         return None, f"{name} could not be read: {row.get('error') or 'no result'}"

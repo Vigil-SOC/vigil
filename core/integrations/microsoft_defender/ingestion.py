@@ -300,16 +300,23 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             self.access_token = self._exchange(_GRAPH_SCOPE, timeout)
         return self.access_token
 
-    def hunting_query(self, query: str, timeout: float) -> List[Any]:
+    def hunting_query(
+        self, query: str, timeout: float, timespan: Optional[str] = None
+    ) -> List[Any]:
         """The ``results`` rows of one Graph advanced-hunting query (#5918),
-        column names as Graph sent them. Needs ThreatHunting.Read.All. Logs
-        nothing from the body. Raises ``MachineReadError``."""
+        column names as Graph sent them. ``timespan`` is Graph's ``Timespan``
+        (ISO 8601, e.g. ``<start>/<end>``); unset, Graph reads its default 30 days.
+        Needs ThreatHunting.Read.All. Logs nothing from the body. Raises
+        ``MachineReadError``."""
         token = self.graph_token(timeout)
+        body: Dict[str, str] = {"Query": query}
+        if timespan:
+            body["Timespan"] = timespan
         try:
             response = httpx.post(
                 _HUNTING_URL,
                 headers={"Authorization": f"Bearer {token}"},
-                json={"Query": query},
+                json=body,
                 timeout=timeout,
                 follow_redirects=_FOLLOW_REDIRECTS,
             )
