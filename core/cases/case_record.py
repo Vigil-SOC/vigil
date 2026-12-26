@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Sequence
 
+from core.audit.words import CHALLENGE_FOLLOWUP_EVENTS
 from core.auth import principals
 from core.auth.hidden_author import AUTHOR_HIDDEN_WORD
 from core.call_view_frozen import rows_in
@@ -806,6 +807,11 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
         "ended",
     ):
         return _join(text, f"Reason: {beside}" if beside else None)
+    if (
+        action == "case.challenge"
+        and (entry.get("payload") or {}).get("event") in CHALLENGE_FOLLOWUP_EVENTS
+    ):
+        return _join(text, beside)  # who was told, or why a send failed
     if action == "case.challenge":
         # The evidence, and the alerts it cites (#7005).
         ids = (entry.get("payload") or {}).get("finding_ids")

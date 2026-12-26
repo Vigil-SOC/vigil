@@ -180,6 +180,26 @@ class ChallengeEndedView(BaseModel):
     at: Optional[str] = None
 
 
+class ChallengeFollowupView(BaseModel):
+    """Who a challenge told, and its follow-up (#7142): when it is due or went
+    out, whether late, its PagerDuty page, and what failed."""
+
+    told: List[str] = []
+    told_at: OptDateTime = None
+    # Nobody could be told; nobody counts as the SOC lead.
+    nobody: bool = False
+    no_lead: bool = False
+    send_failed: int = 0
+    due_at: OptDateTime = None
+    followed_up_at: OptDateTime = None
+    followed_up_late: bool = False
+    page: Optional[str] = None
+    page_error: Optional[str] = None
+    resolve_error: Optional[str] = None
+    # Only while a follow-up is yet to come.
+    paging_on: Optional[bool] = None
+
+
 class ChallengeView(BaseModel):
     """An agent's challenge to a person's conclusion (#7005), and any answer."""
 
@@ -196,6 +216,7 @@ class ChallengeView(BaseModel):
     finding_ids: List[str] = []
     runs: List[str] = []
     answered: Optional[ChallengeAnswerView] = None
+    followup: Optional[ChallengeFollowupView] = None
 
 
 class CarriedChallenge(BaseModel):
@@ -207,6 +228,7 @@ class CarriedChallenge(BaseModel):
     conclusion: Optional[str] = None
     stood_category: Optional[str] = None
     raised_at: Optional[str] = None
+    followup: Optional[ChallengeFollowupView] = None
 
 
 class ChallengeAnswerResponse(BaseModel):

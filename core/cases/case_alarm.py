@@ -52,6 +52,9 @@ logger = logging.getLogger(__name__)
 
 ACTION = "case.alarm"
 KIND = "case_alarm"
+# A challenge's follow-up (#7142) is entries of its own ``case.challenge`` action.
+CHALLENGE_ACTION = "case.challenge"
+CHALLENGE_KIND = "case_challenge"
 FINAL = ("closed", "cleared")
 OWED, UNCLAIMED, HELD = "owed", "unclaimed", "held"
 INVESTIGATED = "An investigation concluded malicious and the review upheld it"
@@ -121,27 +124,39 @@ def _link(case_id: str) -> str:
     return f"/cases?case={quote(case_id, safe='')}"
 
 
-def _append(session: Session, case_id: str, event: str, text=None, **fields) -> None:
-    """One ``case.alarm`` entry with the system as actor. Names go beside the hash."""
+def _append(
+    session: Session, case_id: str, event: str, text=None, *, action=ACTION, **fields
+) -> None:
+    """One ``case.alarm`` entry (a challenge's, ``case.challenge``) with the system
+    as actor. Names go beside the hash."""
     if not trail.in_use(session):
         return
-    payload = {trail.ACTION: ACTION, trail.ACTOR: trail.SYSTEM, "case_id": case_id}
+    payload = {trail.ACTION: action, trail.ACTOR: trail.SYSTEM, "case_id": case_id}
     payload.update(
         {"event": event, **{k: v for k, v in fields.items() if v is not None}}
     )
     trail.append(session, payload, operator_text=text)
 
 
-def _people(session: Session, case: Case, owner: Optional[str]):
-    """``(owner, team, leads)`` principal ids, each a reader of the case: the
-    current owner, the team's active members who could claim it, and every
-    teams.manage holder."""
+def _people(
+    session: Session,
+    case: Case,
+    owner: Optional[str],
+    also: Optional[Case] = None,
+):
+    """``(owner, team, leads)`` principal ids, each a reader of the case (and of
+    ``also``, a merged challenge's source): the current owner, the team's active
+    members who could claim it, and every teams.manage holder."""
     from core.auth.permissions import holders, missing_permission
     from core.cases.assignee import CURRENT, owner_states, principal_reads_case
     from core.teams import members_of
 
     def reads(principal: Optional[str]) -> bool:
-        return bool(principal) and principal_reads_case(case, principal, session)
+        return bool(principal) and all(
+            principal_reads_case(one, principal, session)
+            for one in (case, also)
+            if one is not None
+        )
 
     mine: list[str] = []
     if owner and _current_member(session, owner, case.team_id):
@@ -203,8 +218,6 @@ def _send(
     """Write one bell notice per recipient in this transaction. Never the title or
     alert text. Returns the ids to mail after commit. ``followup`` (its
     ``minutes`` and ``late``) tells owner, team and SOC lead at once instead."""
-    from core.platform.notices import notify
-
     severity = f"Severity: {(case.priority or 'unknown').lower()}."
     if followup is not None:
         principals, lead = _followup_recipients(session, case, owner)
@@ -225,6 +238,42 @@ def _send(
     if not principals:
         _append(session, case.case_id, "no_recipient", **(followup or {}))
         return []
+    sent, told = _deliver(
+        session,
+        case.case_id,
+        principals,
+        _append,
+        kind=KIND,
+        title=f"Confirmed attack on case {case.case_id}",
+        message=message,
+        link=_link(case.case_id),
+        # The case id lives in the metadata: a row with a case column
+        # is hidden from the bell.
+        metadata={"case_id": case.case_id, "run_id": run_id},
+    )
+    event = "followed_up" if followup is not None else "notified"
+    _append(
+        session,
+        case.case_id,
+        event if told else "no_recipient",
+        _names(session, told),
+        who=who,
+        principals=told,
+        run_id=run_id,
+        **(followup or {}),
+    )
+    alarm["notices"] = list(alarm.get("notices") or []) + sent
+    return sent
+
+
+def _deliver(
+    session: Session, case_id: str, principals: list[str], append, **notice
+) -> tuple[list[int], list[str]]:
+    """One bell notice per principal in this transaction: ``(notice ids to mail
+    after commit, who got one)``. A failed send is an entry of its own and blocks
+    nothing; a principal who may not read the case gets none."""
+    from core.platform.notices import notify
+
     sent: list[int] = []
     told: list[str] = []
     for principal in principals:
@@ -232,22 +281,16 @@ def _send(
             with session.begin_nested():
                 notice_id = notify(
                     principal,
-                    KIND,
-                    f"Confirmed attack on case {case.case_id}",
-                    message,
-                    link=_link(case.case_id),
                     priority="high",
-                    # The case id lives in the metadata: a row with a case column
-                    # is hidden from the bell.
-                    metadata={"case_id": case.case_id, "run_id": run_id},
                     session=session,
-                    about_case=case.case_id,
+                    about_case=case_id,
+                    **notice,
                 )
         except Exception as exc:  # noqa: BLE001 - one failed send blocks nothing
-            logger.exception("alarm notice on %s not written", case.case_id)
-            _append(
+            logger.exception("notice on %s not written", case_id)
+            append(
                 session,
-                case.case_id,
+                case_id,
                 "send_failed",
                 principal=principal,
                 error=type(exc).__name__,
@@ -256,24 +299,19 @@ def _send(
         if notice_id is not None:
             sent.append(notice_id)
             told.append(principal)
+    return sent, told
+
+
+def _names(session: Session, principals: list[str]) -> Optional[str]:
+    """The usernames of ``principals``, for beside the hash."""
     names = dict(
         session.execute(
-            select(User.principal_id, User.username).where(User.principal_id.in_(told))
+            select(User.principal_id, User.username).where(
+                User.principal_id.in_(principals)
+            )
         ).all()
     )
-    event = "followed_up" if followup is not None else "notified"
-    _append(
-        session,
-        case.case_id,
-        event if told else "no_recipient",
-        ", ".join(names.get(p, p) for p in told) or None,
-        who=who,
-        principals=told,
-        run_id=run_id,
-        **(followup or {}),
-    )
-    alarm["notices"] = list(alarm.get("notices") or []) + sent
-    return sent
+    return ", ".join(names.get(p, p) for p in principals) or None
 
 
 def _start_timer(session: Session, alarm: dict) -> None:
@@ -537,6 +575,31 @@ def due_at(alarm: dict, minutes: int) -> Optional[datetime]:
     return start + timedelta(minutes=minutes) if start and minutes > 0 else None
 
 
+def _was_late(
+    due: datetime, now: datetime, interval: int, previous: Optional[datetime]
+) -> bool:
+    """Late: no tick of this daemon ran after it fell due (it was down), not a
+    due time a lowered setting moved into the past."""
+    return (now - due).total_seconds() > interval and (
+        previous is None or previous < due
+    )
+
+
+def _followed_up(state: dict, now: datetime, late: bool, paging: bool, prefix: str):
+    """A follow-up went out: the timer is spent, the wait begins, and the page
+    before it is owed a resolve and a new one opened. Whether it pages."""
+    state["timer_at"], state["waiting"] = None, True
+    state["followups"] = int(state.get("followups") or 0) + 1
+    state["followed"] = {"at": now.isoformat(), "late": late}
+    _retire_page(state)
+    state["page"] = (
+        {"key": f"{prefix}{uuid4().hex}", "state": "owed"}
+        if paging
+        else {"state": "off"}
+    )
+    return paging
+
+
 def _free(session: Session, case_id: str) -> bool:
     """Lock the case unless another write holds it: the tick skips it then."""
     return (
@@ -598,11 +661,7 @@ def _tick_case(
     now = utcnow()
     if now < due:
         return None
-    # Late: no tick of this daemon ran after it fell due (it was down), not a
-    # due time a lowered setting moved into the past.
-    late = (now - due).total_seconds() > interval and (
-        previous is None or previous < due
-    )
+    late = _was_late(due, now, interval, previous)
     sent = _send(
         session,
         case,
@@ -613,14 +672,7 @@ def _tick_case(
         # "late" itself is a reserved trail key.
         followup={"minutes": minutes, "sent_late": late or None},
     )
-    alarm["timer_at"], alarm["waiting"] = None, True
-    alarm["followups"] = int(alarm.get("followups") or 0) + 1
-    alarm["followed"] = {"at": now.isoformat(), "late": late}
-    _retire_page(alarm)
-    if paging:
-        alarm["page"] = {"key": f"vigil-alarm-{uuid4().hex}", "state": "owed"}
-    else:
-        alarm["page"] = {"state": "off"}
+    if not _followed_up(alarm, now, late, paging, "vigil-alarm-"):
         _append(session, case_id, "not_paged")
     _owe_chat(
         alarm,
@@ -635,8 +687,8 @@ def _tick_case(
 
 
 def tick(interval: int) -> int:
-    """One daemon tick: each open alarm's timer, in its own transaction. Returns
-    how many were followed up."""
+    """One daemon tick: each open alarm's and each challenge's timer, in its own
+    transaction. Returns how many were followed up."""
     from core.auth.permissions import builtin_reader
     from core.integrations.pagerduty.ready import paging_ready
     from core.platform.notices import send_notices
@@ -660,7 +712,7 @@ def tick(interval: int) -> int:
         if sent is not None:
             followed += 1
             send_notices(sent)
-    return followed
+    return followed + _tick_challenges(interval, paging, previous)
 
 
 def _sendable(item: Optional[dict], now: datetime) -> bool:
@@ -688,20 +740,52 @@ def _owing(alarm: object, now: datetime) -> bool:
     )
 
 
-def _claim(session: Session, case_id: str) -> list[dict]:
+ALARM, CHALLENGE = (
+    "alarm",
+    "challenge",
+)  # whose follow-up state: the case's, or a closure row's
+
+
+def _held(session: Session, case_id: str, subject: str):
+    """Take the case and read ``subject``'s state: ``(case, state, store)``, or None
+    when it has none. ``store`` writes a new state dict back."""
+    from core.storage.models import CaseClosureInfo
+
+    case = case_for_write(session, case_id, wait=True, write=OPEN)
+    if not isinstance(case, Case):
+        return None
+    if subject == ALARM:
+        state = case.alarm
+
+        def store(new: dict) -> None:
+            case.alarm = new
+
+    else:
+        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
+        state = closure.challenge if closure is not None else None
+
+        def store(new: dict) -> None:
+            closure.challenge = new  # a new dict, so the change is seen
+
+    return (case, state, store) if isinstance(state, dict) else None
+
+
+def _claim(session: Session, case_id: str, subject: str) -> list[dict]:
     if not _free(session, case_id):
         return []
-    case = case_for_write(session, case_id, wait=True, write=OPEN)
-    if not isinstance(case, Case) or not isinstance(case.alarm, dict):
+    held = _held(session, case_id, subject)
+    if held is None:
         return []
+    case, stored, store = held
     now = utcnow()
-    alarm, jobs = dict(case.alarm), []
-    chat = dict(alarm.get("chat") or {})
-    for slot in ("open", "followup", "end"):
-        if (chat.get(slot) or {}).get("state") == "owed":
-            chat[slot] = {**chat[slot], "state": "posting"}
-            jobs.append({"kind": "chat", "slot": slot, "text": chat[slot]["text"]})
-    alarm["chat"] = chat
+    alarm, jobs = dict(stored), []
+    if subject == ALARM:
+        chat = dict(alarm.get("chat") or {})
+        for slot in ("open", "followup", "end"):
+            if (chat.get(slot) or {}).get("state") == "owed":
+                chat[slot] = {**chat[slot], "state": "posting"}
+                jobs.append({"kind": "chat", "slot": slot, "text": chat[slot]["text"]})
+        alarm["chat"] = chat
     page = alarm.get("page")
     if _sendable(page, now):
         alarm["page"] = {**page, "state": "sending", "at": now.isoformat()}
@@ -716,30 +800,42 @@ def _claim(session: Session, case_id: str) -> list[dict]:
         resolves.append(one)
     alarm["resolves"] = resolves
     if jobs:
-        case.alarm = alarm
-    return [{**job, "case_id": case_id} for job in jobs]
+        store(alarm)
+    return [{**job, "case_id": case_id, "subject": subject} for job in jobs]
 
 
 def claim_outbox() -> list[dict]:
-    """What the alarms owe outside Vigil (chat posts, pages, resolves), each
-    marked as sending in its case's transaction so no other tick sends it."""
+    """What the alarms and challenges owe outside Vigil (chat posts, pages,
+    resolves), each marked as sending in its case's transaction so no other tick
+    sends it."""
     from core.auth.permissions import builtin_reader
+    from core.storage.models import CaseClosureInfo
     from core.storage.unit_of_work import unit_of_work
 
     now = utcnow()
     with builtin_reader(), unit_of_work() as session:
-        rows = session.execute(
-            select(Case.case_id, Case.alarm).where(Case.alarm.is_not(None))
-        ).all()
+        rows = [
+            (ALARM, case_id, state)
+            for case_id, state in session.execute(
+                select(Case.case_id, Case.alarm).where(Case.alarm.is_not(None))
+            ).all()
+        ] + [
+            (CHALLENGE, case_id, state)
+            for case_id, state in session.execute(
+                select(CaseClosureInfo.case_id, CaseClosureInfo.challenge).where(
+                    CaseClosureInfo.challenge.is_not(None)
+                )
+            ).all()
+        ]
     jobs: list[dict] = []
-    for case_id, alarm in rows:
-        if not _owing(alarm, now):
+    for subject, case_id, state in rows:
+        if not _owing(state, now):
             continue
         try:
             with builtin_reader(), unit_of_work() as session:
-                jobs += _claim(session, case_id)
+                jobs += _claim(session, case_id, subject)
         except Exception:  # noqa: BLE001 - one case never stops the rest
-            logger.exception("alarm sends on case %s not claimed", case_id)
+            logger.exception("%s sends on case %s not claimed", subject, case_id)
     return jobs
 
 
@@ -756,18 +852,21 @@ def _failed(item: dict, error: str) -> dict:
 
 
 def record_outbox(job: dict, error: Optional[str]) -> None:
-    """Keep what one send did: a chat's outcome (``error`` holds it), or a page or
-    resolve's failure (None when PagerDuty took it). Retried failures go on the
-    record once, then again when they finally land."""
+    """Keep what one send did, on the alarm or challenge it was for: a chat's
+    outcome (``error`` holds it), or a page or resolve's failure (None when
+    PagerDuty took it). Retried failures go on the record once, then again when
+    they finally land."""
     from core.auth.permissions import builtin_reader
     from core.storage.unit_of_work import unit_of_work
 
-    case_id, kind = job["case_id"], job["kind"]
+    case_id, kind, subject = job["case_id"], job["kind"], job["subject"]
+    action = ACTION if subject == ALARM else CHALLENGE_ACTION
     with builtin_reader(), unit_of_work() as session:
-        case = case_for_write(session, case_id, wait=True, write=OPEN)
-        if not isinstance(case, Case) or not isinstance(case.alarm, dict):
+        held = _held(session, case_id, subject)
+        if held is None:
             return
-        alarm = dict(case.alarm)
+        _case, stored, store = held
+        alarm = dict(stored)
         if kind == "chat":
             chat = dict(alarm.get("chat") or {})
             slot = job["slot"]
@@ -775,7 +874,7 @@ def record_outbox(job: dict, error: Optional[str]) -> None:
                 return
             chat[slot] = {**chat[slot], "state": error}
             alarm["chat"] = chat
-            _append(session, case_id, "chat", slot=slot, outcome=error)
+            _append(session, case_id, "chat", slot=slot, outcome=error, action=action)
         elif kind == "page":
             page = alarm.get("page") or {}
             if page.get("key") != job["key"] or page.get("state") != "sending":
@@ -783,11 +882,23 @@ def record_outbox(job: dict, error: Optional[str]) -> None:
             tries = int(page.get("tries") or 0)
             if error is None:
                 alarm["page"] = {**page, "state": "sent", "error": None}
-                _append(session, case_id, "paged", tries=tries + 1 if tries else None)
+                _append(
+                    session,
+                    case_id,
+                    "paged",
+                    tries=tries + 1 if tries else None,
+                    action=action,
+                )
             else:
                 alarm["page"] = _failed(page, error)
                 if not tries:
-                    _append(session, case_id, "page_failed", error=error[:200])
+                    _append(
+                        session,
+                        case_id,
+                        "page_failed",
+                        error=error[:200],
+                        action=action,
+                    )
         else:
             resolves, kept = alarm.get("resolves") or [], []
             for one in resolves:
@@ -796,14 +907,24 @@ def record_outbox(job: dict, error: Optional[str]) -> None:
                 elif error is None:
                     tries = int(one.get("tries") or 0)
                     _append(
-                        session, case_id, "resolved", tries=tries + 1 if tries else None
+                        session,
+                        case_id,
+                        "resolved",
+                        tries=tries + 1 if tries else None,
+                        action=action,
                     )
                 else:
                     if not one.get("tries"):
-                        _append(session, case_id, "resolve_failed", error=error[:200])
+                        _append(
+                            session,
+                            case_id,
+                            "resolve_failed",
+                            error=error[:200],
+                            action=action,
+                        )
                     kept.append(_failed(one, error))
             alarm["resolves"] = kept
-        case.alarm = alarm
+        store(alarm)
 
 
 def view(session: Optional[Session], row: dict) -> Optional[dict]:
@@ -845,7 +966,7 @@ def view(session: Optional[Session], row: dict) -> Optional[dict]:
 
 def _told_of_run(run_id: str):
     """A notice that told someone about this run: the alarm's by its ``run_id``, a
-    lesser one by its ``runs``, which a join adds to."""
+    lesser one's or a challenge's by its ``runs``, which a join adds to."""
     from sqlalchemy import and_, or_
 
     from core.storage.models import CaseNotification
@@ -857,7 +978,7 @@ def _told_of_run(run_id: str):
             meta["run_id"].astext == run_id,
         ),
         and_(
-            CaseNotification.notification_type == NEED_KIND,
+            CaseNotification.notification_type.in_([NEED_KIND, CHALLENGE_KIND]),
             meta["runs"].contains([run_id]),
         ),
     )
@@ -988,3 +1109,350 @@ def _tell(session: Session, case_id: str, run_id: str, kind: str, lead: str):
         run_id=run_id,
     )
     return sent
+
+
+# A challenge's follow-up (#7142) ------------------------------------------------
+#
+# The same timer, notices and page as an attack's, kept on the challenge record
+# (``case_closure_info.challenge``) beside what #7005 stores there: ``timer_at``,
+# ``waiting``, ``followups``, ``followed``, ``page``, ``resolves``, ``notices``,
+# and ``told`` (who was told at once, as principals), ``told_at``, ``nobody``,
+# ``no_lead``, ``send_failed``. Only an answer, or the challenge ending, stops it,
+# and it goes on while the case is closed or merged away.
+
+_ENDED_CHALLENGE = {
+    False: "Ended: the challenge was withdrawn.",
+    True: "Ended: a person answered the challenge.",
+}
+
+
+def _challenge_entry(session, case_id, event, text=None, **fields) -> None:
+    _append(session, case_id, event, text, action=CHALLENGE_ACTION, **fields)
+
+
+def _words(text) -> str:
+    return str(text or "").replace("_", " ")
+
+
+def _challenge_people(
+    session: Session, case: Case, closure, home: Optional[Case]
+) -> tuple[list[str], bool, str]:
+    """``(principals, whether a lead reads it, the author's name)``: the person whose
+    conclusion stands if active and a reader of ``case``, the team's active
+    ``cases.write`` members and every ``teams.manage`` holder, each once. After a
+    merge the team and leads are those of the surviving ``home``, and must read
+    both cases."""
+    from core.cases.assignee import CURRENT, owner_states, principal_reads_case
+    from core.cases.closure import conclusion_author
+
+    _owner, team, leads = _people(
+        session, home or case, None, case if home is not None else None
+    )
+    found = leads()
+    user = (
+        session.scalar(select(User).where(User.principal_id == closure.closed_by))
+        if closure.closed_by
+        else None
+    )
+    author = []
+    if (
+        user is not None
+        and owner_states(session, [user.username]).get(user.username) == CURRENT
+        and principal_reads_case(case, user.principal_id, session)
+    ):
+        author = [user.principal_id]
+    name = user.username if user is not None else conclusion_author(closure)
+    return list(dict.fromkeys([*author, *team, *found])), bool(found), name
+
+
+def _send_challenge(
+    session: Session,
+    case: Case,
+    closure,
+    state: dict,
+    home: Optional[Case],
+    *,
+    followup: Optional[dict] = None,
+    run_id=None,
+) -> list[int]:
+    """Tell the author, team and SOC lead of an open challenge in this transaction
+    (once more, as a follow-up, when ``followup`` says its minutes and lateness).
+    Never the title or the evidence. Returns the notice ids to mail after commit."""
+    principals, lead, author = _challenge_people(session, case, closure, home)
+    was = _words((state.get("stood") or {}).get("category")) or "conclusion"
+    would = _words(state.get("conclusion")) or "otherwise"
+    where = f", merged into {home.case_id}" if home is not None else ""
+    case_id = case.case_id
+    state["no_lead"] = not lead
+    if not lead:
+        _challenge_entry(session, case_id, "no_lead")
+
+    def append(session, case_id, event, text=None, **fields):
+        if event == "send_failed":
+            state["send_failed"] = int(state.get("send_failed") or 0) + 1
+        _challenge_entry(session, case_id, event, text, **fields)
+
+    if followup is not None:
+        message = (
+            f"Nobody has answered an agent's challenge to {author}'s {was} within "
+            f"{followup['minutes']} minutes. It would conclude {would}. Open the "
+            "case to read its evidence and keep or change the conclusion."
+        )
+    else:
+        message = (
+            f"An agent challenges {author}'s {was} on case {case_id}{where}: it would "
+            f"conclude {would}. Open the case to read its evidence and keep or "
+            "change the conclusion."
+        )
+    sent, told = _deliver(
+        session,
+        case_id,
+        principals,
+        append,
+        kind=CHALLENGE_KIND,
+        title=f"Challenge to a conclusion on case {case_id}",
+        message=message,
+        link=_link(case_id),
+        metadata={
+            "case_id": case_id,
+            "run_id": run_id,
+            "runs": [run_id] if run_id else [],
+        },
+    )
+    state["nobody"] = not told
+    if followup is None and told:
+        state["told"], state["told_at"] = told, utcnow().isoformat()
+    _challenge_entry(
+        session,
+        case_id,
+        ("followed_up" if followup is not None else "told") if told else "no_recipient",
+        _names(session, told),
+        principals=told or None,
+        run_id=run_id,
+        **(followup or {}),
+    )
+    state["notices"] = list(state.get("notices") or []) + sent
+    return sent
+
+
+def _wind_down(session: Session, state: dict, line: str) -> dict:
+    """A finished challenge's state: its notices read and saying why, no timer, its
+    page owed a resolve."""
+    from core.platform.notices import end_notices
+
+    end_notices(session, state.get("notices") or [], line)
+    state = {**state, "notices": [], "timer_at": None, "waiting": False}
+    _retire_page(state)
+    return state
+
+
+def on_challenge(
+    session: Session,
+    case_id: str,
+    closure,
+    raised: dict,
+    prior: object,
+    *,
+    new: bool,
+    run_id: str,
+) -> dict:
+    """A challenge was raised (``new``) or given evidence, on the locked case, in
+    its transaction: the author, team and SOC lead are told after commit, or the
+    unread notice takes the evidence and no timer restarts. Returns the state to
+    store on the closure row; a failed send blocks nothing."""
+    from core.auth.deactivation import when_committed
+    from core.platform.notices import join_unread, send_notices
+
+    case = session.get(Case, case_id)
+    if not isinstance(case, Case):
+        return raised
+    state = dict(raised)
+    if not new:
+        principals, _lead, _name = _challenge_people(session, case, closure, None)
+        for principal in principals:
+            try:
+                with session.begin_nested():
+                    join_unread(
+                        session,
+                        principal,
+                        CHALLENGE_KIND,
+                        case_id,
+                        "Also: more evidence was added to the challenge.",
+                        run_id,
+                    )
+            except Exception:  # noqa: BLE001 - the evidence is kept either way
+                logger.exception("challenge notice on %s not joined", case_id)
+        return state
+    if isinstance(prior, dict):
+        # An answered or ended one's page is still owed its resolve.
+        state["resolves"] = list(
+            _wind_down(
+                session, prior, _ENDED_CHALLENGE[bool(prior.get("answered"))]
+            ).get("resolves")
+            or []
+        )
+    _start_timer(session, state)
+    sent = _send_challenge(session, case, closure, state, None, run_id=run_id)
+    if sent:
+        when_committed(session, lambda: send_notices(sent))
+    return state
+
+
+def _settle(session: Session, case_id: str, state: dict, store) -> None:
+    """An answered or ended challenge: its follow-up is over, once."""
+    if not (
+        state.get("notices")
+        or state.get("page")
+        or state.get("timer_at")
+        or state.get("waiting")
+    ):
+        return
+    answered = bool(state.get("answered"))
+    store(_wind_down(session, state, _ENDED_CHALLENGE[answered]))
+    _challenge_entry(session, case_id, "silenced", answered=answered)
+
+
+def _tick_challenge(
+    session: Session,
+    case_id: str,
+    interval: int,
+    paging: bool,
+    previous: Optional[datetime],
+    homes: dict,
+) -> Optional[list[int]]:
+    """Keep one challenge's timer and, when due, follow up once: then the notice ids
+    to mail, else None. An answered or ended one is settled instead."""
+    from core.cases.closure import open_challenge
+    from core.orchestrator_settings import unclaimed_alarm_minutes
+    from core.storage.models import CaseClosureInfo
+
+    if not _free(session, case_id):
+        return None
+    # Only challenge fields are written; OPEN as this is no edit of a closed case.
+    held = _held(session, case_id, CHALLENGE)
+    if held is None:
+        return None
+    case, stored, store = held
+    state = dict(stored)
+    closure = session.get(CaseClosureInfo, case_id)
+    if open_challenge(closure) is None:
+        _settle(session, case_id, state, store)
+        return None
+    minutes = unclaimed_alarm_minutes(session)
+    if minutes <= 0:
+        # At 0 the timer is cancelled, a follow-up's wait too, so turning it back
+        # on starts a full one.
+        if state.get("timer_at") or state.get("waiting"):
+            if state.get("timer_at"):
+                _challenge_entry(session, case_id, "timer_cancelled")
+            store({**state, "timer_at": None, "waiting": False})
+        return None
+    due = due_at(state, minutes)
+    if due is None:
+        if state.get("waiting"):
+            return None  # followed up: nothing new until it is answered
+        _start_timer(session, state)  # the setting back from 0, or one from before
+        _challenge_entry(session, case_id, "timer_started")
+        store(state)
+        return None
+    now = utcnow()
+    if now < due:
+        return None
+    late = _was_late(due, now, interval, previous)
+    home = session.get(Case, homes[case_id]) if case_id in homes else None
+    sent = _send_challenge(
+        session,
+        case,
+        closure,
+        state,
+        home,
+        followup={"minutes": minutes, "sent_late": late or None},
+    )
+    if not _followed_up(state, now, late, paging, "vigil-challenge-"):
+        _challenge_entry(session, case_id, "not_paged")
+    store(state)
+    session.flush()
+    return sent
+
+
+def _tick_challenges(interval: int, paging: bool, previous: Optional[datetime]) -> int:
+    """Each challenge's timer, in its own transaction: the open ones, and those
+    answered or ended that still hold a notice, timer or page to settle."""
+    from core.auth.permissions import builtin_reader
+    from core.platform.notices import send_notices
+    from core.response.approval_service import merged_homes
+    from core.storage.models import CaseClosureInfo
+    from core.storage.unit_of_work import unit_of_work
+
+    try:
+        homes = merged_homes()
+    except Exception:  # noqa: BLE001 - who to tell is not known without it
+        logger.exception("merges not read: challenge timers skipped this tick")
+        return 0
+    with builtin_reader(), unit_of_work() as session:
+        rows = session.execute(
+            select(CaseClosureInfo.case_id, CaseClosureInfo.challenge).where(
+                CaseClosureInfo.challenge.is_not(None)
+            )
+        ).all()
+    followed = 0
+    for case_id, state in rows:
+        done = (
+            not isinstance(state, dict) or state.get("answered") or state.get("ended")
+        )
+        if done and not (
+            isinstance(state, dict)
+            and any(state.get(k) for k in ("notices", "page", "timer_at", "waiting"))
+        ):
+            continue
+        try:
+            with builtin_reader(), unit_of_work() as session:
+                sent = _tick_challenge(
+                    session, case_id, interval, paging, previous, homes
+                )
+        except Exception:  # noqa: BLE001 - one case never stops the rest
+            logger.exception("challenge timer on case %s not kept", case_id)
+            continue
+        if sent is not None:
+            followed += 1
+            send_notices(sent)
+    return followed
+
+
+def challenge_followup(session: Optional[Session], challenge: dict) -> Optional[dict]:
+    """The read field of a challenge's follow-up: who was told, when the follow-up
+    is due or went out, the page, and any failure. None before it has any."""
+    if session is None or not any(
+        k in challenge for k in ("timer_at", "told", "nobody", "followed", "page")
+    ):
+        return None
+    from core.integrations.pagerduty.ready import paging_ready
+    from core.orchestrator_settings import unclaimed_alarm_minutes
+
+    live_one = not challenge.get("answered") and not challenge.get("ended")
+    followed = challenge.get("followed") or {}
+    page = challenge.get("page") or {}
+    stuck = [r for r in challenge.get("resolves") or [] if r.get("state") == "failed"]
+    told = list(challenge.get("told") or [])
+    names = dict(
+        session.execute(
+            select(User.principal_id, User.username).where(User.principal_id.in_(told))
+        ).all()
+    )
+    return {
+        "told": [names.get(p, "someone") for p in told],
+        "told_at": _when(challenge.get("told_at")),
+        "nobody": bool(challenge.get("nobody")),
+        "no_lead": bool(challenge.get("no_lead")),
+        "send_failed": int(challenge.get("send_failed") or 0),
+        "due_at": (
+            due_at(challenge, unclaimed_alarm_minutes(session)) if live_one else None
+        ),
+        "followed_up_at": _when(followed.get("at")),
+        "followed_up_late": bool(followed.get("late")),
+        "page": {"sending": "owed"}.get(page.get("state"), page.get("state")),
+        "page_error": page.get("error") if page.get("state") == "failed" else None,
+        "resolve_error": stuck[-1].get("error") if stuck else None,
+        # Asked only while a follow-up is yet to come: it may read a secret.
+        "paging_on": paging_ready() if live_one and not followed else None,
+    }

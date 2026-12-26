@@ -452,8 +452,80 @@ def _close_refused(p: Mapping[str, Any]) -> str:
     return f"Wanted to close as {_word(p.get('wanted')) or 'another'}, but {over}"
 
 
+# The follow-up events of a challenge (#7142), all by the system: who, by name, is
+# beside the hash. ``ended`` and ``answered`` are #7005's and #7006's, a person's.
+CHALLENGE_FOLLOWUP_EVENTS = frozenset(
+    {
+        "told",
+        "no_recipient",
+        "send_failed",
+        "email_failed",
+        "followed_up",
+        "no_lead",
+        "timer_started",
+        "timer_cancelled",
+        "not_paged",
+        "paged",
+        "page_failed",
+        "resolved",
+        "resolve_failed",
+        "silenced",
+    }
+)
+
+
+def _challenge_followup(p: Mapping[str, Any]) -> str:
+    event = p.get("event")
+    if event == "told":
+        return "Told the author, team and SOC lead about the challenge"
+    if event == "no_recipient":
+        return (
+            "Could tell nobody the challenge has not been answered"
+            if p.get("minutes")
+            else "Could tell nobody about the challenge"
+        )
+    if event in ("send_failed", "email_failed"):
+        how = "by email " if event == "email_failed" else ""
+        return f"Could not tell a person {how}about the challenge"
+    if event == "followed_up":
+        late = (
+            " late, as Vigil was not running when it fell due"
+            if p.get("sent_late")
+            else ""
+        )
+        return (
+            f"Followed up{late}: nobody answered the challenge within "
+            f"{p.get('minutes')} minutes, so its author, team and SOC lead were told"
+        )
+    if event == "no_lead":
+        return "Found no SOC lead to tell: nobody who manages teams reads the case"
+    if event == "timer_started":
+        return "Started the challenge's timer"
+    if event == "timer_cancelled":
+        return "Cancelled the challenge's timer: the timer was set to 0"
+    if event == "not_paged":
+        return "Paged nobody: PagerDuty paging is off"
+    if event in ("paged", "resolved"):
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return (
+            f"Paged PagerDuty about the unanswered challenge{again}"
+            if event == "paged"
+            else f"Resolved the PagerDuty page for the challenge{again}"
+        )
+    if event == "page_failed":
+        return "Could not page PagerDuty; Vigil keeps trying"
+    if event == "resolve_failed":
+        return "Could not resolve a PagerDuty page; Vigil keeps trying"
+    # The challenge was answered or withdrawn: its notices are read, its page resolved.
+    return "Stopped following up the challenge: " + (
+        "a person answered it" if p.get("answered") else "it ended unanswered"
+    )
+
+
 def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
+    if p.get("event") in CHALLENGE_FOLLOWUP_EVENTS:
+        return _challenge_followup(p)
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
     raised_from = p.get("from_case")
     if p.get("event") == "ended":

@@ -384,6 +384,33 @@ function RaisedFrom({ challenge }: { challenge: ChallengeView }) {
   return challenge.from_case_hidden ? <span className="challenge-meta">Raised from a case you can’t open</span> : null
 }
 
+type Followup = NonNullable<Schema<'ChallengeFollowupView'>>
+
+/** Who a challenge told, and where its follow-up and page stand (#7142). */
+function FollowupLines({ followup, open }: { followup?: Followup | null; open: boolean }) {
+  if (!followup) return null
+  const err = { color: 'var(--crit)' }
+  const told = followup.nobody
+    ? 'Nobody could be told: no one who reads this case is active'
+    : followup.told.length > 0 ? `Told ${followup.told.join(', ')}` : null
+  return (
+    <p className="challenge-meta" role="status">
+      {told}
+      {followup.no_lead && <> · No SOC lead reads this case</>}
+      {followup.send_failed > 0 && <span style={err}> · {followup.send_failed} {followup.send_failed === 1 ? 'notice' : 'notices'} could not be sent</span>}
+      {followup.followed_up_at
+        ? <> · Followed up <UtcTime at={followup.followed_up_at} utc />{followup.followed_up_late && ' (late: Vigil was not running when it fell due)'}</>
+        : open && followup.due_at && <> · Follow-up due <UtcTime at={followup.due_at} utc /></>}
+      {followup.page === 'sent' && ' · PagerDuty paged'}
+      {followup.page === 'owed' && ' · Paging PagerDuty'}
+      {followup.page === 'off' && ' · PagerDuty paging is off, so nobody was paged'}
+      {followup.page === 'failed' && <span style={err}> · PagerDuty page failed ({followup.page_error}); retrying</span>}
+      {followup.paging_on === false && ' · PagerDuty paging is off, so the follow-up will page nobody'}
+      {followup.resolve_error && <span style={err}> · An earlier PagerDuty page could not be resolved ({followup.resolve_error}); retrying</span>}
+    </p>
+  )
+}
+
 /** How a question ended with no answer (#7172). */
 function endedLine(challenge: ChallengeView): string {
   if (challenge.ended?.reason === 'attack_gone') {
@@ -484,6 +511,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
       <span className="case-closed-line">{lead} · {lead === 'Challenge' && 'to '}{was}, by {standingBy}</span>
       <p className="case-closed-verdict">An agent would conclude {would || 'otherwise'}</p>
       <RaisedFrom challenge={challenge} />
+      <FollowupLines followup={challenge.followup} open />
       <ul className="challenge-evidence">
         {challenge.evidence.map((piece, i) => (
           <li key={`${piece.at}-${i}`}>
@@ -561,6 +589,7 @@ export function CarriedChallengeCard({ carried }: { carried: Schema<'CarriedChal
         It is answered on {carried.title}, against that case’s conclusion; answering leaves this case as it is.{' '}
         <Link className="text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(carried.case_id)}`}>Answer it there</Link>
       </span>
+      <FollowupLines followup={carried.followup} open />
     </section>
   )
 }

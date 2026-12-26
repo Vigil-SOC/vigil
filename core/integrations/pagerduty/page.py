@@ -1,5 +1,6 @@
 """Page PagerDuty when an AutoOps investigation proposes containment, and when
-a confirmed attack goes untaken past its timer (#7020)."""
+a confirmed attack goes untaken, or a challenge unanswered, past its timer (#7020, #7142).
+"""
 
 import logging
 from typing import Optional, Sequence, Tuple
@@ -115,19 +116,36 @@ def _event(body: dict, *, switched: bool = True) -> Optional[str]:
     return f"PagerDuty answered {response.status_code}: {reason}"
 
 
-def page_unclaimed_attack(case_id: str, dedup_key: str, priority: str) -> Optional[str]:
-    """Open the incident for a confirmed attack nobody took in time (#7020).
+ATTACK_PAGE = (
+    "Confirmed attack on case {case_id} has not been taken",
+    "Confirmed attack on a restricted case, not yet taken; open Vigil",
+)
+CHALLENGE_PAGE = (
+    "A person's conclusion on case {case_id} is challenged and nobody has answered",
+    "A conclusion on a restricted case is challenged and unanswered; open Vigil",
+)
 
-    One per follow-up, under ``dedup_key``. A restricted case's names no case.
-    Acknowledging it in PagerDuty claims nothing in Vigil. Returns None when
-    PagerDuty took it, else the failure; never raises.
+
+def page_unclaimed(
+    case_id: str,
+    dedup_key: str,
+    priority: str,
+    words: Sequence[str] = ATTACK_PAGE,
+) -> Optional[str]:
+    """Open the incident for a confirmed attack nobody took in time (#7020), or a
+    challenge nobody answered (#7142).
+
+    One per follow-up, under ``dedup_key``. ``words`` is its summary, with
+    ``{case_id}``, then the one a restricted case gets, which names no case.
+    Acknowledging it in PagerDuty claims or answers nothing in Vigil. Returns None
+    when PagerDuty took it, else the failure; never raises.
     """
     try:
         if _restricted(case_id):
-            summary = "Confirmed attack on a restricted case, not yet taken; open Vigil"
+            summary = words[1]
             details: dict = {}
         else:
-            summary = f"Confirmed attack on case {case_id} has not been taken"
+            summary = words[0].format(case_id=case_id)
             details = {"case_id": case_id, "severity": priority or None}
         return _event(
             {
@@ -142,12 +160,12 @@ def page_unclaimed_attack(case_id: str, dedup_key: str, priority: str) -> Option
             }
         )
     except Exception as e:  # noqa: BLE001
-        logger.error("PagerDuty attack page for case %s failed: %s", case_id, e)
+        logger.error("PagerDuty page for case %s failed: %s", case_id, e)
         return type(e).__name__
 
 
-def resolve_attack_page(dedup_key: str) -> Optional[str]:
-    """Resolve an attack incident. None when PagerDuty took it; never raises."""
+def resolve_page(dedup_key: str) -> Optional[str]:
+    """Resolve an incident of ``page_unclaimed``. None when PagerDuty took it; never raises."""
     try:
         return _event(
             {"event_action": "resolve", "dedup_key": dedup_key}, switched=False

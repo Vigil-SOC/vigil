@@ -763,12 +763,15 @@ class TaskScheduler:
                 logger.exception("handoff chat on case %s not recorded", case_id)
 
     async def _run_alarm_followup(self):
-        """Follow up each confirmed attack nobody took in time, once per timer, then
-        send what the alarms owe: chat posts, pages and resolves (#7020)."""
+        """Follow up each confirmed attack nobody took in time, and each challenge
+        nobody answered, once per timer, then send what they owe: chat posts, pages
+        and resolves (#7020, #7142)."""
         from core.cases import case_alarm
         from core.integrations.pagerduty.page import (
-            page_unclaimed_attack,
-            resolve_attack_page,
+            ATTACK_PAGE,
+            CHALLENGE_PAGE,
+            page_unclaimed,
+            resolve_page,
         )
         from services.daemon.orchestrator import send_chat
 
@@ -777,7 +780,9 @@ class TaskScheduler:
                 case_alarm.tick, HANDOFF_OVERDUE_INTERVAL
             )
             if followed:
-                logger.info("Followed up %d unclaimed attack(s)", followed)
+                logger.info(
+                    "Followed up %d unclaimed attack(s) or challenge(s)", followed
+                )
         except Exception:  # noqa: BLE001 - what is owed still goes
             logger.exception("alarm timers not kept this tick")
         for job in await asyncio.to_thread(case_alarm.claim_outbox):
@@ -791,10 +796,14 @@ class TaskScheduler:
                 )
             elif job["kind"] == "page":
                 said = await asyncio.to_thread(
-                    page_unclaimed_attack, job["case_id"], job["key"], job["priority"]
+                    page_unclaimed,
+                    job["case_id"],
+                    job["key"],
+                    job["priority"],
+                    CHALLENGE_PAGE if job["subject"] == "challenge" else ATTACK_PAGE,
                 )
             else:
-                said = await asyncio.to_thread(resolve_attack_page, job["key"])
+                said = await asyncio.to_thread(resolve_page, job["key"])
             try:
                 await asyncio.to_thread(case_alarm.record_outbox, job, said)
             except Exception:  # noqa: BLE001 - it went or did not; the tick goes on
