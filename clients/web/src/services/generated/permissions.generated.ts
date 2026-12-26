@@ -432,6 +432,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/detection-engineering/proposals/{proposal_id}/lint": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/{proposal_id}/reject": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/{proposal_id}/replay": [["detections.read"], ["detections.write"]],
+  "post /api/detection-engineering/proposals/{proposal_id}/shadow": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/{proposal_id}/tune": [["detections.read"], ["detections.write"]],
   "post /api/detection-rules/detection-skill/import": [["detections.read"], ["detections.write"]],
   "post /api/detection-rules/engagements": [["detections.read"], ["detections.write"]],

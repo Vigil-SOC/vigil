@@ -5687,6 +5687,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-engineering/proposals/{proposal_id}/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shadow Proposal
+         * @description Save the converted copies to the overlay and put them into rollout's shadow.
+         */
+        post: operations["post_api_detection-engineering_proposals_proposal_id_shadow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-engineering/proposals/{proposal_id}/tune": {
         parameters: {
             query?: never;
@@ -38074,6 +38094,39 @@ export interface operations {
                 "application/json": components["schemas"]["ReplayRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-engineering_proposals_proposal_id_shadow": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
