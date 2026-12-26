@@ -13,15 +13,17 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
 import core.agents as agents_package
 from core.agents.enablement import disabled_agent_ids, disabled_message
 from core.agents.manager import AGENT_COMPONENT
+from core.agents.projections import read_events
 from core.agents.prompts import _skills_section
 from core.auth import tool_principal
+from core.auth.hidden_identities import call_results, resolver
 from core.auth.permissions import ENTITIES_CLEAR, RUN_CONTENT_READ, missing_permission
 from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
 from core.cases.case_access import READ, WITHHELD, case_access
@@ -75,6 +77,9 @@ class Turn:
     # A hidden reader's known values, starting with the attached case's: its brief
     # is in the prompt, not in a tool result. None for a reader with entities.clear.
     hidden_known: Optional[List[Any]]
+    # Reads a hidden person's typed text with its pseudonyms as the real values (the
+    # text the agent saw); None for a reader with entities.clear.
+    resolve: Optional[Callable[[str], Optional[str]]] = None
 
 
 def agent_headers() -> Dict[str, str]:
@@ -253,6 +258,26 @@ def _hidden_guidance() -> str:
     return str(yaml.safe_load(_HIDDEN_GUIDANCE.read_text())["guidance"])
 
 
+def _resolve_turns(turns: List[Dict[str, str]], resolve: Any) -> None:
+    """The user turns, resolved in place. The latest is strict: a pseudonym that
+    names nothing known, or two things, refuses the turn before any run exists. An
+    earlier one (the console resends the conversation) is read where it can be and
+    never refused, or one stale pseudonym would block the conversation for good."""
+    for turn in turns[:-1]:
+        if turn["role"] == "user":
+            turn["content"] = resolve.text(turn["content"])
+    if turns[-1]["role"] != "user":
+        return
+    res = resolve(turns[-1]["content"])
+    for names, why in (
+        (res.unresolved, "is not a value on this case or in this conversation"),
+        (res.ambiguous, "stands for more than one value here; name the value itself"),
+    ):
+        if names:
+            raise TurnRefused(400, f"{', '.join(dict.fromkeys(names))} {why}")
+    turns[-1]["content"] = res.text
+
+
 def _deny_unless(user_id: Optional[str], permission: str) -> None:
     missing = missing_permission(user_id, permission)
     if missing is not None:
@@ -392,6 +417,43 @@ async def build_turn(
     question = turns[-1]["content"]
     # A case the person can't read is neither briefed nor attached (#4358).
     access = await asyncio.to_thread(_case_access, case_id) if case_id else READ
+
+    # Read before the payload is built. Generation 0 (every row that exists
+    # today, and a session with no row) keeps run_id_for(session_id). A
+    # deleted conversation's later life uses a new run, so its old tool
+    # reads are not loaded. A missing row is a new session.
+    if session_id:
+        ledger = await asyncio.to_thread(conversation_service.ledger_key, session_id)
+    run_id = run_id_for(ledger)
+    # agent-serve recalls any run id it is handed, so a run on a case this
+    # person can't read (#4359) is not passed on.
+    parent_ok = bool(
+        parent_run_id and not await asyncio.to_thread(run_unreadable, parent_run_id)
+    )
+
+    # A hidden person types the pseudonyms they read (#7126): the typed turns are
+    # read back as the real values, before the context block (real values already,
+    # and not typed) joins the latest one.
+    hidden_known: Optional[List[Any]] = None
+    resolve: Optional[Callable[[str], Optional[str]]] = None
+    if hidden:
+        hidden_known = (
+            await case_values(case_id, run_content)
+            if case_id and access == READ
+            else []
+        )
+        ledgers = await asyncio.gather(
+            *(read_events(r) for r in [run_id, *([parent_run_id] if parent_ok else [])])
+        )
+        known = [
+            *hidden_known,
+            *(c for events in ledgers for c in call_results(events)),
+        ]
+        # A token naming nothing stays as typed, with no label for the agent.
+        reader = resolver(None, known=known, label=False)
+        await asyncio.to_thread(_resolve_turns, turns, reader)
+        resolve = reader.text
+        question = turns[-1]["content"]
     if turns[-1]["role"] == "user":
         # Rebuilt every turn, so a live run's new evidence is in the next answer.
         case_data = (
@@ -406,13 +468,6 @@ async def build_turn(
         )
         turns[-1]["content"] = f"{context}\n\n{question}"
 
-    # Read before the payload is built. Generation 0 (every row that exists
-    # today, and a session with no row) keeps run_id_for(session_id). A
-    # deleted conversation's later life uses a new run, so its old tool
-    # reads are not loaded. A missing row is a new session.
-    if session_id:
-        ledger = await asyncio.to_thread(conversation_service.ledger_key, session_id)
-    run_id = run_id_for(ledger)
     payload = {
         "run_id": run_id,
         "turns": turns,
@@ -447,9 +502,7 @@ async def build_turn(
         "actor": agent_principal_id(CHAT_PLUGIN_ID),
         "origin": "person",
     }
-    # agent-serve recalls any run id it is handed, so a run on a case this
-    # person can't read (#4359) is not passed on.
-    if parent_run_id and not await asyncio.to_thread(run_unreadable, parent_run_id):
+    if parent_ok:
         payload["parent_run_id"] = parent_run_id
     # So a skill this conversation reads is credited to its agent (#1560).
     # A chat with no agent behind it sends nothing, and the read is recorded
@@ -457,11 +510,4 @@ async def build_turn(
     if agent_id:
         payload["agent_id"] = agent_id
 
-    hidden_known: Optional[List[Any]] = None
-    if hidden:
-        hidden_known = (
-            await case_values(case_id, run_content)
-            if case_id and access == READ
-            else []
-        )
-    return Turn(payload, model, question, access, hidden_known)
+    return Turn(payload, model, question, access, hidden_known, resolve)

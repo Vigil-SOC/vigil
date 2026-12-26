@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import uuid
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -222,6 +222,7 @@ async def chat_stream(
             # Left as stored when the case can't be read.
             request.case_id if turn.access == READ else None,
             turn.hidden_known,
+            turn.resolve,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
@@ -338,6 +339,7 @@ async def _relay(
     client: httpx.AsyncClient,
     case_id: Optional[str] = None,
     hidden_known: Optional[List[Any]] = None,
+    resolve: Optional[Callable[[str], Optional[str]]] = None,
 ):
     said: List[str] = []
     finished = False
@@ -397,6 +399,9 @@ async def _relay(
     finally:
         # Fail-open, and on abort too: GeneratorExit flows through finally.
         try:
+            asked = _user_text_from_content(request.messages[-1].content).strip()
+            if resolve and asked:
+                asked = await asyncio.to_thread(resolve, asked) or asked
             await asyncio.to_thread(
                 _persist_chat_turn,
                 session_id=session_id,
@@ -404,10 +409,9 @@ async def _relay(
                 agent_id=request.agent_id,
                 model=model,
                 # The question as asked: the agent turns merge consecutive user
-                # messages, and the latest carries the turn's context block.
-                user_text=_user_text_from_content(request.messages[-1].content).strip()
-                or question
-                or payload["turns"][-1]["content"],
+                # messages, and the latest carries the turn's context block. A
+                # hidden person's is stored as the agent saw it, real values in.
+                user_text=asked or question or payload["turns"][-1]["content"],
                 assistant_text=failure or "".join(said),
                 assistant_thinking=None,
                 tool_calls=[],

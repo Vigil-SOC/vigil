@@ -576,12 +576,23 @@ class Resolver:
     Built lazily from the case row and its linked alerts' entity context (the
     values the reader's own case reply was hidden against), only when a text
     holds something token-shaped. ``hidden=False`` passes every text through.
+    ``known`` adds values the caller already holds (a chat turn's case brief and
+    run ledgers), and ``case_id`` may then be None. ``label=False`` leaves a
+    token that resolves to nothing as typed.
     """
 
     def __init__(
-        self, case_id: str, case: Optional[Dict[str, Any]] = None, hidden: bool = True
+        self,
+        case_id: Optional[str],
+        case: Optional[Dict[str, Any]] = None,
+        hidden: bool = True,
+        known: Iterable[Any] = (),
+        label: bool = True,
     ) -> None:
-        self._case = (case_id, case) if hidden else None
+        self._hidden = hidden
+        self._case = (case_id, case)
+        self._known = list(known)
+        self._label = label
         self._pool: Optional[_Pool] = None
         self._hider = _Hider()
 
@@ -590,7 +601,7 @@ class Resolver:
 
     def __call__(self, text: Optional[str]) -> Resolution:
         res = Resolution(text)
-        if self._case is None or not text:
+        if not self._hidden or not text:
             return res
         # A URL-encoded run is read decoded, as hide() does; the rest as it is, so
         # a token in a run is not resolved (or labelled) a second time.
@@ -614,12 +625,16 @@ class Resolver:
     def _build(self) -> _Pool:
         from core.cases.case_brief import linked_values
 
-        case_id, case = self._case  # type: ignore[misc]
-        if case is None:
-            from core.storage.database_data_service import get_database_data_service
+        case_id, case = self._case
+        nodes: List[Any] = list(self._known)
+        if case_id:
+            if case is None:
+                from core.storage.database_data_service import (
+                    get_database_data_service,
+                )
 
-            case = get_database_data_service().get_case(case_id)
-        nodes = [case or {}, *linked_values([case_id])]
+                case = get_database_data_service().get_case(case_id)
+            nodes += [case or {}, *linked_values([case_id])]
         h, pool = self._hider, {}
         for node in nodes:
             h.collect(node)
@@ -725,14 +740,18 @@ class Resolver:
             return real + typed[len(name) :], end
         (res.ambiguous if len(found) > 1 else res.unresolved).append(name)
         labelled = attr == _LABEL or text.startswith(_LABEL, end)
-        return typed + ("" if labelled else _LABEL), end
+        return typed + ("" if labelled or not self._label else _LABEL), end
 
 
 def resolver(
-    case_id: str, case: Optional[Dict[str, Any]] = None, hidden: bool = True
+    case_id: Optional[str],
+    case: Optional[Dict[str, Any]] = None,
+    hidden: bool = True,
+    known: Iterable[Any] = (),
+    label: bool = True,
 ) -> Resolver:
     """A hidden person's own writes about ``case_id``, resolved (see Resolver)."""
-    return Resolver(case_id, case, hidden)
+    return Resolver(case_id, case, hidden, known, label)
 
 
 # A ledger call's result as the model read it (services/agent/core/security.ts):

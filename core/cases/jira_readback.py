@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from core.auth.hidden_identities import resolver
 from core.auth.permissions import builtin_reader
 from core.cases import case_trail
 from core.cases.case_status import CLOSED
@@ -270,12 +271,17 @@ def _apply(
                 _int(history.get("id")), cursor.get("history_id", -1)
             )
 
+        # A hidden person's pseudonyms in a Jira comment are stored as the values
+        # they stand for; what names nothing stays as typed, labelled. It reads
+        # the case in its own session, and never refuses the write.
+        resolve = resolver(case_id).text
         for comment in comments:
             if _int(comment.get("id")) <= cursor.get("comment_id", -1):
                 continue
             body = comment.get("body")
             body = body if isinstance(body, str) else json.dumps(body)
             if body.strip():
+                body = resolve(body) or body
                 written = CaseCollaborationService().add_comment(
                     case_id=case_id,
                     author=_person(comment)[:_NAME_MAX],
