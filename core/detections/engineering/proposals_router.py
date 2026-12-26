@@ -100,9 +100,14 @@ class EditRequest(BaseModel):
 
 class ReplayRequest(BaseModel):
     # Events a person names as the attack, by SIEM: {"elastic": ["<_id>", ...]};
-    # Defender's ids are DeviceId:ReportId:Timestamp.
+    # Defender's and Sentinel's ids are DeviceId:ReportId:Timestamp.
     named: Optional[
-        Dict[Literal["elastic", "wazuh", "splunk", "microsoft_defender"], List[str]]
+        Dict[
+            Literal[
+                "elastic", "wazuh", "splunk", "microsoft_defender", "azure_sentinel"
+            ],
+            List[str],
+        ]
     ] = None
     days: int = Field(default=siem_replay.WINDOW_DAYS, ge=1, le=LONGEST_WINDOW_DAYS)
 
@@ -116,8 +121,11 @@ class TuneRequest(BaseModel):
 
 class ConvertRequest(BaseModel):
     # The native copies a person pastes, by SIEM: splunk (YAML), elastic (TOML), wazuh
-    # (XML), microsoft_defender (plain KQL).
-    pasted: Dict[Literal["splunk", "elastic", "wazuh", "microsoft_defender"], str]
+    # (XML), microsoft_defender and azure_sentinel (plain KQL).
+    pasted: Dict[
+        Literal["splunk", "elastic", "wazuh", "microsoft_defender", "azure_sentinel"],
+        str,
+    ]
     accept_reason: str = Field(default="", max_length=2000)
 
 

@@ -57,13 +57,14 @@ MANIFEST = "detection-skill.json"
 EXPORTED = "detections.skill_exported"
 IMPORTED = "detections.skill_imported"
 IMPORT_REFUSED = "detections.skill_import_refused"
-# save_rule's argument for each copy language it takes.
+# save_rule's argument for each copy slot it takes (a KQL copy's slot is its folder's).
 SAVE_ARG = {
     "splunk": "splunk_yaml",
     "elastic": "elastic_toml",
     "sigma": "sigma_yaml",
     "wazuh": "wazuh_xml",
     "kql": "defender_yaml",  # saved only where microsoft-defender is configured
+    "sentinel": "sentinel_yaml",  # saved only where azure-sentinel is configured
 }
 # What an import reads, at most: the zip, its entries, and any one entry.
 MAX_ZIP_BYTES = 5 * 1024 * 1024
@@ -343,9 +344,13 @@ def read(data: bytes, public_key_pem: str) -> Dict[str, Any]:
     proven = {r.get("rule_id"): r for r in card["rules"]}
     copies: List[Dict[str, Any]] = []
     for item in listed:
-        language = item.get("language")
+        # A KQL copy's target is its folder: rules/defender/ or rules/sentinel/.
+        language = overlay.slot_of(
+            str(item.get("language")),
+            str(item.get("file") or "").removeprefix("rules/"),
+        )
         if language not in SAVE_ARG or language not in overlay.LAYOUT:
-            raise Refused(f"This Vigil can't hold a {language} copy")
+            raise Refused(f"This Vigil can't hold a {item.get('language')} copy")
         if any(c["language"] == language for c in copies):
             raise Refused(f"{MANIFEST} lists two {language} copies")
         body = entries.get(str(item.get("file")))
@@ -431,7 +436,9 @@ def _save(
     dropped = bool(xml) and wazuh.is_v5()
     if dropped:
         copies = [c for c in copies if c not in xml]
-        if not any(c["language"] in ("splunk", "elastic", "kql") for c in copies):
+        if not any(
+            c["language"] in ("splunk", "elastic", "kql", "sentinel") for c in copies
+        ):
             raise Refused(
                 f"Its only SIEM copy is Wazuh XML: {wazuh.V5_XML}, so there is "
                 "nothing to import"

@@ -642,7 +642,8 @@ def shadow_proof(
         c
         for c in rollout._copies()
         if c.stage == "shadow"
-        and c.language != rollout.KQL  # a Defender copy has no Caught search
+        and c.language
+        != rollout.KQL  # a Defender or Sentinel copy has no Caught search
         and (c.checks.get(CHECK) or {}).get("result") != "pass"
         and (c.rule_id, c.version) not in taken
         and (
