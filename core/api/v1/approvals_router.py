@@ -428,6 +428,13 @@ class NeedsYouJiraIssue(BaseModel):
         default=None, description="Set once the issue has been unreadable for a day."
     )
     kept_open: Optional[Dict[str, Any]] = None
+    from_case_id: Optional[str] = Field(
+        default=None,
+        description="The case a ticket moved here by a merge was first on.",
+    )
+    merged_at: Optional[str] = Field(
+        default=None, description="When a merge moved the ticket here."
+    )
 
 
 class NeedsYouJiraClose(BaseModel):
