@@ -7824,7 +7824,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Site List
+         * @description This site's entries, current and removed, newest add first: who added each
+         *     (person or run) and why, and who removed it and why.
+         */
+        get: operations["get_api_kev_site"];
         put?: never;
         /**
          * Add To Site
@@ -14783,7 +14788,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -14795,7 +14803,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -14809,7 +14820,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -14829,12 +14843,18 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_replace_catalog_api_kev_catalogs__name__file_put */
         Body_replace_catalog_api_kev_catalogs__name__file_put: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -14844,7 +14864,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -14856,22 +14879,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -41806,6 +41841,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_kev_site: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
                 };
             };
             /** @description Validation Error */

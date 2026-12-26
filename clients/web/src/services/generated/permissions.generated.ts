@@ -209,6 +209,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "get /api/kev-hunts/panel": [["platform.read"]],
   "get /api/kev-hunts/per-day": [["platform.read"]],
   "get /api/kev/cves/{cve}": [["ai_chat.use"]],
+  "get /api/kev/site": [["platform.read"]],
   "get /api/llm/health": [["platform.read"]],
   "get /api/llm/providers": [["platform.read"]],
   "get /api/llm/providers/": [["platform.read"]],
