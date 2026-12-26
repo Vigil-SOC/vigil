@@ -497,18 +497,27 @@ class KevEntry(BaseModel):
     # Only a detected entry has them; a set-aside one gains none.
     follow: Optional[KevFollow] = None
     hunt: Optional[str] = None
+    # Set only while a catalog beside CISA's is held: "CISA KEV (2024-01-01), …" and
+    # "Known (CISA KEV)" / "Unknown" / "not stated by <names>".
+    listed_by: Optional[str] = None
+    ransomware_use: Optional[str] = None
+    # Asserted only with a weaker word ("suspected"), which ``state`` carries: not counted.
+    held: bool = False
 
 
 class KevRankedEntry(BaseModel):
     cve: str
-    # CISA's knownRansomwareCampaignUse is Known; anything else reads Unknown.
+    # A catalog's knownRansomwareCampaignUse is Known; anything else reads Unknown.
     ransomware: bool
+    listed_by: Optional[str] = None
+    ransomware_use: Optional[str] = None
 
 
 class KevOtherEntry(BaseModel):
     cve: str
-    # The vendor's own label ("suppressed in CrowdStrike"); not ranked.
+    # The vendor's own label ("suppressed in CrowdStrike"), or a held entry's word; not ranked.
     state: str
+    listed_by: Optional[str] = None
 
 
 class KevFindings(BaseModel):

@@ -121,6 +121,12 @@ const TITLE: Record<string, string> = {
 }
 const TRAFFIC_KIND = new Set(['new_undeclared_admin', 'standing_undeclared_admin'])
 
+// listed_by is set only while a catalog beside CISA's is held; otherwise the line reads as before.
+function flawLine(e: NonNullable<WeakPoint['entries']>[number]): string {
+  if (e.listed_by) return `${e.cve} (listed by ${e.listed_by}; ransomware use: ${e.ransomware_use})`
+  return `${e.cve}${e.ransomware ? ' (ransomware: Known)' : ''}`
+}
+
 function weakTitle(w: Partial<WeakPoint>): string {
   if (w.kind === 'combined') {
     const own = (w.combines ?? []).filter((c) => c.kind === 'sensor' || c.kind === 'flaw')
@@ -211,7 +217,7 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
                 <b>{weakTitle(c)}</b>
                 {TRAFFIC_KIND.has(c.kind ?? '') ? <> from <span className="x1-mono">{c.entry}</span> over <span className="x1-mono">{c.service}</span></> : <> on <span className="x1-mono">{c.entry}</span></>}
                 {c.evidence && !TRAFFIC_KIND.has(c.kind ?? '') && <>: {c.evidence}</>}
-                {c.entries && <div className="x1-mono">{c.entries.map((e) => `${e.cve}${e.ransomware ? ' (ransomware: Known)' : ''}`).join(', ')}</div>}
+                {c.entries && <div className="x1-mono">{c.entries.map(flawLine).join(', ')}</div>}
                 <TrafficFacts w={c} />
               </li>
             ))}
@@ -220,7 +226,7 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
         : w.evidence && !TRAFFIC_KIND.has(w.kind) && <div>{w.evidence}</div>}
       {w.cannot_tell && <div className="x1-muted">{w.cannot_tell}.</div>}
       {w.kind !== 'combined' && <TrafficFacts w={w} />}
-      {w.entries && <div className="x1-mono">{w.entries.map((e) => `${e.cve}${e.ransomware ? ' (ransomware: Known)' : ''}`).join(', ')}</div>}
+      {w.entries && <div className="x1-mono">{w.entries.map(flawLine).join(', ')}</div>}
       {w.hosts && <div className="x1-muted">From <span className="x1-mono">{w.hosts.from.join(', ') || 'no listed host'}</span> to <span className="x1-mono">{w.hosts.to.join(', ') || 'no listed host'}</span></div>}
       {w.reason && <div className="x1-muted">{w.kind === 'not_tested' ? 'Not checked: ' : ''}{w.reason}</div>}
       {w.must_change && <div className="x1-muted">First: {Array.isArray(w.must_change) ? w.must_change.join('; ') : w.must_change}</div>}

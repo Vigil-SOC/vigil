@@ -51,6 +51,8 @@ class PanelCve(BaseModel):
     cve: str
     host_count: int
     hosts: List[PanelHost]
+    # "CISA KEV (2024-01-01), …"; null while CISA's is the only catalog held.
+    listed_by: Optional[str] = None
 
 
 class PanelPairs(BaseModel):

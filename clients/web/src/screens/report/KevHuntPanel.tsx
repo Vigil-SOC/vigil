@@ -49,7 +49,8 @@ function Due({ pairs, waiting }: { pairs: Pairs; waiting?: string | null }) {
                 <span className="d1-kev-id">
                   {c.place}. {c.cve}
                 </span>{" "}
-                · {plural(c.host_count, "host", "hosts")}{" "}
+                {c.listed_by ? `· listed by ${c.listed_by} ` : ""}·{" "}
+                {plural(c.host_count, "host", "hosts")}{" "}
                 {waiting ? `· waiting: ${waiting}` : "due"}
               </p>
               <details className="d1-facts d1-kev-more">

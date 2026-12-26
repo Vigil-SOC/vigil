@@ -335,7 +335,8 @@ def _counts(session: Session, source: str, copy: dict) -> dict[str, int]:
             "SELECT host, cve_id, vendor_state FROM kev_host_entries "
             "WHERE source = :s AND cve_id = ANY(:cves)"
         ),
-        {"s": source, "cves": _read_ids(copy)},
+        # Acting entries only: a held one is shown, never counted.
+        {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
     ).all()
     detected = [(h, c) for h, c, s in rows if s == DETECTED]
     entries = {c for _, c in detected}
@@ -344,10 +345,18 @@ def _counts(session: Session, source: str, copy: dict) -> dict[str, int]:
     for _, c, s in rows:
         if s != DETECTED and c not in entries:
             set_aside.setdefault(s, set()).add(c)
+    by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
+    known_by = {
+        c["name"]
+        for cve in entries & known
+        for c in by_id[cve]["catalogs"]
+        if c.get("ransomware") == "Known"
+    }
     return {
         "entries": len(entries),
         "hosts": len({h for h, _ in detected}),
         "ransomware": len(entries & known),
+        "known_by": ", ".join(sorted(known_by)) or "a catalog",
         "set_aside": sum(len(c) for c in set_aside.values()),
         "set_aside_as": {label: len(c) for label, c in sorted(set_aside.items())},
     }
@@ -364,11 +373,19 @@ def _copy_notes(session: Session, copy: dict) -> tuple[str, dict]:
         parts.append(f"{stale}.")
     if removed:
         parts.append(f"This copy removed {_n(removed, 'entry', 'entries')}.")
+    added = [
+        f"{r['name']} ({(kev._catalog_date(r) or 'undated')[:10]})"
+        for r in kev._catalogs(session)
+        if r.get("copy")
+    ]
+    if added:
+        parts.append(f"Catalogs beside CISA KEV: {', '.join(added)}.")
     return " ".join(parts), {
         "release": copy["dateReleased"],
         "arrived": copy["arrived"],
         "stale": stale,
         "removed": removed or None,
+        "catalogs": added or None,
     }
 
 
@@ -393,6 +410,7 @@ def source_check(session: Session, source: str) -> dict[str, Any]:
     if done is not None and fresh and current:
         counts = _counts(session, source, copy)
         set_aside_as = counts.pop("set_aside_as")
+        known_by = counts.pop("known_by")
         evidence.update(counts, covered=state.get("covered"), refreshed_at=_z(done))
         evidence["set_aside"] = counts["set_aside"] or None
         evidence["uncovered"] = state.get("uncovered") or None
@@ -400,7 +418,8 @@ def source_check(session: Session, source: str) -> dict[str, Any]:
             f"{_n(counts['entries'], 'KEV entry', 'KEV entries')} on "
             f"{counts['hosts']} of the {state.get('covered') or 0} "
             f"{_COVERED[source]}; {counts['ransomware']} of them "
-            "CISA marks as used in ransomware campaigns (Known)."
+            f"{known_by + ' marks' if kev.named(copy) else 'CISA marks'} "
+            "as used in ransomware campaigns (Known)."
         )
         for vendor_label, count in set_aside_as.items():
             totals += f" {count} more {vendor_label}."
@@ -579,8 +598,14 @@ def _present_source(
         if e["knownRansomwareCampaignUse"] == "Known"
     }
     rows = _rows(session, source, copy, held=True)
+    acting = {e["cveID"]: e for e in copy["vulnerabilities"]}
+    held = {e["cveID"]: e for e in copy.get("held", [])}
+    named = kev.named(copy)
     grouped: dict[tuple[str, str], list[dict]] = {}
     for cve, vendor_state, host, short in rows:
+        # A held entry is shown with its word, beside the vendor's set-aside ones.
+        if cve in held:
+            vendor_state = _held_word(held[cve], vendor_state)
         grouped.setdefault((cve, vendor_state), []).append(
             {"host": host, "short_name": short, "source": label}
         )
@@ -590,12 +615,13 @@ def _present_source(
             "ransomware": cve in known,
             "state": vendor_state,
             "hosts": sorted(hosts, key=lambda h: h["host"]),
+            **_named(acting.get(cve) or held[cve], named, cve in held),
         }
         for (cve, vendor_state), hosts in grouped.items()
     ]
     # Ransomware-Known first, then by host count.
     entries.sort(key=lambda e: (not e["ransomware"], -len(e["hosts"]), e["cve"]))
-    detected = [e for e in entries if e["state"] == DETECTED]
+    detected = [e for e in entries if e["state"] == DETECTED and e["cve"] in acting]
     if KEV_FOLLOW.id in disabled_module_ids():
         # The KEV counts stay; techniques and coverage are follow-through's own reads.
         body["follow_off"] = "follow-through is switched off"
@@ -616,7 +642,7 @@ def _present_source(
         covered=state.get("covered") or 0,
         uncovered=state.get("uncovered"),
         entries=detected,
-        other=[e for e in entries if e["state"] != DETECTED],
+        other=[e for e in entries if e["state"] != DETECTED or e["cve"] in held],
     )
     ranked = _rank(session, copy, rows)
     body.update(
@@ -634,6 +660,25 @@ def _present_source(
 FINDINGS_DAYS = 30
 SHOWN = 50
 NOT_READ_INPUTS = "not read: no per-host EDR, MFA or cloud-control read exists"
+
+
+def _held_word(entry: dict, vendor_state: str) -> str:
+    """A held entry's words, as its catalogs assert it, then the vendor's label if any:
+    ``suspected (ENISA)`` or ``suspected (ENISA), under evaluation in Wazuh``."""
+    word = ", ".join(
+        f"{c.get('reason') or 'held'} ({c['name']})" for c in entry["catalogs"]
+    )
+    return word if vendor_state == DETECTED else f"{word}, {vendor_state}"
+
+
+def _named(entry: dict, named: bool, held: bool = False) -> dict:
+    """An entry's catalogs and ransomware words, only while a catalog beside CISA's is held."""
+    if not named:
+        return {}
+    out = {"listed_by": kev.listed_by(entry), "held": held}
+    if not held:
+        out["ransomware_use"] = kev.ransomware_use(entry)
+    return out
 
 
 def _read_ids(copy: dict) -> list[str]:
@@ -711,11 +756,16 @@ def _rank(session: Session, copy: dict, rows: list) -> list[dict]:
     ranked. No permission check, so a machine caller can use it; ``present``
     holds the gate and the served check."""
     by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
+    held = {e["cveID"]: e for e in copy.get("held", [])}
+    named = kev.named(copy)
     detected: dict[str, set[str]] = {}
     aside: dict[str, dict[str, str]] = {}
     shorts: dict[str, str] = {}
     for cve, vendor_state, host, short in rows:
-        if cve not in by_id:  # a held entry: shown, never ranked
+        if cve in held:  # a held entry: shown on its host with its word, never ranked
+            aside.setdefault(host, {})[cve] = _held_word(held[cve], vendor_state)
+            continue
+        if cve not in by_id:
             continue
         shorts[host] = short
         if vendor_state == DETECTED:
@@ -744,12 +794,25 @@ def _rank(session: Session, copy: dict, rows: list) -> list[dict]:
                     {
                         "cve": c,
                         "ransomware": by_id[c]["knownRansomwareCampaignUse"] == "Known",
+                        **{
+                            k: v
+                            for k, v in _named(by_id[c], named).items()
+                            if k != "held"
+                        },
                     }
                     for c in ordered
                 ],
                 # Not ranked; an entry also detected on the host counts there.
                 "other": [
-                    {"cve": c, "state": st}
+                    {
+                        "cve": c,
+                        "state": st,
+                        **(
+                            {"listed_by": kev.listed_by(by_id.get(c) or held[c])}
+                            if named
+                            else {}
+                        ),
+                    }
                     for c, st in sorted(aside.get(host, {}).items())
                     if c not in cves
                 ],
@@ -900,6 +963,23 @@ def host_results(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
     return out
 
 
+def _host_line(entry: dict, named: bool) -> str:
+    """``CVE (ransomware: Known)`` as before; with a catalog beside CISA's, its catalogs
+    and ransomware words: ``CVE (listed by CISA KEV (2024-01-01); ransomware use: …)``.
+    """
+    cve = entry["cveID"]
+    if named:
+        return (
+            f"{cve} (listed by {kev.listed_by(entry)}; "
+            f"ransomware use: {kev.ransomware_use(entry)})"
+        )
+    return (
+        f"{cve} (ransomware: Known)"
+        if entry["knownRansomwareCampaignUse"] == "Known"
+        else cve
+    )
+
+
 def _host_entries(
     session: Session,
     source: str,
@@ -915,10 +995,19 @@ def _host_entries(
     done = datetime.fromisoformat(state["complete_at"])
     read = f"{_time(state['complete_at'])}, {_age((now - done).total_seconds())} ago"
     by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
+    held = {e["cveID"]: e for e in copy.get("held", [])}
+    named = kev.named(copy)
     none = f"read {_time(state['complete_at'])}, no KEV entries"
     common = {
         "release": copy["dateReleased"][:10],
         "copy": notes,
+        # Only while a catalog beside CISA's is held, so a CISA-only line reads as before.
+        "catalogs": (
+            [kev.CISA_NAME]
+            + [r["name"] for r in kev._catalogs(session) if r.get("copy")]
+            if named
+            else None
+        ),
         "unverified": _UNVERIFIED.get(source),
     }
     out = []
@@ -931,7 +1020,7 @@ def _host_entries(
                 "SELECT DISTINCT host, cve_id, vendor_state FROM kev_host_entries "
                 f"WHERE source = :s AND cve_id = ANY(:cves) AND {match}"
             ),
-            {"s": source, "cves": list(by_id), "host": host, "short": short},
+            {"s": source, "cves": [*by_id, *held], "host": host, "short": short},
         ).all()
         found: dict[str, list[tuple[str, str]]] = {}
         for name, cve, vendor_state in rows:
@@ -950,7 +1039,7 @@ def _host_entries(
         # Two store hosts on one short name: each with its full name, never one picked.
         ambiguous = f"ambiguous: {', '.join(sorted(found))}" if len(found) > 1 else None
         for name in sorted(found):
-            detected = {c for c, st in found[name] if st == DETECTED}
+            detected = {c for c, st in found[name] if st == DETECTED and c in by_id}
             # Ransomware-Known first, then most recently added.
             ranked = sorted(
                 detected, key=lambda c: (by_id[c]["dateAdded"], c), reverse=True
@@ -961,7 +1050,15 @@ def _host_entries(
                 {
                     f"{c} ({st})"
                     for c, st in found[name]
-                    if st != DETECTED and c not in detected
+                    if st != DETECTED and c not in detected and c not in held
+                }
+            )
+            # Held by its catalogs with a weaker word: listed as set aside, never counted.
+            set_aside += sorted(
+                {
+                    f"{c} ({_held_word(held[c], st)})"
+                    for c, st in found[name]
+                    if c in held
                 }
             )
             fields: dict[str, Any] = {
@@ -971,14 +1068,7 @@ def _host_entries(
                 "read": read,
                 "ambiguous": ambiguous,
                 "host": name,
-                "entries": [
-                    (
-                        f"{c} (ransomware: Known)"
-                        if by_id[c]["knownRansomwareCampaignUse"] == "Known"
-                        else c
-                    )
-                    for c in ranked[:CUT]
-                ],
+                "entries": [_host_line(by_id[c], named) for c in ranked[:CUT]],
                 "not_shown": (
                     f"{len(ranked) - CUT} more not shown" if len(ranked) > CUT else None
                 ),

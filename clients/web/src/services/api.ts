@@ -2138,7 +2138,8 @@ export interface WeakPoint {
   next?: WeakNext | null
   host?: string
   ransomware?: boolean
-  entries?: { cve: string; ransomware: boolean; added: string }[]
+  /** listed_by and ransomware_use only while a catalog beside CISA's is held. */
+  entries?: { cve: string; ransomware: boolean; added: string; listed_by?: string; ransomware_use?: string }[]
   unverified_source?: string
   technique?: string
   state?: PathResult
@@ -2514,7 +2515,7 @@ export interface ProposalGap {
   runs: string[]
   /** Alerts on a paper-only technique, by finding id. */
   alerts: string[]
-  /** The intrusion sets and reports that name an intel gap's technique. */
+  /** The intrusion sets and reports that name an intel gap's technique; a KEV gap's catalogs. */
   sources: string[]
   /** A KEV gap: its CVE, and whether the technique is that CVE's exploitation technique. */
   cve?: string

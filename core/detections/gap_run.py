@@ -66,7 +66,7 @@ _LABEL = {
     MISSED: "runs no rule caught",
     PAPER: "covered on paper only",
     INTEL: "named in recent threat intel, no proven rule",
-    KEV: "known exploited (CISA KEV)",
+    KEV: "known exploited",
     BLIND: "blind spot (data source)",
 }
 _UNIT = {MISSED: ("run", "runs"), PAPER: ("alert", "alerts")}
@@ -121,7 +121,9 @@ class Gap:
                 f"(Vigil's copies reading {old}: rule_id {ids})"
             )
         if self.kind == KEV:
-            return f"{self.subject} {_LABEL[KEV]}: {self.cve}"
+            # The catalogs that listed it when raised; none stored reads as CISA's.
+            names = ", ".join(self.sources) or "CISA KEV"
+            return f"{self.subject} known exploited ({names}): {self.cve}"
         if self.kind == BLIND:
             n = f"{self.count} rule{'' if self.count == 1 else 's'} starved"
         elif self.kind == INTEL:
@@ -262,28 +264,35 @@ class Served:
     cve: str
     ransomware: bool
     hosts: int
+    # The catalogs listing it, stored with its gap as ``Gap.sources``.
+    catalogs: Tuple[str, ...] = ()
 
 
 def served_kev() -> List[Served]:
     """The KEV entries the Day 1 Report's KEV section serves on a host (current copy,
     complete read within 7 days: ``kev_hosts.ranked_pairs``), in KEV gap order:
-    CISA's ransomware flag Known first, then distinct hosts served, then CVE id."""
+    a catalog's ransomware flag Known first, then distinct hosts served, then CVE id."""
     from core import kev
     from core.reporting import kev_hosts
     from core.storage.unit_of_work import unit_of_work
 
     with unit_of_work() as session:
         pairs = kev_hosts.ranked_pairs(session)
-        known = {
-            v["cveID"]
-            for v in kev.effective(session)["vulnerabilities"]
-            if v["knownRansomwareCampaignUse"] == "Known"
-        }
+        by_id = {v["cveID"]: v for v in kev.effective(session)["vulnerabilities"]}
     hosts: Dict[str, Set[str]] = {}
     for pair in pairs:
         hosts.setdefault(pair["cve"], set()).add(pair["host"])
     return sorted(
-        (Served(c, c in known, len(h)) for c, h in hosts.items()),
+        (
+            Served(
+                c,
+                by_id[c]["knownRansomwareCampaignUse"] == "Known",
+                len(h),
+                tuple(x["name"] for x in by_id[c]["catalogs"]),
+            )
+            for c, h in hosts.items()
+            if c in by_id  # a catalog removed between the two reads
+        ),
         key=lambda e: (not e.ransomware, -e.hosts, e.cve),
     )
 
@@ -383,6 +392,7 @@ def kev_gaps(
                         technique,
                         0,
                         evidence=(key,),
+                        sources=entry.catalogs,
                         cve=entry.cve,
                         exploitation=exploitation,
                         rank=(place, not exploitation, technique),

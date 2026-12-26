@@ -20553,12 +20553,21 @@ export interface components {
             /** Cve */
             cve: string;
             follow?: components["schemas"]["KevFollow"] | null;
+            /**
+             * Held
+             * @default false
+             */
+            held: boolean;
             /** Hosts */
             hosts: components["schemas"]["KevHost"][];
             /** Hunt */
             hunt?: string | null;
+            /** Listed By */
+            listed_by?: string | null;
             /** Ransomware */
             ransomware: boolean;
+            /** Ransomware Use */
+            ransomware_use?: string | null;
             /** State */
             state: string;
         };
@@ -20678,6 +20687,8 @@ export interface components {
         KevOtherEntry: {
             /** Cve */
             cve: string;
+            /** Listed By */
+            listed_by?: string | null;
             /** State */
             state: string;
         };
@@ -20685,8 +20696,12 @@ export interface components {
         KevRankedEntry: {
             /** Cve */
             cve: string;
+            /** Listed By */
+            listed_by?: string | null;
             /** Ransomware */
             ransomware: boolean;
+            /** Ransomware Use */
+            ransomware_use?: string | null;
         };
         /** KevRankedHost */
         KevRankedHost: {
@@ -22406,6 +22421,8 @@ export interface components {
             host_count: number;
             /** Hosts */
             hosts: components["schemas"]["PanelHost"][];
+            /** Listed By */
+            listed_by?: string | null;
             /** Place */
             place: number;
         };
