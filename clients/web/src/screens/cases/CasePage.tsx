@@ -28,6 +28,46 @@ import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
+
+const DESC_LINES = 3
+
+// The case's description as plain text under the title, clamped with Show more when it overflows.
+function CaseDesc({ text }: { text?: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  const [open, setOpen] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  const body = text?.trim() ?? ''
+  useEffect(() => {
+    const el = ref.current
+    if (!el || open) return
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [body, open])
+  if (!body) return null
+  return (
+    <div>
+      <p
+        ref={ref}
+        style={{
+          margin: 0, fontSize: 13, lineHeight: 1.45, color: 'var(--tx1)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+          ...(open ? {} : { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: DESC_LINES, overflow: 'hidden' }),
+        }}
+      >{body}</p>
+      {(overflows || open) && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          style={{ marginTop: 2, padding: 0, border: 0, background: 'none', color: 'var(--ac)', font: 'inherit', fontSize: 12, cursor: 'pointer' }}
+        >{open ? 'Show less' : 'Show more'}</button>
+      )}
+    </div>
+  )
+}
 import { FailedStepControls } from '../../shared/FailedStepControls'
 import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
@@ -2656,6 +2696,7 @@ export function CasePage({
                 )}
               </div>
             </div>
+            <CaseDesc text={c.desc} />
             {handoff && (
               <p className="case-handoff" role="status">
                 {handoff.state === 'overdue' ? <strong className="overdue">Overdue</strong> : <strong>Not yet acknowledged</strong>}

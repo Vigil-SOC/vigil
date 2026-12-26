@@ -27,6 +27,14 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
      that table. Red unless 403 with ``detail`` == HIDDEN_ROUTE.
 3. An agent: a person-origin run token for the same person on ``/internal/tools/invoke``
    ``list_findings`` must get a seeded real value back.
+4. Second pass (#7117): Hide external IPs too is turned on through the backend's own
+   code, and the covered routes are walked again for both. The external seed (EXTERNAL,
+   in no declared zone, readable in pass 1) and the zone-covered 203.0.113.50 must be
+   gone, every address a ``internal · IP-`` or ``external · IP-`` pseudonym with no zone
+   or role word, and at least one of each seen: a pass that shows nothing is red. The
+   setting is put back as it was. An image that predates the setting (the nightly Compose
+   leg runs the latest beta's backend) has no pass 2: that is a ``::warning::`` and the
+   run says so on its last line, never a silent pass.
 """
 
 from __future__ import annotations
@@ -116,7 +124,33 @@ REAL = {
     "entra": ["jordan smithers", "priya ramanathan", "principal payroll architect"],
 }
 SEEDED = [v for vs in REAL.values() for v in vs]
+# Public, in no declared zone: readable until the setting hides it, so not in SEEDED.
+# Not a documentation range (198.51.100.0/24): Python counts those as private.
+EXTERNAL = "8.8.4.4"
+# An address pseudonym; ``internal · IP-…`` or ``external · IP-…`` once all IPs are hidden.
+IP_PSEUDONYM = re.compile(r"\bIP-[A-Z2-7]{8}\b")
 SEARCH_FOR = "jsmith"
+
+
+def has_setting() -> bool:
+    """Whether this backend's image has Hide external IPs too (it may predate it)."""
+    try:
+        from core.auth import hidden_settings  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def set_hide_external(on: bool) -> None:
+    """Turn Hide external IPs too on or off through the backend's own code."""
+    from core.auth import hidden_settings
+    from core.storage.config_service import get_config_service
+
+    ok = get_config_service("leak-check").set_system_config(
+        hidden_settings.KEY, {"hide_external_ips": on}, "leak check", config_type="auth"
+    )
+    if not ok or hidden_settings.hide_external_ips() != on:
+        sys.exit(f"::error::could not set hide_external_ips to {on}")
 
 
 def seed(tag: str) -> dict:
@@ -147,6 +181,12 @@ def seed(tag: str) -> dict:
     config = get_config_service("leak-check")
     # The seed must be what the API serves, not generated samples.
     config.set_system_config(DEMO_MODE_KEY, {"enabled": False}, "leak check")
+    original = False
+    if has_setting():
+        from core.auth import hidden_settings
+
+        original = hidden_settings.hide_external_ips()
+        set_hide_external(False)  # pass 1 reads external addresses
 
     # A site: a zone over a public range (internal only by the zone), roles.
     files = [
@@ -288,11 +328,11 @@ def seed(tag: str) -> dict:
             },
         ),
         "loose": dict(
-            title="Beacon from 192.168.77.12 to 203.0.113.50",
+            title=f"Beacon from 192.168.77.12 to 203.0.113.50 via {EXTERNAL}",
             description="Shared space 100.64.5.6; FD12:3456::42; CORP\\JSMITH.",
             entity_context={
                 "source_ips": ["192.168.77.12", "100.64.5.6"],
-                "ips": ["203.0.113.50", "FD12:3456::42"],
+                "ips": ["203.0.113.50", "FD12:3456::42", EXTERNAL],
                 "users": ["CORP\\jsmith"],
                 "source_evidence": raw_event,
             },
@@ -367,6 +407,7 @@ def seed(tag: str) -> dict:
         "internal": get_secret("AGENT_INTERNAL_TOKEN") or "",
         "findings": ids,
         "cases": cases,
+        "hide_external_was": original,  # put back after pass 2
     }
 
 
@@ -421,11 +462,11 @@ def readable(text: str) -> str:
     return text
 
 
-def leaked(text: str) -> list:
+def leaked(text: str, values=SEEDED) -> list:
     seen = readable(text)
     return [
         v
-        for v in SEEDED
+        for v in values
         if re.search(rf"(?<![a-z0-9]){re.escape(v)}(?![a-z0-9])", seen)
     ]
 
@@ -465,6 +506,56 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
             for v in pool.get(name, [PLACEHOLDER])
         ]
     return out
+
+
+def all_ips_pass(covered: list, seeded: dict, session: str) -> list:
+    """Pass 2 (#7117): with Hide external IPs too on, the covered routes for the
+    person's session and token show no address, in any form. The setting is put
+    back as it was."""
+    errors: list = []
+    set_hide_external(True)
+    try:
+        for who, token in (("session", session), ("API token", seeded["api_token"])):
+            kinds = {"internal": 0, "external": 0}
+            for route in covered:
+                for path in fill(route, seeded, True):
+                    code, text = call("GET", path, token)
+                    if code >= 500:
+                        errors.append(f"all IPs, {who}: GET {path} answered HTTP {code}")
+                    for value in leaked(text, [*SEEDED, EXTERNAL]):
+                        errors.append(
+                            f"all IPs, {who}: GET {path} (HTTP {code}) shows {value!r}"
+                        )
+                    try:
+                        said = "\n".join(strings(json.loads(text)))
+                    except ValueError:
+                        said = text
+                    for m in IP_PSEUDONYM.finditer(said):
+                        before = said[max(0, m.start() - 11) : m.start()]
+                        kind = before[:8]
+                        # `internal · IP-…`: no zone or role word between them
+                        if before[8:] == " · " and kind in kinds:
+                            kinds[kind] += 1
+                        else:
+                            errors.append(
+                                f"all IPs, {who}: GET {path} has an address reading "
+                                f"{(before + m.group(0))!r}, not `internal · IP-…` "
+                                "or `external · IP-…`"
+                            )
+            for kind, count in kinds.items():
+                if not count:
+                    errors.append(
+                        f"all IPs, {who}: no covered reply held a `{kind} · IP-` "
+                        "pseudonym: the pass showed nothing"
+                    )
+            print(
+                f"all IPs, {who}: covered walk done; internal pseudonyms "
+                f"{kinds['internal']}, external {kinds['external']}",
+                flush=True,
+            )
+    finally:
+        set_hide_external(seeded["hide_external_was"])
+    return errors
 
 
 def inside(routes: list) -> int:
@@ -511,6 +602,7 @@ def inside(routes: list) -> int:
 
     for who, token in (("session", session), ("API token", seeded["api_token"])):
         saw_findings, saw_evidence, refused, hiding = set(), 0, 0, 0
+        saw_external = False
         for route in covered:
             for path in fill(route, seeded, True):
                 code, text = call("GET", path, token)
@@ -530,6 +622,8 @@ def inside(routes: list) -> int:
                         errors.append(
                             f"{who}: GET {path} shows a raw event not marked hidden"
                         )
+                if code == 200 and leaked(text, [EXTERNAL]):
+                    saw_external = True
                 if code == 200:
                     saw_findings |= {
                         f for f in seeded["findings"].values() if f in text
@@ -558,6 +652,11 @@ def inside(routes: list) -> int:
         if not saw_evidence:
             errors.append(
                 f"{who}: no covered reply held a raw event: it proves nothing"
+            )
+        if not saw_external:
+            errors.append(
+                f"{who}: no covered reply showed {EXTERNAL}: with the setting off it "
+                "stays readable, so the second pass would prove nothing"
             )
         if not hiding:
             errors.append(
@@ -608,10 +707,18 @@ def inside(routes: list) -> int:
         flush=True,
     )
 
+    skipped = ""
+    if not has_setting():
+        skipped = "; second pass SKIPPED: this image predates Hide external IPs too"
+        print(f"::warning::{skipped[2:]}", flush=True)
+    else:
+        errors += all_ips_pass(covered, seeded, session)
+
     for e in errors:
         print(f"::error::{e}")
     print(
         f"leak check: {'FAILED, ' + str(len(errors)) + ' problems' if errors else 'passed'}"
+        f"{skipped}"
     )
     return 1 if errors else 0
 

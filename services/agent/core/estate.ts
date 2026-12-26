@@ -24,6 +24,8 @@ export interface Response {
   failure?: "timeout" | "unavailable" | "backend_error" | "invalid_args" | "not_found";
   // Why it failed, when the estate knows: an invalid query.
   detail?: string;
+  // A timeout's own limit, where the call knows it: the eval shell's.
+  timeoutMs?: number;
 }
 
 export interface EvalCase {
@@ -125,7 +127,7 @@ function query(rows: readonly unknown[], sql: unknown): Response {
 }
 
 export function resultOf(response: Response, toolId: string): Result {
-  if (response.failure === "timeout") return { ok: false, failure: { kind: "timeout", timeoutMs: 15_000 } };
+  if (response.failure === "timeout") return { ok: false, failure: { kind: "timeout", timeoutMs: response.timeoutMs ?? 15_000 } };
   if (response.failure !== undefined) return { ok: false, failure: { kind: response.failure, detail: response.detail ?? `${toolId} is not answering` } };
   const rows = response.rows ?? [];
   return { ok: true, rows, rowCount: rows.length, capped: false, sourceSystem: toolId };
