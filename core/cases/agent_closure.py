@@ -491,6 +491,10 @@ def record_close(
         payload["from_case"] = from_case
     if replaced_text:
         payload["replaced_fields"] = list(replaced_text)
+    from core.auth.hidden_identities import hidden_flag
+
+    # Only when true, so any other author's entry is what it always was (#7125).
+    payload.update(hidden_flag(session))
     trail.append(
         session,
         payload,

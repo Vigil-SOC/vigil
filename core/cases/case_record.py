@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from core.auth import principals
+from core.auth.hidden_identities import AUTHOR_HIDDEN_WORD
 from core.call_view_frozen import rows_in
 from core.cases.closure import (
     AGENT_KINDS,
@@ -615,6 +616,13 @@ def _disagrees(activity: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 _CLOSING = ("case.close", "case.reopen", "case.conclusion.chosen")
+# Marks and confirmations: determinations too, whose payload may say its author was hidden.
+_DETERMINATIONS = (
+    "case.ioc.false_positive",
+    "case.ioc.false_positive.clear",
+    "case.indicator.confirm",
+    "case.indicator.withdraw",
+)
 
 
 def _authority(payload: Mapping[str, Any]) -> Optional[str]:
@@ -723,6 +731,15 @@ def _replaced_summary(replaced: Optional[list[dict]]) -> Optional[str]:
     return f"Replaced {names}"
 
 
+# A determination its author made with identities hidden says so, in fixed words (#7125).
+def _author_note(payload: Mapping[str, Any]) -> Optional[str]:
+    return (
+        f"Author had {AUTHOR_HIDDEN_WORD}"
+        if payload.get("author_hidden") is True
+        else None
+    )
+
+
 def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
     """A close or reopen with its reason, the authority, and what it replaced.
 
@@ -769,6 +786,7 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
         _authority(payload),
         replaced,
         _replaced_summary(_replaced_text(entry)),
+        _author_note(payload),
     )
 
 
@@ -777,6 +795,8 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
     action = (entry.get("payload") or {}).get("action")
     if action in _CLOSING:
         return _closing_detail(entry, text)
+    if action in _DETERMINATIONS:
+        return _join(text, _author_note(entry.get("payload") or {}))
     beside = _short(entry.get("operator_text"))
     if action == "case.challenge" and (entry.get("payload") or {}).get("event") in (
         "answered",

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
+from core.auth.hidden_identities import hidden_flag
 from core.cases import case_trail
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.cases.linked_entities import LINKED_SOURCE
@@ -384,6 +385,7 @@ class CaseIOCService:
                     ids=lambda: {
                         "ioc_ids": [r.ioc_id for r in stale],
                         "ioc_type": ioc_type,
+                        **hidden_flag(session),
                     },
                 )
             return rows, bool(stale)

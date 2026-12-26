@@ -1029,6 +1029,11 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.assign": _assign,
     "case.move": _move,
     "case.claim": "Claimed the case",
+    "case.escalation": lambda p: (
+        "Handed the case back, as a person with identities hidden"
+        if p.get("unassigned")
+        else "Handed the case to another person, as a person with identities hidden"
+    ),
     "case.acknowledge": lambda p: "Acknowledged the case"
     + (", after it was overdue" if p.get("overdue") else ""),
     "case.handoff.overdue": lambda p: "Noted a handoff not acknowledged in time"
