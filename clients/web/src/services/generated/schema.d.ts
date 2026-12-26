@@ -15301,6 +15301,7 @@ export interface components {
             case_id: string;
             /** Conclusion */
             conclusion?: string | null;
+            followup?: components["schemas"]["ChallengeFollowupView"] | null;
             /** Raised At */
             raised_at?: string | null;
             /** Stood Category */
@@ -16117,11 +16118,15 @@ export interface components {
          *     is null while the issue is unresolved or after a reopen.
          */
         CaseJiraTicket: {
+            /** From Case Id */
+            from_case_id?: string | null;
             kept_open?: components["schemas"]["CaseJiraKeptOpen"] | null;
             /** Key */
             key: string;
             /** Last Read */
             last_read?: string | null;
+            /** Merged At */
+            merged_at?: string | null;
             /** Resolution */
             resolution?: string | null;
             /** Resolved At */
@@ -17369,6 +17374,52 @@ export interface components {
             text: string;
         };
         /**
+         * ChallengeFollowupView
+         * @description Who a challenge told, and its follow-up (#7142): when it is due or went
+         *     out, whether late, its PagerDuty page, and what failed.
+         */
+        ChallengeFollowupView: {
+            /** Due At */
+            due_at?: string | null;
+            /** Followed Up At */
+            followed_up_at?: string | null;
+            /**
+             * Followed Up Late
+             * @default false
+             */
+            followed_up_late: boolean;
+            /**
+             * No Lead
+             * @default false
+             */
+            no_lead: boolean;
+            /**
+             * Nobody
+             * @default false
+             */
+            nobody: boolean;
+            /** Page */
+            page?: string | null;
+            /** Page Error */
+            page_error?: string | null;
+            /** Paging On */
+            paging_on?: boolean | null;
+            /** Resolve Error */
+            resolve_error?: string | null;
+            /**
+             * Send Failed
+             * @default 0
+             */
+            send_failed: number;
+            /**
+             * Told
+             * @default []
+             */
+            told: string[];
+            /** Told At */
+            told_at?: string | null;
+        };
+        /**
          * ChallengeView
          * @description An agent's challenge to a person's conclusion (#7005), and any answer.
          */
@@ -17387,6 +17438,7 @@ export interface components {
              * @default []
              */
             finding_ids: string[];
+            followup?: components["schemas"]["ChallengeFollowupView"] | null;
             /** From Case */
             from_case?: string | null;
             /**
@@ -22256,6 +22308,11 @@ export interface components {
         };
         /** NeedsYouJiraIssue */
         NeedsYouJiraIssue: {
+            /**
+             * From Case Id
+             * @description The case a ticket moved here by a merge was first on.
+             */
+            from_case_id?: string | null;
             /** Kept Open */
             kept_open?: {
                 [key: string]: unknown;
@@ -22264,6 +22321,11 @@ export interface components {
             key: string;
             /** Last Read */
             last_read?: string | null;
+            /**
+             * Merged At
+             * @description When a merge moved the ticket here.
+             */
+            merged_at?: string | null;
             /** Resolution */
             resolution?: string | null;
             /** Resolved At */

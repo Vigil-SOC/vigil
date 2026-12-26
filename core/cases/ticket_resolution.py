@@ -83,6 +83,13 @@ def standing(
         return [], "; ".join(barred)
     from core.response.approval_service import _prepared_close
 
+    # A ticket moved by a merge, resolved before it, is counted beside another's
+    # resolution and never stands alone.
+    if not any(jira_readback.own_resolution(c) for _k, c in links):
+        return (
+            [],
+            "the only resolution is a ticket moved here by a merge, resolved before it",
+        )
     prepared = _prepared_close(links, mapping)
     if prepared["category"] is None:
         return [], prepared["note"]
@@ -98,6 +105,15 @@ def standing(
             "resolved_at": cursor.get("resolved_at"),
             "status": cursor.get("status"),
             "last_read": cursor.get("last_read"),
+            # A ticket moved here by a merge says where it came from.
+            **(
+                {
+                    "from_case_id": cursor["from_case_id"],
+                    "merged_at": cursor.get("merged_at"),
+                }
+                if cursor.get("from_case_id")
+                else {}
+            ),
             # Jira has not been readable since: the answer is its last good read.
             **(
                 {"unreadable_since": cursor["unreadable_since"]}

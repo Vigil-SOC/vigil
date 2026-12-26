@@ -207,6 +207,8 @@ def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
     evidence and runs, the conclusion it questions, and any answer."""
     if not isinstance(challenge, Mapping):
         return None
+    from core.cases import case_alarm
+
     stood = challenge.get("stood")
     raised_from = challenge.get("from_case")
     ended = challenge.get("ended")
@@ -251,6 +253,8 @@ def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
         "finding_ids": list(challenge.get("finding_ids") or []),
         "runs": [r for r in challenge.get("runs") or [] if r not in hidden_runs],
         "answered": answer_view(session, challenge.get("answered")),
+        # Who was told, the follow-up and its page (#7142).
+        "followup": case_alarm.challenge_followup(session, challenge),
     }
 
 

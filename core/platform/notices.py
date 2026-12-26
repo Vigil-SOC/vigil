@@ -344,12 +344,16 @@ def _record_mail_failed(
 ) -> None:
     """A notice's email that could not be sent: who, which kind, the error's type.
 
-    An alarm's goes on its case's record (#7019). Best effort and never held: a
-    trail that is refusing must not make this fail again through the alert
-    notice's own email.
+    An alarm's, a lesser alarm's and a challenge's go on their case's record
+    (#7019, #7142). Best effort and never held: a trail that is refusing must
+    not make this fail again through the alert notice's own email.
     """
     # A lesser alarm's notice (#7022) goes on its case's record as its own action.
-    on_case = {"case_alarm": "case.alarm", "case_need": "case.need"}.get(kind)
+    on_case = {
+        "case_alarm": "case.alarm",
+        "case_need": "case.need",
+        "case_challenge": "case.challenge",
+    }.get(kind)
     alarm = on_case is not None and isinstance(case_id, str)
     try:
         with get_db_manager().session_scope() as session:
