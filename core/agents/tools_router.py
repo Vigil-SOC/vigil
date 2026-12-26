@@ -267,6 +267,31 @@ def _scoped(
     return scoped
 
 
+def _targeted(
+    args: Dict[str, Any],
+    tool: str,
+    limits: "emulation.Emulation",
+    registry: Optional["MCPRegistry"] = None,
+) -> Dict[str, Any]:
+    """A weakness_test call as sent: a target named exactly in its listed
+    spelling (a URL as asked), and the listed targets in ``allowed_targets``
+    only when the schema declares it, as ``_scoped`` sends ``allowed_hosts``."""
+    scoped = {**args}
+    target = str(args.get("target") or "").strip()
+    listed = limits.listed_target(target) if target else None
+    if listed and listed.lower() == target.lower():
+        scoped["target"] = listed
+    declared = (_schema_properties(tool, registry) or {}).get("allowed_targets")
+    if declared is None:
+        return scoped
+    kind = declared.get("type") if isinstance(declared, dict) else None
+    targets = limits.test_targets
+    scoped["allowed_targets"] = (
+        ", ".join(targets) if kind == "string" else list(targets)
+    )
+    return scoped
+
+
 # A server that bounds its own row cap refuses a call past it rather than answering
 # fewer rows: mcp-shodan 1.0.34 takes max_results up to 100, and the 200 a chat turn
 # carries made every shodan_search invalid.
@@ -653,6 +678,14 @@ async def _run(
                 f"{tool} does not declare target in its input schema, so it "
                 "cannot act toward a second host; call it without target"
             )
+    # A weakness_test tool (#7380) is never an emulator (one binding per tool):
+    # held to test_targets, read the same way on each call.
+    tester = not emulator and await asyncio.to_thread(
+        bindings.is_weakness_test, tool, fresh=True
+    )
+    targets = await asyncio.to_thread(emulation.read_emulation) if tester else None
+    if held is None and targets is not None:
+        held = emulation.target_refusal(targets, tool, raw)
     if held is not None:
         if attributed(claims):
             await asyncio.to_thread(_outcome, claims, tool, raw, "refused")
@@ -673,6 +706,8 @@ async def _run(
     # Into what is sent only: an approval and the trail hold what the model asked.
     if limits is not None:
         args = _scoped(args, tool, limits, registry)
+    if targets is not None:
+        args = _targeted(args, tool, targets, registry)
     if claims is not None and claims.run_id:
         args = await asyncio.to_thread(_on_current_case, claims.run_id, args)
 
@@ -831,6 +866,14 @@ async def _run(
             if stray:
                 run_id = body.run_id or (claims.run_id if claims else None)
                 await asyncio.to_thread(emulation.note_unlisted, tool, run_id, stray)
+        if handled and targets is not None:
+            # As for an emulator's hosts: flagged on the trail, the answer unchanged.
+            stray = emulation.unlisted_targets(targets, result)
+            if stray:
+                run_id = body.run_id or (claims.run_id if claims else None)
+                await asyncio.to_thread(
+                    emulation.note_unlisted_targets, tool, run_id, stray
+                )
         if not handled:
             outcome = "refused"
         elif _errored(result) is not None:

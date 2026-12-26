@@ -469,6 +469,94 @@ page of them, what was set aside and why, and what each layer raised in the
 window naming an in-scope entity or a declared attacker address: counts by
 `data_source` and the newest Finding ids, from one bounded read.
 
+## Weakness tests: an outside tool that proves what is weak
+
+A weakness test is an outside tool that tests one application or AI agent and
+reports the weaknesses it found and whether it proved each. Like an emulator, a
+tool is one because a person binds it: on its row under **Settings → Limits &
+autonomy → Outside tools**, set the select to Weakness test (capability
+`weakness_test`, stored on the class row as
+`{"capability": "weakness_test", "server": ...}`). A tool has one binding, so a
+weakness test is never an emulator. When it may run alone is its own class
+row, as for any outside tool.
+
+### Test targets
+
+The targets it may test are a separate list on the same row, `test_targets`,
+under **Settings → Limits & autonomy → Emulators → Test targets** and
+`GET`/`PUT /api/autonomy/emulation` (`{"test_targets": [...]}` replaces the
+list). Agreeing that an emulator may run on a host is not agreeing that an
+application on it may be attacked, so neither list widens the other. Each
+entry is one hostname (an IP address included; not a URL, no port) or an Entity
+Key starting `agent:`; anything else is refused with a 422 naming it. A row
+without the field lists none. Listing a target needs a person's
+`ai_autonomy.write` and is refused while stopped; a service account or API
+token may not list one. Removing one needs `ai_autonomy.stop`. Each change goes
+on the audit trail in `autonomy.emulation_changed` (`targets_added`,
+`targets_removed`).
+
+### The call
+
+| Field | Type | |
+|---|---|---|
+| `target` | string | What to test: a listed target, ignoring case, or a URL whose host is one. |
+| `handle` | string | Instead of `target`: the handle an earlier answer gave, to read the rest. |
+| `allowed_targets` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed targets in it, as a string joined with `, ` when the schema declares a string. |
+
+Vigil refuses a call before it leaves when no target is listed, when it names
+neither a `target` nor a `handle`, or when its `target` is not listed. The
+refusal names the listed targets and where to list one. A `target` that names a
+listed entry exactly is sent in its listed spelling; a URL is sent as asked.
+The same check holds a call made through chat.
+
+### The answer
+
+```json
+{
+  "weaknesses": [
+    {
+      "id": "zap-40012",
+      "target": "shop.example.com",
+      "proven": true,
+      "title": "Reflected XSS on /search",
+      "change": "Encode the q parameter on output",
+      "steps": [
+        {
+          "id": "t-9/1",
+          "technique_id": "T1189",
+          "hostname": "shop.example.com",
+          "started_at": "2026-12-20T10:00:00Z",
+          "exit": 0
+        }
+      ]
+    }
+  ],
+  "handle": "t-9",
+  "done": true
+}
+```
+
+| Field | | |
+|---|---|---|
+| `weaknesses` | list | What the test found so far. |
+| `handle`, `done` | | As for an emulator: where to read the rest, and whether the answer is complete. |
+
+Each weakness:
+
+| Field | | |
+|---|---|---|
+| `id` | string | The tool's own id for the weakness. |
+| `target` | string | The listed target it was found on. |
+| `proven` | boolean | Whether the test proved it. |
+| `title` | string | Optional. |
+| `change` | string | Optional. What would fix it, in plain words; joined to nothing. |
+| `steps` | list | What the test ran, in the step shape above. A step against an AI agent names it in `subject` as an engagement step does. |
+
+The list bounds what Vigil asks, not what the tool reports. A weakness on a
+target that is not listed writes one `weakness.unlisted_target` trail entry
+per answer, naming the tool, the run and those targets; the answer reaches the
+agent unchanged. Nothing is stored from it yet.
+
 ## Changes
 
 This shape changes only by addition: a field is never removed or given a new
@@ -481,3 +569,5 @@ meaning, so a tool that answers in it today keeps working.
   an AI agent's identity or its MCP server, so an ATLAS step against an agent
   with no host is scored rather than set aside. An emulator's answer is not
   read for it.
+- A tool bound to `weakness_test` answers `weaknesses`, each with `id`,
+  `target`, `proven`, `title`, `change` and `steps` (#7380).

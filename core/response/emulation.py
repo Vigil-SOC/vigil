@@ -20,14 +20,23 @@ says why that run would not start now, for the API and the task alike.
 ``refusal`` is the check ``core.agents.tools_router`` makes before a call to an
 emulator leaves; ``unlisted_hosts`` reads an answer back for steps on hosts
 outside the list.
+
+``test_targets`` (#7380) is a second, separate consent on the same row: the
+targets a tool bound to ``weakness_test`` may test, each a hostname or an
+``agent:`` Entity Key. Agreeing that an emulator may run on a host is not
+agreeing that an application on it may be fuzzed, so neither list widens the
+other. ``target_refusal`` and ``unlisted_targets`` are its checks before and
+after a call; ``blocked`` and the schedule read ``hosts`` only.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
@@ -49,6 +58,8 @@ ATOMIC_TOOLS = (
 )
 CHANGED = "autonomy.emulation_changed"
 UNLISTED = "emulation.unlisted_host"
+UNLISTED_TARGET = "weakness.unlisted_target"
+AGENT_KEY = "agent:"
 LIMITS_POINTER = "Settings → Limits & autonomy → Emulators"
 MAX_HOST = 253  # longest DNS name
 # The schedule's fields, in the order a trail entry names them.
@@ -65,6 +76,14 @@ class Emulation:
     on: bool = False
     every_days: int = 7
     techniques: int = 5
+    # What a weakness_test tool may test (#7380): hostnames and agent: keys.
+    test_targets: Tuple[str, ...] = ()
+
+    def listed_target(self, target: str) -> Optional[str]:
+        """The listed test target ``target`` names, ignoring case, or None. A URL
+        names the target its host is."""
+        want = target_key(target)
+        return next((t for t in self.test_targets if t.lower() == want), None)
 
     def listed(self, hostname: str) -> Optional[str]:
         """The listed entry ``hostname`` names, ignoring case, or None."""
@@ -101,6 +120,38 @@ def valid_host(entry: Any) -> bool:
         and not entry.startswith("-")
         and not re.search(r"\s", entry)
     )
+
+
+def valid_target(entry: Any) -> bool:
+    """One test target: an ``agent:`` Entity Key, or a hostname (an IP address
+    included) that is not a URL."""
+    if not valid_host(entry):
+        return False
+    if entry.lower().startswith(AGENT_KEY):
+        return len(entry) > len(AGENT_KEY)
+    if "/" in entry or "@" in entry:
+        return False
+    if ":" not in entry:
+        return True
+    try:
+        ipaddress.ip_address(entry)
+        return True
+    except ValueError:
+        return False
+
+
+def target_key(target: str) -> str:
+    """``target`` as compared with the list: a URL by its host, all lowercased."""
+    target = target.strip()
+    # A URL parser that reads "\\" as "/" finds another host than urlsplit does.
+    if "\\" in target or re.search(r"[\s\x00-\x1f]", target):
+        return ""
+    if "://" in target:
+        try:
+            return (urlsplit(target).hostname or "").lower()
+        except ValueError:
+            return ""
+    return target.lower()
 
 
 def _address_map(
@@ -177,6 +228,13 @@ def _parse(value: Any) -> Emulation:
     if bad:
         logger.error("%s.hosts ignores %r", EMULATION_KEY, bad)
     listed = _unique((h for h in hosts if valid_host(h)), str.lower)
+    # Missing reads as none listed; an entry that is not a target is dropped.
+    targets = value.get("test_targets", [])
+    if not isinstance(targets, list):
+        logger.error("%s.test_targets is not a list; none listed", EMULATION_KEY)
+        targets = []
+    if bad := [t for t in targets if not valid_target(t)]:
+        logger.error("%s.test_targets ignores %r", EMULATION_KEY, bad)
     schedule = {}
     for name in SCHEDULE:
         if name not in value:
@@ -186,7 +244,10 @@ def _parse(value: Any) -> Emulation:
         else:
             schedule[name] = value[name]
     return Emulation(
-        hosts=listed, addresses=_address_map(listed, value.get("addresses")), **schedule
+        hosts=listed,
+        addresses=_address_map(listed, value.get("addresses")),
+        test_targets=_unique((t for t in targets if valid_target(t)), str.lower),
+        **schedule,
     )
 
 
@@ -209,6 +270,7 @@ def dump(emulation: Emulation) -> Dict[str, Any]:
         "hosts": list(emulation.hosts),
         "addresses": {h: list(a) for h, a in emulation.addresses.items()},
         **{name: getattr(emulation, name) for name in SCHEDULE},
+        "test_targets": list(emulation.test_targets),
     }
 
 
@@ -224,6 +286,8 @@ class Change:
     readdresses: bool = False
     # Schedule field -> (before, after), for each that changes.
     schedule: Dict[str, Tuple[Any, Any]] = field(default_factory=dict)
+    targets_added: Tuple[str, ...] = ()
+    targets_removed: Tuple[str, ...] = ()
 
     @property
     def loosens(self) -> Tuple[str, ...]:
@@ -247,15 +311,18 @@ class Change:
             or self.addresses_added
             or self.addresses_removed
             or self.schedule
+            or self.targets_added
+            or self.targets_removed
         )
 
+    # Listing a host or a test target is a loosening; dropping one a tightening.
     @property
     def adds(self) -> bool:
-        return bool(self.hosts_added)
+        return bool(self.hosts_added or self.targets_added)
 
     @property
     def removes(self) -> bool:
-        return bool(self.hosts_removed)
+        return bool(self.hosts_removed or self.targets_removed)
 
 
 def diff(current: Emulation, after: Emulation) -> Change:
@@ -284,6 +351,12 @@ def diff(current: Emulation, after: Emulation) -> Change:
             for name in SCHEDULE
             if getattr(current, name) != getattr(after, name)
         },
+        targets_added=tuple(
+            t for t in after.test_targets if current.listed_target(t) is None
+        ),
+        targets_removed=tuple(
+            t for t in current.test_targets if after.listed_target(t) is None
+        ),
     )
 
 
@@ -292,12 +365,20 @@ def proposed(
     hosts: Optional[List[str]],
     addresses: Optional[Dict[str, List[str]]],
     schedule: Optional[Dict[str, Any]] = None,
+    test_targets: Optional[List[str]] = None,
 ) -> Emulation:
-    """``current`` with ``hosts``, ``addresses`` and each schedule field put in
-    place of what it replaces (None keeps it). Refuses, 422, an address that is
-    not one IP address or is keyed by a host not listed after the change, and a
-    schedule value out of its bounds."""
+    """``current`` with ``hosts``, ``addresses``, each schedule field and
+    ``test_targets`` put in place of what it replaces (None keeps it). Refuses,
+    422, an address that is not one IP address or is keyed by a host not listed
+    after the change, a schedule value out of its bounds, and a test target that
+    is neither a hostname nor an ``agent:`` key."""
     listed = current.hosts if hosts is None else _unique(hosts, str.lower)
+    if test_targets is not None:
+        if bad := target_problem(test_targets):
+            raise EmulationRefusal(422, bad)
+        targets = _unique(test_targets, str.lower)
+    else:
+        targets = current.test_targets
     fields = {k: v for k, v in (schedule or {}).items() if v is not None}
     for name, value in fields.items():
         if name not in SCHEDULE:
@@ -312,7 +393,19 @@ def proposed(
             if addresses is None
             else _address_map(listed, addresses, strict=True)
         ),
+        test_targets=targets,
         **fields,
+    )
+
+
+def target_problem(targets: List[Any]) -> Optional[str]:
+    """Why ``targets`` holds an entry that is not a test target, or None."""
+    bad = [t for t in targets if not valid_target(t)]
+    if not bad:
+        return None
+    return (
+        "A test target is one hostname (no whitespace, no leading '-', not a URL) "
+        "or an Entity Key starting 'agent:': " + ", ".join(repr(t) for t in bad)
     )
 
 
@@ -323,8 +416,9 @@ def update_emulation(
     allow: Callable[[Change], None],
     addresses: Optional[Dict[str, List[str]]] = None,
     schedule: Optional[Dict[str, Any]] = None,
+    test_targets: Optional[List[str]] = None,
 ) -> Emulation:
-    """Store the host list, the schedule and one trail entry together.
+    """Store the host list, the schedule, the test targets and one trail entry together.
 
     ``hosts``, ``addresses`` and each field of ``schedule`` replace what is
     stored; None leaves it as it is. An address is keyed by a host listed after the change. ``allow`` is
@@ -340,7 +434,7 @@ def update_emulation(
                 + ", ".join(repr(h) for h in bad),
             )
     try:
-        return _write_locked(actor, hosts, addresses, schedule, allow)
+        return _write_locked(actor, hosts, addresses, schedule, test_targets, allow)
     except EmulationRefusal:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -352,6 +446,7 @@ def _write_locked(
     hosts: Optional[List[str]],
     addresses: Optional[Dict[str, List[str]]],
     schedule: Optional[Dict[str, Any]],
+    test_targets: Optional[List[str]],
     allow: Callable[[Change], None],
 ) -> Emulation:
     from core.auth import trail_events
@@ -363,7 +458,7 @@ def _write_locked(
             .with_for_update()
         ).scalar_one_or_none()
         current = _parse(row.value) if row is not None else DEFAULTS
-        updated = proposed(current, hosts, addresses, schedule)
+        updated = proposed(current, hosts, addresses, schedule, test_targets)
         change = diff(current, updated)
         if not change.any:
             return current
@@ -375,7 +470,7 @@ def _write_locked(
                     key=EMULATION_KEY,
                     value=value,
                     description="The hosts emulators may run on, their addresses, "
-                    "and the scheduled emulation",
+                    "the scheduled emulation and the targets weakness tests may test",
                     config_type="autonomy",
                     updated_by=actor,
                 )
@@ -395,6 +490,8 @@ def _write_locked(
             addresses_removed={h: list(a) for h, a in change.addresses_removed.items()}
             or None,
             schedule={n: list(ba) for n, ba in change.schedule.items()} or None,
+            targets_added=list(change.targets_added) or None,
+            targets_removed=list(change.targets_removed) or None,
         )
         return updated
 
@@ -429,6 +526,44 @@ def refusal(emulation: Emulation, tool: str, args: Dict[str, Any]) -> Optional[s
             "(e.g. T1003 or T1003.001)"
         )
     return None
+
+
+def target_refusal(
+    emulation: Emulation, tool: str, args: Dict[str, Any]
+) -> Optional[str]:
+    """Why a call to ``tool``, bound to ``weakness_test``, may not leave, or None:
+    its ``target`` is listed (a URL by its host), or it carries only a handle."""
+    listed = ", ".join(emulation.test_targets)
+    if not emulation.test_targets:
+        return (
+            f"{tool} tests for weaknesses and no test target is listed; "
+            f"list the targets it may test under {LIMITS_POINTER}"
+        )
+    target = str(args.get("target") or "").strip()
+    if not target:
+        if str(args.get("handle") or "").strip():
+            return None
+        return (
+            f"{tool} tests for weaknesses: a call names a target, or a handle to read"
+        )
+    if emulation.listed_target(target) is None:
+        return (
+            f"target {target!r} is not listed for weakness tests; {tool} may test "
+            f"only: {listed} (listed under {LIMITS_POINTER})"
+        )
+    return None
+
+
+def unlisted_targets(emulation: Emulation, answer: Any) -> List[str]:
+    """Targets the answer's ``weaknesses`` name that are not listed, once each."""
+    found: List[str] = []
+    for item in answer if isinstance(answer, list) else [answer]:
+        weaknesses = item.get("weaknesses") if isinstance(item, dict) else None
+        for w in weaknesses if isinstance(weaknesses, list) else []:
+            target = str(w.get("target") or "").strip() if isinstance(w, dict) else ""
+            if target and emulation.listed_target(target) is None:
+                found.append(target)
+    return list(_unique(found, str.lower))
 
 
 def emulators_granted(registry: Any = None) -> List[str]:
@@ -493,17 +628,27 @@ def unlisted_hosts(emulation: Emulation, answer: Any) -> List[str]:
 def note_unlisted(tool: str, run_id: Optional[str], hosts: List[str]) -> None:
     """One trail entry for an answer with steps on unlisted hosts. Never raises:
     the answer stands either way."""
+    _note(UNLISTED, tool, run_id, hosts=hosts)
+
+
+def note_unlisted_targets(tool: str, run_id: Optional[str], targets: List[str]) -> None:
+    """One trail entry for an answer with weaknesses on unlisted targets. Never
+    raises, and nothing is stored: the answer stands either way."""
+    _note(UNLISTED_TARGET, tool, run_id, targets=targets)
+
+
+def _note(event: str, tool: str, run_id: Optional[str], **named: List[str]) -> None:
     from core.auth import trail_events
 
     try:
         with unit_of_work() as session:
             trail_events.record(
                 session,
-                UNLISTED,
+                event,
                 actor=SYSTEM_PRINCIPAL_ID,
                 tool=tool,
                 run_id=run_id,
-                hosts=hosts,
+                **named,
             )
     except Exception:  # noqa: BLE001
-        logger.exception("%s steps on unlisted hosts %s were not recorded", tool, hosts)
+        logger.exception("%s %s %s was not recorded", tool, event, named)
