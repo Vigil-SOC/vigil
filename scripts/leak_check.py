@@ -39,6 +39,11 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    with the install setting still off. Their covered walk, and a saved view whose filter
    holds seeded addresses, must show the same as pass 2: every address, internal and
    external, a pseudonym. An image that predates display roles skips it, with a warning.
+6. What they write (#7124): pseudonyms they read, written back in a comment, a title
+   and a description, over REST and the plugin's tools, are stored as the case's own
+   values, read back as the same pseudonyms, and a save left unchanged changes nothing.
+   A token naming nothing on the case, a restricted case's host included, is stored
+   as typed and labelled; an alert titled with one is stored as is.
 """
 
 from __future__ import annotations
@@ -192,6 +197,10 @@ def seed(tag: str) -> dict:
     config = get_config_service("leak-check")
     # The seed must be what the API serves, not generated samples.
     config.set_system_config(DEMO_MODE_KEY, {"enabled": False}, "leak check")
+    # The plugin's tools are walked too (#7124): /mcp answers only when it is on.
+    from core.integrations.mcp import surface
+
+    surface.set_enabled(True, "leak check")
     original = False
     if has_setting():
         from core.auth import hidden_settings
@@ -454,6 +463,7 @@ def seed(tag: str) -> dict:
     )
     return {
         "username": username,
+        "owner": owner_name,
         "password": password,
         "api_token": token.token,
         "run_token": run,
@@ -604,6 +614,238 @@ def walk_all_ips(
         f"{label}, {who}: covered walk done; internal pseudonyms "
         f"{kinds['internal']}, external {kinds['external']}",
         flush=True,
+    )
+
+
+def written(seeded: dict, session: str, errors: list) -> None:
+    """The hidden person writes the pseudonyms they read (#7124): what is stored,
+    and what they read back. Stored text is read through the backend's own code."""
+    from core.auth.hidden_identities import UNRESOLVED, token
+    from core.cases.case_collaboration_service import CaseCollaborationService
+    from core.memory.entity_keys import entity_key
+    from core.storage.service import DatabaseService
+    from core.storage.unit_of_work import unit_of_work
+    from core.time import utcnow
+
+    case_id = seeded["cases"]["open"]
+    api = seeded["api_token"]
+    data = DatabaseService()
+
+    def stored_case(field: str) -> str:
+        return getattr(data.get_case(case_id), field, None) or ""
+
+    def stored_comment(comment_id) -> str:
+        with unit_of_work() as s:
+            rows = CaseCollaborationService().get_case_comments(case_id, session=s)
+            return next(c.content for c in rows if c.comment_id == comment_id)
+
+    def check(ok: bool, what: str) -> None:
+        if not ok:
+            errors.append(f"written: {what}")
+
+    # The display forms of the open case's own host and address, as they read them.
+    code, text = call("GET", f"/api/findings/{seeded['findings']['open']}", session)
+    title = json.loads(text).get("title", "") if code == 200 else ""
+    host = re.search(r"HOST-[A-Z2-7]{8} \([^)]*\)", title)
+    addr = re.search(r"internal(?: \u00b7 [^\u00b7]*)? \u00b7 IP-[A-Z2-7]{8}", title)
+    if not (host and addr):
+        errors.append(
+            f"written: the open finding's title shows no pseudonyms: {title!r}"
+        )
+        return
+    host, addr = host.group(0), addr.group(0)
+    bare = host.split(" ")[0]
+    # Another case's host, and one nobody has: both are "off the case".
+    off = f"HOST-{token(entity_key('host', 'rhost-secret-01'))}"
+    made = "HOST-AAAAAAAA"
+    prose = f"Pivot on {host} from {addr}; also {bare}"
+    ghosts = f"{off} and {made}"
+
+    # ---- REST ----------------------------------------------------------
+    code, text = call(
+        "POST",
+        f"/api/cases/{case_id}/comments",
+        session,
+        body={"content": f"{prose}. {ghosts}"},
+    )
+    cid = json.loads(text).get("comment_id") if code == 200 else None
+    check(cid is not None, f"REST comment refused: HTTP {code} {text[:200]}")
+    if cid is None:
+        return
+    keep = stored_comment(cid)
+    check("WKS-0042" in keep and "10.20.3.4" in keep, f"REST comment kept {keep!r}")
+    check(
+        not leaked(f"{off} {made}")
+        and keep.count(f"{off} (") == 1
+        and keep.count(f"{made} (") == 1
+        and keep.count(UNRESOLVED) == 2,
+        f"REST comment's off-case tokens read {keep!r}",
+    )
+    check(
+        "rhost-secret-01" not in keep.lower(),
+        "REST comment resolved another case's host",
+    )
+    code, text = call("GET", f"/api/cases/{case_id}/comments", session)
+    read = next(
+        (c["content"] for c in json.loads(text)["comments"] if c["comment_id"] == cid),
+        "",
+    )
+    check(
+        host in read and addr in read and not leaked(read), f"REST reader sees {read!r}"
+    )
+    code, _ = call(
+        "PUT", f"/api/cases/{case_id}/comments/{cid}", session, body={"content": read}
+    )
+    check(
+        code == 200 and stored_comment(cid) == keep,
+        "REST comment edit unchanged changed the text",
+    )
+    # A holder reads the real values.
+    code, text = call("GET", f"/api/cases/{case_id}/comments", seeded["holder"])
+    check(
+        "WKS-0042" in text and host not in text,
+        "a holder of entities.clear reads a pseudonym",
+    )
+
+    # Title and description: saved unchanged after reading them pseudonymised.
+    code, _ = call(
+        "PATCH",
+        f"/api/v1/cases/{case_id}",
+        session,
+        body={"title": f"Pivot on {host}", "description": f"{prose}. {made}"},
+    )
+    check(code == 200, f"REST title edit refused: HTTP {code}")
+    title0, desc0 = stored_case("title"), stored_case("description")
+    check(title0 == "Pivot on WKS-0042", f"REST title stored {title0!r}")
+    code, text = call("GET", f"/api/v1/cases/{case_id}", session)
+    shown = json.loads(text) if code == 200 else {}
+    check(
+        host in shown.get("title", "") and not leaked(text),
+        "REST case read shows real values",
+    )
+    code, text = call(
+        "PATCH",
+        f"/api/v1/cases/{case_id}",
+        session,
+        body={
+            "title": shown.get("title"),
+            "description": shown.get("description"),
+            "expected": {
+                "title": shown.get("title"),
+                "description": shown.get("description"),
+            },
+        },
+    )
+    check(code == 200, f"REST unchanged save with expected: HTTP {code} {text[:200]}")
+    check(
+        (stored_case("title"), stored_case("description")) == (title0, desc0),
+        "REST unchanged save changed the title or description",
+    )
+
+    # ---- the plugin's tools ----------------------------------------------
+    def tool(name: str, args: dict, token_: str):
+        ok, out = mcp_call(token_, name, args)
+        return json.loads(out) if ok and out.startswith(("{", "[")) else {"raw": out}
+
+    out = tool(
+        "add_case_comment", {"case_id": case_id, "content": f"{prose}. {made}"}, api
+    )
+    pid = out.get("comment_id")
+    check(pid is not None, f"plugin comment refused: {out}")
+    if pid is not None:
+        pkeep = stored_comment(pid)
+        check(
+            "WKS-0042" in pkeep and "10.20.3.4" in pkeep,
+            f"plugin comment kept {pkeep!r}",
+        )
+        check(
+            f"{made} ({UNRESOLVED})" in pkeep, f"plugin off-case token read {pkeep!r}"
+        )
+        check(not leaked(json.dumps(out)), "plugin comment reply shows a real value")
+    out = tool(
+        "update_case",
+        {"case_id": case_id, "title": f"Plugin: {host}", "add_note": prose},
+        api,
+    )
+    check(
+        out.get("success") is not False and "error" not in out,
+        f"plugin update_case: {out}",
+    )
+    check(
+        stored_case("title") == "Plugin: WKS-0042",
+        f"plugin title stored {stored_case('title')!r}",
+    )
+    out = tool("update_case", {"case_id": case_id, "status": "closed"}, api)
+    check("error" in out, f"a hidden caller closed the case without cases.close: {out}")
+
+    # ---- an alert is not theirs: its text is stored as is ---------------
+    odd = f"{made} beacon to {host}"
+    fid = f"f-leak-{case_id[-8:]}-odd"
+    data.create_finding(
+        fid,
+        {},
+        0.5,
+        utcnow(),
+        "leak-check",
+        severity="low",
+        title=odd,
+        description=odd,
+        entity_context={},
+    )
+    check(
+        data.get_finding(fid).title == odd,
+        "an alert's pseudonym-shaped title was resolved",
+    )
+
+
+def mcp_call(token_: str, name: str, args: dict):
+    """(ok, text) of one plugin tool over /mcp, as a client with an API token."""
+    headers = {
+        "Authorization": f"Bearer {token_}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    def rpc(body: dict, extra: dict = {}):
+        req = urllib.request.Request(
+            API + "/mcp", data=json.dumps(body).encode(), headers={**headers, **extra}
+        )
+        with urllib.request.build_opener().open(req, timeout=120) as r:
+            return r.headers, r.read().decode()
+
+    def answer(raw: str) -> dict:
+        line = next((ln[5:] for ln in raw.splitlines() if ln.startswith("data:")), raw)
+        return json.loads(line)
+
+    hdr, raw = rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "leak-check", "version": "1"},
+            },
+        }
+    )
+    sid = {"mcp-session-id": hdr["mcp-session-id"]} if hdr.get("mcp-session-id") else {}
+    try:
+        rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+    except urllib.error.HTTPError:
+        pass
+    _, raw = rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        },
+        sid,
+    )
+    result = answer(raw).get("result") or {}
+    return not result.get("isError"), "".join(
+        c.get("text", "") for c in result.get("content", [])
     )
 
 
@@ -801,6 +1043,16 @@ def inside(routes: list) -> int:
         f"agent: list_findings answered HTTP {code} with {len(real)} real values",
         flush=True,
     )
+
+    code, body = call(
+        "POST",
+        "/api/auth/login",
+        body={"username_or_email": seeded["owner"], "password": seeded["password"]},
+    )
+    seeded["holder"] = json.loads(body).get("access_token", "") if code == 200 else ""
+    before = len(errors)
+    written(seeded, session, errors)
+    print(f"written: {len(errors) - before} problems", flush=True)
 
     skipped = ""
     if not has_setting():

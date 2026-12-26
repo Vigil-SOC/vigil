@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.auth.current_user import get_current_user
+from core.auth.hidden_identities import resolver
 from core.auth.permissions import (
     HIDE_SCOPE_KEY,
     KNOWN_SCOPE_KEY,
@@ -1302,6 +1303,9 @@ def _close_check(
     return items, None
 
 
+# What a person writes into a case here, in their own words.
+_WRITTEN = ("title", "description", "notes")
+
 _STALE_RESPONSE = {
     409: {
         "model": Union[CaseConflictResponse, CaseClosedResponse, CaseUnsettledResponse],
@@ -1323,6 +1327,7 @@ _STALE_RESPONSE = {
 def update_case(
     case_id: str,
     case_data: CaseUpdate,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
@@ -1347,6 +1352,22 @@ def update_case(
             detail="A reason goes with a close or a reopen: send the status it "
             "explains, or leave the reason out",
         )
+    if request.scope.get(HIDE_SCOPE_KEY):
+        # A hidden person's pseudonyms are stored as the values they stand for, and
+        # `expected` holds the pseudonymised text they read: resolved alike (#7124).
+        # Before the case's lock: the case's values are read on another connection.
+        resolve = resolver(case_id).text
+        update: dict = {n: resolve(getattr(case_data, n)) for n in _WRITTEN}
+        if case_data.expected:
+            seen = case_data.expected
+            update["expected"] = seen.model_copy(
+                update={
+                    n: resolve(getattr(seen, n))
+                    for n in ("title", "description")
+                    if n in seen.model_fields_set
+                }
+            )
+        case_data = case_data.model_copy(update=update)
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
     # lock has other edits of the case queued up holding theirs. On a closed
@@ -1507,6 +1528,7 @@ def update_case(
 def move_case(
     case_id: str,
     body: CaseMove,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
@@ -1520,7 +1542,9 @@ def move_case(
         case_id,
         source_team_id=body.source_team_id,
         destination_team_id=body.destination_team_id,
-        reason=body.reason,
+        reason=resolver(case_id, hidden=bool(request.scope.get(HIDE_SCOPE_KEY))).text(
+            body.reason
+        ),
         owner=body.owner,
         username=current_user.username,
         user_id=current_user.user_id,
