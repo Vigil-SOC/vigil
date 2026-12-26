@@ -1053,6 +1053,15 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
     if code is None and raw.get("until"):
         until, why = check_until(action_type, raw["until"])
         code = "until_refused" if why else None
+    # The weakness it answers (#7382): a block on one with no end time ends
+    # BLOCK_DAYS ahead, and its act is kept on the weakness.
+    weakness = None
+    if code is None and raw.get("weakness"):
+        from core.detections import weaknesses
+
+        weakness = weaknesses.resolve(raw["weakness"])
+        code = None if weakness else "weakness_unknown"
+        until = until or weaknesses.default_until(action_type)
     if code:
         return code, kind
     return {
@@ -1060,6 +1069,7 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
         "target": target,
         "reason": reason.strip(),
         **({"until": until} if until else {}),
+        **({"weakness": weakness} if weakness else {}),
     }
 
 
@@ -1165,6 +1175,11 @@ def _propose_actions(
                     "run_id": run_id,
                     "step_score": step_score,
                     **({"until": proposal["until"]} if "until" in proposal else {}),
+                    **(
+                        {"weakness": proposal["weakness"]}
+                        if "weakness" in proposal
+                        else {}
+                    ),
                 },
                 idempotency_key=key,
                 # A run's proposal never releases itself: a person decides each one.
@@ -1177,6 +1192,10 @@ def _propose_actions(
             unfiled += 1
             continue
         filed.append(action.action_id)
+        if "weakness" in proposal:
+            from core.detections import weaknesses
+
+            weaknesses.link_act(proposal["weakness"], action.action_id)
         if inserted and not resent and run_claims is not None:
             action = _release_under_ceiling(action, run_claims, registry)
         # One the ceiling carried out is no one's to decide: nobody is paged.

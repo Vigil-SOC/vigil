@@ -5764,6 +5764,26 @@
       color: var(--tx0);
    }
 
+   /* Test on a listed test target (#7382) */
+   .lim-emu-test {
+      padding: 0 2px;
+      border-radius: 4px;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ac-tx);
+      cursor: pointer;
+   }
+
+   .lim-emu-test:hover:not(:disabled) {
+      text-decoration: underline;
+   }
+
+   .lim-emu-test:disabled {
+      color: var(--tx3);
+      cursor: default;
+   }
+
    /* A listed host's addresses, under the host list (#5369) */
    .lim-emu-addr {
       padding-left: 14px;

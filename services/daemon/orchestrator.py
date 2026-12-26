@@ -679,6 +679,8 @@ def _start_principal(
         "scheduled_emulation",
         "rollout",
         KEV_TRIGGER,
+        # A Test row with no person on it (#7382); a person's click is theirs above.
+        "weakness_test",
     ):
         origin = "schedule"
     else:

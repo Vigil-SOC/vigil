@@ -1958,6 +1958,7 @@ async def create_approval_action(
     evidence: Optional[list] = None,
     until: Optional[str] = None,
     fix: Optional[dict] = None,
+    weakness: Optional[str] = None,
 ) -> str:
     """Submit action to approval queue.
 
@@ -2000,6 +2001,11 @@ async def create_approval_action(
     ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
     for a kind with an undo: once carried out, Vigil undoes the act then, or
     when every case it is on closes. Refused when already past.
+
+    ``weakness`` names the stored weakness the act answers: the ``id`` a
+    weakness_test tool's answer gives under ``vigil_stored.weaknesses``. The
+    act is kept on that weakness, and a block naming one with no ``until``
+    ends 14 days ahead, which the approver may change.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -2048,6 +2054,15 @@ async def create_approval_action(
         ends, why = check_until(action_type, until)
         if why:
             return jdump({"error": why, "reason_code": "until_refused"})
+    linked = None
+    if weakness not in (None, ""):
+        from core.detections import weaknesses
+
+        linked = await asyncio.to_thread(weaknesses.resolve, weakness)
+        if linked is None:
+            why = await asyncio.to_thread(reason_sentence, "weakness_unknown")
+            return jdump({"error": why, "reason_code": "weakness_unknown"})
+        ends = ends or weaknesses.default_until(action_type)
     run_claims = containment.unattended(current_claims())
     try:
         # On the run's case, as its conclusion's are, so the case shows the ask.
@@ -2060,6 +2075,8 @@ async def create_approval_action(
             params = {**(params or {}), "until": ends}
         if drafted:
             params = {**(params or {}), "fix": drafted}
+        if linked:
+            params = {**(params or {}), "weakness": linked}
         action, inserted = await asyncio.to_thread(
             ApprovalService()._put_action,
             action_type=ActionType(action_type),
@@ -2084,6 +2101,8 @@ async def create_approval_action(
         )
     except Exception as e:
         return jdump({"error": str(e)})
+    if linked:
+        await asyncio.to_thread(weaknesses.link_act, linked, action.action_id)
     if inserted and run_claims is not None:
         # Shielded and held: a timed-out tool call must not cancel an act mid-claim.
         task = asyncio.ensure_future(

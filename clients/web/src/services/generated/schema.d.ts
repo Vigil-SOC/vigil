@@ -2308,6 +2308,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autonomy/emulation/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Target
+         * @description Test a listed target (#7382): one threat hunt, started as the caller,
+         *     asks the bound weakness_test tool to test it, hunts the steps of what it
+         *     proves, and proposes a timed block and a fix. Each waits at the ceiling.
+         *     Refused with the reason when no tool is bound or the target is not listed.
+         */
+        post: operations["post_api_autonomy_emulation_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autonomy/held/release": {
         parameters: {
             query?: never;
@@ -18727,6 +18750,8 @@ export interface components {
             techniques: number;
             /** Test Targets */
             test_targets: string[];
+            /** Test Tools */
+            test_tools: string[];
         };
         /**
          * EndSignInsRequest
@@ -27777,6 +27802,13 @@ export interface components {
             /** Weaknesses */
             weaknesses: components["schemas"]["Weakness"][];
         };
+        /** WeaknessTestBody */
+        WeaknessTestBody: {
+            /** Target */
+            target: string;
+            /** Tool */
+            tool?: string | null;
+        };
         /**
          * WebAuthnOptions
          * @description Options for the browser's ``credentials.create`` or ``.get`` and the signed
@@ -32131,6 +32163,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EmulationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_autonomy_emulation_test: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WeaknessTestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

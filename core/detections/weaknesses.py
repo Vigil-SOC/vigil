@@ -135,9 +135,11 @@ def _store_answer(
             engagements.append(engagement_id)
         proven = [w for w in found if w.get("proven") is True]
         try:
-            stored, reopened = _store(tool, target, proven, engagement_id, run_id)
+            stored, reopened, refs = _store(tool, target, proven, engagement_id, run_id)
             summary["stored"] += stored
             summary["reopened"] += reopened
+            # The id a proposal names in ``weakness`` (#7382).
+            summary.setdefault("weaknesses", []).extend(refs)
         except Exception:  # noqa: BLE001
             logger.exception("%s test of %s: weaknesses not stored", tool, target)
             summary.setdefault("not_stored", 0)
@@ -153,16 +155,23 @@ def _store(
     proven: List[Dict[str, Any]],
     engagement_id: Optional[str],
     run_id: Optional[str],
-) -> Tuple[int, int]:
-    """Insert or update each proven weakness; (stored, reopened)."""
+) -> Tuple[int, int, List[Dict[str, Any]]]:
+    """Insert or update each proven weakness; (stored, reopened, each one's
+    {id, weakness_id, state}). A run's call files each on the run's Case (#7382)."""
     if not proven:
-        return 0, 0
+        return 0, 0, []
     now = _now()
     at = now.isoformat().replace("+00:00", "Z")
     source = run_id or f"{tool} call"
     stored = reopened = 0
     changes: List[Dict[str, Any]] = []
+    refs: List[Dict[str, Any]] = []
     with get_db_manager().session_scope() as session:
+        case_id = None
+        if run_id:
+            from core.cases.case_access import run_case_id
+
+            case_id = run_case_id(session, run_id)
         for w in proven:
             weakness_id = _text(w.get("id"))
             if not weakness_id:
@@ -176,6 +185,7 @@ def _store(
                 "change": _text(w.get("change")),
                 "steps": json.dumps(steps),
                 "eid": engagement_id,
+                "case_id": case_id,
                 "now": now,
             }
             new_id = str(uuid.uuid4())
@@ -185,11 +195,11 @@ def _store(
                 text("""
                     INSERT INTO public.weaknesses
                         (id, tool, weakness_id, target, title, change, steps,
-                         state, history, engagement_id, first_proven_at,
-                         last_tested_at)
+                         state, history, engagement_id, case_id,
+                         first_proven_at, last_tested_at)
                     VALUES (:id, :tool, :wid, :target, :title, :change,
                             CAST(:steps AS jsonb), 'proven',
-                            CAST(:history AS jsonb), :eid, :now, :now)
+                            CAST(:history AS jsonb), :eid, :case_id, :now, :now)
                     ON CONFLICT (tool, weakness_id, target) DO NOTHING
                     RETURNING id
                 """),
@@ -205,6 +215,7 @@ def _store(
                 changes.append(
                     {"id": new_id, "weakness_id": weakness_id, "state": "proven"}
                 )
+                refs.append(changes[-1])
                 stored += 1
                 continue
             row = (
@@ -238,6 +249,7 @@ def _store(
                         change = COALESCE(:change, change), steps = CAST(:steps AS jsonb),
                         state = :state, history = CAST(:history AS jsonb),
                         engagement_id = COALESCE(:eid, engagement_id),
+                        case_id = COALESCE(:case_id, case_id),
                         last_tested_at = :now, updated_at = :now
                     WHERE id = :id
                 """),
@@ -248,6 +260,7 @@ def _store(
                     "history": json.dumps(history),
                 },
             )
+            refs.append({"id": row["id"], "weakness_id": weakness_id, "state": after})
             stored += 1
         if stored:
             from core.auth import trail_events
@@ -263,7 +276,58 @@ def _store(
                 proven=stored,
                 changed=changes or None,
             )
-    return stored, reopened
+    return stored, reopened, refs
+
+
+# --- A proposal that names a weakness (#7382) ---------------------------------
+
+# A block that names a weakness and states no end time ends this far ahead; the
+# approver may change it (the approvals' end-time edit).
+BLOCK_DAYS = 14
+
+
+def resolve(ref: Any) -> Optional[str]:
+    """The stored weakness ``ref`` names, by its id or else by the tool's weakness
+    id (the most recently tested); None when it names none."""
+    ref = str(ref).strip() if isinstance(ref, (str, int)) else ""
+    if not ref:
+        return None
+    with get_db_manager().session_scope() as session:
+        return session.execute(
+            text("""
+                SELECT id FROM public.weaknesses
+                WHERE id = :ref OR weakness_id = :ref
+                ORDER BY (id = :ref) DESC, last_tested_at DESC LIMIT 1
+            """),
+            {"ref": ref[:MAX_TEXT]},
+        ).scalar()
+
+
+def default_until(action_type: str) -> Optional[str]:
+    """BLOCK_DAYS ahead as ``check_until`` writes it; None for a kind with no undo."""
+    from core.response.proposal_targets import check_until
+
+    ends, why = check_until(
+        action_type, (_now() + timedelta(days=BLOCK_DAYS)).isoformat()
+    )
+    return None if why else ends
+
+
+def link_act(weakness: str, action_id: str) -> None:
+    """Add ``action_id`` to the weakness's ``act_ids``, once. Never raises: the
+    action stands either way."""
+    try:
+        with get_db_manager().session_scope() as session:
+            session.execute(
+                text("""
+                    UPDATE public.weaknesses
+                    SET act_ids = act_ids || CAST(:ids AS jsonb), updated_at = now()
+                    WHERE id = :id AND NOT act_ids @> CAST(:ids AS jsonb)
+                """),
+                {"id": weakness, "ids": json.dumps([action_id])},
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception("act %s not linked to weakness %s", action_id, weakness)
 
 
 def _step_window(steps: List[Dict[str, Any]]) -> Optional[Tuple[datetime, datetime]]:

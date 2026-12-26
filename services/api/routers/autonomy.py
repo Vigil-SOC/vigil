@@ -11,7 +11,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from core.api.v1.autonomy_router import CeilingResponse, _http, _view
@@ -520,6 +520,8 @@ class EmulationResponse(BaseModel):
     every_days: int
     techniques: int
     test_targets: List[str]
+    # The tools bound to weakness_test, which a Test may name (#7382).
+    test_tools: List[str]
     blocked: Optional[str]
     defaults: EmulationDefaults
 
@@ -527,8 +529,11 @@ class EmulationResponse(BaseModel):
 def _emulation_view(
     current: emulation.Emulation, registry: MCPRegistry
 ) -> EmulationResponse:
+    from core.detections.weakness_tests import bound_tools
+
     return EmulationResponse(
         **emulation.dump(current),
+        test_tools=bound_tools(),
         blocked=emulation.blocked(current, registry),
         defaults=emulation.dump(emulation.DEFAULTS),
     )
@@ -661,3 +666,39 @@ def put_emulation(
         raise HTTPException(
             status_code=500, detail="Failed to save the emulators"
         ) from exc
+
+
+class WeaknessTestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target: str = Field(..., min_length=1, max_length=2048)
+    # Needed only when more than one tool is bound to weakness_test.
+    tool: Optional[str] = Field(None, max_length=512)
+
+
+@router.post(
+    "/emulation/test",
+    dependencies=[*_READ, permission_gate("ai_chat.use")],
+    status_code=202,
+)
+def test_target(
+    body: WeaknessTestBody,
+    http_request: Request,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Test a listed target (#7382): one threat hunt, started as the caller,
+    asks the bound weakness_test tool to test it, hunts the steps of what it
+    proves, and proposes a timed block and a fix. Each waits at the ceiling.
+    Refused with the reason when no tool is bound or the target is not listed."""
+    from core.auth import tool_principal
+    from core.detections.weakness_tests import TestRefused, queue
+    from services.api.routers.orchestrator import _person
+
+    try:
+        return queue(
+            body.target,
+            body.tool,
+            _person(current_user, tool_principal.sid_of(http_request)),
+        )
+    except TestRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

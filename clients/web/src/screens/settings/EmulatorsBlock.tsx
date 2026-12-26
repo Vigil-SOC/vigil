@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import type { Emulation } from '../../services/api'
+import { autonomyApi, type Emulation } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import { Icon } from '../../shared/icons'
-import { ConfirmDialog, NumberInput, TextInput, Toggle } from '../../shared/ui'
+import { ConfirmDialog, NumberInput, Select, TextInput, Toggle } from '../../shared/ui'
 import type { SectionProps } from './types'
 import type { useEmulation } from './useSettings'
 
@@ -171,7 +171,15 @@ export default function EmulatorsBlock({
               save={(next, ok) => run({ addresses: { ...data.addresses, [h]: next } }, ok)}
             />
           ))}
-          <TestTargets data={data} stopped={stopped} canRaise={canRaise} canLower={canLower} busy={busy} save={run} />
+          <TestTargets
+            data={data}
+            stopped={stopped}
+            canRaise={canRaise}
+            canLower={canLower}
+            busy={busy}
+            save={run}
+            notify={notify}
+          />
           <Schedule data={data} stopped={stopped} canRaise={canRaise} canLower={canLower} busy={busy} save={run} />
         </>
       )}
@@ -189,7 +197,8 @@ export default function EmulatorsBlock({
 }
 
 /** The targets a tool bound to weakness_test may test (#7380), a consent apart from the hosts: adding one needs
- * ai_autonomy.write and asks first, refused while stopped; removing needs ai_autonomy.stop. */
+ * ai_autonomy.write and asks first, refused while stopped; removing needs ai_autonomy.stop. Test on a target
+ * (#7382) starts a threat hunt as the person; the API's refusal is shown as it gives it. */
 function TestTargets({
   data,
   stopped,
@@ -197,6 +206,7 @@ function TestTargets({
   canLower,
   busy,
   save,
+  notify,
 }: {
   data: Emulation
   stopped: boolean
@@ -204,9 +214,34 @@ function TestTargets({
   canLower: boolean
   busy: boolean
   save: (body: { test_targets: string[] }, ok: string) => void
+  notify: SectionProps['notify']
 }) {
   const [value, setValue] = useState('')
   const [pending, setPending] = useState<string | null>(null)
+  const [testing, setTesting] = useState<string | null>(null)
+  const [tool, setTool] = useState('')
+  const [starting, setStarting] = useState(false)
+  const tools = data.test_tools
+  // A tool is named only when more than one is bound; with none, the API says why
+  const pick = tools.length > 1
+  const openTest = (t: string) => {
+    setTool('')
+    setTesting(t)
+  }
+  const startTest = () => {
+    if (!testing) return
+    setStarting(true)
+    autonomyApi
+      .testTarget({ target: testing, ...(pick ? { tool } : {}) })
+      .then(({ data: r }) =>
+        notify('ok', `Test of ${r.target} with ${r.tool} queued. Its hunt asks first in Approvals before it calls.`),
+      )
+      .catch((err) => notify('err', errorText(err, `The test of ${testing} did not start.`)))
+      .finally(() => {
+        setStarting(false)
+        setTesting(null)
+      })
+  }
   const listed = data.test_targets
   const typed = value.trim()
   const error = !typed
@@ -252,6 +287,15 @@ function TestTargets({
           {listed.map((t) => (
             <span className="chip" key={t}>
               <span className="lim-tool-name">{t}</span>
+              <button
+                type="button"
+                className="lim-emu-test"
+                aria-label={`Test ${t}`}
+                disabled={busy || starting}
+                onClick={() => openTest(t)}
+              >
+                Test
+              </button>
               {canLower && (
                 <button
                   type="button"
@@ -280,6 +324,36 @@ function TestTargets({
           setValue('')
         }}
         onClose={() => !busy && setPending(null)}
+      />
+      <ConfirmDialog
+        open={testing != null}
+        title={`Test ${testing ?? ''}?`}
+        danger={false}
+        body={
+          <>
+            <p>
+              A threat hunt asks {pick ? 'the tool you choose' : (tools[0] ?? 'the bound tool')} to test this target,
+              searches retention for the steps of each weakness it proves, and proposes a block that ends in 14 days
+              and a fix. Each waits in Approvals unless the autonomy ceiling lets it through.
+            </p>
+            {pick && (
+              <div className="mt-3">
+                <Select
+                  label="Tool to test with"
+                  placeholder="Choose a tool"
+                  value={tool}
+                  options={tools.map((x) => ({ value: x, label: x }))}
+                  onSelect={setTool}
+                />
+              </div>
+            )}
+          </>
+        }
+        confirmLabel="Start test"
+        busy={starting}
+        confirmDisabled={pick && !tool}
+        onConfirm={startTest}
+        onClose={() => !starting && setTesting(null)}
       />
     </div>
   )

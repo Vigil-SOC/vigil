@@ -736,6 +736,8 @@ HUNT_CAPABILITIES = (
     "identity_lookup",
     # The host or address a hunt is about, from an EDR or a system of record.
     "host_record",
+    # A person's Test on a listed target (#7382): the outside test tool.
+    WEAKNESS_TEST,
 )
 # A hunt's alone, not adjudicate's, which executes nothing (#7005): a challenge to a
 # person's conclusion its evidence contradicts. With Vigil's read of what a CVE is
@@ -765,6 +767,8 @@ OPTIONAL_CAPABILITIES = (
     "topology_legend",
     # An emulator's test list is opt-in with the emulator.
     "emulation_tests",
+    # So is an outside test tool (#7382).
+    WEAKNESS_TEST,
 )
 
 # A hunt is bounded by iterations rather than phases. Separate ceilings: max_calls

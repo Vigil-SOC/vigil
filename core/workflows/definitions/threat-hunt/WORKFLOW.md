@@ -56,6 +56,7 @@ objectives:
   - "Characterise the network and artifact evidence bearing on it"
   - "Enrich every observable and attribute where the evidence supports it"
   - "Report the hypothesis as confirmed, refuted or inconclusive, with reasons"
+  - "When asked to test a listed target and holding weakness_test, test it; search retention for the steps of each weakness it proves; propose a block on a control the site has bound and an open_fix, each naming the weakness"
 ---
 
 # Threat Hunt Workflow
