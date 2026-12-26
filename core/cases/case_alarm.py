@@ -585,6 +585,7 @@ def on_merge(session: Session, source: Case, target: Case, merged_by: str) -> No
     from core.auth.deactivation import when_committed
     from core.platform.notices import end_notices, send_notices
 
+    source, target = case_held(session, source), case_held(session, target)
     stored = live(source.alarm)
     if stored is None or "closed" in (source.status, target.status):
         return
