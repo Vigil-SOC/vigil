@@ -201,33 +201,17 @@ class Follow:
         is per technique). A draft not rejected wins, then the newest."""
         if self._drafts is not None:
             return self._drafts
-        rows = self.session.scalars(
-            select(DetectionProposal)
-            .where(
-                DetectionProposal.origin["source"].astext == proposals.GAPS_RUN,
-                DetectionProposal.origin["gap"]["kind"].astext == gap_run.KEV,
-            )
-            .order_by(DetectionProposal.created_at.desc())
-        ).all()
-        steps = proposals._link_steps(self.session, [p.proposal_id for p in rows])
-        links = {
-            p.proposal_id: proposals._links(p, steps.get(p.proposal_id, ()))
-            for p in rows
-        }
-        copies = _copies(
-            self.session, {r for v in links.values() for r in v["rule_ids"]}
-        )
+        drafts = _kev_drafts(self.session)
         out: Dict[Tuple[str, Optional[str]], dict] = {}
         # Oldest first, rejected before the rest: the last write is the one that shows.
-        for p in sorted(
-            reversed(rows), key=lambda p: p.state != ProposalState.REJECTED
+        for p, stage, state in sorted(
+            reversed(drafts), key=lambda d: d[0].state != ProposalState.REJECTED
         ):
             gap = (p.origin or {}).get("gap") or {}
             key = (
                 p.technique or "",
                 gap.get("cve") if gap.get("exploitation") else None,
             )
-            stage, state = _state(p, links[p.proposal_id], copies)
             out[key] = {
                 "stage": stage,
                 "state": state,
@@ -237,6 +221,24 @@ class Follow:
             }
         self._drafts = out
         return out
+
+
+def _kev_drafts(session: Session) -> List[Tuple[DetectionProposal, str, str]]:
+    """Every gaps-run KEV proposal, newest first, with its (stage, in words)."""
+    rows = session.scalars(
+        select(DetectionProposal)
+        .where(
+            DetectionProposal.origin["source"].astext == proposals.GAPS_RUN,
+            DetectionProposal.origin["gap"]["kind"].astext == gap_run.KEV,
+        )
+        .order_by(DetectionProposal.created_at.desc())
+    ).all()
+    steps = proposals._link_steps(session, [p.proposal_id for p in rows])
+    links = {
+        p.proposal_id: proposals._links(p, steps.get(p.proposal_id, ())) for p in rows
+    }
+    copies = _copies(session, {r for v in links.values() for r in v["rule_ids"]})
+    return [(p, *_state(p, links[p.proposal_id], copies)) for p in rows]
 
 
 def _standing(kind: str, detail: str, exploitation: bool) -> Dict[str, Any]:
@@ -401,3 +403,88 @@ def totals(session: Session) -> Dict[str, Any]:
         "not_hunted": dict(held),
         "drafts": dict(drafts),
     }
+
+
+ENDINGS = ("proven", "disproven", "handed_off", "inconclusive")
+
+
+def per_catalog(session: Session) -> Dict[str, Any]:
+    """What each catalog is worth at this site (#7370), counted when read: its entries
+    and those found on a host, its KEV hunts by how they ended, its KEV rules drafted
+    and live, and for This site its adds by people and by runs and a person's removals.
+    Counts only: no CVE, host, Case or link. A hunt or rule is counted under the names
+    stored with it (``CISA KEV`` when it predates them; none when no catalog listed it
+    then), so a removed catalog keeps its past ones. Read as Vigil: no reader's
+    permission or Case access narrows it."""
+    from core import kev
+    from core.reporting import kev_hosts
+    from core.reporting.kev_hunts import _coverage, kev_rows, names
+
+    def blank(name: str, current: bool) -> Dict[str, Any]:
+        return {
+            "name": name,
+            "current": current,
+            "entries": 0,
+            "on_hosts": 0,
+            "hunts": dict.fromkeys(ENDINGS, 0),
+            "rules": {"drafted": 0, "live": 0},
+            "site": None,
+        }
+
+    # CISA's first, the added catalogs, then This site, as the catalogs card lists them.
+    added = [r["name"] for r in kev._catalogs(session) if not r.get("site")]
+    out = {n: blank(n, True) for n in [kev.CISA_NAME, *added, kev.SITE_NAME]}
+
+    def at(name: str) -> Dict[str, Any]:
+        return out.setdefault(name, blank(name, False))
+
+    detected = {e["cve"] for e in kev_hosts.detected_entries(session)}
+    for entry in kev.effective(session)["vulnerabilities"]:
+        for name in dict.fromkeys(c["name"] for c in entry["catalogs"]):
+            at(name)["entries"] += 1
+            at(name)["on_hosts"] += entry["cveID"] in detected
+
+    log = kev._site(session).get("log", [])
+    out[kev.SITE_NAME]["site"] = {
+        "adds_by_people": sum(
+            e["act"] == "add" and e["kind"] == kev.PERSON for e in log
+        ),
+        "adds_by_agents": sum(
+            e["act"] == "add" and e["kind"] == kev.AGENT for e in log
+        ),
+        "removals": sum(e["act"] == "remove" for e in log),
+    }
+
+    lines: Dict[str, str] = {}
+    if get_settings().vigil_desktop_app:
+        lines = {"hunts_line": DESKTOP_LINE, "rules_line": DESKTOP_LINE}
+    else:
+        rows = kev_rows(session)
+        # A hunt's own coverage entries, one per host it covered.
+        outcomes: Dict[str, set] = {}
+        for entries in _coverage(session, rows).values():
+            for e in entries:
+                if e.outcome:
+                    outcomes.setdefault(e.investigation_id, set()).add(e.outcome)
+        for row in rows:
+            got = (
+                outcomes.get(row.investigation_id) if row.state == "launched" else None
+            )
+            if not got:
+                continue  # queued, running, or ended without concluding
+            # The most decided of its hosts' endings speaks for the hunt.
+            ending = next((o for o in ENDINGS[:3] if o in got), "inconclusive")
+            for name in dict.fromkeys(
+                (kev.CISA_NAME,) if row.catalogs is None else row.catalogs
+            ):
+                at(name)["hunts"][ending] += 1
+        # One per proposal (not folded per technique and CVE, as the list shows them).
+        for p, stage, _ in _kev_drafts(session):
+            sources = names(((p.origin or {}).get("gap") or {}).get("sources"))
+            for name in dict.fromkeys(sources or (kev.CISA_NAME,)):
+                at(name)["rules"]["drafted"] += 1
+                at(name)["rules"]["live"] += stage == "live"
+    if lines:
+        for c in out.values():
+            c["hunts"] = c["rules"] = None
+    return {"catalogs": list(out.values()), **lines}
