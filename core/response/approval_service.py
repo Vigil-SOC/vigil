@@ -4382,8 +4382,9 @@ def _person_settles(
     case_id: str, score: Dict[str, Any], items: List[Dict[str, Any]]
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """``items`` split into what only a person can settle and what Vigil is settling:
-    a person's own proposed step, containment the agent can't drop, Keep open, a
-    part not checked, and unread alerts once their review is no longer pending."""
+    a person's own proposed step, containment the agent can't drop, a failed step,
+    Keep open, a part not checked, and unread alerts once their review is no longer pending.
+    """
     from core.cases import close_check as cc
 
     steps = [i["action_id"] for i in items if i["kind"] == cc.STEP]
@@ -4424,7 +4425,7 @@ def _person_settles(
                 )
             )
         else:
-            mine = kind in (cc.KEEP_OPEN, cc.UNCHECKED) or (
+            mine = kind in (cc.KEEP_OPEN, cc.UNCHECKED, cc.FAILED_STEP) or (
                 kind == cc.ALERTS and alerts_owed
             )
         (person if mine else vigil).append(item)
@@ -4858,6 +4859,19 @@ def _step_reason(action: PendingAction, why: str, since: datetime) -> str:
     )
 
 
+def run_again(action: PendingAction, why: str) -> tuple[Optional[str], Optional[str]]:
+    """The action Run again sends and how (``approve`` or ``undo``), or None. It
+    re-approves a failed or interrupted act; a failed lift is lifted again from its
+    original; an owed release is lifted now. An unconfirmed act has none."""
+    if why == "owed":
+        return action.action_id, "undo"
+    if (action.parameters or {}).get("undoes") and why == "failed":
+        return action.parameters["undoes"], "undo"
+    if why in ("failed", "interrupted"):
+        return action.action_id, "approve"
+    return None, None
+
+
 def _step_item(
     action: PendingAction,
     trigger: Dict[str, Any],
@@ -4867,15 +4881,7 @@ def _step_item(
 ) -> Dict[str, Any]:
     why, since = trigger["why"], trigger["since"]
     params = action.parameters or {}
-    # Run again re-approves a failed or interrupted act; a failed lift is lifted again
-    # from its original; an owed release is lifted now. An unconfirmed act has none.
-    again, via = None, None
-    if why == "owed":
-        again, via = action.action_id, "undo"
-    elif params.get("undoes") and why == "failed":
-        again, via = params["undoes"], "undo"
-    elif why in ("failed", "interrupted"):
-        again, via = action.action_id, "approve"
+    again, via = run_again(action, why)
     return {
         "kind": "failed_step",
         "step": why,
@@ -4898,36 +4904,42 @@ def _step_item(
     }
 
 
+def waiting_steps(session, now: datetime) -> List[tuple[PendingAction, Dict[str, Any]]]:
+    """Every row ``step_trigger`` says waits on a person with no standing answer,
+    with its trigger: the one rule of what a failed step is."""
+    kinds = [*CONTAINMENT_TYPES, OPEN_FIX]
+    result, params = ApprovalActionRow.execution_result, ApprovalActionRow.parameters
+    rows = session.execute(
+        select(ApprovalActionRow)
+        .where(ApprovalActionRow.action_type.in_(kinds))
+        .where(
+            or_(
+                (ApprovalActionRow.status == ActionStatus.FAILED.value)
+                & result["failed_at"].astext.isnot(None),
+                (ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+                & (
+                    result["requested_at"].astext.isnot(None)
+                    | params[RELEASE_BLOCKED].astext.isnot(None)
+                ),
+                (ApprovalActionRow.status == ActionStatus.APPROVED.value)
+                & params[WATCHED].astext.isnot(None),
+            )
+        )
+    ).scalars()
+    found = []
+    for row in rows:
+        trigger = step_trigger(session, row, now)
+        if trigger is not None and trigger["answer"] is None:
+            found.append((_row_to_pending(row), trigger))
+    return found
+
+
 def _failed_steps(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
     """One failed_step item per row that is one, and the ids of cases the caller
     can't read that hold one: each of those is counted by its placeholder. On a
     closed case a containment's item stays and any other failed step leaves."""
-    now = utcnow()
-    kinds = [*CONTAINMENT_TYPES, OPEN_FIX]
-    result, params = ApprovalActionRow.execution_result, ApprovalActionRow.parameters
     with get_db_manager().session_scope() as session:
-        rows = session.execute(
-            select(ApprovalActionRow)
-            .where(ApprovalActionRow.action_type.in_(kinds))
-            .where(
-                or_(
-                    (ApprovalActionRow.status == ActionStatus.FAILED.value)
-                    & result["failed_at"].astext.isnot(None),
-                    (ApprovalActionRow.status == ActionStatus.EXECUTED.value)
-                    & (
-                        result["requested_at"].astext.isnot(None)
-                        | params[RELEASE_BLOCKED].astext.isnot(None)
-                    ),
-                    (ApprovalActionRow.status == ActionStatus.APPROVED.value)
-                    & params[WATCHED].astext.isnot(None),
-                )
-            )
-        ).scalars()
-        found = []
-        for row in rows:
-            trigger = step_trigger(session, row, now)
-            if trigger is not None and trigger["answer"] is None:
-                found.append((_row_to_pending(row), trigger))
+        found = waiting_steps(session, utcnow())
     if not found:
         return [], set()
     actions = [action for action, _ in found]

@@ -8798,6 +8798,7 @@
             "enum": [
               "run",
               "step",
+              "failed_step",
               "alerts",
               "keep_open",
               "unchecked"
@@ -8820,6 +8821,28 @@
             "title": "Reason",
             "type": "string"
           },
+          "run_again_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Again Id"
+          },
+          "run_again_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Again Via"
+          },
           "run_id": {
             "anyOf": [
               {
@@ -8841,6 +8864,17 @@
               }
             ],
             "title": "Status"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
           }
         },
         "required": [

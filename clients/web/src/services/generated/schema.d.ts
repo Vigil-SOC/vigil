@@ -22594,15 +22594,21 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "run" | "step" | "alerts" | "keep_open" | "unchecked";
+            kind: "run" | "step" | "failed_step" | "alerts" | "keep_open" | "unchecked";
             /** Part */
             part?: string | null;
             /** Reason */
             reason: string;
+            /** Run Again Id */
+            run_again_id?: string | null;
+            /** Run Again Via */
+            run_again_via?: string | null;
             /** Run Id */
             run_id?: string | null;
             /** Status */
             status?: string | null;
+            /** Step */
+            step?: string | null;
         };
         /** NoiseMarkRequest */
         NoiseMarkRequest: {
