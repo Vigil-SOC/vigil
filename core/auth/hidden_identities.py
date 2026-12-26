@@ -14,10 +14,12 @@ edge would rewrite. In
 order, it collects the body's known values (each entity-context-shaped dict, as
 ``CONTEXT_LISTS``/``CONTEXT_SCALARS`` and ``SUMMARY_KEYS`` spell it, and identity
 enrichment's names, title and manager), then rewrites every string and key in
-one pass: every email's local part, known values, internal IPs, each also
-within a URL-encoded run (``CORP%5Cjsmith``). Also by pattern: the name in a user
-profile path, account SIDs, MAC addresses, an AWS ARN's account and IAM names, an
-Azure subscription ID; and an E.164 phone number held by a phone-named field. Any error
+one pass: every email's local part, known values, internal IPs, the path and
+query of an internal URL, each also within a URL-encoded run (``CORP%5Cjsmith``).
+Also by pattern: the name in a user profile path, account SIDs, MAC addresses, an
+AWS ARN's account and IAM names, an Azure subscription ID; and an E.164 phone
+number held by a phone-named field. EDR device IDs, cities, coordinates and a flat
+import's ``raw_features`` are hidden by field name (#7131). Any error
 propagates, and the caller refuses the reply: it is never sent raw.
 
 A pseudonym is an HMAC-SHA256 of the value's Entity Key under the ``pseudonym``
@@ -81,6 +83,18 @@ _FACT_NAMES = (
 _FACT_MANAGER = "manager"
 _FACT_TITLE = "title"
 TITLE_HIDDEN = "[job title hidden]"
+CITY_HIDDEN = "[city hidden]"
+COORD_HIDDEN = "[coordinates hidden]"
+PATH_HIDDEN = "[path hidden]"
+# Fields hidden by literal name, beyond the entity context's: an EDR device ID
+# (a known value, so the same ID in prose is replaced too), a city (likewise) and
+# a coordinate (whole). Country and region stay readable. Not `agent_id`: that is
+# Vigil's own agent.
+_DEVICE_FIELDS = ("device_id", "machine_id", "machineId", "mdeDeviceId", "aid")
+_CITY_FIELDS = ("city",)
+_COORD_FIELDS = ("lat", "lon", "latitude", "longitude")
+# The raw imported row, hidden whole like the raw event (ingestion_service).
+_RAW_ROW = "raw_features"
 
 # Defanged spellings a pattern also takes: entity_keys' defang undoes them.
 _DOT = r"(?:\.|\[\.\]|\(\.\)|\{\.\})"
@@ -126,6 +140,8 @@ _PHONE = re.compile(r"\+[1-9]\d{6,14}")
 _PHONE_FIELD = ("phone", "mobile")
 # An IPv4 address written for reverse DNS: 5.0.168.192.in-addr.arpa.
 _RDNS = rf"(?<![\d.])\d{{1,3}}(?:{_DOT}\d{{1,3}}){{3}}{_DOT}in-addr{_DOT}arpa"
+# A coordinate written as JSON text (a tool result's rows, inside a string).
+_COORD = r'"(?:lat|lon|latitude|longitude)"\s*:\s*"?-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"?'
 _WORD = r"(?<![a-z0-9_])"
 _END = r"(?![a-z0-9_])"
 _MAX_KNOWN = 256  # longer prose matches are not attempted; structured fields still are
@@ -135,6 +151,14 @@ _URL_CHAR = r"(?:[\w.~+\-]|%[0-9a-f]{2})"
 _PERCENT = re.compile(
     rf"(?<![\w.~+\-]){_URL_CHAR}*%[0-9a-f]{{2}}{_URL_CHAR}*", re.IGNORECASE
 )
+# A URL: scheme (`hxxp`, `[:]` defanged), authority, and from the first / ? # on,
+# its path, query and fragment.
+_URL = re.compile(
+    r"(?<![a-z0-9])(?P<head>h(?:tt|xx)ps?(?::|\[:\])//)(?P<auth>[^\s/?#\"'<>\\]+)"
+    r"(?P<tail>[/?#][^\s\"'<>]*)?",
+    re.IGNORECASE,
+)
+_TRAIL = ".,;:!)]}"  # prose punctuation after a URL is not part of it
 
 
 def token(key: str, salt: str = "") -> str:
@@ -239,6 +263,10 @@ class _Hider:
         for name, kind in _FIELDS.items():
             if name in node:
                 self._know(kind, node[name])
+        for names, kind in ((_DEVICE_FIELDS, "device"), (_CITY_FIELDS, "city")):
+            for name in names:
+                if name in node:
+                    self._know(kind, node[name])
         entity, fields = node.get("entity"), node.get("fields")
         if isinstance(entity, str) and ":" in entity and isinstance(fields, dict):
             kind = entity.partition(":")[0]
@@ -255,7 +283,7 @@ class _Hider:
         for name, value in node.items():
             if isinstance(name, str) and any(f in name.lower() for f in _PHONE_FIELD):
                 self._know_phones(value)
-            if name != "source_evidence":
+            if name not in ("source_evidence", _RAW_ROW):
                 self.collect(name)
                 self.collect(value)
 
@@ -280,7 +308,7 @@ class _Hider:
         self.pattern = re.compile(
             f"(?P<email>{_EMAIL})|{_ARN}|{_PROFILE}|(?P<sid>{_SID})|(?P<mac>{_MAC})"
             f"|(?P<sub>{_SUBSCRIPTION})|(?P<known>{known})|(?P<rdns>{_RDNS})"
-            f"|(?P<ipv4>{_IPV4})|(?P<ipv6>{_IPV6})",
+            f"|(?P<ipv4>{_IPV4})|(?P<ipv6>{_IPV6})|(?P<coord>{_COORD})",
             re.IGNORECASE,
         )
 
@@ -411,6 +439,10 @@ class _Hider:
         kind, key = self.known.get(_norm(value), ("", ""))
         if kind in ("user", "host"):
             return self.pseudonym(kind, key)
+        if kind == "device":
+            return f"DEVICE-{self._tok(key)}"
+        if kind == "city":
+            return CITY_HIDDEN
         return self.text(value)  # several addresses, or none: each one by pattern
 
     def _sub(self, match: re.Match) -> str:
@@ -441,12 +473,18 @@ class _Hider:
                 out = self.pseudonym(kind, key)
             elif kind == "email":  # an email subject's name: the subject's token
                 out = f"EMAIL-{self._tok(key)}"
+            elif kind == "device":
+                out = f"DEVICE-{self._tok(key)}"
+            elif kind == "city":
+                out = CITY_HIDDEN
             elif kind == "phone":
                 out = f"PHONE-{self._tok(key)}"
             else:
                 # A title, or a spelling the case-insensitive match took that
                 # does not lower to a known value (U+017F): hidden all the same.
                 out = TITLE_HIDDEN if norm in self.titles else "[hidden]"
+        elif group == "coord":
+            out = f'{text[: text.index(":") + 1]} "{COORD_HIDDEN}"'
         elif group == "rdns":
             parts = re.split(_DOT, text, flags=re.IGNORECASE)[:4]
             out = self.ip(".".join(reversed(parts)))
@@ -458,9 +496,45 @@ class _Hider:
 
     def text(self, value: str) -> str:
         assert self.pattern is not None
+        if "://" in value or "[:]" in value:
+            value = _URL.sub(self._url, value)
         if "%" in value:  # URL-encoded runs are read decoded (#6995)
             value = _PERCENT.sub(self._encoded, value)
         return self.pattern.sub(self._sub, value)
+
+    def _shown_host(self, host: str) -> Optional[str]:
+        """The pseudonym of a URL's host when it is an internal address, a known
+        host or one the site file declares; None for any other."""
+        memo = ("url host", host)
+        if memo not in self.cache:
+            kind, key = self.known.get(_norm(host), ("", ""))
+            hostkey = entity_key("host", host)
+            if shown := self.ip(host):
+                pass
+            elif kind == "host":
+                shown = self.pseudonym(kind, key)
+            elif hostkey and self._site(hostkey):
+                shown = self.pseudonym("host", hostkey)
+            self.cache[memo] = shown or ""
+        return self.cache[memo] or None
+
+    def _url(self, match: re.Match) -> str:
+        """An internal URL with its host hidden as today and everything from the
+        first / ? # after it replaced by one marker. An external URL is left as
+        written: the pattern pass still catches known values and emails in it."""
+        auth, tail = match["auth"], match["tail"] or ""
+        user, at, hostport = auth.rpartition("@")
+        if hostport.startswith("["):  # [fd12::5]:443
+            host, _, rest = hostport[1:].partition("]")
+        else:
+            host, colon, port = hostport.partition(":")
+            rest = colon + port
+        if not (shown := self._shown_host(host)):
+            return match[0]
+        path = tail.rstrip(_TRAIL)
+        # The userinfo, if any, goes through the pattern pass as everything else.
+        new = self.pattern.sub(self._sub, user + at) + shown + rest  # type: ignore[union-attr]
+        return match["head"] + new + (PATH_HIDDEN if path else "") + tail[len(path) :]
 
     def _encoded(self, match: re.Match) -> str:
         """A URL-encoded run with any value in it hidden, re-encoded; untouched if
@@ -470,7 +544,7 @@ class _Hider:
             if (again := unquote(decoded)) == decoded:
                 break
             decoded = again
-        hidden = self.pattern.sub(self._sub, decoded)  # type: ignore[union-attr]
+        hidden = self.pattern.sub(self._sub, _URL.sub(self._url, decoded))  # type: ignore[union-attr]
         return run if hidden == decoded else quote(hidden, safe="")
 
     def rewrite(self, node: Any) -> Any:
@@ -485,13 +559,22 @@ class _Hider:
     def _value(self, name: str, value: Any) -> Any:
         if name == "source_evidence" and value is not None:
             return hidden_evidence(value)
+        if name == _RAW_ROW and value is not None:
+            return EVIDENCE_HIDDEN
+        if name in _COORD_FIELDS and isinstance(value, (str, int, float, list)):
+            return value if isinstance(value, bool) else COORD_HIDDEN
+        if name in (*_DEVICE_FIELDS, *_CITY_FIELDS) and isinstance(value, (str, list)):
+            return self._exact_all(value)
         if name in _FIELDS and isinstance(value, (str, list)):
-            items = [
-                self.exact(v) if isinstance(v, str) else self.rewrite(v)
-                for v in (value if isinstance(value, list) else [value])
-            ]
-            return items if isinstance(value, list) else items[0]
+            return self._exact_all(value)
         return self.rewrite(value)
+
+    def _exact_all(self, value: Any) -> Any:
+        items = [
+            self.exact(v) if isinstance(v, str) else self.rewrite(v)
+            for v in (value if isinstance(value, list) else [value])
+        ]
+        return items if isinstance(value, list) else items[0]
 
 
 def hidden_evidence(evidence: Any) -> Dict[str, Any]:
