@@ -929,11 +929,13 @@ class ApprovalService:
         limit: int = 500,
         control_id: Optional[str] = None,
         tool: Optional[str] = None,
+        weakness: Optional[str] = None,
     ) -> List[PendingAction]:
         """List actions with optional filters, newest first. ``control_id``
         keeps the cloud fixes (``parameters.fix.control_id``) for that control;
         ``tool`` those whose control a tool reads (``parameters.fix.tool``; a fix
-        with none was Security Hub's, ``FIX_TOOL_BEFORE``)."""
+        with none was Security Hub's, ``FIX_TOOL_BEFORE``); ``weakness`` the
+        acts proposed for that stored weakness (``parameters.weakness``)."""
         try:
             db = get_db_manager()
             with db.session_scope() as session:
@@ -963,7 +965,12 @@ class ApprovalService:
                     fix = ApprovalActionRow.parameters["fix"]
                     stmt = stmt.where(
                         fix.isnot(None),
+                        fix["control_id"].astext.isnot(None),  # not a weakness's
                         func.coalesce(fix["tool"].astext, FIX_TOOL_BEFORE) == tool,
+                    )
+                if weakness:
+                    stmt = stmt.where(
+                        ApprovalActionRow.parameters["weakness"].astext == weakness
                     )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()
@@ -995,31 +1002,9 @@ class ApprovalService:
             stmt = stmt.where(ApprovalActionRow.status.in_([s.value for s in statuses]))
         if workflow_run_id:
             stmt = stmt.where(ApprovalActionRow.workflow_run_id == workflow_run_id)
-        params = ApprovalActionRow.parameters
-        stmt = stmt.where(
-            or_(
-                params["case_ids"].contains([case_id]),
-                params["case_id"].astext == case_id,
-                ApprovalActionRow.workflow_run_id.in_(
-                    select(WorkflowRun.run_id).where(
-                        WorkflowRun.trigger_context["case_id"].astext == case_id
-                    )
-                ),
-                params["investigation_id"].astext.in_(
-                    select(Investigation.investigation_id).where(
-                        Investigation.case_id == case_id
-                    )
-                ),
-                # An alert of the action's is on this case.
-                text(
-                    "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
-                    "CASE WHEN jsonb_typeof(approval_actions.evidence) = 'array' "
-                    "THEN approval_actions.evidence ELSE '[]'::jsonb END) AS e(v) "
-                    "JOIN case_findings cf ON cf.finding_id = e.v "
-                    "WHERE cf.case_id = :case_id)"
-                ).bindparams(case_id=case_id),
-            )
-        ).order_by(ApprovalActionRow.created_at.desc())
+        stmt = stmt.where(_may_name_case(case_id)).order_by(
+            ApprovalActionRow.created_at.desc()
+        )
         with get_db_manager().session_scope() as session:
             candidates = [
                 _row_to_pending(r) for r in session.execute(stmt).scalars().all()
@@ -2214,6 +2199,35 @@ def proposal_case_ids(params: Any) -> List[str]:
             return list(dict.fromkeys(ids))
     direct = _text_id(params.get("case_id"))
     return [direct] if direct else []
+
+
+def _may_name_case(case_id: str):
+    """The SQL clause for the rows that could link to ``case_id`` by any of its
+    links: its own case list, a case, the run's, the investigation's, or an alert.
+    ``_case_ids_for_action`` decides among them in Python."""
+    params = ApprovalActionRow.parameters
+    return or_(
+        params["case_ids"].contains([case_id]),
+        params["case_id"].astext == case_id,
+        ApprovalActionRow.workflow_run_id.in_(
+            select(WorkflowRun.run_id).where(
+                WorkflowRun.trigger_context["case_id"].astext == case_id
+            )
+        ),
+        params["investigation_id"].astext.in_(
+            select(Investigation.investigation_id).where(
+                Investigation.case_id == case_id
+            )
+        ),
+        # An alert of the action's is on this case.
+        text(
+            "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+            "CASE WHEN jsonb_typeof(approval_actions.evidence) = 'array' "
+            "THEN approval_actions.evidence ELSE '[]'::jsonb END) AS e(v) "
+            "JOIN case_findings cf ON cf.finding_id = e.v "
+            "WHERE cf.case_id = :case_id)"
+        ).bindparams(case_id=case_id),
+    )
 
 
 def _case_ids_for_action(
@@ -4091,6 +4105,64 @@ _LOOK_REFUSED = {
 _LOOK_NOT_STARTED = "No agent has looked yet: the queued look has not started"
 
 
+_AGENT_TEXT_CAP = 2000
+
+
+def _agent_look(
+    case_id: str,
+    since: Optional[datetime],
+    every: List["_GroupedRun"],
+    jira_category: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """What the look concluded (#7183): the case's latest finished investigation
+    run that began after the resolution, with its disposition, the category that
+    would close as (``CLOSES``), and why it was left open or its report's text.
+    None when no such run ended with a disposition, or ``since`` is unknown."""
+    from core.workflows.run_bridge_router import CLOSES
+
+    if since is None:
+        return None
+    looks = []
+    for run in every:
+        ending = run.ending if isinstance(run.ending, dict) else {}
+        started = _naive(run.started_at)
+        if (
+            run.case_id == case_id
+            and not run.origin
+            and run.run_kind == _INVESTIGATE
+            and run.status not in LIVE_RUN_STATUSES
+            and started is not None
+            and started > since
+            and _ending_text(ending.get("disposition"))
+        ):
+            looks.append((started, run, _ending_text(ending["disposition"])))
+    if not looks:
+        return None
+    started, run, disposition = max(looks, key=lambda one: one[0])
+    with get_db_manager().session_scope() as session:
+        activities = (
+            session.query(Case.activities).filter(Case.case_id == case_id).scalar()
+        ) or []
+    said: Dict[str, str] = {}
+    for a in activities:
+        details = a.get("details") or {}
+        if details.get("run_id") != run.run_id:
+            continue
+        if a.get("activity_type") == "agent_run_left_open" and details.get("reason"):
+            said["left_open"] = str(details["reason"])
+        elif a.get("activity_type") == "agent_run_report":
+            said["report"] = str(a.get("description") or "")
+    reason = said.get("left_open") or said.get("report") or None
+    return {
+        "run_id": run.run_id,
+        "at": _iso_utc(_naive(run.finished_at) or started),
+        "disposition": disposition,
+        "category": CLOSES[disposition][0].value if disposition in CLOSES else None,
+        "jira_category": jira_category,
+        "reason": reason[:_AGENT_TEXT_CAP] if reason else None,
+    }
+
+
 def _jira_entries(
     wanted: Optional[str],
     every: List["_GroupedRun"],
@@ -4221,6 +4293,20 @@ def _jira_entries(
         ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in named]
         started = max((t for t in ticks if t), default=None)
         created = _iso_utc(started) if started else ""
+        prepared = _prepared_close(links, mapping)
+        # A look that began after the resolution. One that concluded anything but
+        # Jira's category leaves the close empty: the evidence outranks the ticket.
+        agent = _agent_look(case_id, started, every, prepared["category"])
+        if (
+            agent
+            and prepared["category"] in CLOSE_CHOICES
+            and agent["category"] != prepared["category"]
+        ):
+            prepared = _unprepared(
+                "An agent looked at this after Jira resolved it and concluded "
+                f"something else ({agent['disposition'].replace('_', ' ')}): "
+                "pick what was found."
+            )
         key, cursor = named[0]
         reason = (
             f"Jira {key} resolved as {cursor['resolution']} by "
@@ -4249,9 +4335,10 @@ def _jira_entries(
                 "hypotheses": [],
                 "jira": {
                     "issues": [jira_readback.ticket_view(k, c) for k, c in links],
-                    "prepared": _prepared_close(links, mapping),
+                    "prepared": prepared,
                     "unsettled": unsettled_,
                     "look": why_no_look,
+                    "agent": agent,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),
             }
@@ -6231,19 +6318,20 @@ def reparent_for_merge(
     return len(moved)
 
 
-def reparent_timed_for_merge(session, source_case_id: str, target_case_id: str) -> int:
-    """Move the carried-out acts with an end time that name the merged-away case,
-    however they are tied to it (cases, run or investigation), onto the case that
-    survives: a merge says the incident goes on, so closing the source must not
-    end them. Whether they then end is the close rule's: once every case they
-    name is closed. In the caller's transaction; returns how many moved."""
+def reparent_acts_for_merge(session, source_case_id: str, target_case_id: str) -> int:
+    """Move every act that names the merged-away case and is not pending, timed or
+    not, however it is tied to it (cases, run or investigation), onto the case that
+    survives: a merge says the incident goes on, so the act is seen and released
+    there, and closing the source must not end a timed one. Whether a timed act
+    then ends is the close rule's; one with no end time stays in force. Pending
+    asks are ``reparent_for_merge``'s. In the caller's transaction; returns how
+    many moved."""
     candidates = [
         _row_to_pending(row)
         for row in session.execute(
             select(ApprovalActionRow)
-            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
-            .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
-            .where(ApprovalActionRow.parameters["ended"].astext.is_(None))
+            .where(ApprovalActionRow.status != ActionStatus.PENDING.value)
+            .where(_may_name_case(source_case_id))
         ).scalars()
     ]
     lookups = _case_lookups(candidates, session)[:3]
@@ -6255,9 +6343,11 @@ def reparent_timed_for_merge(session, source_case_id: str, target_case_id: str) 
     by_id = {a.action_id: a for a in candidates}
     moved = 0
     for row in _locked(session, named):
-        if row.status != ActionStatus.EXECUTED.value:
+        if row.status == ActionStatus.PENDING.value:
             continue
         cases = _case_ids_for_action(by_id[row.action_id], *lookups)
+        if source_case_id not in cases:
+            continue
         cases = [target_case_id if one == source_case_id else one for one in cases]
         new = dict(row.parameters or {})
         new.pop("case_id", None)

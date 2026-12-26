@@ -249,11 +249,16 @@ Unblock, Release or Enable, with the decider `system`:
   cases ends once every one of them is closed. The close marks the act
   `parameters.ended`; the undo itself runs from the daemon.
 
-A merge is not a close. Merging a case into another moves its timed acts to the
-surviving case, however they were tied to the merged case (by the cases they
-name, or only through their run or investigation), in place of the merged case
-and once. They then end by the rules above. Merged into a case that is already
-closed, an act whose every case is closed ends at once.
+A merge is not a close. Merging a case into another moves all its acts that are
+not pending, with an end time or not (approved, carried out, failed, an undo,
+or an ask already settled), to the surviving case, however they were tied to
+the merged case (by the cases they name, or only through their run or
+investigation), in place of the merged case and once. They are listed there and
+can be released there. Those with an end time then end by the rules above; one
+with none stays in force until a person releases it, also on a case that is
+already closed. Merged into a case that is already closed, a timed act whose
+every case is closed ends at once. Acts of merges made before this stay on the
+merged-away case.
 
 The daemon looks every minute (`end_acts` in `services/daemon/scheduler.py`).
 An act still `requested` waits until it reads done. An undo that fails stays on
@@ -449,6 +454,22 @@ fails. Each outcome is in
 and on the case as `fix_cleared`, `fix_reopened` or `fix_rejected`.
 `list_approval_actions(control_id=...)` returns past fixes for a control with
 their outcomes.
+
+### A weakness's fix
+
+An `open_fix` that names a stored weakness (`weakness`, #7383) is the fix for
+it: its target is the weakness's target, a host or an `agent:` key, matched to
+one declared repository through `core.site.repositories_for` (a host as its
+`host:` key). Its `fix` has files or text, `depends_on` and `not_read`, and no
+control, tool or resource type, so no posture tool is asked; the secret check
+and the one-repository rule hold as for a cloud fix. The row's top-level
+`parameters.weakness` names the weakness; the idempotency key is one per
+weakness. `fix_confirm` reads its PR or ticket as above, and a merged PR (or a
+ticket resolved Fixed or Done) is **fixed**, final, with no control read; the
+case shows `fix_fixed`. The weakness then reads `fixed`, with the act as its
+source, and is tested again ([Weakness tests](emulators.md#testing-a-weakness-again)).
+`list_approval_actions(weakness=...)` returns the blocks and fixes proposed for
+a weakness, each with its `weakness_outcome` once tested again.
 
 ## Changes
 

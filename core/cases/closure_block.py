@@ -87,7 +87,11 @@ def _fix_result(row: ApprovalActionRow, state: str) -> str:
     }[state]
     outcome = (row.parameters or {}).get("fix_outcome")
     word = outcome.get("outcome") if isinstance(outcome, dict) else None
-    return f"{said}, {word}" if word in ("rejected", "cleared", "reopened") else said
+    return (
+        f"{said}, {word}"
+        if word in ("rejected", "cleared", "reopened", "fixed")
+        else said
+    )
 
 
 def _result(row: ApprovalActionRow, ends: bool) -> str:

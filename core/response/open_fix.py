@@ -22,6 +22,13 @@ Vigil never merges, and never writes cloud configuration directly.
 :func:`confirm` later reads the PR or ticket and the control again, through
 the same tool, and records cleared, reopened or rejected in
 ``parameters.fix_outcome`` and on the case.
+
+A fix for a proven weakness (#7383) names it in the row's top-level
+``parameters.weakness`` and is on the weakness's target, a host or an
+``agent:`` key: it has no control or tool, so :func:`draft` skips the posture
+checks, and :func:`confirm` records ``fixed`` once its PR merges or its ticket
+resolves as Fixed or Done, with no control read; the weakness then reads
+``fixed`` and is tested again (``core.detections.weakness_retests``).
 """
 
 from __future__ import annotations
@@ -192,10 +199,21 @@ def _reporter(
     return src.tool
 
 
+def repository_key(target: str, fix: Dict[str, Any]) -> str:
+    """The Entity Key the site's repositories are matched on: a cloud fix's
+    target as it is; a weakness's host as ``host:``, its ``agent:`` key as is."""
+    from core.reporting.kev_hunts import host_key
+
+    if fix.get("control_id") or target.lower().startswith("agent:"):
+        return target
+    return host_key(target) or target
+
+
 def draft(
     target: str,
     fix: Any,
     loop: Optional[asyncio.AbstractEventLoop] = None,
+    weakness: Optional[Dict[str, Any]] = None,
     **also: str,
 ) -> Dict[str, Any]:
     """``parameters.fix`` for an ``open_fix`` on ``target``, or :class:`FixRefused`.
@@ -207,6 +225,8 @@ def draft(
     repository whose selectors match ``target``. Two or more refuse the draft.
     ``also`` is the row's other text (title, description), checked for secrets
     with the draft since it reaches the PR or ticket too.
+    ``weakness`` (the stored row a proposal names) makes it a weakness's fix:
+    no control, resource type or tool, so no posture tool is asked.
     """
     from core import site
 
@@ -215,7 +235,9 @@ def draft(
             "open_fix needs fix: {control_id, tool, resource_type, files: [{path, "
             "contents}] or text, depends_on, not_read}"
         )
-    found = site.repositories_for(target)
+    found = site.repositories_for(
+        target if weakness is None else repository_key(target, {})
+    )
     if len(found) > 1:
         names = " and ".join(
             f"{m['name']} ({m.get('file')}:{m.get('line')})" for m in found
@@ -226,8 +248,12 @@ def draft(
         )
     repo = found[0] if found else None
     out: Dict[str, Any] = {
-        "control_id": _text(fix.get("control_id"), "control_id"),
-        "resource_type": _text(fix.get("resource_type"), "resource_type"),
+        "control_id": (
+            None if weakness else _text(fix.get("control_id"), "control_id")
+        ),
+        "resource_type": (
+            None if weakness else _text(fix.get("resource_type"), "resource_type")
+        ),
         "files": _files(fix.get("files"), repo and repo.get("subdirectory")),
         "text": _text(fix.get("text"), "text", required=False),
         "depends_on": _lines(fix.get("depends_on"), "depends_on"),
@@ -264,6 +290,8 @@ def draft(
         shape = secret_in(text)
         if shape:
             raise FixRefused(f"{where} holds {shape}; {SECRET_ADVICE}")
+    if weakness:
+        return out  # no control to read again: a retest tells whether it held
     # Last: it asks the tool, so only once nothing above refuses the draft.
     out["tool"] = _reporter(target, fix.get("tool"), out["control_id"], loop)
     return out
@@ -272,17 +300,49 @@ def draft(
 # ---- Carrying it out -----------------------------------------------------
 
 
+def _weakness_name(action: PendingAction) -> str:
+    """The tool's id and title of the weakness a fix answers, or its stored id."""
+    from core.detections.weaknesses import get_weakness
+
+    ref = (action.parameters or {}).get("weakness") or ""
+    try:
+        row = get_weakness(ref)
+    except Exception:  # noqa: BLE001 — the stored id still names it
+        logger.exception("weakness %s not read for its fix", ref)
+        row = None
+    if not row:
+        return f"weakness {ref}"
+    title = f" ({row['title']})" if row.get("title") else ""
+    return f"weakness {row['weakness_id']}{title}"
+
+
+def _subject(action: PendingAction, fix: Dict[str, Any]) -> str:
+    """What the fix is for: the control, or the weakness (#7383)."""
+    return fix["control_id"] if fix.get("control_id") else _weakness_name(action)
+
+
+def _on(action: PendingAction, fix: Dict[str, Any]) -> str:
+    # A cloud key reads by its value; a weakness's host or agent: key whole.
+    return action.target.partition(":")[2] if fix.get("control_id") else action.target
+
+
 def _title(action: PendingAction, fix: Dict[str, Any]) -> str:
-    return f"Fix {fix['control_id']} on {action.target.partition(':')[2]}"
+    return f"Fix {_subject(action, fix)} on {_on(action, fix)}"
 
 
 def _body(action: PendingAction, fix: Dict[str, Any], markdown: bool = True) -> str:
     """The PR body or ticket description: the dependents and the not-read lines."""
     h = (lambda t: f"### {t}") if markdown else (lambda t: f"h3. {t}")
     cases = ", ".join(case_ids_for(action)) or "none"
-    lines = [
+    drafted = (
         f"Vigil drafted this fix for control {fix['control_id']} on "
-        f"{action.target.partition(':')[2]} ({fix['resource_type']}).",
+        f"{_on(action, fix)} ({fix['resource_type']})."
+        if fix.get("control_id")
+        else f"Vigil drafted this fix for {_subject(action, fix)}, proven by a "
+        f"weakness test on {action.target}. Once it merges, Vigil tests it again."
+    )
+    lines = [
+        drafted,
         "",
         f"Approval {action.action_id}, approved by {action.approved_by}. "
         f"Case: {cases}.",
@@ -345,7 +405,8 @@ def _open_pr(action: PendingAction, fix: Dict[str, Any], token: str) -> Dict[str
                 f["path"],
                 f["contents"].encode(),
                 branch,
-                f"{fix['control_id']}: update {f['path']} ({action.action_id})",
+                f"{fix.get('control_id') or 'weakness fix'}: update {f['path']} "
+                f"({action.action_id})",
             )
             for f in fix["files"]
         )
@@ -443,7 +504,7 @@ def _deliver(action: PendingAction) -> Dict[str, Any]:
         return _ticket(action, fix, "the draft is a text step, not files")
     # The site may have changed since the draft: the token goes only where the
     # repository is declared now.
-    now = site.repositories_for(action.target)
+    now = site.repositories_for(repository_key(action.target, fix))
     keys = ("name", "git_url", "github_enterprise", "subdirectory")
     if len(now) != 1 or any(now[0].get(k) != repo.get(k) for k in keys):
         raise RuntimeError(
@@ -596,7 +657,7 @@ def _pr_state(action: PendingAction) -> Dict[str, Any]:
     result = action.execution_result or {}
     repo = fix.get("repository") or {}
     # As in _deliver: the token goes only where the repository is declared now.
-    now = site.repositories_for(action.target)
+    now = site.repositories_for(repository_key(action.target, fix))
     keys = ("name", "git_url", "github_enterprise", "subdirectory")
     if len(now) != 1 or any(now[0].get(k) != repo.get(k) for k in keys):
         return {
@@ -739,6 +800,17 @@ def _read(
         if delivered.get("outcome") == "rejected":
             return {**out, **delivered, "at": now, "final": True}
         out["merged_at"] = delivered["merged_at"]
+    if not ((action.parameters or {}).get("fix") or {}).get("control_id"):
+        # A weakness's fix (#7383): merged or resolved is fixed; the retest,
+        # not a posture read, tells whether it held.
+        how = "resolved" if state == "ticket_opened" else "merged"
+        return {
+            **out,
+            "outcome": "fixed",
+            "reason": f"the fix {how}",
+            "at": now,
+            "final": True,
+        }
     fails = _control_fails(action, loop)
     if isinstance(fails, NotRead):
         return {**out, "pending": fails.reason}
@@ -785,6 +857,7 @@ _OUTCOME_SAID = {
     "cleared": "cleared: {tool} no longer reports {control} failing",
     "reopened": "reopened: {control} fails again after it cleared",
     "rejected": "rejected: {reason}",
+    "fixed": "fixed: {reason}; Vigil tests the weakness again",
 }
 
 
@@ -823,6 +896,11 @@ def _confirm_one(
             )
         except Exception:  # noqa: BLE001 — the row records it either way
             logger.exception("fix %s outcome not noted on case %s", action_id, case_id)
+    weakness = (action.parameters or {}).get("weakness")
+    if outcome == "fixed" and weakness:
+        from core.detections.weakness_retests import mark_fixed
+
+        mark_fixed(weakness, action_id, where)
     return outcome
 
 

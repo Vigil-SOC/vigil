@@ -221,6 +221,24 @@
 .case-needs .needs-facts dt { color: var(--tx2); }
 .case-needs .needs-facts dd { margin: 0; overflow-wrap: anywhere; }
 
+/* Jira's answer beside the agent's look: two columns, one on a narrow screen. */
+.case-needs .needs-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 24px;
+}
+.case-needs .needs-sides h4 { margin: 0 0 6px; font-size: 12px; font-weight: 650; color: var(--tx1); }
+.case-needs .needs-sides .needs-facts { grid-template-columns: minmax(56px, 88px) minmax(0, 1fr); }
+.case-needs .needs-facts .clamp6 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+}
+@media (max-width: 640px) {
+  .case-needs .needs-sides { grid-template-columns: minmax(0, 1fr); }
+}
+
 .case-needs .needs-actions {
   display: flex;
   flex-wrap: wrap;

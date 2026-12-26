@@ -22426,6 +22426,8 @@ export interface components {
         };
         /** NeedsYouJira */
         NeedsYouJira: {
+            /** @description What the agent's look at this resolution concluded, when one began after it and ended with a disposition. When it concluded anything but Jira's category, prepared is empty. */
+            agent?: components["schemas"]["NeedsYouJiraAgent"] | null;
             /** Issues */
             issues: components["schemas"]["NeedsYouJiraIssue"][];
             /**
@@ -22439,6 +22441,36 @@ export interface components {
              * @description What a close would leave: runs, response work, containment in force, unread alerts.
              */
             unsettled?: string[];
+        };
+        /** NeedsYouJiraAgent */
+        NeedsYouJiraAgent: {
+            /**
+             * At
+             * @description When the look ended (UTC).
+             */
+            at: string;
+            /**
+             * Category
+             * @description The category that disposition would close as; null when it closes nothing (malicious, suspicious, inconclusive).
+             */
+            category?: string | null;
+            /**
+             * Disposition
+             * @description What the run concluded.
+             */
+            disposition: string;
+            /**
+             * Jira Category
+             * @description The category Jira's resolutions map to, if one.
+             */
+            jira_category?: string | null;
+            /**
+             * Reason
+             * @description Why the run left the case open, or its report's text; capped.
+             */
+            reason?: string | null;
+            /** Run Id */
+            run_id: string;
         };
         /** NeedsYouJiraClose */
         NeedsYouJiraClose: {

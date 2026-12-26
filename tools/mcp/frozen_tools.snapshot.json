@@ -585,6 +585,18 @@
         ],
         "default": null,
         "title": "Tool"
+      },
+      "weakness": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Weakness"
       }
     },
     "title": "list_approval_actionsArguments",

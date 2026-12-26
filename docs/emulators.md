@@ -611,6 +611,41 @@ The agent sees what was stored beside the answer, in `vigil_stored`
 read with the agent tool `list_weaknesses(target?, state?)` and
 `GET /api/v1/weaknesses?target=&state=`, both under `findings.read`.
 
+### Testing a weakness again
+
+The daemon's hourly `weakness_retest` task (#7383) offers one retest of each
+weakness whose act changed after its `last_tested_at`: a block naming it was
+carried out, its fix merged or resolved (it reads `fixed`), or a block ended,
+undone or past its end time, once its fix is `fixed`. The retest is a
+`weakness_test` intake row like a person's Test, with the weakness's id in
+`weakness`, its target, its tool and its `case_id`, and no person, so its
+origin is schedule. A weakness gets one row per change, never one per hour
+while its retest waits; a tool no longer bound or a target no longer listed
+gets none. The retest hunt only tests again: it proposes no block and no fix.
+With no person on it, its call to the tool meets the autonomy ceiling, not
+Approvals: a tool classed reversible is called only once the ceiling lets a
+run no person started take reversible acts; until then the call is refused,
+and the hunt may end without a test, which leaves the state as it was.
+
+What the test answers sets the weakness's state, once the answer is complete
+(`done: true`, or no `handle`), for the weakness the retest names only:
+
+| The answer | State |
+|---|---|
+| proven again | `reopened` after `blocked`, `fixed` or `closed`; otherwise unchanged |
+| not proven, a block naming it in force | `blocked` (`fixed` stays `fixed`) |
+| not proven, no block in force, its fix `fixed` | `closed` |
+| not proven, no block, no fix | unchanged |
+| the call failed, errored or the tool was not reached | `unknown`, never `closed` |
+
+Each state change appends to `history` with the retest's run as its source.
+Each retest writes one line on the weakness's Case and one `weakness.retested`
+audit entry; the fix's step writes `weakness.fixed`. Each carried-out act on
+the weakness gets `parameters.weakness_outcome`: `held` when not proven,
+`failed` when proven again, with the retest's `run_id` and `at`. An agent reads
+them with `list_approval_actions(weakness=...)` before proposing the next block
+or fix.
+
 ### Strix
 
 Strix (`core/integrations/strix/`, Apache 2.0, <https://github.com/usestrix/strix>)

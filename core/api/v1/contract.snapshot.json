@@ -3475,6 +3475,17 @@
       "CaseJiraTicket": {
         "description": "One Jira issue of the case, as Vigil last read it (#6942). The resolution\nis null while the issue is unresolved or after a reopen.",
         "properties": {
+          "from_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Case Id"
+          },
           "kept_open": {
             "anyOf": [
               {
@@ -3499,6 +3510,17 @@
               }
             ],
             "title": "Last Read"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
           },
           "resolution": {
             "anyOf": [
@@ -8345,6 +8367,17 @@
       },
       "NeedsYouJira": {
         "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsYouJiraAgent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the agent's look at this resolution concluded, when one began after it and ended with a disposition. When it concluded anything but Jira's category, prepared is empty."
+          },
           "issues": {
             "items": {
               "$ref": "#/components/schemas/NeedsYouJiraIssue"
@@ -8381,6 +8414,67 @@
           "prepared"
         ],
         "title": "NeedsYouJira",
+        "type": "object"
+      },
+      "NeedsYouJiraAgent": {
+        "properties": {
+          "at": {
+            "description": "When the look ended (UTC).",
+            "title": "At",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The category that disposition would close as; null when it closes nothing (malicious, suspicious, inconclusive).",
+            "title": "Category"
+          },
+          "disposition": {
+            "description": "What the run concluded.",
+            "title": "Disposition",
+            "type": "string"
+          },
+          "jira_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The category Jira's resolutions map to, if one.",
+            "title": "Jira Category"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the run left the case open, or its report's text; capped.",
+            "title": "Reason"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "at",
+          "disposition"
+        ],
+        "title": "NeedsYouJiraAgent",
         "type": "object"
       },
       "NeedsYouJiraClose": {
@@ -8426,6 +8520,18 @@
       },
       "NeedsYouJiraIssue": {
         "properties": {
+          "from_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case a ticket moved here by a merge was first on.",
+            "title": "From Case Id"
+          },
           "kept_open": {
             "anyOf": [
               {
@@ -8452,6 +8558,18 @@
               }
             ],
             "title": "Last Read"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a merge moved the ticket here.",
+            "title": "Merged At"
           },
           "resolution": {
             "anyOf": [
