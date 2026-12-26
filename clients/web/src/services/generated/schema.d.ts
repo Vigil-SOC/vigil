@@ -15218,7 +15218,7 @@ export interface components {
             /** Ended By */
             ended_by?: string | null;
             /** Ended How */
-            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared" | "merged") | null;
             /** Followed Up At */
             followed_up_at?: string | null;
             /**

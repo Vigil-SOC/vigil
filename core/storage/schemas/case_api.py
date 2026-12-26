@@ -344,7 +344,9 @@ class CaseAlarmView(BaseModel):
     conclusion: Optional[str] = None
     owes: Optional[str] = None
     holder: Optional[str] = None
-    ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
+    ended_how: Optional[
+        Literal["claimed", "acknowledged", "closed", "cleared", "merged"]
+    ] = None
     ended_by: Optional[str] = None
     # The follow-up (#7020): when the running timer falls due, the last
     # follow-up while it still waits (``late`` when sent past a tick after due),

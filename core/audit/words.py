@@ -327,6 +327,7 @@ _ALARM_ENDED = {
     "acknowledged": "its owner acknowledged it",
     "closed": "the case was closed",
     "cleared": "a later investigation cleared the case",
+    "merged": "its case was merged into another case",
 }
 
 
@@ -345,6 +346,26 @@ def _alarm(p: Mapping[str, Any]) -> str:
     if event in ("send_failed", "email_failed"):
         how = "by email " if event == "email_failed" else ""
         return f"Could not tell a person {how}about the alarm"
+    if event == "moved":
+        return (
+            "Told the new team and the owner the case was taken from that "
+            "the case moved and nobody has the attack"
+        )
+    if event == "merged_in":
+        page = {
+            "moved": ", and moved its PagerDuty page here",
+            "resolved": ", and resolved its PagerDuty page, as this case has its own",
+        }.get(str(p.get("page")), "")
+        joined = "joined" if p.get("joined") else "became"
+        return (
+            f"An attack nobody had, on a case merged into this one, {joined} "
+            f"this case's alarm{page}"
+        )
+    if event == "ended" and p.get("how") == "merged":
+        return (
+            f"Ended the alarm: its case was merged into {p.get('into')}, "
+            "and the attack went on there"
+        )
     if event == "ended":
         how = _ALARM_ENDED.get(str(p.get("how")), "")
         took = ", taking it from an owner who had not acknowledged it"
