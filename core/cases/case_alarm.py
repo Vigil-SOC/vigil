@@ -1380,12 +1380,13 @@ def _tick_challenges(interval: int, paging: bool, previous: Optional[datetime]) 
     answered or ended that still hold a notice, timer or page to settle."""
     from core.auth.permissions import builtin_reader
     from core.platform.notices import send_notices
-    from core.response.approval_service import merged_homes
+    from core.storage import case_merges
     from core.storage.models import CaseClosureInfo
     from core.storage.unit_of_work import unit_of_work
 
-    try:
-        homes = merged_homes()
+    try:  # each merged case's surviving case, as Needs you reads it
+        with unit_of_work() as session:
+            homes = case_merges.homes(case_merges.edges(session))
     except Exception:  # noqa: BLE001 - who to tell is not known without it
         logger.exception("merges not read: challenge timers skipped this tick")
         return 0
