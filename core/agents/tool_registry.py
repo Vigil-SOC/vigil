@@ -147,6 +147,7 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "propose_feed_hunts": "findings.read",
     "list_rss_entries": "integrations.read",
     VULNERABILITY_TOOL: "findings.read",
+    "list_weaknesses": "findings.read",
     RECALL_TOOL: "automation.read",
     FACTS_TOOL: "findings.read",
     "check_hunt_coverage": "automation.read",
@@ -2216,11 +2217,22 @@ async def _vulnerability_record(args: Args) -> Any:
         raise MCPFailure("invalid_args", str(exc)) from None
 
 
+# Weaknesses a weakness_test tool proved (#7381), stored with their state history.
+def _weaknesses(args: Args) -> Any:
+    from core.detections.weaknesses import list_weaknesses
+
+    try:
+        return list_weaknesses(target=args.get("target"), state=args.get("state"))
+    except ValueError as exc:
+        raise MCPFailure("invalid_args", str(exc)) from None
+
+
 _INTEL_TOOLS: Dict[str, Callable[[Args], Any]] = {
     "lookup_indicators": _indicator_lookup,
     "list_rss_entries": _rss_entries,
     "propose_feed_hunts": _propose_feed_hunts,
     VULNERABILITY_TOOL: _vulnerability_record,
+    "list_weaknesses": _weaknesses,
 }
 
 

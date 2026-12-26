@@ -4268,6 +4268,23 @@ def get_kev_cve_state(cve: str) -> str:
         return _failed(exc)
 
 
+@tool("What each KEV catalog is worth", reads=True)
+@requires("platform.read")
+def get_kev_catalog_worth() -> str:
+    """Per known-exploited catalog at this site, counted when read: entries and
+    those found on a host, KEV hunts by how they ended (proven, disproven,
+    handed off, inconclusive), KEV rules drafted and live, and for This site
+    adds by people, adds by runs and removals. ``current`` false is a removed
+    catalog kept for its past hunts and rules. Counts only: no CVE, host or Case."""
+    from core.reporting.kev_follow import per_catalog
+
+    def read() -> dict:
+        with service_session() as session:
+            return per_catalog(session)
+
+    return _call(read)
+
+
 @tool("Day 1 Report", reads=True)
 @requires("platform.read")
 def get_day1_report(record_id: Optional[str] = None) -> str:
