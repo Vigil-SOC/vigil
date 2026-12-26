@@ -317,19 +317,53 @@ def _append(
     )
 
 
+def _audit_escalation(
+    session: Session, case_id: str, previous: Optional[str], new: Optional[str]
+) -> None:
+    """One ``case.escalation`` entry when a hidden-identity person hands the case
+    to another person or hands their own ownership back (#7125). Principal ids
+    only: no name, no text. A claim for yourself is not one."""
+    from core.auth.hidden_author import author_hidden
+
+    caller = _blank(actor_identity(session)[1])
+    given = newly_set_owner(previous, new)
+    handed_over = given is not None and given != caller
+    handed_back = (
+        caller is not None and _blank(new) is None and _blank(previous) == caller
+    )
+    if not (handed_over or handed_back) or not author_hidden(session):
+        return
+    _append(
+        session,
+        case_trail.ESCALATION,
+        case_id,
+        previous=_blank(previous),
+        new=_blank(new),
+        owner_changed=True,
+    )
+
+
 def note_owner(
     session: Session,
     *,
     case_id: str,
     previous: Optional[str],
     new: Optional[str],
+    audit: bool = True,
 ) -> None:
     """After commit, tell a person whoever handed them this case (#7018).
 
     Any caller: the console, an API token, an MCP client or an agent; the hander
     is what ``actor_identity`` names. A failure is logged and the save stays
     committed. Skips a claim, a clear, an echo and an owner with no user row.
+
+    A hidden-identity person's handover to someone else, or hand back of their own
+    ownership, also appends one ``case.escalation`` entry here, in the owner
+    change's transaction (#7125); ``audit=False`` for a write that is no handover
+    (a merge carrying an owner over).
     """
+    if audit:
+        _audit_escalation(session, case_id, previous, new)
     owner = newly_set_owner(previous, new)
     if owner is None:
         return
@@ -849,6 +883,8 @@ def record_reopen(
     is the text the reopen cleared, by field: the payload names the fields, the
     text sits beside the hash in ``personal``.
     """
+    from core.auth.hidden_author import hidden_flag
+
     reason = (reason or "").strip() or None
     moved: dict = {}
     # The reopen calling this holds the case already.
@@ -880,6 +916,7 @@ def record_reopen(
         replaced_fields=list(cleared) if cleared else None,
         reason_given=reason is not None,
         channel=close_channel(),
+        **hidden_flag(session),
         **({"conclusion_kept": kept} if kept is not None else {}),
         **moved,
     )
