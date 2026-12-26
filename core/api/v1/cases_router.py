@@ -1944,7 +1944,9 @@ def export_iocs(
             out = {"format": "stix", "content": content, **left}
         else:
             if format == "csv":
-                content, withheld = ioc_service.export_iocs_csv(case_id, session)
+                content, withheld = ioc_service.export_iocs_csv(
+                    case_id, session, quote_all=hidden
+                )
             else:
                 format = "json"
                 content, withheld = ioc_service.export_iocs_json(case_id, session)
