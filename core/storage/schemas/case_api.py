@@ -50,6 +50,12 @@ class CaseClosedResponse(BaseModel):
     closed_by: Optional[str] = None
     # person, agent, jira, ... as the closure banner names it.
     closed_by_kind: Optional[str] = None
+    # The closer in full, as ``CaseClosureView.closer_kind`` (#7154).
+    closer_kind: Optional[
+        Literal[
+            "person", "run", "chat", "api_token", "mcp", "jira", "local", "unrecorded"
+        ]
+    ] = None
     closed_at: Optional[str] = None
     # The case it was merged into, where additions go instead (#7104).
     merged_into: Optional[str] = None

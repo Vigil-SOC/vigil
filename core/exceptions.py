@@ -63,6 +63,7 @@ class CaseClosed(SOCError):
         closed_by: "str | None" = None,
         closed_by_kind: "str | None" = None,
         closed_at: "str | None" = None,
+        closer_kind: "str | None" = None,
         merged_into: "str | None" = None,
     ):
         by = f" by {closed_by}" if closed_by else ""
@@ -79,6 +80,7 @@ class CaseClosed(SOCError):
             "case_id": case_id,
             "closed_by": closed_by,
             "closed_by_kind": closed_by_kind,
+            "closer_kind": closer_kind,
             "closed_at": closed_at,
             "merged_into": merged_into,
             "reopen": True,

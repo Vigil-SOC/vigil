@@ -49,10 +49,13 @@ _TRIAGE_DEF = (
     " is not counted. A dismissal with no recorded marker is not claimed either."
 )
 _CASES_DEF = (
-    "Alerts on a Case closed without a person. A Case with no closure record"
-    " counts as closed without a person, so it is counted as Vigil's."
+    "Alerts on a Case one of Vigil's own workflow runs closed. A close from chat,"
+    " with an API token, by an outside MCP client or the local account, or one whose"
+    " closer was not recorded (a Case with no closure record included), is not Vigil's."
 )
-_TOTAL_DEF = "Dismissed at triage by the agent, plus on a Case closed without a person."
+_TOTAL_DEF = (
+    "Dismissed at triage by the agent, plus on a Case one of Vigil's own runs closed."
+)
 _LEFT_OUT = (
     ("restricted", "Restricted cases", "On a Case that names a reader."),
     ("sample", "Sample alerts", "Vigil's sample alerts."),
@@ -254,7 +257,7 @@ def _taken_off(start: datetime, end: datetime, span: dict[str, str]) -> dict[str
         "received": n,
         "triage": _figure("Dismissed at triage", _TRIAGE_DEF, by_agent, n, span),
         "cases": _figure(
-            "On a Case closed without a person", _CASES_DEF, on_cases, n, span
+            "On a Case Vigil's own runs closed", _CASES_DEF, on_cases, n, span
         ),
         "total": _figure(
             "Resolved with no person touching them",
