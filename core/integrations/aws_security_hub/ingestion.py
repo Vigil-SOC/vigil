@@ -155,6 +155,24 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
                 )
             )
 
+            # GuardDuty's Types[0] is its finding type, so intake can join a brute
+            # force from many IPs on one resource. Other products' Types[0] is a
+            # category (a standard, "CVE"), which would over-merge: none is kept.
+            product_arn = str(alert.get("ProductArn") or "")
+            types = alert.get("Types") or []
+            guardduty_type = (
+                types[0]
+                if (
+                    alert.get("ProductName") == "GuardDuty"
+                    or product_arn.endswith("/product/aws/guardduty")
+                )
+                and isinstance(types, list)
+                and types
+                and isinstance(types[0], str)
+                and types[0].strip()
+                else None
+            )
+
             # Extract MITRE ATT&CK info
             threat_intel = alert.get("ThreatIntelIndicators", [])
             tactics = []
@@ -187,7 +205,10 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
                     "workflow_state": alert.get("WorkflowState"),
                     "record_state": alert.get("RecordState"),
                 },
-                "entity_context": {"arns": arns},
+                "entity_context": {
+                    "arns": arns,
+                    **({"guardduty_type": guardduty_type} if guardduty_type else {}),
+                },
                 "mitre_attack": {
                     "tactics": tactics,
                     "techniques": techniques,

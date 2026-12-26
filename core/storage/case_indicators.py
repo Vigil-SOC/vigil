@@ -31,11 +31,12 @@ _LIST_FIELDS = frozenset(
 
 # What intake can do with a key, by its type. A source IP or a hash attaches an
 # alert; a destination IP, or an IP whose role was never recorded, only links;
-# a hostname attaches only on the same data_source and title. Nothing else is
+# a hostname or a resource ARN attaches only on the same data_source and title
+# (or, for GuardDuty, the same finding type). Nothing else is
 # written to the index: other types stay on the Case alone.
 ATTACHES = ("src_ip", "hash")
 LINK_ONLY_TYPES = ("dst_ip", "ip")
-SAME_TITLE = ("hostname",)
+SAME_TITLE = ("hostname", "arn")
 INDEXED_TYPES = frozenset(ATTACHES + LINK_ONLY_TYPES + SAME_TITLE)
 
 

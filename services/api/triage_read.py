@@ -874,6 +874,7 @@ def _merge_note(row, case_activities: list) -> Optional[str]:
                     row.merged_into,
                     details["matched_key"],
                     bool(details.get("same_alert")),
+                    details.get("finding_type"),
                 )
             )
     return None
