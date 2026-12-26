@@ -7,6 +7,7 @@ import { utcDay, utcDayClock } from '../../shared/utc'
 import { ConfirmDialog, Field, Popup, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import KevSiteList from './KevSiteList'
 import KevLookup from './KevLookup'
+import KevWorth from './KevWorth'
 import type { SectionProps } from './types'
 
 const count = (n: number) => n.toLocaleString('en-US')
@@ -292,6 +293,7 @@ export default function KevCard({ notify }: SectionProps) {
       {(status || (failed && !failed.refused)) && (
         <>
           <KevSiteList notify={notify} onChanged={load} />
+          <KevWorth reload={status} />
           <KevLookup />
         </>
       )}
