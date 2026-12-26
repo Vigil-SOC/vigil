@@ -30,6 +30,7 @@ const UNDO: Record<string, { verb: string; done: string }> = {
   slow_agent: { verb: 'Unblock', done: 'slowed' },
   block_tool: { verb: 'Unblock', done: 'blocked' },
   revoke_grant: { verb: 'Restore', done: 'revoked' },
+  block_request: { verb: 'Unblock', done: 'blocked' },
 }
 const pastOf = (verb: string) => (verb.endsWith('e') ? `${verb}d` : `${verb}ed`)
 /** Read again on the needs block's interval, so a requested act shows its vendor's answer. */

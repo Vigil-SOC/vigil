@@ -542,6 +542,17 @@ cloudflare:
     act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
     undo: cf_waf_unblock_ip
     undo_from: rule_id
+  # Requests to one listed application (#7385): the target is the custom rule's
+  # whole expression, checked against the test targets before it is asked.
+  cf_waf_block_request:
+    act: block_request
+    carrier: Cloudflare WAF
+    takes: [expression]
+    id_arg: expression
+    note_arg: description
+    act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
+    undo: cf_waf_unblock_request
+    undo_from: rule_id
   # The domain goes into the rule's expression: only a bare name passes.
   cf_gateway_block_domain:
     act: block_domain
