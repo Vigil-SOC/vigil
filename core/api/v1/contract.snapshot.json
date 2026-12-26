@@ -8799,6 +8799,7 @@
               "run",
               "step",
               "failed_step",
+              "containment",
               "alerts",
               "keep_open",
               "unchecked"

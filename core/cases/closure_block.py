@@ -32,7 +32,6 @@ from core.response.approval_service import (
     _restricted_cases,
     _row_to_pending,
     disposition_of,
-    ended_by_close,
     settled_close_reason,
     still_proposed_elsewhere,
 )
@@ -94,7 +93,7 @@ def _fix_result(row: ApprovalActionRow, state: str) -> str:
     )
 
 
-def _result(row: ApprovalActionRow, ends: bool) -> str:
+def _result(row: ApprovalActionRow) -> str:
     """What the act recorded at the close. "Carried out" only on the vendor's
     word; a state this does not recognise reads as unconfirmed."""
     params = row.parameters if isinstance(row.parameters, dict) else {}
@@ -129,14 +128,15 @@ def _result(row: ApprovalActionRow, ends: bool) -> str:
         if undone:
             return "carried out by Vigil"
         if done is not None and state == done:
-            if ends or params.get("ended"):
+            # Marked before a close stopped ending acts with an end time.
+            if params.get("ended"):
                 return "carried out by Vigil, to be undone because the case closed"
             return "carried out by Vigil"
     return "started, result not confirmed"
 
 
-def _accepted_line(row: ApprovalActionRow, ends: bool = False) -> str:
-    return f"{_title(row)} — accepted by {_who(row.approved_by)}, {_result(row, ends)}"
+def _accepted_line(row: ApprovalActionRow) -> str:
+    return f"{_title(row)} — accepted by {_who(row.approved_by)}, {_result(row)}"
 
 
 def _rejected_line(row: ApprovalActionRow) -> str:
@@ -324,9 +324,6 @@ def render_closure_block(
         still_rows.append((found[0], others))
         still_ids.add(ask.action_id)
     still_rows.sort(key=lambda item: _sort_key(item[0]))
-    # What this close will mark ended, which only the close writes: the settle
-    # has already marked them by the time a stored block is rendered.
-    ending = set(ended_by_close(session, case_id)) if settling else set()
 
     grouped: dict[str, list[tuple[ApprovalActionRow, str]]] = {
         key: [] for key, _label in _GROUPS
@@ -351,9 +348,7 @@ def render_closure_block(
             line = _not_taken_line(_title(row), actor, settled_close_reason(cases))
             grouped[NOT_TAKEN].append((row, line))
         elif kind == ACCEPTED:
-            grouped[ACCEPTED].append(
-                (row, _accepted_line(row, row.action_id in ending))
-            )
+            grouped[ACCEPTED].append((row, _accepted_line(row)))
         elif kind == REJECTED:
             grouped[REJECTED].append((row, _rejected_line(row)))
         elif kind == NOT_TAKEN:

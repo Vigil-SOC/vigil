@@ -2175,7 +2175,9 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # The suggestions it drops become Not taken first, so they hold nothing (#7149).
     not_dropped = _drop_named(case_id, run_id, update.dropped_suggestions)
     # Work still open on the case: the close waits for it, and settles by itself.
-    if items := unsettled(case_id, closing_run=run_id, agent=True):
+    if items := unsettled(
+        case_id, closing_run=run_id, agent=True, outcome=category.value
+    ):
         hold_close(
             case_id,
             run_id,
@@ -2865,7 +2867,13 @@ def settle_waiting(case_id: str, run_id: str) -> bool:
     ):
         _end_hold(case_id, run_id, disposition, why, HELD_BY_MERGED_CONCLUSION)
         return False
-    items = unsettled(case_id, closing_run=run_id, agent=True)
+    items = unsettled(
+        case_id,
+        closing_run=run_id,
+        agent=True,
+        outcome=_category(disposition).value if disposition else None,
+        since=hold["held_at"],
+    )
     _queue_review(case_id, run_id, score, items)
     if items:
         return False

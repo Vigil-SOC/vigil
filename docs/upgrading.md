@@ -710,3 +710,9 @@ From the repo root, in a shell with the secrets `./start.sh secrets` prints expo
    ```
 
 Events, users and auth keys are kept, so `MISP_API_KEY` keeps working. To go back, restore `misp-backup.sql` into an empty `misp_db` volume and run the 2.5 images (`v2.5.53`).
+
+## A close no longer ends containment that has an end time
+
+Closing a case used to mark each act with an end time that named only closed cases as ended, so the daemon undid it. It no longer does. A timed act stays in force until its end time, or until a person releases it. Acts an earlier version already marked ended still release.
+
+Containment in force is now one of the things a close leaves unsettled. An agent's close waits for it, and the case's close preview and the Jira prepared close list it. Containment with no end time that nobody answers for (no `parameters.responsible`, no **Keep** answer to its review; the review date Vigil stamps does not count) refuses an API token or outside MCP close unless the API caller sends `close_over_open_work`. A timed act, or one answered for, does not refuse it. When an API or MCP close that does not conclude an attack goes through, each act in force that no person has answered is due for review at once, and Needs you lists it as **Containment to review**, timed acts included. A person's close over containment with no end time and no one answering for it names the closer as responsible with a review a week out when they may approve, and otherwise puts it in Needs you at once. No migration.

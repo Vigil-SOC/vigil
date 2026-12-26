@@ -3,8 +3,7 @@
 One check for every close that asks it: an agent's close waits on what it
 returns, the Jira prepared close lists it. Each item has a ``kind`` and a
 ``reason``; a part that could not be read is an ``unchecked`` item, never
-settled. Containment (#7194) joins as its own kind; a failed step nobody dealt
-with (#7190) is one already.
+settled. Containment (#7194) and failed steps (#7190) join as their own kinds.
 """
 
 from __future__ import annotations
@@ -24,24 +23,37 @@ STEP = "step"
 FAILED_STEP = "failed_step"
 ALERTS = "alerts"
 KEEP_OPEN = "keep_open"
+CONTAINMENT = "containment"
 UNCHECKED = "unchecked"
+
+# What a close concludes when it says an attack happened (``resolved`` is the old word).
+ATTACK_OUTCOMES = frozenset({"attack_confirmed", "attack_blocked", "resolved"})
 
 # Written by the Needs you work (#7152); only read here.
 KEEP_OPEN_ACTION = "case.close.keep_open"
 
 
 def unsettled(
-    case_id: str, *, closing_run: Optional[str] = None, agent: bool = False
+    case_id: str,
+    *,
+    closing_run: Optional[str] = None,
+    agent: bool = False,
+    outcome: Optional[str] = None,
+    since: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
     """The items a close of ``case_id`` would leave, empty when it is settled.
 
     ``closing_run``: the run making the close, which is not work it waits on.
     ``agent``: an agent's close, which a person's Keep open also holds.
+    ``outcome``: what the close concludes; any but an attack (or none) is not one.
+    ``since``: when the close began waiting, for a person's answer to a timed act.
     """
     items: List[Dict[str, Any]] = []
+    attack = getattr(outcome, "value", outcome) in ATTACK_OUTCOMES
     parts: List[tuple[str, Callable[[], List[Dict[str, Any]]]]] = [
         ("live runs", lambda: _runs(case_id, closing_run)),
         ("steps", lambda: _steps(case_id)),
+        ("containment", lambda: _containment(case_id, attack, since)),
         ("failed steps", lambda: _failed_steps(case_id)),
         ("unread alerts", lambda: _alerts(case_id, closing_run)),
     ]
@@ -75,13 +87,19 @@ OVER_FIELD = "close_over_open_work"
 
 def holding(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The items that refuse an outside close, or conflict a person's: all but
-    unread alerts, which are only recorded (D15)."""
-    return [i for i in items if i["kind"] != ALERTS]
+    unread alerts, which are only recorded (D15), and containment that has an end
+    time or someone answering for it, which the close puts in front of a person."""
+    return [
+        i
+        for i in items
+        if i["kind"] != ALERTS and not (i["kind"] == CONTAINMENT and i["timed"])
+    ]
 
 
 def fingerprint(items: List[Dict[str, Any]]) -> str:
     """A short hash of what a close would go over (D15): a new run or step
-    changes it; a new alert, or a part that couldn't be read once, does not."""
+    changes it; a new alert, or a part that couldn't be read once, does not. A
+    timed act is left out: whether it is listed depends on the outcome chosen."""
     keys = sorted(
         json.dumps(recorded(i), sort_keys=True)
         for i in holding(items)
@@ -129,6 +147,47 @@ def outside_refusal(items: List[Dict[str, Any]], over: bool) -> Optional[str]:
     return None
 
 
+def put_before_person(
+    session,
+    items: List[Dict[str, Any]],
+    outcome: str,
+    closer: str,
+    principal: Optional[str],
+) -> int:
+    """What a close over containment does to it (#7194). A person's close: each act
+    with no end time goes to the closer when they may approve, with a review a week
+    out (D14), else it is due for review now with nobody named. An API or MCP close
+    that is not an attack: each act, timed or not, is due for review now (D18)."""
+    from core.response.approval_service import put_before_person as put
+
+    kind = closer_kind()
+    acts = [i for i in items if i["kind"] == CONTAINMENT]
+    if kind == PERSON:
+        ids = [i["action_id"] for i in acts if not i["timed"]]
+        who = closer if _may_approve(session, principal) else None
+    elif kind == OUTSIDE and outcome not in ATTACK_OUTCOMES:
+        ids, who = [i["action_id"] for i in acts], None
+    else:
+        return 0
+    return put(session, ids, who) if ids else 0
+
+
+def _may_approve(session, principal: Optional[str]) -> bool:
+    from core.auth.permissions import missing_permission
+    from core.response.approval_service import DECIDE_PERMISSION
+    from core.storage.models import User
+
+    user = (
+        session.query(User).filter(User.principal_id == principal).first()
+        if principal
+        else None
+    )
+    return (
+        missing_permission(user.user_id if user else "", DECIDE_PERMISSION, session)
+        is None
+    )
+
+
 def closed_over_last(case_id: str) -> Optional[List[Dict[str, Any]]]:
     """What the case's latest close went over, from its ``case.close`` entry;
     None when that close recorded nothing."""
@@ -163,53 +222,135 @@ def _runs(case_id: str, closing_run: Optional[str]) -> List[Dict[str, Any]]:
     ]
 
 
+def _own(session, actions: list, case_id: str) -> list:
+    """The ``actions`` naming ``case_id`` that no other open case also names: those
+    are left to that case, as ``settle_for_close`` leaves them."""
+    from core.response.approval_service import _case_ids_for_action, _case_lookups
+    from core.storage.models import Case
+
+    lookups = _case_lookups(actions, session)[:3]
+    named = {a.action_id: _case_ids_for_action(a, *lookups) for a in actions}
+    others = {c for cases in named.values() if case_id in cases for c in cases}
+    open_ = {
+        c
+        for (c,) in session.query(Case.case_id).filter(
+            Case.case_id.in_(others - {case_id}), Case.status != "closed"
+        )
+    }
+    return [
+        a
+        for a in actions
+        if case_id in named[a.action_id]
+        and not any(c in open_ for c in named[a.action_id] if c != case_id)
+    ]
+
+
 def _steps(case_id: str) -> List[Dict[str, Any]]:
-    """Steps proposed, or accepted and not yet carried out, on the case. One that
-    another open case also names is left to that case, as ``settle_for_close``
-    leaves it."""
+    """Steps proposed, or accepted and not yet carried out, on the case."""
     from core.cases.agent_closure import service_session
-    from core.response.approval_service import (
-        ActionStatus,
-        _case_ids_for_action,
-        _case_lookups,
-        _row_to_pending,
-    )
-    from core.storage.models import ApprovalAction, Case
+    from core.response.approval_service import ActionStatus, _row_to_pending
+    from core.storage.models import ApprovalAction
 
     with service_session() as session:
-        actions = [
-            _row_to_pending(row)
-            for row in session.query(ApprovalAction).filter(
-                ApprovalAction.status.in_(
-                    (ActionStatus.PENDING.value, ActionStatus.APPROVED.value)
+        actions = _own(
+            session,
+            [
+                _row_to_pending(row)
+                for row in session.query(ApprovalAction).filter(
+                    ApprovalAction.status.in_(
+                        (ActionStatus.PENDING.value, ActionStatus.APPROVED.value)
+                    )
+                )
+            ],
+            case_id,
+        )
+    return [
+        {
+            "kind": STEP,
+            "action_id": a.action_id,
+            "status": a.status,
+            "reason": f"{a.title} is "
+            + (
+                "proposed"
+                if a.status == ActionStatus.PENDING.value
+                else "accepted and not yet carried out"
+            ),
+        }
+        for a in actions
+    ]
+
+
+def _containment(
+    case_id: str, attack: bool, since: Optional[datetime]
+) -> List[Dict[str, Any]]:
+    """Carried-out containment in force on the case (or that Vigil can't tell about)
+    that the close would leave (#7194). With an end time: never for an attack;
+    otherwise until it has ended or a person answered it since ``since``. With
+    none: unless someone answers for it."""
+    from core.cases.agent_closure import service_session
+    from core.response.approval_service import (
+        REVIEW_ANSWERS,
+        ActionStatus,
+        _may_name_case,
+        _row_to_pending,
+        answered_for,
+    )
+    from core.response.containment import CANT_TELL, IN_FORCE
+    from core.response.proposal_targets import UNDONE_STATE
+    from core.storage.models import ApprovalAction
+    from core.time import utcnow
+
+    now = utcnow()
+    with service_session() as session:
+        acts = [
+            a
+            for a in (
+                _row_to_pending(row)
+                for row in session.query(ApprovalAction).filter(
+                    ApprovalAction.status == ActionStatus.EXECUTED.value,
+                    ApprovalAction.action_type.in_(list(UNDONE_STATE)),
+                    ApprovalAction.parameters["undoes"].astext.is_(None),
+                    _may_name_case(case_id),
                 )
             )
+            if a.in_force["state"] in (IN_FORCE, CANT_TELL)
         ]
-        lookups = _case_lookups(actions, session)[:3]
-        named = {a.action_id: _case_ids_for_action(a, *lookups) for a in actions}
-        others = {c for cases in named.values() if case_id in cases for c in cases}
-        open_ = {
-            c
-            for (c,) in session.query(Case.case_id).filter(
-                Case.case_id.in_(others - {case_id}), Case.status != "closed"
-            )
-        }
+        acts = _own(session, acts, case_id) if acts else []
     items = []
-    for action in actions:
-        cases = named[action.action_id]
-        if case_id not in cases or any(c in open_ for c in cases if c != case_id):
+    for a in acts:
+        params = a.parameters or {}
+        until = params.get("until")
+        if until:
+            ends = _time(until)
+            if attack or params.get("ended") or (ends and ends <= now):
+                continue
+            if since is not None and any(
+                (at := _time(one.get("at"))) and at > _naive(since)
+                for one in params.get(REVIEW_ANSWERS) or []
+            ):
+                continue
+            why = f"{a.title} is in force until {until}"
+        elif answered_for(params):
             continue
-        pending = action.status == ActionStatus.PENDING.value
+        else:
+            why = f"{a.title} is in force with no end time and nobody answers for it"
         items.append(
             {
-                "kind": STEP,
-                "action_id": action.action_id,
-                "status": action.status,
-                "reason": f"{action.title} is "
-                + ("proposed" if pending else "accepted and not yet carried out"),
+                "kind": CONTAINMENT,
+                "action_id": a.action_id,
+                "timed": bool(until),
+                "reason": why,
             }
         )
     return items
+
+
+def _time(value: Any) -> Optional[datetime]:
+    """A stored ISO time as naive UTC, or None."""
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", ""))
+    except ValueError:
+        return None
 
 
 def _failed_steps(case_id: str) -> List[Dict[str, Any]]:

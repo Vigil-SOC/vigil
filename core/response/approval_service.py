@@ -4003,34 +4003,6 @@ _JIRA_RANK = 3.6
 JIRA_GROUP = "jira_resolution"
 
 
-def _containment_in_force(case_ids: set[str]) -> Dict[str, List[str]]:
-    """Carried-out containment not undone since, by the open case it names."""
-    from core.response.proposal_targets import undone
-
-    with get_db_manager().session_scope() as session:
-        rows = session.execute(
-            select(ApprovalActionRow)
-            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
-            .where(ApprovalActionRow.action_type.in_(CONTAINMENT_TYPES))
-            .order_by(ApprovalActionRow.created_at.asc())
-        ).scalars()
-        held = [
-            _row_to_pending(row)
-            for row in rows
-            if not (row.parameters or {}).get("undoes")
-            and (row.execution_result or {}).get("state")
-            == DONE_STATE.get(row.action_type)
-            and not undone(row.action_type, row.execution_result)
-        ]
-        lookups = _case_lookups(held, session)[:3] if held else ()
-        found: Dict[str, List[str]] = {}
-        for action in held:
-            for case_id in _case_ids_for_action(action, *lookups):
-                if case_id in case_ids:
-                    found.setdefault(case_id, []).append(action.title)
-    return found
-
-
 def _vigil_reopens(case_ids: set[str]) -> Dict[str, List[datetime]]:
     """When each case was reopened, from the audit trail's ``case.reopen`` entries."""
     stmt = text(
@@ -4228,7 +4200,6 @@ def _jira_entries(
     hidden, _readers = _restricted_cases(set(by_case))
     mapping = resolution_map.parse(resolve(JIRA).get(resolution_map.FIELD))
     reopens = _vigil_reopens(set(by_case) - hidden)
-    held_in_force = _containment_in_force(set(by_case) - hidden)
     with get_db_manager().session_scope() as session:
         queued_looks = {
             c
@@ -4284,10 +4255,10 @@ def _jira_entries(
         if case_id in hidden:
             unreadable.add(case_id)
             continue
-        # The one check every close asks (#7149); containment stays here until #7194.
+        # The one check every close asks (#7149).
         unsettled_ = [
             i["reason"][0].upper() + i["reason"][1:] for i in unsettled(case_id)
-        ] + [f"Containment in force: {t}" for t in held_in_force.get(case_id, [])]
+        ]
         # The entry names the resolutions of its own, not a moved one's from before.
         named = [(k, c) for k, c in standing if jira_readback.own_resolution(c)]
         ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in named]
@@ -4382,8 +4353,9 @@ def _person_settles(
     case_id: str, score: Dict[str, Any], items: List[Dict[str, Any]]
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """``items`` split into what only a person can settle and what Vigil is settling:
-    a person's own proposed step, containment the agent can't drop, a failed step,
-    Keep open, a part not checked, and unread alerts once their review is no longer pending.
+    a person's own proposed step, containment the agent can't drop, containment in
+    force, a failed step, Keep open, a part not checked, and unread alerts once
+    their review is no longer pending.
     """
     from core.cases import close_check as cc
 
@@ -4425,9 +4397,12 @@ def _person_settles(
                 )
             )
         else:
-            mine = kind in (cc.KEEP_OPEN, cc.UNCHECKED, cc.FAILED_STEP) or (
-                kind == cc.ALERTS and alerts_owed
-            )
+            mine = kind in (
+                cc.KEEP_OPEN,
+                cc.UNCHECKED,
+                cc.CONTAINMENT,
+                cc.FAILED_STEP,
+            ) or (kind == cc.ALERTS and alerts_owed)
         (person if mine else vigil).append(item)
     return person, vigil
 
@@ -4465,7 +4440,17 @@ def _ready_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str
         for run_id, hold in waiting:
             score = hold["score"]
             try:
-                left = unsettled(case_id, closing_run=run_id, agent=True)
+                left = unsettled(
+                    case_id,
+                    closing_run=run_id,
+                    agent=True,
+                    outcome=(
+                        _category(hold["disposition"]).value
+                        if hold["disposition"]
+                        else None
+                    ),
+                    since=hold["held_at"],
+                )
             except Exception:  # noqa: BLE001 - the stored list, as the hold said it
                 logger.exception("could not check the waiting close of %s", case_id)
                 left = score.get("unsettled") or []
@@ -4565,6 +4550,51 @@ def _first_review_answer(params: Dict[str, Any], review_at: Any) -> Optional[Dic
     )
 
 
+def answered_for(params: Dict[str, Any]) -> Optional[str]:
+    """Who answers for a carried-out act, or None (#7194): the person named in
+    ``responsible`` (set by a person, with a review date), or whoever last said
+    ``keep`` to its review. The ``review_at`` ``mark_executed`` stamps never counts."""
+    one = params.get("responsible")
+    if isinstance(one, dict) and one.get("who") and one.get("set_by"):
+        if params.get("review_at"):
+            return str(one["who"])
+    for answer in reversed(params.get(REVIEW_ANSWERS) or []):
+        if answer.get("answer") == "keep" and answer.get("who"):
+            return str(answer["who"])
+    return None
+
+
+def put_before_person(
+    session, action_ids: Iterable[str], responsible: Optional[str] = None
+) -> int:
+    """Put each carried-out act no one answers for in front of a person, under its
+    row lock, in the caller's transaction (#7194): the person closing is written as
+    ``responsible`` with the review a week out, else the review is due now and
+    nobody is named. Returns how many acts."""
+    now = utcnow()
+    put = 0
+    for row in _locked(session, action_ids):
+        params = row.parameters or {}
+        if row.status != ActionStatus.EXECUTED.value or answered_for(params):
+            continue
+        # A new dict: an in-place change to a JSON column is not flushed.
+        if responsible:
+            row.parameters = {
+                **params,
+                "responsible": {
+                    "who": responsible,
+                    "set_by": responsible,
+                    "at": _review_stamp(now),
+                },
+                "review_at": _review_stamp(now + timedelta(days=REVIEW_DAYS)),
+            }
+        else:
+            row.parameters = {**params, "review_at": _review_stamp(now)}
+        put += 1
+    session.flush()
+    return put
+
+
 class ReviewNotDue(Exception):
     """The act is not waiting on a review the caller can answer."""
 
@@ -4596,7 +4626,6 @@ def answer_review(
         if (
             row.status != ActionStatus.EXECUTED.value
             or current.get("review_at") != review_at
-            or current.get("until")
             or due is None
             or due > utcnow()
             or action.in_force["state"] not in (IN_FORCE, CANT_TELL)
@@ -4634,8 +4663,8 @@ def withdraw_review_answer(action_id: str, review_at: str) -> None:
 
 
 def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
-    """One item per carried-out containment with no end time whose review is due
-    and not answered, while it is in force or Vigil can't tell (a vendor that can't
+    """One item per carried-out containment whose review is due and not answered
+    (no end time, or one a close put in front of a person), while it is in force or Vigil can't tell (a vendor that can't
     be read back is only ever brought back here); and the ids of the cases the
     caller can't read, whose items are placeholders. A closed case's item is
     listed too, with no answer."""
@@ -4648,7 +4677,6 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
             select(ApprovalActionRow)
             .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
             .where(ApprovalActionRow.parameters["review_at"].astext.isnot(None))
-            .where(ApprovalActionRow.parameters["until"].astext.is_(None))
             .where(ApprovalActionRow.parameters["undoes"].astext.is_(None))
             .order_by(ApprovalActionRow.created_at.asc())
         ).scalars()
@@ -4707,7 +4735,12 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
                 "kind": REVIEW_KIND,
                 "source_id": action.action_id,
                 "title": f"Containment to review: {action.title}",
-                "reason": "In force with no end time; it was due for review",
+                "reason": (
+                    f"In force until {action.parameters['until']}; a close left it "
+                    "for a person"
+                    if action.parameters.get("until")
+                    else "In force with no end time; it was due for review"
+                ),
                 "created_at": created,
                 "reversibility": REVERSIBLE,
                 "case_id": cases[0] if cases else None,
@@ -5681,64 +5714,6 @@ def _locked(session, action_ids: Iterable[str]) -> List[ApprovalActionRow]:
     return [row for row in rows if row is not None]
 
 
-# Why the system undoes an act with an end time (#6359): its case closed.
-CASE_CLOSED = "case closed"
-
-
-def ended_by_close(session, case_id: str) -> List[str]:
-    """Ids of the carried-out acts with an end time naming ``case_id`` that closing
-    it ends: not yet marked ended, every named case closed once ``case_id`` is."""
-    candidates = [
-        _row_to_pending(row)
-        for row in session.execute(
-            select(ApprovalActionRow)
-            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
-            .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
-            .where(ApprovalActionRow.parameters["ended"].astext.is_(None))
-        ).scalars()
-    ]
-    if not candidates:
-        return []
-    lookups = _case_lookups(candidates, session)[:3]
-    named = {
-        a.action_id: cases
-        for a in candidates
-        if case_id in (cases := _case_ids_for_action(a, *lookups))
-    }
-    statuses = dict(
-        session.query(Case.case_id, Case.status).filter(
-            Case.case_id.in_({one for cases in named.values() for one in cases})
-        )
-    )
-    return [
-        action_id
-        for action_id, cases in named.items()
-        if all(one == case_id or statuses.get(one) == CLOSED for one in cases)
-    ]
-
-
-def _end_for_close(session, case_id: str) -> int:
-    """Mark ended each carried-out act with an end time naming ``case_id`` whose
-    every named case is now closed: the daemon's ``containment.end_due`` undoes
-    it, as an undo is async and needs the tools. In the caller's transaction."""
-    named = ended_by_close(session, case_id)
-    ended = 0
-    for row in _locked(session, named):
-        if row.status != ActionStatus.EXECUTED.value:
-            continue
-        # A new dict: an in-place change to a JSON column is not flushed.
-        row.parameters = {
-            **(row.parameters or {}),
-            "ended": CASE_CLOSED,
-            "ended_at": utcnow().isoformat(),
-        }
-        ended += 1
-    session.flush()
-    if ended:
-        logger.info("Closing %s ended %d acts with an end time", case_id, ended)
-    return ended
-
-
 # A failed end is tried again on the next tick, then after twice as long each
 # time, up to this: a gateway that keeps refusing gets ~24 tries a day, not 1440.
 _END_RETRY_MAX = timedelta(hours=1)
@@ -5757,7 +5732,8 @@ def _release_due(
     row: ApprovalActionRow, now: datetime
 ) -> Optional[tuple[str, datetime]]:
     """(the undo's reason, when it was due) for an executed act with an end time
-    that has passed or whose cases closed, still in its done state; else None."""
+    that has passed, or that an earlier version marked ended when its case closed,
+    still in its done state; else None."""
     from core.response.proposal_targets import undone
 
     params, result = row.parameters or {}, row.execution_result or {}
@@ -5934,9 +5910,8 @@ def settle_for_close(
     session, case_id: str, closer: str, principal: Optional[str] = None
 ) -> int:
     """Mark Not taken, by ``closer``, each pending ask naming ``case_id`` whose
-    every named case is now closed, and end its acts with an end time
-    (``_end_for_close``). In the caller's transaction; returns how many asks."""
-    _end_for_close(session, case_id)
+    every named case is now closed. In the caller's transaction; returns how many asks.
+    """
     candidates = [
         _row_to_pending(row)
         for row in session.execute(
@@ -6334,8 +6309,7 @@ def reparent_acts_for_merge(session, source_case_id: str, target_case_id: str) -
     """Move every act that names the merged-away case and is not pending, timed or
     not, however it is tied to it (cases, run or investigation), onto the case that
     survives: a merge says the incident goes on, so the act is seen and released
-    there, and closing the source must not end a timed one. Whether a timed act
-    then ends is the close rule's; one with no end time stays in force. Pending
+    there. A timed act ends at its end time; one with no end time stays in force. Pending
     asks are ``reparent_for_merge``'s. In the caller's transaction; returns how
     many moved."""
     candidates = [
