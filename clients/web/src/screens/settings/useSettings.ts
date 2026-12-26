@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
+import { readFailure } from './access'
 import api, {
   aiConfigApi,
   analyticsApi,
@@ -270,11 +271,14 @@ export function useFederation() {
   const [globalEnabled, setGlobalEnabled] = useState(false)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  const { refreshUser } = useAuth()
 
   useEffect(() => {
     let cancelled = false
+    let wasRefused = false
     const load = (initial: boolean) => {
       if (initial) setPhase('loading')
       federationApi
@@ -283,11 +287,21 @@ export function useFederation() {
           if (cancelled) return
           setSources(res.data.sources || [])
           setGlobalEnabled(Boolean(res.data.global?.enabled))
+          wasRefused = false
+          setRefused(false)
           setPhase('ready')
         })
         .catch((e) => {
-          if (cancelled || !initial) return
-          setError((e as { message?: string })?.message || 'Failed to load federation sources')
+          if (cancelled) return
+          const f = readFailure(e, 'Alert collection is not shown because your role can’t read it.', () => (e as { message?: string })?.message || 'Failed to load federation sources')
+          // a refusal while open is never left as stale rows, and re-reads who the person is once
+          if (f.refused) {
+            setSources([])
+            if (!wasRefused) void refreshUser()
+            wasRefused = true
+          } else if (!initial) return
+          setError(f.text)
+          setRefused(f.refused)
           setPhase('error')
         })
     }
@@ -298,7 +312,7 @@ export function useFederation() {
       cancelled = true
       clearInterval(t)
     }
-  }, [reloadKey])
+  }, [reloadKey, refreshUser])
 
   const setGlobal = useCallback(
     async (enabled: boolean) => {
@@ -331,6 +345,7 @@ export function useFederation() {
     globalEnabled,
     phase,
     error,
+    refused,
     reload,
     setGlobal,
     patchSource,

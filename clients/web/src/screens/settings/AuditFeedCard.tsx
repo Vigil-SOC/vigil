@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { auditFeedApi, type AuditFeed } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
 import { ToggleRow } from '../../shared/ui'
+import { useWriteFailure } from './access'
 import type { SectionProps } from './types'
 
 function detail(e: unknown): string {
@@ -11,6 +13,8 @@ function detail(e: unknown): string {
 
 /** Syslog feed settings on Settings › Audit; its health is the Feed health box. Hidden when the caller may not forward. */
 export default function AuditFeedCard({ notify, onSaved }: Pick<SectionProps, 'notify'> & { onSaved?: () => void }) {
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
   const [feed, setFeed] = useState<AuditFeed | null>(null)
   const [hidden, setHidden] = useState(false)
   const [host, setHost] = useState('')
@@ -41,7 +45,8 @@ export default function AuditFeedCard({ notify, onSaved }: Pick<SectionProps, 'n
     void load()
   }, [])
 
-  if (hidden || !feed) return null
+  // gone once the role loses forwarding; the typed fields stay in state
+  if (hidden || !feed || !can('get /api/audit/feed')) return null
 
   const save = async () => {
     const parsed = port.trim() === '' ? null : Number(port)
@@ -67,7 +72,7 @@ export default function AuditFeedCard({ notify, onSaved }: Pick<SectionProps, 'n
       onSaved?.()
       notify('ok', enabled ? 'Audit feed saved and on.' : 'Audit feed saved. It stays off until you turn it on.')
     } catch (e) {
-      notify('err', `Could not save the audit feed: ${detail(e)}.`)
+      notify('err', writeFailure(e, 'Your role can no longer forward the audit trail. Nothing was saved.', () => `Could not save the audit feed: ${detail(e)}.`).text)
     } finally {
       setBusy(null)
     }
@@ -79,7 +84,7 @@ export default function AuditFeedCard({ notify, onSaved }: Pick<SectionProps, 'n
       await auditFeedApi.test()
       notify('ok', 'Test event sent.')
     } catch (e) {
-      notify('err', `Test event was not sent: ${detail(e)}.`)
+      notify('err', writeFailure(e, 'Your role can no longer forward the audit trail. No test event was sent.', () => `Test event was not sent: ${detail(e)}.`).text)
     } finally {
       setBusy(null)
     }
