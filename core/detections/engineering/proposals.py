@@ -12,7 +12,7 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
 - replay reads each SIEM Vigil reads (siem_replay), not log_events, which main lacks;
   the SIEM reads run outside the proposal's row lock, and the result is kept only when the
   rule's text is still the one replayed;
-- convert attaches the native copies a person pastes (Splunk YAML, Elastic TOML, Wazuh XML),
+- convert attaches the native copies a person pastes (Splunk YAML, Elastic TOML, Wazuh XML, Defender KQL),
   parsed and linted as the overlay will save them, in place of pySigma conversion; against a
   Wazuh 5 manager a Wazuh XML copy is refused (``wazuh.V5_XML``) and the Sigma form stays,
   and a Wazuh 5 (YAML) copy is checked as a save checks it (``overlay.wazuh5_refusal``);
@@ -37,9 +37,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+import yaml
 from sqlalchemy import String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -82,8 +84,17 @@ from core.workflows.workflow_run_service import run_hidden
 logger = logging.getLogger(__name__)
 
 PERSON, AGENT, SYSTEM = "person", "agent", "system"
-# The SIEMs a person can paste a native copy for, as the overlay saves them.
-COPY_LANGUAGES = ("splunk", "elastic", "wazuh")
+# The SIEMs a person can paste a native copy for, and the overlay language each is
+# saved as: a Defender copy is KQL, kept under defender/ (the folder names the target).
+OVERLAY_LANGUAGE = {
+    "splunk": "splunk",
+    "elastic": "elastic",
+    "wazuh": "wazuh",
+    "microsoft_defender": "kql",
+}
+COPY_LANGUAGES = tuple(OVERLAY_LANGUAGE)
+# A saved copy's overlay language back to its paste key.
+COPY_KEY = {v: k for k, v in OVERLAY_LANGUAGE.items()}
 
 # A proposal the daily gaps run opened. Its rollout stays automatic: the copies its run
 # saves go to shadow and promote on the exit criteria like any agent draft's, so a
@@ -799,22 +810,54 @@ def _current_replay(
     return event.evidence
 
 
+def _defender_yaml(proposal: DetectionProposal, kql: str) -> str:
+    """A pasted Defender KQL query as the overlay's KQL YAML: the query exactly as
+    pasted, named for the proposal and its technique. The id is the proposal's own,
+    so converting again saves a new version of the same rule."""
+    doc: Dict[str, Any] = {
+        "id": str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL, f"vigil:proposal:{proposal.proposal_id}:defender"
+            )
+        ),
+        "name": proposal.title or f"Proposal {proposal.proposal_id}",
+        "query": kql,
+    }
+    if proposal.technique:
+        doc["relevantTechniques"] = [proposal.technique]
+    return yaml.dump(doc, Dumper=_BlockDumper, sort_keys=False, allow_unicode=True)
+
+
+class _BlockDumper(yaml.SafeDumper):
+    """Multi-line strings as literal blocks, so the stored query reads as pasted."""
+
+
+_BlockDumper.add_representer(
+    str,
+    lambda d, v: d.represent_scalar(
+        "tag:yaml.org,2002:str", v, style="|" if "\n" in v else None
+    ),
+)
+
+
 def _copy_row(
     language: str, text: str, actor: str, wazuh_why: Optional[str] = None
 ) -> Dict[str, Any]:
     """One pasted copy as the overlay will read and lint it, without writing a file.
+    ``language`` is the paste key; ``text`` is already in the overlay's form.
     ``wazuh_why``: why a pasted Wazuh copy doesn't suit the manager (``_wazuh_why``)."""
     from core.detections import overlay
 
     row: Dict[str, Any] = {"target": language, "pasted_by": actor}
     if language == "wazuh" and wazuh_why:
         return {**row, "status": "refused", "reason": wazuh_why}
+    as_saved = OVERLAY_LANGUAGE[language]
     try:
-        ((_, prepared, record),) = overlay._prepare({language: text})
+        ((_, prepared, record),) = overlay._prepare({as_saved: text})
     except Refused as exc:
         return {**row, "status": "refused", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 -- whatever the reader rejects
-        return {**row, "status": "refused", "reason": f"{language} copy: {exc}"}
+        return {**row, "status": "refused", "reason": f"{as_saved} copy: {exc}"}
     return {
         **row,
         "status": "pasted",
@@ -869,9 +912,13 @@ def convert(
             if language not in COPY_LANGUAGES:
                 raise Refused(f"A {language!r} copy cannot be pasted here.")
             if query.strip():
+                if language == "microsoft_defender":
+                    query = _defender_yaml(proposal, query)
                 rows.append(_copy_row(language, query, actor, wazuh_why))
         if not rows:
-            raise Refused("Paste a Splunk, Elastic or Wazuh copy of the rule.")
+            raise Refused(
+                "Paste a Splunk, Elastic, Wazuh or Microsoft Defender copy of the rule."
+            )
         # Each copy stands on its own SIEM's replay: one SIEM's proof never
         # qualifies another's copy.
         accepted: List[Dict[str, Any]] = []
@@ -885,7 +932,7 @@ def convert(
                 r.update(
                     status="refused",
                     reason=f"The replay did not prove this rule on "
-                    f"{r['target'].title()}: {because} Tune it, or give a reason to go on.",
+                    f"{siem_replay.siem_name(r['target'])}: {because} Tune it, or give a reason to go on.",
                 )
             elif because:
                 accepted.append({"target": r["target"], **_counts(proof)})
@@ -1040,6 +1087,7 @@ def shadow(proposal_id: str, actor: str, kind: str = PERSON) -> Dict[str, Any]:
             splunk_yaml=copies.get("splunk"),
             elastic_toml=copies.get("elastic"),
             wazuh_xml=copies.get("wazuh"),
+            defender_yaml=copies.get("microsoft_defender"),
             sigma_yaml=sigma,
             all_or_nothing=True,
         )
@@ -1457,9 +1505,9 @@ def attach_saved(
                 proposal.copies = {
                     **proposal.copies,
                     **{
-                        c["language"]: c["text"]
+                        COPY_KEY[c["language"]]: c["text"]
                         for c in matched
-                        if c["language"] in COPY_LANGUAGES
+                        if c["language"] in COPY_KEY
                     },
                 }
                 # The copy the stages follow: a SIEM's, else the Sigma form.
@@ -1556,7 +1604,7 @@ def _shadow_copies(session: Session) -> Dict[int, List[str]]:
             .join(latest, latest.c.rule_id == DetectionRule.id)
             .where(
                 DetectionRule.status == "active",
-                DetectionRule.language.in_(COPY_LANGUAGES),
+                DetectionRule.language.in_(list(COPY_KEY)),
                 latest.c.stage == "shadow",
             )
         )
