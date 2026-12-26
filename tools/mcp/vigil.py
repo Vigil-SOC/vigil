@@ -1972,7 +1972,12 @@ async def create_approval_action(
     a server, ``tool:<server>/*``, for every caller, or only for one declared
     agent with ``@agent:<name>`` after it), revoke_grant (remove one grant an
     application identity holds, ``grant:<identity>/<grant>`` with the grant
-    written as its fact read writes it), open_fix, custom.
+    written as its fact read writes it), block_request (block requests to one
+    application at its WAF: the target is the rule's whole expression in the
+    Cloudflare Rules language, which must hold ``http.host eq "<host>"`` for a
+    host listed as a test target, joined by ``and`` with no ``or``, ``xor``,
+    ``||`` or ``^^`` outside brackets, e.g. ``http.host eq "shop.example.com"
+    and http.request.uri.path eq "/api/export"``), open_fix, custom.
 
     open_fix proposes the fix for a failing control on a cloud resource. The
     target is the resource's Entity Key, of a kind a tool bound to
@@ -2003,20 +2008,21 @@ async def create_approval_action(
     from core.auth.tool_principal import current_claims
     from core.response import containment
     from core.response.proposal_targets import (
-        REASON_SENTENCES,
         check_target,
         check_until,
+        reason_sentence,
     )
 
     # Only the kinds a run may propose, and the target must fit the kind; a
-    # fix's reads the bindings.
+    # fix's reads the bindings, a request block's the listed test targets.
     checked, code = (
         await asyncio.to_thread(check_target, action_type, target)
-        if action_type == "open_fix"
+        if action_type in ("open_fix", "block_request")
         else check_target(action_type, target)
     )
     if code:
-        return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
+        why = await asyncio.to_thread(reason_sentence, code)
+        return jdump({"error": why, "reason_code": code})
     target = checked
     drafted = None
     if action_type == "open_fix":
