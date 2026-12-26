@@ -23,14 +23,14 @@ from sqlalchemy import text
 from core.agents.run_record import FIRST_TERMINAL
 from core.cases.agent_closure import CALLER_UNAUTHENTICATED
 from core.cases.closure import (
+    ANSWER_CHANGE,
+    ANSWER_KEEP,
+    ANSWER_NO_LONGER_HOLDS,
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_LOCAL,
     KIND_PERSON,
     KIND_RUN,
-    ANSWER_CHANGE,
-    ANSWER_KEEP,
-    ANSWER_NO_LONGER_HOLDS,
     api_category,
     closer_kind,
     closure_says_real,
