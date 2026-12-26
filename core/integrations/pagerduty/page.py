@@ -9,6 +9,7 @@ import httpx
 from core.config import get_settings, is_integration_enabled
 from core.integrations._base.config import resolve
 from core.integrations.pagerduty.descriptor import PAGERDUTY
+from core.integrations.pagerduty.ready import routing_key
 
 logger = logging.getLogger(__name__)
 
@@ -92,35 +93,15 @@ def page_proposed_containment(
         logger.error("PagerDuty page for case %s failed: %s", case_id, e)
 
 
-def _routing_key() -> str:
-    """The Events API key when paging is on, the integration enabled and keyed; else ''."""
-    if not get_settings().daemon_pagerduty_enabled:
-        return ""
-    if not is_integration_enabled("pagerduty"):
-        return ""
-    return resolve(PAGERDUTY).get("integration_key") or ""
-
-
-def paging_ready() -> bool:
-    """Whether an attack page would go now. Never raises."""
-    try:
-        return bool(_routing_key())
-    except Exception:  # noqa: BLE001
-        logger.warning("could not read the PagerDuty switch", exc_info=True)
-        return False
-
-
 def _event(body: dict, *, switched: bool = True) -> Optional[str]:
     """Send one Events API event: None when PagerDuty took it, else why not.
     ``switched=False`` needs only the key: a resolve still goes once paging is off."""
-    routing_key = (
-        _routing_key() if switched else resolve(PAGERDUTY).get("integration_key")
-    )
-    if not routing_key:
+    key = routing_key() if switched else resolve(PAGERDUTY).get("integration_key")
+    if not key:
         return "paging is off"
     response = httpx.post(
         EVENTS_URL,
-        json={"routing_key": routing_key, **body},
+        json={"routing_key": key, **body},
         timeout=TIMEOUT_S,
         follow_redirects=True,
     )
