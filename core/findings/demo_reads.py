@@ -687,6 +687,8 @@ def demo_jira(cases: list[dict]) -> Optional[tuple[str, dict]]:
         "resolved_at": _DEMO_RESOLVED_AT,
         "unreadable_since": None,
         "kept_open": None,
+        "from_case_id": None,
+        "merged_at": None,
     }
     return case_id, {
         "issues": [issue],
