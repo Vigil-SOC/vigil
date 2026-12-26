@@ -450,6 +450,9 @@ caldera:
   caldera_execute: emulation
   # Lists Caldera's abilities for a technique; runs nothing.
   caldera_list_abilities: emulation_tests
+strix:
+  # One Strix test of one listed web application; read on by handle (#7411).
+  strix_test: weakness_test
 
 # Act carriers (#5313, docs/acts.md): what an approved act of each kind calls
 # on the server, keyed by the act tool. Every tool named is the server's own.
