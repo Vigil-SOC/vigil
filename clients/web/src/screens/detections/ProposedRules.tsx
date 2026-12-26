@@ -24,7 +24,8 @@ const GAPS_RUN = 'gaps run'
 /** The origin from_rule puts on a proposal to prove an inventory rule (Propose on the Rules tab). */
 const INVENTORY = 'inventory'
 const fromInventory = (p: ProposalRow) => p.origin?.source === INVENTORY
-const LANG: Record<string, string> = { splunk: 'Splunk', elastic: 'Elastic', wazuh: 'Wazuh', sigma: 'Sigma' }
+// A Defender copy is a proposal's microsoft_defender paste, saved as an overlay kql rule.
+const LANG: Record<string, string> = { splunk: 'Splunk', elastic: 'Elastic', wazuh: 'Wazuh', kql: 'Defender', microsoft_defender: 'Defender', sigma: 'Sigma' }
 const STAGE_WORD: Record<Stage, string> = { shadow: 'Shadow', live: 'Live', off: 'Off' }
 const KIND: Record<ProposalGap['kind'], { word: string; tone: string }> = {
   missed: { word: 'Missed', tone: 'poor' },
