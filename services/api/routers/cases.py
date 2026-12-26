@@ -18,7 +18,7 @@ from fastapi import (
 from pydantic import BaseModel, Field, field_validator
 
 from core.agents.projections import read_events
-from core.auth.hidden_identities import call_results
+from core.auth.hidden_identities import call_results, resolver
 from core.auth.permissions import (
     HIDE_SCOPE_KEY,
     KNOWN_SCOPE_KEY,
@@ -404,13 +404,18 @@ async def get_comments(case_id: str):
 def add_comment(
     case_id: str,
     data: CommentAdd,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     """Add comment to case."""
     collab_service = CaseCollaborationService()
+    # A hidden person's pseudonyms are stored as the values they stand for (#7124).
+    content = resolver(case_id, hidden=bool(request.scope.get(HIDE_SCOPE_KEY))).text(
+        data.content
+    )
     # The body field stays for clients that still send it; the record names the session user.
     comment = collab_service.add_comment(
-        case_id, current_user.username, data.content, data.parent_comment_id
+        case_id, current_user.username, content, data.parent_comment_id
     )
     if not comment:
         raise HTTPException(status_code=500, detail="Failed to add comment")
@@ -434,12 +439,16 @@ def update_comment(
     case_id: str,
     comment_id: int,
     data: CommentUpdate,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     """Update a comment on this case. The editor is the signed-in user."""
     collab_service = CaseCollaborationService()
+    content = resolver(case_id, hidden=bool(request.scope.get(HIDE_SCOPE_KEY))).text(
+        data.content
+    )
     updated = collab_service.update_comment(
-        case_id, comment_id, data.content, current_user.username
+        case_id, comment_id, content, current_user.username
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Comment not found")

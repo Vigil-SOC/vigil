@@ -16,6 +16,7 @@ export default function IntegrationDetails({
   loglm,
   toggle,
   signIn,
+  notice,
   actions,
   onClose,
 }: {
@@ -30,6 +31,8 @@ export default function IntegrationDetails({
   toggle: ReactNode
   /** OAuth sign-in: status, Connect and Disconnect */
   signIn?: ReactNode
+  /** why an action below is refused on this deployment, said before a click */
+  notice?: string | null
   /** Fix / Configure, Fetch rules, Remove */
   actions: ReactNode
   onClose: () => void
@@ -127,6 +130,12 @@ export default function IntegrationDetails({
                 Managed by <span className="mono">{managedBy.file}</span>
                 {managedBy.pending && ' · a change waits'}
               </p>
+            </div>
+          )}
+
+          {notice && (
+            <div className="int-sec">
+              <div className="settings-banner warn" role="status"><Icon name="alert" size={14} /><span>{notice}</span></div>
             </div>
           )}
 

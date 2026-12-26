@@ -63,7 +63,7 @@ const notGithub = (url: string) => `${GITHUB_ONLY} ${hostOf(url)} is not GitHub.
 type PendingTarget = { name: string; url: string; format: string; source: DetectionSource }
 
 export default function DetectionRulesPanel({ notify }: SectionProps) {
-  const { sources, stats, phase, error, refused, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget } =
+  const { sources, stats, phase, error, refused, writesRefused, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget } =
     useDetectionRules()
   // A rule library (type git) row's Update library and Remove library.
   const [updatingLib, setUpdatingLib] = useState<DetectionSource | null>(null)
@@ -225,21 +225,24 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
           <>
             <button className="btn ghost" onClick={reload}><Icon name="refresh" /> Refresh</button>
             {may.updateAll && (
-              <button className="btn ghost" onClick={onUpdateAll} disabled={!!updating}>
+              <button className="btn ghost" onClick={onUpdateAll} disabled={!!updating || !!writesRefused}>
                 <Icon name="download" /> {updating === 'all' ? 'Updating…' : 'Update All'}
               </button>
             )}
-            {may.add && <button className="btn ghost" onClick={() => { setAddRefused(null); setAddOpen(true) }}><Icon name="plus" /> Add source</button>}
+            {may.add && <button className="btn ghost" disabled={!!writesRefused} onClick={() => { setAddRefused(null); setAddOpen(true) }}><Icon name="plus" /> Add source</button>}
           </>
         }
       >
+        {writesRefused && (may.add || may.update || may.updateAll || may.library) && (
+          <div className="settings-banner warn mb-3" role="status"><Icon name="alert" size={14} /><span>{writesRefused}</span></div>
+        )}
         {sources.length === 0 ? (
           <EmptyState
             compact
             icon="shield"
             title="No detection rule sources configured"
-            body={may.add ? 'Add a local directory, or let the service seed defaults on first load.' : 'The service seeds defaults on first load.'}
-            primary={may.add ? { label: 'Add source', onClick: () => { setAddRefused(null); setAddOpen(true) }, icon: 'plus' } : undefined}
+            body={may.add && !writesRefused ? 'Add a local directory, or let the service seed defaults on first load.' : 'The service seeds defaults on first load.'}
+            primary={may.add && !writesRefused ? { label: 'Add source', onClick: () => { setAddRefused(null); setAddOpen(true) }, icon: 'plus' } : undefined}
             secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }}
           />
         ) : (
@@ -316,7 +319,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
                     <td>{fmtNum(s.rule_count)}</td>
                     {s.type === 'git' ? (
                     <td className="data-act col-act">
-                      {may.library && <button className="data-link" disabled={!!updating} onClick={() => setUpdatingLib(s)}>Update library</button>}
+                      {may.library && <button className="data-link" disabled={!!updating || !!writesRefused} onClick={() => setUpdatingLib(s)}>Update library</button>}
                       {may.removeLibrary && (
                         <button className="btn ghost icon" title="Remove library" aria-label={`Remove library ${s.name}`} onClick={() => setConfirmLib(s)}>
                           <Icon name="trash" size={15} />
@@ -326,7 +329,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
                     ) : (
                     <td className="data-act col-act">
                       {may.update && (
-                        <button className="data-link" disabled={!!updating} onClick={() => onUpdateSource(s.id)}>
+                        <button className="data-link" disabled={!!updating || !!writesRefused} onClick={() => onUpdateSource(s.id)}>
                           {updating === s.id ? 'Working…' : s.status === 'not_cloned' ? 'Clone' : 'Update'}
                         </button>
                       )}

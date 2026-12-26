@@ -385,6 +385,8 @@ agentShell:
 # mounted read-write on the backend (which clones into it) and read-only on the
 # MCP runner, both at /home/vigil/security-detections. Unset mounts nothing.
 # backend.replicaCount > 1, or a runner on another node, needs ReadWriteMany.
+# The list of sources is in the State Directory: with its emptyDir default,
+# adding, updating and importing sources is refused whatever is set here.
 #   detectionRules:
 #     volume:
 #       persistentVolumeClaim:
@@ -807,6 +809,10 @@ serviceAccount:
 # ReadWriteMany is not available on every cluster. So supply credentials through
 # `secrets.existingSecret` or ExternalSecrets: with an emptyDir here, Settings
 # refuses to save a credential rather than keep it on one pod until it restarts.
+# For the same reason Vigil refuses to add, update or import a detection rule
+# source, and to save a rule into its overlay: the source list and the overlay
+# rules live here, and a pod or daemon that cannot see them marks those rules
+# removed at its next sync.
 #
 # For durability on a cluster with ReadWriteMany storage:
 #   stateDirectory.volume:

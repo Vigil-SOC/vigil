@@ -66,6 +66,7 @@ from core.detections.inventory import readers, rollout, sync, wazuh, wazuh_shado
 from core.detections.inventory.record import RuleRecord, fingerprint
 from core.detections.lint import lint_record, lint_sigma
 from core.detections.replay import replay_sigma
+from core.secrets import OVERLAY_WRITE_REFUSED_DETAIL, state_dir_ephemeral
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     DetectionRule,
@@ -716,6 +717,10 @@ def save_rule(
     synced again, so no copy is left active without its exceptions. A copy that
     leaves is marked as removed by a failed import, and the same skill can be
     imported again."""
+    # A per-pod State Directory: an overlay only this pod knows has its rules
+    # marked removed by every other pod's sync, so nothing is written.
+    if state_dir_ephemeral():
+        return {"error": OVERLAY_WRITE_REFUSED_DETAIL, "saved": []}
     copies = {
         language: text
         for language, text in (
