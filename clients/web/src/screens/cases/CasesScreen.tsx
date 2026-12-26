@@ -57,6 +57,7 @@ import { withDrawer } from '../../shell/drawerCase'
 import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
 import { SavedViews } from '../../shared/SavedViews'
 import { ENTITIES_CLEAR } from '../../shell/landing'
+import { pseudonymFilter } from '../../shared/pseudonymFilter'
 import { ReopenReasonField } from '../../shared/reopenReason'
 import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 
@@ -541,7 +542,8 @@ function CasesTable({
     (filters.zone ? 1 : 0) +
     (filters.figure ? 1 : 0)
   const showingSearch = results !== null
-  const display = showingSearch ? results : rows
+  // A role that hides identities filters the loaded page by a typed pseudonym; nothing is sent (#7127).
+  const display = showingSearch ? results : clear ? rows : pseudonymFilter(rows, filters.query, (c) => [c.title, c.desc])
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
   const stateKeys = [
     ...STATE_WORDS.map((o) => o.value),
@@ -630,7 +632,7 @@ function CasesTable({
         <PageHead
           title="Cases"
           level="h1"
-          description={filters.view ? 'Where a person overruled an agent, by when they did.' : filters.figure ? 'The cases a figure about agents counted, open or closed, whatever team owns them.' : "Every open case, who owns it and what it is waiting on."}
+          description={filters.view ? 'Where a person overruled an agent, by when they did.' : filters.figure ? 'The cases a figure about agents counted, open or closed, whatever team owns them.' : `Every open case, who owns it and what it is waiting on.${clear ? '' : ' A pseudonym typed in the box filters only the cases on this page.'}`}
           actions={
             <>
               {clear && (
@@ -639,6 +641,17 @@ function CasesTable({
                   <UrlInput
                     aria-label="Search cases"
                     placeholder="Search cases by title, ID, owner…"
+                    value={filters.query}
+                    onValue={(query) => setFilters({ query })}
+                  />
+                </div>
+              )}
+              {!clear && (
+                <div className="search" title="Matches only the cases on this page">
+                  <span><Icon name="search" /></span>
+                  <UrlInput
+                    aria-label="Filter cases by pseudonym"
+                    placeholder="Filter this page by pseudonym…"
                     value={filters.query}
                     onValue={(query) => setFilters({ query })}
                   />

@@ -17,6 +17,7 @@ import { Popup } from '../../shared/ui'
 import { stateWord } from '../../shared/findingState'
 import { SEND_TO_TRIAGE_FAILED, sendFindingToTriage } from '../../shared/sendToTriage'
 import SourceChip from '../../shared/SourceChip'
+import { Pseudonym } from '../../shared/PseudonymPivot'
 import type { Phase } from '../cases/useCases'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from './SourceEvidenceSection'
@@ -232,8 +233,8 @@ export default function FindingPopup({
             {raw.detection_rule && (
               <><span className="k">Rule</span><span className="v"><RuleLine rule={raw.detection_rule} /></span></>
             )}
-            <span className="k">Host</span><span className="v mono">{f.host}</span>
-            <span className="k">User</span><span className="v mono">{f.user}</span>
+            <span className="k">Host</span><span className="v mono"><Pseudonym value={f.host} findingId={f.id} /></span>
+            <span className="k">User</span><span className="v mono"><Pseudonym value={f.user} findingId={f.id} /></span>
             <span className="k">Time</span><span className="v">{f.time}</span>
             {typeof f.score === 'number' && (
               <><span className="k">Score</span><span className="v mono">{formatFindingScore(f.score)}</span></>
@@ -289,10 +290,10 @@ export default function FindingPopup({
               <h4>Entities</h4>
               <div className="fp-entities">
                 {ec.hostnames?.length ? (
-                  <div className="fp-ent-row"><span className="fp-ent-lab">Hosts</span><div className="fp-chips">{ec.hostnames.map((h) => <span className="chip mono" key={h}>{h}</span>)}</div></div>
+                  <div className="fp-ent-row"><span className="fp-ent-lab">Hosts</span><div className="fp-chips">{ec.hostnames.map((h) => <span className="chip mono" key={h}><Pseudonym value={h} findingId={f.id} /></span>)}</div></div>
                 ) : null}
                 {ec.usernames?.length ? (
-                  <div className="fp-ent-row"><span className="fp-ent-lab">Users</span><div className="fp-chips">{ec.usernames.map((u) => <span className="chip mono" key={u}>{u}</span>)}</div></div>
+                  <div className="fp-ent-row"><span className="fp-ent-lab">Users</span><div className="fp-chips">{ec.usernames.map((u) => <span className="chip mono" key={u}><Pseudonym value={u} findingId={f.id} /></span>)}</div></div>
                 ) : null}
               </div>
             </div>
@@ -306,7 +307,7 @@ export default function FindingPopup({
                   const excluded = excludedSet.has(ip.toLowerCase()) || justExcluded.has(ip.toLowerCase())
                   return (
                     <li key={ip} className="fp-ip">
-                      <span className="chip mono">{ip}</span>
+                      <span className="chip mono"><Pseudonym value={ip} findingId={f.id} /></span>
                       {ipRoles.get(ip.toLowerCase()) && <span className="fp-ip-role mono">{ipRoles.get(ip.toLowerCase())}</span>}
                       {excluded ? (
                         <span className="tag excluded-tag" title="Findings naming this address are hidden from the queue">excluded</span>
