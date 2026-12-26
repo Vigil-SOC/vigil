@@ -1778,6 +1778,9 @@ class CaseWorkflowService:
         The source's Slack threads move to the target; ``source_threads``, when
         given, is filled with the refs it had, for the notice after the commit.
 
+        The source's Jira tickets move too, marked with ``from_case_id`` and
+        ``merged_at``; a ticket the poller holds right now raises ``CaseBusy``.
+
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
         """
@@ -1981,10 +1984,11 @@ class CaseWorkflowService:
             with _moving("indicator confirmations"):
                 move_confirmations(session, source_case_id, target_case_id)
                 session.flush()
-            # Its Slack threads follow, whoever holds the case; Jira stays (#6942).
-            from core.cases import slack_thread
+            # Its Slack threads and Jira tickets follow, whoever holds the case.
+            from core.cases import jira_readback, slack_thread
 
             threads = slack_thread.move_threads(session, source_case_id, target_case_id)
+            jira_readback.move_links(session, source_case_id, target_case_id, now)
 
             _carry_leftovers(session, source, target, owner, merged_activity)
             # An attack nobody has goes on the target; before the close ends it.

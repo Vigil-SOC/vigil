@@ -676,6 +676,9 @@ class CaseJiraTicket(BaseModel):
     # Set once the issue has been unreadable for a day.
     unreadable_since: Optional[str] = None
     kept_open: Optional[CaseJiraKeptOpen] = None
+    # Set on a ticket a merge moved here: the case it was first on, and when it moved.
+    from_case_id: Optional[str] = None
+    merged_at: Optional[str] = None
 
 
 class CaseOpenCTIReport(BaseModel):
