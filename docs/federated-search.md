@@ -39,6 +39,52 @@ providers and the federated indexes this account's roles may read:
 - **A search head with no federated provider** gets the same description and
   results it always had.
 
+### The Splunk account's role
+
+To read the federated providers and indexes, the account's role needs one
+capability: **`list_all_objects`**. Vigil reads them from
+`/services/data/federated/provider` and `/services/data/federated/index`, and
+Splunk refuses both (HTTP 403) to a role without it. This was found against
+Splunk 10.0.11. A role holding every admin capability was cut down one half at
+a time until only `list_all_objects` was left, and with it removed the account
+got 403 again.
+
+Splunk's built-in `user` role already has `list_all_objects`, and so does any
+role that imports `user` or `power`. A custom role built from scratch, for
+example one with only `search`, does not have it. To grant it to the role Vigil
+uses, do one of these:
+
+- Settings › Roles › *your role* › Capabilities: tick `list_all_objects`.
+- In `authorize.conf`, add `list_all_objects = enabled` under `[role_<name>]`.
+- Over REST, as an admin, POST to `/services/authorization/roles/<name>`
+  with `capabilities=list_all_objects`, alongside the capabilities the role
+  already has. A POST replaces the list, it does not add to it.
+
+What it does and does not grant:
+
+- `list_all_objects` lets an account **list** settings on Splunk's
+  configuration endpoints. It grants no writes. With it, the account still got
+  403 when it tried to create a federated index, edit a provider or create an
+  index, and it still could not read `/services/storage/passwords`.
+- The provider list it opens shows each provider's host and port and its
+  service account name. It does not show the service account's password.
+- **It widens what Vigil can list, not what it can search.** The account still
+  searches only the indexes its role allows (`srchIndexesAllowed`), and Vigil
+  lists only the federated indexes those patterns cover
+  (`SplunkService.allowed_index_patterns()` in `core/integrations/splunk/client.py`).
+  To let Vigil search a federated index, add `federated:<name>` to the role's
+  allowed indexes, or a pattern that covers it, such as `*`.
+
+Without `list_all_objects`, Vigil sees no providers. The `splunk_execute`
+description has no federated section, and an empty result has no federated
+note in `index_scope`. A hunt then reads only local data and does not say that
+it skipped the federated indexes. Splunk gives the same 403 to such an account
+on a search head with no federation at all, so Vigil cannot tell the two cases
+apart. When Splunk refuses either endpoint, the Splunk server logs one line at
+INFO that names the endpoint and this capability. It logs it each time it
+builds the description: once per process, or once per retry while the
+description is still incomplete.
+
 The official Splunk MCP server (`splunk-mcp`, `splunk_run_query`) has not
 changed. It does not list federated indexes or add these notes, and Vigil
 cannot change what it tells the agent.
