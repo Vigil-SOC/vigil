@@ -844,6 +844,7 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "can_keep_open": False,
                 },
             )
+
     def failed_item(case: dict) -> dict:
         step = demo_failed_step(case["case_id"])
         return {
