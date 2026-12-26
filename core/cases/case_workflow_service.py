@@ -1774,6 +1774,7 @@ class CaseWorkflowService:
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
         """
+        from core.cases import case_alarm
         from core.storage.models import (
             CaseClosureInfo,
             CaseComment,
@@ -1979,6 +1980,8 @@ class CaseWorkflowService:
             threads = slack_thread.move_threads(session, source_case_id, target_case_id)
 
             _carry_leftovers(session, source, target, owner, merged_activity)
+            # An attack nobody has goes on the target; before the close ends it.
+            case_alarm.on_merge(session, source, target, merged_by)
 
             session.add(
                 CaseRelationship(

@@ -1343,7 +1343,8 @@
                   "claimed",
                   "acknowledged",
                   "closed",
-                  "cleared"
+                  "cleared",
+                  "merged"
                 ],
                 "type": "string"
               },
