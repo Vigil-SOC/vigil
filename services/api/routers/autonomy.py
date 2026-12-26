@@ -674,6 +674,8 @@ class WeaknessTestBody(BaseModel):
     target: str = Field(..., min_length=1, max_length=2048)
     # Needed only when more than one tool is bound to weakness_test.
     tool: Optional[str] = Field(None, max_length=512)
+    # A stored weakness's id: a person's Test again of it (#7432).
+    weakness: Optional[str] = Field(None, max_length=128)
 
 
 @router.post(
@@ -689,7 +691,9 @@ def test_target(
     """Test a listed target (#7382): one threat hunt, started as the caller,
     asks the bound weakness_test tool to test it, hunts the steps of what it
     proves, and proposes a timed block and a fix. Each waits at the ceiling.
-    Refused with the reason when no tool is bound or the target is not listed."""
+    With ``weakness``, the hunt only tests that stored weakness again, as the
+    retest pass would, and proposes nothing. Refused with the reason when no
+    tool is bound or the target is not listed."""
     from core.auth import tool_principal
     from core.detections.weakness_tests import TestRefused, queue
     from services.api.routers.orchestrator import _person
@@ -699,6 +703,7 @@ def test_target(
             body.target,
             body.tool,
             _person(current_user, tool_principal.sid_of(http_request)),
+            body.weakness,
         )
     except TestRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

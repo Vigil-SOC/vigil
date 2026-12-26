@@ -1,9 +1,13 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { autonomyApi } from '../../services/api'
 import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique, WeakLinkSource, WeakNext, WeakPoint, WeakPoints, WeakRoute } from '../../services/api'
 import { UtcTime } from '../../shared/UtcTime'
 import { relativeTime } from '../settings/integrationHealth'
 import { useAuth } from '../../contexts/AuthContext'
+import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { ConfirmDialog } from '../../shared/ui'
 import { RunModal } from '../workflows/WorkflowsScreen'
 import { BlockLines, countsText, layerName, plural } from './CoverageByLayer'
 
@@ -200,6 +204,47 @@ function NextStep({ next, onHunt, own }: { next?: WeakNext | null; onHunt?: (h: 
   return null
 }
 
+/** A proven weakness's retest the ceiling holds back (#7432): why, and a person's Test again. The
+ * API's refusal shows as it gives it; what came of the click replaces the link. */
+function RetestDue({ w }: { w: WeakPoint }) {
+  const { can, refreshUser } = useAuth()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<{ text: string; bad?: boolean } | null>(null)
+  const go = () => {
+    setBusy(true)
+    autonomyApi
+      .testTarget({ target: w.target ?? '', tool: w.tool, weakness: w.id })
+      .then(() => setSaid({ text: 'Test queued: its call waits in Approvals' }))
+      .catch((e) => {
+        if (refusalOf(e) === 'permission') void refreshUser()
+        setSaid({ text: errorText(e, 'The test did not start.'), bad: true })
+      })
+      .finally(() => {
+        setBusy(false)
+        setOpen(false)
+      })
+  }
+  return (
+    <div className="x1-muted de-cj-next">
+      <span>Retest due: {w.retest_due}</span>
+      {said
+        ? <span role="status" className={said.bad ? 'de-x-err' : undefined}>{said.text}</span>
+        : w.id && can('post /api/autonomy/emulation/test') && <button type="button" className="de-link" disabled={busy} onClick={() => setOpen(true)}>Test again</button>}
+      <ConfirmDialog
+        open={open}
+        title={`Test ${w.weakness_id ?? 'this weakness'} again?`}
+        danger={false}
+        body={`A threat hunt started as you asks ${w.tool ?? 'the bound tool'} to test ${w.target ?? 'its target'} once more and proposes nothing. Its call waits in Approvals unless the autonomy ceiling lets it through; the answer sets this weakness's state.`}
+        confirmLabel="Test again"
+        busy={busy}
+        onConfirm={go}
+        onClose={() => !busy && setOpen(false)}
+      />
+    </div>
+  )
+}
+
 function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void }) {
   const tested = w.kind === 'tested_not_caught' || w.kind === 'not_tested'
   return (
@@ -251,6 +296,7 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
           </div>
           {w.first_proven_at && <div className="x1-muted">First proven {relativeTime(w.first_proven_at)}</div>}
           {w.change && <div className="x1-muted">Change: {w.change}</div>}
+          {w.retest_due && <RetestDue w={w} />}
         </>
       )}
       <div className="x1-muted">

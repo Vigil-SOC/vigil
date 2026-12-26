@@ -2347,7 +2347,9 @@ export interface paths {
          * @description Test a listed target (#7382): one threat hunt, started as the caller,
          *     asks the bound weakness_test tool to test it, hunts the steps of what it
          *     proves, and proposes a timed block and a fix. Each waits at the ceiling.
-         *     Refused with the reason when no tool is bound or the target is not listed.
+         *     With ``weakness``, the hunt only tests that stored weakness again, as the
+         *     retest pass would, and proposes nothing. Refused with the reason when no
+         *     tool is bound or the target is not listed.
          */
         post: operations["post_api_autonomy_emulation_test"];
         delete?: never;
@@ -28196,6 +28198,8 @@ export interface components {
             target: string;
             /** Tool */
             tool?: string | null;
+            /** Weakness */
+            weakness?: string | null;
         };
         /**
          * WebAuthnOptions

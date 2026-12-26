@@ -66,10 +66,18 @@ def build_payload(
     }
 
 
-def queue(target: str, tool: Optional[str], person: Dict[str, str]) -> Dict[str, Any]:
+def queue(
+    target: str,
+    tool: Optional[str],
+    person: Dict[str, str],
+    weakness: Optional[str] = None,
+) -> Dict[str, Any]:
     """Offer the hunt that tests ``target`` with ``tool`` (the one bound tool when
-    None). ``person`` is who clicked, as a Human Ask carries it. Raises
-    ``TestRefused`` with the reason a person reads."""
+    None), or with ``weakness`` the retest of that stored weakness. ``person`` is
+    who clicked, as a Human Ask carries it. Raises ``TestRefused`` with the
+    reason a person reads."""
+    if weakness:
+        return _queue_retest(weakness, target, tool, person)
     tools = bound_tools()
     if not tools:
         raise TestRefused(
@@ -106,3 +114,59 @@ def queue(target: str, tool: Optional[str], person: Dict[str, str]) -> Dict[str,
     )
     logger.info("weakness test of %s with %s offered to intake", listed, tool)
     return {"trigger_id": trigger_id, "target": listed, "tool": tool}
+
+
+def _queue_retest(
+    weakness: str, target: str, tool: Optional[str], person: Dict[str, str]
+) -> Dict[str, Any]:
+    """A person's Test again: the row the retest pass queues, carrying them."""
+    from sqlalchemy import text
+
+    from core.detections import weakness_retests
+    from core.storage.connection import get_db_manager
+
+    with get_db_manager().session_scope() as session:
+        row = (
+            session.execute(
+                text("""
+                SELECT id, tool, weakness_id, target, title, state, case_id
+                FROM public.weaknesses WHERE id = :id
+            """),
+                {"id": weakness},
+            )
+            .mappings()
+            .first()
+        )
+    if row is None:
+        raise TestRefused(404, f"No weakness {weakness} is stored")
+    row = dict(row)
+    if emulation.target_key(target or "") != row["target"].lower() or (
+        tool and tool != row["tool"]
+    ):
+        raise TestRefused(
+            422,
+            f"Weakness {row['weakness_id']} is on {row['target']} with "
+            f"{row['tool']}: test it there, with that tool",
+        )
+    if row["tool"] not in bound_tools():
+        raise TestRefused(
+            409, f"{row['tool']} is no longer bound to weakness_test: bind it again"
+        )
+    listed = emulation.read_stored().listed_target(row["target"])
+    if listed is None:
+        raise TestRefused(
+            409, f"{row['target']} is no longer a listed test target: list it again"
+        )
+    if not is_enabled(SCHEDULED_WORKFLOW):
+        raise TestRefused(409, "The threat hunt workflow is off")
+    payload = build_payload(
+        listed,
+        row["tool"],
+        *weakness_retests.retest_text(row, listed),
+        {**weakness_retests.retest_extra(row), **person},
+    )
+    trigger_id = insert_intake_trigger(
+        kind="schedule", priority="medium", payload=payload
+    )
+    logger.info("weakness %s on %s offered for a retest by a person", weakness, listed)
+    return {"trigger_id": trigger_id, "target": listed, "tool": row["tool"]}
