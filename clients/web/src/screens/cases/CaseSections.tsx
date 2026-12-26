@@ -12,6 +12,8 @@ import { Icon } from '../../shared/icons'
 import { EmptyState } from '../../shared/ui'
 import { NOT_CURRENT, OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
 import { useAuth } from '../../contexts/AuthContext'
+import { useToast } from '../../shell/toast'
+import { ENTITIES_CLEAR } from '../../shell/landing'
 import { errorDetail, refusedText } from './caseFormat'
 import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
 import type { Phase } from './useCases'
@@ -546,6 +548,60 @@ const INTAKE_LABEL: Record<string, string> = {
   none: 'Not used for joining',
 }
 
+const EXPORT_FORMATS = { json: 'JSON', csv: 'CSV', stix: 'STIX' } as const
+type ExportFormat = keyof typeof EXPORT_FORMATS
+
+/** Download the case's IOCs. Real values by default for a holder of entities.clear, who may tick
+ * Hide identities; a hidden-identity person's export is always hidden (#7120). */
+function IOCExport({ caseId }: { caseId: string }) {
+  const { can, hasPermission } = useAuth()
+  const { notify } = useToast()
+  const [format, setFormat] = useState<ExportFormat>('json')
+  const [hide, setHide] = useState(false)
+  const [busy, setBusy] = useState(false)
+  if (!can('get /api/cases/{case_id}/iocs/export')) return null
+  const holder = hasPermission(ENTITIES_CLEAR)
+
+  const download = async () => {
+    setBusy(true)
+    try {
+      const { data } = await casesApi.exportIOCs(caseId, format, hide)
+      const text = typeof data.content === 'string' ? data.content : JSON.stringify(data.content, null, 2)
+      const type = format === 'csv' ? 'text/csv' : 'application/json'
+      const url = URL.createObjectURL(new Blob([text], { type }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `iocs-${caseId}-identities-${data.identities}.${format === 'csv' ? 'csv' : format === 'stix' ? 'stix.json' : 'json'}`
+      a.click()
+      URL.revokeObjectURL(url)
+      notify('ok', `Exported ${EXPORT_FORMATS[format]}: identities ${data.identities}`)
+    } catch (e) {
+      notify('err', errorDetail(e, 'Couldn’t export the IOCs'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="py-2 grid gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <select className={`${inputCls} !w-auto`} aria-label="Export format" value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)} disabled={busy}>
+          {Object.entries(EXPORT_FORMATS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+        <button type="button" className="btn ghost" onClick={() => void download()} disabled={busy}>Export</button>
+      </div>
+      {holder ? (
+        <label className="flex items-center gap-2 text-[12px] text-tx2">
+          <input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} disabled={busy} />
+          Hide identities
+        </label>
+      ) : (
+        <p className="muted">Identities hidden: names and internal addresses read as pseudonyms made for this export alone.</p>
+      )}
+    </div>
+  )
+}
+
 export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: () => void }) {
   const { data, phase, error, reload } = useResource<CaseIOC[]>(caseId, () =>
     casesApi.getIOCs(caseId).then((r) => r.data.iocs),
@@ -609,6 +665,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
       action={(canAdd || adding) && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
       {!canAdd && !canMark && <ReadOnly />}
+      <IOCExport caseId={caseId} />
       {adding && (
         <div className="py-3 grid grid-cols-1 gap-2.5">
           <select className={inputCls} value={form.ioc_type} onChange={(e) => setForm({ ...form, ioc_type: e.target.value })}>

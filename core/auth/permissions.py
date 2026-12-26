@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import importlib.util
 import logging
+import secrets
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -561,6 +562,13 @@ KNOWN_SCOPE_KEY = "vigil.hide_known"
 # Set beside HIDE_SCOPE_KEY when the caller's role is a wall display (#7119): the
 # reply edge hides every address then, whatever the install setting says.
 DISPLAY_SCOPE_KEY = "vigil.hide_display"
+# A per-report route (an export, #7120) also sets this when it hides: the report's
+# own salt, so its pseudonyms match no other report's, and whether it hides every
+# external address too. A handler may only turn ``all_ips`` off (STIX keeps its
+# external indicators readable).
+REPORT_SCOPE_KEY = "vigil.hide_report"
+# The query flag with which a holder of entities.clear asks a per-report route to hide.
+HIDE_FLAG = "hide_identities"
 
 
 def is_display_role(role_id: Optional[str]) -> bool:
@@ -573,18 +581,25 @@ def is_display_role(role_id: Optional[str]) -> bool:
         )
 
 
-def covered(endpoint: Optional[Callable] = None, *, hides: bool = False) -> Callable:
+def covered(
+    endpoint: Optional[Callable] = None, *, hides: bool = False, report: bool = False
+) -> Callable:
     """Mark a route a hidden-identity caller may reach. Put it under the route decorator.
 
     ``@covered`` is for a route holding no identity values (a person's own
     account, counts). ``@covered(hides=True)`` is for one that does: its reply
     to a hidden caller is rewritten by ``core.auth.hidden_identities``.
+    ``report=True`` (with ``hides``) is for an export: it is hidden under a
+    per-report salt, and a holder of ``entities.clear`` may ask for that too
+    with ``hide_identities=true``.
     """
 
     def mark(fn: Callable) -> Callable:
         fn.hidden_identity_covered = True  # type: ignore[attr-defined]
-        if hides:
+        if hides or report:
             fn.hides_identities = True  # type: ignore[attr-defined]
+        if report:
+            fn.hides_per_report = True  # type: ignore[attr-defined]
         return fn
 
     return mark(endpoint) if endpoint is not None else mark
@@ -607,15 +622,24 @@ def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
             endpoint, "hides_identities", False
         ):
             return
+        report = getattr(endpoint, "hides_per_report", False)
         if missing_permission(user.user_id, ENTITIES_CLEAR) is None:
-            return
-        if not getattr(endpoint, "hides_identities", False):
+            # A holder gets real values unless they ask a per-report route to hide.
+            asked = request.query_params.get(HIDE_FLAG, "").strip().lower()
+            if not (report and asked in ("1", "true", "yes", "on")):
+                return
+        elif not getattr(endpoint, "hides_identities", False):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=HIDDEN_ROUTE)
         if any((request.query_params.get(k) or "").strip() for k in SEARCH_PARAMS):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=SEARCH_HIDDEN)
         request.scope[HIDE_SCOPE_KEY] = True
         if is_display_role(user.role_id):
             request.scope[DISPLAY_SCOPE_KEY] = True
+        if report:  # one salt per request: nothing of it is stored
+            request.scope[REPORT_SCOPE_KEY] = {
+                "salt": secrets.token_hex(16),
+                "all_ips": True,
+            }
 
     # Read by the generated route table: a route behind this gate and not
     # covered is closed to a hidden-identity caller.

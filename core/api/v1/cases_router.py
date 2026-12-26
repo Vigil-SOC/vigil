@@ -26,10 +26,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.auth.current_user import get_current_user
-from core.auth.hidden_identities import resolver
+from core.auth.hidden_identities import replacer, resolver
 from core.auth.permissions import (
+    DISPLAY_SCOPE_KEY,
     HIDE_SCOPE_KEY,
     KNOWN_SCOPE_KEY,
+    REPORT_SCOPE_KEY,
     SEARCH_HIDDEN,
     covered,
     deny_unless,
@@ -543,8 +545,8 @@ def _know_cases(request: Request, case_ids: List[str]) -> None:
 
 
 # Case routes a hidden-identity reader reaches are @covered(hides=True): the reply
-# edge hides their bodies, writes' echoes included (#6997). Close, merge, restrict,
-# the IOC export and unlinking an alert (its values would no longer be known, so
+# edge hides their bodies, writes' echoes included (#6997). Close, merge, restrict
+# and unlinking an alert (its values would no longer be known, so
 # the case's prose would show them) stay uncovered.
 @router.get("", response_model=CaseListResponse)
 @covered(hides=True)
@@ -1907,24 +1909,54 @@ def bulk_add_iocs(
 
 
 @router.get("/{case_id}/iocs/export", response_model=CaseIOCExportResponse)
-def export_iocs(case_id: str, format: str = "json"):
-    """Export IOCs (json, csv, or stix)."""
+@covered(hides=True, report=True)
+def export_iocs(
+    case_id: str,
+    request: Request,
+    session: UnitOfWorkSession,
+    format: str = "json",
+    hide_identities: bool = False,  # read by the hidden-identity gate, not here
+):
+    """Export IOCs (json, csv, or stix).
+
+    A hidden-identity caller's export always hides identities under this
+    report's own pseudonyms, as does a holder of ``entities.clear`` with
+    ``hide_identities=true``. An export with real values is audited (#7120).
+    """
     ioc_service = CaseIOCService()
+    hidden = bool(request.scope.get(HIDE_SCOPE_KEY))
+    names_identity = None
+    if hidden and format == "stix":
+        # External indicators stay readable unless this is a wall display,
+        # which hides every address. Internal ones are left out. The edge's
+        # known values for this route (linked alerts' and the case's own
+        # user and host IOCs) decide which patterns it would rewrite.
+        display = bool(request.scope.get(DISPLAY_SCOPE_KEY))
+        if not display:
+            request.scope[REPORT_SCOPE_KEY]["all_ips"] = False
+        names_identity = replacer(linked_values([case_id]), all_ips=display)
 
     try:
         if format == "stix":
-            content, left = ioc_service.export_iocs_stix(case_id)
-            return {"format": "stix", "content": content, **left}
-        if format == "csv":
-            content, withheld = ioc_service.export_iocs_csv(case_id)
+            content, left = ioc_service.export_iocs_stix(
+                case_id, session, names_identity
+            )
+            out = {"format": "stix", "content": content, **left}
         else:
-            format, (content, withheld) = "json", ioc_service.export_iocs_json(case_id)
+            if format == "csv":
+                content, withheld = ioc_service.export_iocs_csv(case_id, session)
+            else:
+                format = "json"
+                content, withheld = ioc_service.export_iocs_json(case_id, session)
+            out = {"format": format, "content": content, "withheld": withheld}
     except SiteUnreadable:
         # The do-not-share list could not be read: export nothing rather than all.
         raise HTTPException(
             status_code=503, detail="The declared site could not be read; try again"
         )
-    return {"format": format, "content": content, "withheld": withheld}
+    if not hidden:  # real values leave: the entry names the case and format only
+        case_trail.append_case(session, case_trail.IOC_EXPORT, case_id, format=format)
+    return {**out, "identities": "hidden" if hidden else "clear"}
 
 
 @router.get(

@@ -36,6 +36,12 @@ Every reply the reply edge hides or refuses carries the header `X-Vigil-Identiti
 
 An admin can mark a role as a **wall display** (Settings > System > Team & access > Roles). Its replies always hide every address, as with **Hide external IPs too**, whatever that setting is. Its holders' sign-in has no idle limit and lasts up to 24 hours, with MFA still asked at sign-in; this is a stated exception, because a wall can't re-authenticate when idle, and no other role gets it. Only a role holding read permissions (every permission ends `.read`, so no `entities.clear`) can be marked, and the save refuses either way round. Saved views open for a display, except one holding free-text search, which is refused to hidden readers.
 
+## Exporting a case's IOCs
+
+The case page's **Indicators of Compromise** card exports JSON, CSV or STIX (`GET /api/v1/cases/{case_id}/iocs/export`). A hidden-identity person's export always hides identities. A person who holds `entities.clear` gets real values, and each such export adds one `case.ioc.export` entry to the audit trail (the case and the format, never a value). Ticking **Hide identities** (`hide_identities=true`) hides them for a holder too, and writes no entry.
+
+A hidden export's pseudonyms are made for that export alone: the same case exported twice reads differently, so two reports can't be matched on a pseudonym. In JSON and CSV every address is a pseudonym, external ones too. In STIX, external addresses, domains and URL hosts stay readable, and an indicator naming an internal address, a person, a host or an email is left out and counted in `skipped`, since a pseudonym is not a STIX pattern. The reply's `identities` says `hidden` or `clear`. A wall display's STIX export hides every address, so external IP indicators are left out too.
+
 ## Changing every pseudonym
 
 A pseudonym is computed from a value and the `pseudonym` key in the key ring. Nothing is stored under it, and there is no way to turn a pseudonym back into a value.

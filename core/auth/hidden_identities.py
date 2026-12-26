@@ -8,7 +8,9 @@ IP-7KQ2M9XD``, ``EMAIL-3FJ8P2LA@contoso.com``. The raw vendor event
 execution reads real values (``/internal/tools/invoke`` is never gated).
 
 :func:`hide` runs once on a finished JSON body, at the reply edge
-(``services/api/middleware/hidden_identities.py``); handlers never call it. In
+(``services/api/middleware/hidden_identities.py``); handlers never call it. The
+one exception is :func:`replacer`, for a STIX builder that must drop what the
+edge would rewrite. In
 order, it collects the body's known values (each entity-context-shaped dict, as
 ``CONTEXT_LISTS``/``CONTEXT_SCALARS`` and ``SUMMARY_KEYS`` spell it, and identity
 enrichment's names, title and manager), then rewrites every string and key in
@@ -32,7 +34,7 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote, unquote
 
 from core.auth import key_ring
@@ -103,10 +105,11 @@ _PERCENT = re.compile(
 )
 
 
-def token(key: str) -> str:
-    """The 8-character pseudonym token of an Entity Key."""
+def token(key: str, salt: str = "") -> str:
+    """The 8-character pseudonym token of an Entity Key. A per-report ``salt``
+    gives that report its own pseudonyms, unlinkable to any other's."""
     secret = key_ring.current(PURPOSE).secret
-    digest = hmac.new(secret, key.encode(), hashlib.sha256).digest()[:5]
+    digest = hmac.new(secret, (salt + key).encode(), hashlib.sha256).digest()[:5]
     return base64.b32encode(digest).decode()
 
 
@@ -143,8 +146,9 @@ def _trie(values: Iterable[str]) -> str:
 
 
 class _Hider:
-    def __init__(self, all_ips: bool = False) -> None:
+    def __init__(self, all_ips: bool = False, salt: str = "") -> None:
         self.all_ips = all_ips
+        self.salt = salt
         self.known: Dict[str, Tuple[str, str]] = {}  # normalised value -> (kind, key)
         self.facts: Dict[str, Dict[str, Any]] = {}  # entity key -> enrichment fields
         self.titles: set = set()
@@ -163,6 +167,11 @@ class _Hider:
             if not key:
                 continue
             self.known.setdefault(_norm(item), (kind, key))
+            # The same text inside a JSON string (an export's `content`).
+            if "\\" in item:
+                doubled = _norm(item.replace("\\", "\\\\"))
+                self.known.setdefault(doubled, (kind, key))
+                self.originals.setdefault(doubled, item.strip())
             self.originals.setdefault(_norm(item), item.strip())
             # DOMAIN\user: the bare account, written alone in prose, is hidden
             # too, under its own key so it reads the same on every page.
@@ -233,7 +242,7 @@ class _Hider:
 
     # ---- pseudonyms -----------------------------------------------------
     def _tok(self, key: str) -> str:
-        return token(self.canonical.get(key, key))
+        return token(self.canonical.get(key, key), self.salt)
 
     def _site(self, key: str) -> List[Dict[str, Any]]:
         from core import site
@@ -309,13 +318,17 @@ class _Hider:
         )
         internal = is_internal_address(ip) or declared
         if self.all_ips:  # no zone or role words: they spell out the network layout
-            return f"{'internal' if internal else 'external'} · IP-{token(key)}"
+            return (
+                f"{'internal' if internal else 'external'} · IP-{token(key, self.salt)}"
+            )
         if not internal:
             return None
         zone = next((m["name"] for m in found if m["kind"] == "zones"), None)
         role = next((_words(m["name"]) for m in found if m["kind"] == "roles"), None)
         where = zone or role
-        return " · ".join(["internal", *([where] if where else []), f"IP-{token(key)}"])
+        return " · ".join(
+            ["internal", *([where] if where else []), f"IP-{token(key, self.salt)}"]
+        )
 
     def email(self, text: str) -> str:
         """Every email's local part is hidden; its domain stays readable."""
@@ -424,13 +437,21 @@ def hidden_evidence(evidence: Any) -> Dict[str, Any]:
     }
 
 
-def hide(body: Any, known: Iterable[Any] = (), all_ips: Optional[bool] = None) -> Any:
+def hide(
+    body: Any,
+    known: Iterable[Any] = (),
+    all_ips: Optional[bool] = None,
+    salt: str = "",
+) -> Any:
     """``body`` with every identity value a hidden-identity person may not see
     replaced. Raises on any error; the caller refuses the reply.
 
     ``all_ips`` hides external addresses too, and drops an internal one's zone
     and role words. None follows the install setting (Hide external IPs too),
     read now; True or False overrides it, for a caller that decides for itself.
+
+    ``salt`` makes the pseudonyms this report's own (a per-report export): the
+    same value reads differently under another salt. Empty, they are the install's.
 
     ``known`` is more of the body's world, read for known values only and never
     rewritten or returned: a chat block or stored message names no entity
@@ -439,13 +460,48 @@ def hide(body: Any, known: Iterable[Any] = (), all_ips: Optional[bool] = None) -
         from core.auth import hidden_settings
 
         all_ips = hidden_settings.hide_external_ips()
-    hider = _Hider(all_ips)
+    hider = _Hider(all_ips, salt)
     for extra in known:
         hider.collect(extra)
     hider.collect(body)
     hider.link()
     hider.compile()
     return hider.rewrite(body)
+
+
+_USER_IOCS = ("user", "username")
+_HOST_IOCS = ("host", "hostname")
+
+
+def ioc_values(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, List[str]]]:
+    """A case's own user and host IOC rows (``type``, ``value``) as the entity
+    fields :meth:`_Hider.collect` knows, for ``hide(known=)``: an IOC recorded
+    straight on the case has no linked alert to make its value known."""
+    out: List[Dict[str, List[str]]] = []
+    for row in rows:
+        kind = str(row.get("type") or row.get("ioc_type") or "").lower()
+        fld = (
+            "usernames"
+            if kind in _USER_IOCS
+            else "hostnames" if kind in _HOST_IOCS else None
+        )
+        if fld and row.get("value"):
+            out.append({fld: [str(row["value"])]})
+    return out
+
+
+def replacer(known: Iterable[Any] = (), all_ips: bool = False) -> Callable[[str], bool]:
+    """Whether :func:`hide` with ``all_ips`` would change a value, given the
+    same ``known`` values. For a handler that must leave out what the reply edge
+    would rewrite (a STIX pattern turned to a pseudonym is not a pattern); the one
+    allowed call to this module from a handler. ``all_ips`` matches a wall
+    display, which hides every address."""
+    hider = _Hider(all_ips=all_ips)
+    for extra in known:
+        hider.collect(extra)
+    hider.link()
+    hider.compile()
+    return lambda value: hider.text(value) != value
 
 
 def hide_in_shared_channels() -> bool:

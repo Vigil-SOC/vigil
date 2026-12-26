@@ -696,4 +696,21 @@ async def export_learning_episodes(args: Args) -> Dict[str, Any]:
     name = supplied.get("name")
     if name is not None and not isinstance(name, str):
         raise _refuse(EXPORT_TOOL, "name must be a string")
+    if identified:
+        # Real names leave only for a person who may see them; the argument is
+        # the agent's word, so the person the run works for is checked here (#7120).
+        from core.auth.permissions import ENTITIES_CLEAR, username_has_permission
+        from core.auth.tool_principal import current_claims
+        from core.integrations.mcp.surface import current_caller
+
+        claims = current_claims()
+        # An outside MCP session carries no run claims; its caller is the person.
+        person = (claims.username if claims else None) or current_caller()
+        if not person:
+            raise _refuse(EXPORT_TOOL, "identified needs a person behind this run")
+        if not await asyncio.to_thread(username_has_permission, person, ENTITIES_CLEAR):
+            raise _refuse(
+                EXPORT_TOOL,
+                f"identified needs {ENTITIES_CLEAR}, which the person this run works for lacks",
+            )
     return await export_episodes(pairs, identified=identified, name=name)

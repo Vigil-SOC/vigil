@@ -18,7 +18,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.auth.hidden_identities import UNCHECKED, hide
-from core.auth.permissions import DISPLAY_SCOPE_KEY, HIDE_SCOPE_KEY, KNOWN_SCOPE_KEY
+from core.auth.permissions import (
+    DISPLAY_SCOPE_KEY,
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
+    REPORT_SCOPE_KEY,
+)
 from core.cases.case_brief import linked_values
 
 logger = logging.getLogger(__name__)
@@ -32,6 +37,7 @@ def _hidden_body(
     known: list,
     case_id: Optional[str],
     display: bool = False,
+    report: Optional[dict] = None,
 ) -> bytes:
     if "json" not in content_type:
         raise ValueError(f"not JSON: {content_type or 'no content type'}")
@@ -39,9 +45,16 @@ def _hidden_body(
     # those alerts' entity fields are known values too (#6997).
     if case_id:
         known = [*known, *linked_values([case_id])]
-    # A wall display's reply always hides every address (#7119); otherwise the
+    # A per-report export hides under its own salt (#7120). A wall display's
+    # reply always hides every address (#7119); otherwise the report or the
     # install setting decides.
-    hidden = hide(json.loads(body), known, all_ips=True if display else None)
+    options: dict = {}
+    if report:
+        options["salt"] = report["salt"]
+        options["all_ips"] = True if display else report["all_ips"]
+    elif display:
+        options["all_ips"] = True
+    hidden = hide(json.loads(body), known, **options)
     return json.dumps(hidden, separators=(",", ":")).encode()
 
 
@@ -98,6 +111,7 @@ class HiddenIdentitiesMiddleware:
                         else None
                     ),
                     bool(scope.get(DISPLAY_SCOPE_KEY)),
+                    scope.get(REPORT_SCOPE_KEY),
                 )
             except Exception as exc:  # noqa: BLE001 - fail closed, whatever it was
                 logger.error("hidden identities: reply refused: %s", type(exc).__name__)
