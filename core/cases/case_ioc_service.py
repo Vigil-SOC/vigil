@@ -10,7 +10,7 @@ import logging
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, select
@@ -663,7 +663,8 @@ class CaseIOCService:
                 {k: r[k] for k in r if k not in ("ioc_id", "created_at", "updated_at")}
                 for r in rows
             ]
-            return json.dumps(out, indent=2), withheld
+            # Not ASCII-escaped: a hidden export reads this string for names by pattern.
+            return json.dumps(out, indent=2, ensure_ascii=False), withheld
 
     def export_iocs_csv(
         self, case_id: str, session: Optional[Session] = None
@@ -686,11 +687,15 @@ class CaseIOCService:
             return "\n".join(lines), withheld
 
     def export_iocs_stix(
-        self, case_id: str, session: Optional[Session] = None
+        self,
+        case_id: str,
+        session: Optional[Session] = None,
+        names_identity: Optional[Callable[[str], bool]] = None,
     ) -> Tuple[Dict, Dict[str, int]]:
         """Case IOCs as a STIX 2.1 bundle, and what it left out: ``withheld`` by
         the do-not-share list, ``false_positives``, and ``skipped`` for having
-        no valid STIX pattern."""
+        no valid STIX pattern, or (a hidden export) a pattern that
+        ``names_identity`` says the reply edge would rewrite into a non-pattern."""
         with unit_of_work(session) as session:
             bundle = {
                 "type": "bundle",
@@ -704,7 +709,7 @@ class CaseIOCService:
                     left["false_positives"] += 1
                     continue
                 pattern = self._map_ioc_to_stix_type(r["type"], r["value"])
-                if pattern is None:
+                if pattern is None or (names_identity and names_identity(pattern)):
                     left["skipped"] += 1
                     continue
                 sid = uuid.uuid5(_STIX_NAMESPACE, f"ioc:{r['ioc_id']}")

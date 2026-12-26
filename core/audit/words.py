@@ -187,6 +187,15 @@ def _opencti_outcome(p: Mapping[str, Any]) -> str:
     )
 
 
+def _ioc_export(p: Mapping[str, Any]) -> str:
+    fmt = str(p.get("format") or "").upper()
+    return (
+        f"Exported the case's indicators as {fmt}, with real values"
+        if fmt
+        else ("Exported the case's indicators, with real values")
+    )
+
+
 def _opencti_send(p: Mapping[str, Any]) -> str:
     n = p.get("indicators")
     count = f" with {n} indicator{'' if n == 1 else 's'}" if isinstance(n, int) else ""
@@ -1046,6 +1055,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.opencti.intent": _opencti_intent,
     "case.opencti.outcome": _opencti_outcome,
     "case.opencti.send": _opencti_send,
+    "case.ioc.export": _ioc_export,
     "opencti.sighting.intent": lambda p: _sighting(p, False),
     "opencti.sighting.outcome": lambda p: _sighting(p, True),
     "elastic.alert.intent": _elastic_intent,

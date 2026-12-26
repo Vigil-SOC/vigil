@@ -527,6 +527,13 @@ export const casesApi = {
   addIOC: (id: string, data: Schema<'IOCAdd'>) =>
     api.post<Schema<'CaseIOCSchema'>>(`/cases/${id}/iocs`, data),
 
+  /** The case's IOCs as one report. A holder of entities.clear gets real values unless `hideIdentities`;
+   * a hidden-identity person's export is always hidden, under pseudonyms of its own (#7120). */
+  exportIOCs: (id: string, format: 'json' | 'csv' | 'stix', hideIdentities = false) =>
+    api.get<Schema<'CaseIOCExportResponse'>>(`/cases/${id}/iocs/export`, {
+      params: { format, ...(hideIdentities ? { hide_identities: true } : {}) },
+    }),
+
   markIOCFalsePositive: (id: string, data: Schema<'IOCMark'>) =>
     api.put<Schema<'CaseIOCListResponse'>>(`/cases/${id}/iocs/false-positive`, data),
 

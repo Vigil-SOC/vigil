@@ -808,8 +808,11 @@ class CaseIOCExportResponse(BaseModel):
     withheld: int = 0
     # STIX only: indicators left out as marked false positive.
     false_positives: Optional[int] = None
-    # STIX only: values left out for having no valid pattern.
+    # STIX only: values left out for having no valid pattern, and, in a hidden
+    # export, the indicators left out for naming an identity.
     skipped: Optional[int] = None
+    # "hidden" when identities were replaced by this report's own pseudonyms (#7120).
+    identities: Literal["hidden", "clear"] = "clear"
 
 
 class CaseTaskRead(CaseTaskSchema):

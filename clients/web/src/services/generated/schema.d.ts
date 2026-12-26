@@ -3668,6 +3668,10 @@ export interface paths {
         /**
          * Export Iocs
          * @description Export IOCs (json, csv, or stix).
+         *
+         *     A hidden-identity caller's export always hides identities under this
+         *     report's own pseudonyms, as does a holder of ``entities.clear`` with
+         *     ``hide_identities=true``. An export with real values is audited (#7120).
          */
         get: operations["get_api_cases_case_id_iocs_export"];
         put?: never;
@@ -12607,6 +12611,10 @@ export interface paths {
         /**
          * Export Iocs
          * @description Export IOCs (json, csv, or stix).
+         *
+         *     A hidden-identity caller's export always hides identities under this
+         *     report's own pseudonyms, as does a holder of ``entities.clear`` with
+         *     ``hide_identities=true``. An export with real values is audited (#7120).
          */
         get: operations["get_api_v1_cases_case_id_iocs_export"];
         put?: never;
@@ -15478,6 +15486,12 @@ export interface components {
             false_positives?: number | null;
             /** Format */
             format: string;
+            /**
+             * Identities
+             * @default clear
+             * @enum {string}
+             */
+            identities: "hidden" | "clear";
             /** Skipped */
             skipped?: number | null;
             /**
@@ -33645,6 +33659,7 @@ export interface operations {
         parameters: {
             query?: {
                 format?: string;
+                hide_identities?: boolean;
             };
             header?: {
                 authorization?: string | null;
@@ -49778,6 +49793,7 @@ export interface operations {
         parameters: {
             query?: {
                 format?: string;
+                hide_identities?: boolean;
             };
             header?: {
                 authorization?: string | null;

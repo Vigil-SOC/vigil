@@ -338,10 +338,12 @@ def linked_values(case_ids: List[str]) -> List[Any]:
     """The entity context of each alert linked to ``case_ids`` or to a case related
     to one (merged into it, linked to it): a hidden reader's known values for a case
     reply whose prose (a comment, a task, a title, a related case's title) names
-    them with no entity field beside it (#6997). The raw event is left out."""
+    them with no entity field beside it (#6997), and the cases' own user and host
+    IOCs (#7120). The raw event is left out."""
     from sqlalchemy import or_, select, union
 
-    from core.storage.models import CaseRelationship, Finding, case_findings
+    from core.auth.hidden_identities import ioc_values
+    from core.storage.models import CaseIOC, CaseRelationship, Finding, case_findings
 
     if not case_ids:
         return []
@@ -363,7 +365,17 @@ def linked_values(case_ids: List[str]) -> List[Any]:
             )
             .distinct()
         ).all()
-    return [row for row in rows if row]
+        # A user or host IOC recorded on the case itself has no alert to make it
+        # known: its value is a known value too (#7120).
+        iocs = session.execute(
+            select(CaseIOC.ioc_type, CaseIOC.value).where(
+                or_(CaseIOC.case_id.in_(ids), CaseIOC.case_id.in_(select(related.c[0])))
+            )
+        ).all()
+    return [
+        *(row for row in rows if row),
+        *ioc_values({"type": t, "value": v} for t, v in iocs),
+    ]
 
 
 # What a reader without the run-content reads is told in place of the runs.
