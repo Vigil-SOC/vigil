@@ -5155,6 +5155,94 @@
       color: var(--tx2);
    }
 
+   /* Settings › Data & uploads › Known exploited vulnerabilities: one block per catalog */
+   .kev-cat {
+      padding: 12px 2px;
+      border-top: 1px solid var(--ln0);
+      min-width: 0;
+   }
+
+   .kev-cat-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 8px;
+   }
+
+   .kev-cat-body {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 10px 16px;
+      align-items: end;
+      margin-top: 10px;
+   }
+
+   .kev-address {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+   }
+
+   .kev-download {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      padding-bottom: 4px;
+   }
+
+   .kev-site-add {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 2fr) auto;
+      gap: 8px;
+      align-items: end;
+      margin-top: 10px;
+   }
+
+   .kev-lookup-input {
+      width: 220px;
+      max-width: 100%;
+   }
+
+   .kev-state {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg2);
+   }
+
+   .kev-state-part {
+      display: grid;
+      grid-template-columns: 80px minmax(0, 1fr);
+      gap: 8px;
+   }
+
+   @container main (max-width: 1099px) {
+      .kev-site-add {
+         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+
+      .kev-site-add > :nth-child(4) {
+         grid-column: 1 / -1;
+      }
+   }
+
+   @container main (max-width: 699px) {
+      .kev-cat-body,
+      .kev-site-add,
+      .kev-state-part {
+         grid-template-columns: minmax(0, 1fr);
+      }
+
+      .kev-site-add > :nth-child(4) {
+         grid-column: auto;
+      }
+   }
+
    .lim-row {
       display: grid;
       grid-template-columns: minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 330px);

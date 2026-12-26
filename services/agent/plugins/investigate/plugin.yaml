@@ -239,8 +239,8 @@ conclusion:
           properties:
             action_type:
               type: string
-              enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, slow_agent, block_tool, revoke_grant, custom]
-            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For isolate_host, the host name or device id the evidence names, never an address. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>. For revoke_grant, grant:<identity>/<grant>: the application identity as the Finding names it, then one grant exactly as its fact read writes it (<resource>: <permission>, <resource>: <scope> (admin|<upn>), or Entra ID: <role>), e.g. grant:payroll-sync/Microsoft Graph: Mail.Read (admin)." }
+              enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, slow_agent, block_tool, revoke_grant, block_request, custom]
+            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For isolate_host, the host name or device id the evidence names, never an address. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>. For revoke_grant, grant:<identity>/<grant>: the application identity as the Finding names it, then one grant exactly as its fact read writes it (<resource>: <permission>, <resource>: <scope> (admin|<upn>), or Entra ID: <role>), e.g. grant:payroll-sync/Microsoft Graph: Mail.Read (admin). For block_request, the WAF rule's whole expression in the Cloudflare Rules language: it must hold http.host eq \"<host>\" for a host listed as a test target, joined by and, with no or, xor, || or ^^ outside brackets, e.g. http.host eq \"shop.example.com\" and http.request.uri.path eq \"/api/export\"." }
             reason: { type: string, description: Why the evidence calls for it. }
       dropped_suggestions:
         type: array
@@ -275,9 +275,12 @@ guard:
   # sources alone, and anyone who can publish to a feed can shape what it says.
   # entity_facts is uncounted as entity_recall is: a fact read is context, not a source.
   # add_case_ioc is a write, so citing one can't stand in for a source.
+  # A catalog or dataset list is context, not a source: Cribl Search's dataset
+  # list binds to telemetry_search but is uncounted by its tool name.
   # read_vulnerability_record says what a CVE is, never whether this estate is safe.
   uncounted: [shell, get_finding, entity_recall, entity_facts, intel_observable, intel_indicator,
-              intel_entities, intel_relationships, add_case_ioc, read_vulnerability_record]
+              intel_entities, intel_relationships, add_case_ioc, read_vulnerability_record,
+              cribl-search_cribl_listDatasets]
   reviewer_prompt: |
     The agent wants to close this case as benign, a false positive, or a
     blocked attempt; the answer under review says which.

@@ -34,8 +34,10 @@ A replay **proves** the rule only when it hit at least one attack event, matched
 benign event, at least one benign event held a field the rule reads, and no read
 was cut short, deferred or failed. Otherwise ``unproven_because`` says why, in
 plain words, and names any field the rule reads that no event read holds, with
-the read events' own fields spelled nearly like it. Nothing here writes: the step
-API (c) stores the evidence.
+the read events' own fields spelled nearly like it. Each ``siems[]`` row carries its
+own ``proven`` and ``unproven_because``, judged by the same rule on that SIEM alone: a
+copy converts on its own target's row, and the pooled verdict is for display. Nothing
+here writes: the step API (c) stores the evidence.
 """
 
 from __future__ import annotations
@@ -1024,6 +1026,11 @@ async def replay(
         for source in sources
     ]
     read = [s for s in per_siem if "hits" in s]
+    # Each SIEM is judged on its own rows: a copy converts only on its own target's
+    # proof. The pooled verdict below is for display.
+    for row in per_siem:
+        row_because = _unproven_because([row], (), fields)
+        row.update(proven=row_because is None, unproven_because=row_because)
     because = _unproven_because(per_siem, skipped, fields)
     evidence.update(
         fields_absent=_absent_everywhere(read, fields) if read else [],

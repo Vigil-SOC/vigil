@@ -489,6 +489,9 @@ class EmulationBody(BaseModel):
     on: Optional[StrictBool] = None
     every_days: Optional[StrictInt] = Field(None, ge=1, le=30)
     techniques: Optional[StrictInt] = Field(None, ge=1, le=10)
+    # What a weakness_test tool may test (#7380): hostnames and agent: keys;
+    # replaces what is stored.
+    test_targets: Optional[List[str]] = Field(None, max_length=500)
 
     def schedule(self) -> Dict[str, Any]:
         return {
@@ -504,6 +507,7 @@ class EmulationDefaults(BaseModel):
     on: bool
     every_days: int
     techniques: int
+    test_targets: List[str]
 
 
 class EmulationResponse(BaseModel):
@@ -515,6 +519,7 @@ class EmulationResponse(BaseModel):
     on: bool
     every_days: int
     techniques: int
+    test_targets: List[str]
     blocked: Optional[str]
     defaults: EmulationDefaults
 
@@ -557,12 +562,15 @@ def put_emulation(
     ``ai_autonomy.write`` alone. The schedule is held as hosts are, with no
     refusal of a service account: turning it on, a shorter interval or more
     techniques is ``ai_autonomy.write``, refused while stopped; the reverse is
-    ``ai_autonomy.stop``. One trail entry names who changed what.
+    ``ai_autonomy.stop``. The test targets a weakness_test tool may test
+    (#7380) are held as hosts are, a service account's add refused alike. One
+    trail entry names who changed what.
     """
     schedule = body.schedule()
     if (
         body.hosts is None
         and body.addresses is None
+        and body.test_targets is None
         and not schedule
         and "tools" not in body.model_fields_set
     ):
@@ -574,18 +582,27 @@ def put_emulation(
             detail="A host is one hostname, with no whitespace and no leading '-': "
             + ", ".join(repr(h) for h in bad),
         )
+    if problem := emulation.target_problem(body.test_targets or []):
+        raise HTTPException(status_code=422, detail=problem)
     try:
         current = emulation.read_stored()
     except Exception as exc:
         raise HTTPException(
             status_code=503, detail="Could not read the emulators"
         ) from exc
-    if body.hosts is None and body.addresses is None and not schedule:
+    if (
+        body.hosts is None
+        and body.addresses is None
+        and body.test_targets is None
+        and not schedule
+    ):
         return _emulation_view(current, registry)  # only the ignored tools
     try:
         change = emulation.diff(
             current,
-            emulation.proposed(current, body.hosts, body.addresses, schedule),
+            emulation.proposed(
+                current, body.hosts, body.addresses, schedule, body.test_targets
+            ),
         )
     except emulation.EmulationRefusal as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -596,7 +613,8 @@ def put_emulation(
         if change.adds and is_machine_request(current_user):
             raise HTTPException(
                 status_code=403,
-                detail="A service account or API token cannot list a host",
+                detail="A service account or API token cannot list a host "
+                "or a test target",
             )
         try:
             stopped = read_ceiling().stopped
@@ -619,6 +637,9 @@ def put_emulation(
             or locked.addresses_removed != change.addresses_removed
             # A schedule edit meanwhile may turn a tightening into a loosening.
             or locked.schedule != change.schedule
+            # The target list is sent whole, as the address map is.
+            or locked.targets_added != change.targets_added
+            or locked.targets_removed != change.targets_removed
         ):
             raise emulation.EmulationRefusal(409, "Changed meanwhile: reload and retry")
 
@@ -629,6 +650,7 @@ def put_emulation(
                 hosts=body.hosts,
                 addresses=body.addresses,
                 schedule=schedule,
+                test_targets=body.test_targets,
                 allow=allow,
             ),
             registry,
