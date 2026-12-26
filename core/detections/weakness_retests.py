@@ -163,7 +163,8 @@ _FAILED_WAIT = timedelta(hours=24)
 
 def due_since(session, row: Dict[str, Any]) -> Optional[datetime]:
     """When the change a retest of ``row`` answers happened, while it is due;
-    else None. ``row`` holds ``id``, ``act_ids``, ``history``, ``last_tested_at``.
+    else None. ``row`` holds ``id``, ``act_ids``, ``history``, ``last_tested_at``,
+    ``state`` and ``updated_at``.
     The pass and the weak-point item both read due here."""
     from core.detections import weakness_tests
     from core.workflows.run_status import LIVE_RUN_STATUSES
@@ -175,8 +176,8 @@ def due_since(session, row: Dict[str, Any]) -> Optional[datetime]:
         return None
     now = datetime.now(timezone.utc)
     # A failed call answered this change: a tool that always fails is asked daily.
-    last = history[-1] if history and isinstance(history[-1], dict) else {}
-    failed = _utc(last.get("at")) if last.get("state") == "unknown" else None
+    # A failure while already unknown adds no history, but stamps updated_at.
+    failed = _utc(row.get("updated_at")) if row.get("state") == "unknown" else None
     if failed and failed > changed and now - failed < _FAILED_WAIT:
         return None
     # Still asked: a row queued, or launched with its run still working (its
@@ -209,14 +210,32 @@ def due_since(session, row: Dict[str, Any]) -> Optional[datetime]:
     return None if asked else changed
 
 
-def ceiling_hold(tool: str, target: str) -> Optional[str]:
+def _case_priority(case_id: Optional[str]) -> Optional[str]:
+    if not case_id:
+        return None
+    from sqlalchemy import select
+
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        return session.scalar(select(Case.priority).where(Case.case_id == case_id))
+
+
+def ceiling_hold(
+    tool: str, target: str, case_id: Optional[str] = None
+) -> Optional[str]:
     """Why an unattended threat-hunt run would not make ``tool``'s test call on
     ``target``, or None; modelled on ``emulation.blocked``. A ceiling that
-    cannot be read is a reason. Beyond the act flags, four-eyes and a crown
-    jewel hold a direct call no person started too."""
+    cannot be read is a reason. Beyond the act flags, a direct call no person
+    started meets four-eyes, the workflow's cap and bar (``direct_act_refusal``)
+    and a crown jewel's hold (``unattended_refusal``); the retest's run starts
+    with no step score, so a bar holds it."""
     from core.detections.weakness_tests import _subject
     from core.response.ceiling import (
         STOPPED,
+        bar_held,
+        cap_held,
         ceiling_refusal,
         crown_jewel_held,
         effective_act,
@@ -224,22 +243,26 @@ def ceiling_hold(tool: str, target: str) -> Optional[str]:
         read_ceiling,
         tool_classes,
     )
-    from core.workflows.routing import SCHEDULED_WORKFLOW
+    from core.workflows.routing import SCHEDULED_WORKFLOW as HUNT
 
     try:
         stored = read_ceiling()
         if stored.stopped:
             return STOPPED
         effect = tool_classes([tool]).get(tool)
+        if is_read(effect):
+            return None
+        if not effective_act(stored, effect, HUNT):
+            return ceiling_refusal(tool, effect)
+        if stored.four_eyes:
+            return f"four-eyes is on, so {tool} waits for a person"
+        held = cap_held(stored, HUNT, lambda: _case_priority(case_id))
+        held = held or bar_held(stored, HUNT, None)
     except Exception as exc:  # noqa: BLE001
         logger.error("weakness retest of %s not checked; held: %s", tool, exc)
         return "The test tool's class or the autonomy ceiling could not be read"
-    if is_read(effect):
-        return None
-    if not effective_act(stored, effect, SCHEDULED_WORKFLOW):
-        return ceiling_refusal(tool, effect)
-    if stored.four_eyes:
-        return f"four-eyes is on, so {tool} waits for a person"
+    if held:
+        return f"{held}, so {tool} waits for a person"
     return crown_jewel_held([v for v in (target, _subject(target)) if v], stored)
 
 
@@ -255,7 +278,7 @@ def queue_due() -> int:
     with get_db_manager().session_scope() as session:
         rows = [dict(r) for r in session.execute(text("""
                     SELECT id, tool, weakness_id, target, title, state, case_id,
-                           act_ids, history, last_tested_at
+                           act_ids, history, last_tested_at, updated_at
                     FROM public.weaknesses
                     WHERE jsonb_array_length(act_ids) > 0
                 """)).mappings()]
@@ -278,7 +301,7 @@ def queue_due() -> int:
                 row["target"],
             )
             continue
-        if hold := ceiling_hold(row["tool"], listed):
+        if hold := ceiling_hold(row["tool"], listed, row["case_id"]):
             logger.info("weakness %s retest due, not queued: %s", row["id"], hold)
             continue
         _queue(row, listed)

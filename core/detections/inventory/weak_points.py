@@ -588,7 +588,7 @@ def _proven(
                         text("""
                         SELECT id, tool, weakness_id, target, title, change, state,
                                history, case_id, first_proven_at, act_ids,
-                               last_tested_at
+                               last_tested_at, updated_at
                         FROM public.weaknesses
                         WHERE state <> 'closed'
                           AND (lower(target) = ANY(:exact)
@@ -599,12 +599,21 @@ def _proven(
                     .mappings()
                     .all()
                 )
-                # Retest due and held at the ceiling (#7432): read as the pass reads it.
+                # Retest due and held at the ceiling (#7432): read as the pass reads
+                # it. Unread, the line is left off; the weakness is still listed.
                 for r in rows:
-                    if r["act_ids"] and due_since(session, dict(r)):
-                        hold = ceiling_hold(r["tool"], r["target"])
-                        if hold:
-                            retest_due[r["id"]] = hold
+                    try:
+                        if r["act_ids"] and due_since(session, dict(r)):
+                            hold = ceiling_hold(r["tool"], r["target"], r["case_id"])
+                            if hold:
+                                retest_due[r["id"]] = hold
+                    except Exception as exc:  # noqa: BLE001
+                        session.rollback()
+                        logger.error(
+                            "Weak points: retest of %s not read: %s",
+                            r["id"],
+                            type(exc).__name__,
+                        )
                 ids = {r["case_id"] for r in rows if r["case_id"]}
                 for case in (
                     session.query(Case).filter(Case.case_id.in_(ids)) if ids else []

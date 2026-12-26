@@ -624,9 +624,10 @@ none. The retest hunt only tests again: it proposes no block and no fix.
 
 Before it queues, the pass asks whether a run no person started would make the
 test call. A tool classed read passes. Otherwise the autonomy ceiling must let
-an unattended threat-hunt run take the tool's class, four-eyes must be off, and
-the target must not be a declared crown jewel; a ceiling that cannot be read
-holds too. When one of them would refuse, the pass queues nothing and logs why,
+an unattended threat-hunt run take the tool's class; four-eyes must be off; the
+threat hunt's priority cap must pass the weakness's Case and it must have no
+step bar (the run starts with no score); and the target must not be a declared
+crown jewel. A ceiling that cannot be read holds too. When one of them would refuse, the pass queues nothing and logs why,
 and the weakness is **retest due**: its weak-point item under **Detections →
 Crown jewels** reads "Retest due: <the reason>" with a **Test again** link
 (shown to a role that may post `/api/autonomy/emulation/test`). Test again asks
@@ -639,8 +640,8 @@ with a sentence, shown as given.
 A row since the change holds the next pass back only while it is queued, or
 launched and its run is still running or paused (its call may wait in
 Approvals). A retest whose run ended without testing is offered again by the
-next pass. A call that failed (the weakness reads `unknown` after the change)
-is not asked again for 24 hours.
+next pass. A call that failed (the weakness reads `unknown`, written after the
+change) is not asked again for 24 hours.
 
 What the test answers sets the weakness's state, once the answer is complete
 (`done: true`, or no `handle`), for the weakness the retest names only:
