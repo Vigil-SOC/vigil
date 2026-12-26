@@ -208,14 +208,14 @@ def _refresh_source(source: str, read, interval: timedelta) -> None:
         copy = kev.effective(session)
         now = _now(session)
         state = states(session).get(source, {})
-        if not _due(state, copy["dateReleased"], datetime.fromisoformat(now), interval):
+        if not _due(state, copy["release"], datetime.fromisoformat(now), interval):
             return
         _patch(
             session,
             source,
-            {"started_at": now, "attempt_release": copy["dateReleased"]},
+            {"started_at": now, "attempt_release": copy["release"]},
         )
-    cves = [entry["cveID"] for entry in copy["vulnerabilities"]]
+    cves = _read_ids(copy)
     try:
         found = read(cves)
     except Exception as exc:  # noqa: BLE001 - not checked; the next pass tries again
@@ -223,7 +223,7 @@ def _refresh_source(source: str, read, interval: timedelta) -> None:
         logger.error("KEV refresh of %s failed: %s", source, type(exc).__name__)
         found = NotRead(f"{SOURCES[source]} could not be read")
     try:
-        _store(source, copy["dateReleased"], found)
+        _store(source, copy["release"], found, copy["dateReleased"])
     except Exception as exc:  # noqa: BLE001 - its parameters are host names and CVE IDs
         logger.error("KEV refresh of %s not stored: %s", source, type(exc).__name__)
         return
@@ -233,7 +233,7 @@ def _refresh_source(source: str, read, interval: timedelta) -> None:
         logger.info("KEV refresh of %s complete", source)
 
 
-def _store(source: str, release: str, found) -> None:
+def _store(source: str, release: str, found, released: str = "") -> None:
     """A complete read replaces the source's rows in one transaction; a failed one leaves them."""
     with unit_of_work() as session:
         if isinstance(found, NotRead):
@@ -271,6 +271,8 @@ def _store(source: str, release: str, found) -> None:
             {
                 "complete_at": _now(session),
                 "complete_release": release,
+                # CISA's release the read was against, for the check's words.
+                "complete_released": released,
                 "covered": found.covered,
                 # Registered hosts the read didn't cover: a count, never names.
                 "uncovered": found.uncovered,
@@ -333,7 +335,7 @@ def _counts(session: Session, source: str, copy: dict) -> dict[str, int]:
             "SELECT host, cve_id, vendor_state FROM kev_host_entries "
             "WHERE source = :s AND cve_id = ANY(:cves)"
         ),
-        {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
+        {"s": source, "cves": _read_ids(copy)},
     ).all()
     detected = [(h, c) for h, c, s in rows if s == DETECTED]
     entries = {c for _, c in detected}
@@ -386,7 +388,7 @@ def source_check(session: Session, source: str) -> dict[str, Any]:
         done is None or state.get("failed_at", "") > done
     )
     evidence: dict[str, Any] = dict(copy_evidence, unverified=unverified)
-    current = state.get("complete_release") == copy["dateReleased"]
+    current = state.get("complete_release") == copy["release"]
     totals = ""
     if done is not None and fresh and current:
         counts = _counts(session, source, copy)
@@ -440,7 +442,7 @@ def source_check(session: Session, source: str) -> dict[str, Any]:
             NOT_CHECKED,
             "not checked: not read against Vigil's current KEV copy yet; last "
             f"complete read {_time(done)} against the release of "
-            f"{str(state.get('complete_release'))[:10]}. {notes}",
+            f"{str(state.get('complete_released') or state.get('complete_release'))[:10]}. {notes}",
             evidence,
         )
     if not state.get("covered"):
@@ -549,7 +551,7 @@ def _unserved(
     if (
         done is None
         or now - datetime.fromisoformat(done) > KEEP
-        or state.get("complete_release") != copy["dateReleased"]
+        or state.get("complete_release") != copy["release"]
         or not state.get("covered")
     ):
         return source_check(session, source)["reason"]
@@ -576,7 +578,7 @@ def _present_source(
         for e in copy["vulnerabilities"]
         if e["knownRansomwareCampaignUse"] == "Known"
     }
-    rows = _rows(session, source, copy)
+    rows = _rows(session, source, copy, held=True)
     grouped: dict[tuple[str, str], list[dict]] = {}
     for cve, vendor_state, host, short in rows:
         grouped.setdefault((cve, vendor_state), []).append(
@@ -634,13 +636,20 @@ SHOWN = 50
 NOT_READ_INPUTS = "not read: no per-host EDR, MFA or cloud-control read exists"
 
 
-def _rows(session: Session, source: str, copy: dict) -> list:
+def _read_ids(copy: dict) -> list[str]:
+    """The IDs a source is read for: acting and held entries (#7366)."""
+    return [e["cveID"] for e in copy["vulnerabilities"] + copy.get("held", [])]
+
+
+def _rows(session: Session, source: str, copy: dict, held: bool = False) -> list:
+    """A source's rows for the acting entries; with ``held``, the held ones too."""
+    cves = _read_ids(copy) if held else [e["cveID"] for e in copy["vulnerabilities"]]
     return session.execute(
         text(
             "SELECT DISTINCT cve_id, vendor_state, host, short_name "
             "FROM kev_host_entries WHERE source = :s AND cve_id = ANY(:cves)"
         ),
-        {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
+        {"s": source, "cves": cves},
     ).all()
 
 
@@ -706,6 +715,8 @@ def _rank(session: Session, copy: dict, rows: list) -> list[dict]:
     aside: dict[str, dict[str, str]] = {}
     shorts: dict[str, str] = {}
     for cve, vendor_state, host, short in rows:
+        if cve not in by_id:  # a held entry: shown, never ranked
+            continue
         shorts[host] = short
         if vendor_state == DETECTED:
             detected.setdefault(host, set()).add(cve)
