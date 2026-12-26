@@ -15,7 +15,9 @@ order, it collects the body's known values (each entity-context-shaped dict, as
 ``CONTEXT_LISTS``/``CONTEXT_SCALARS`` and ``SUMMARY_KEYS`` spell it, and identity
 enrichment's names, title and manager), then rewrites every string and key in
 one pass: every email's local part, known values, internal IPs, each also
-within a URL-encoded run (``CORP%5Cjsmith``). Any error
+within a URL-encoded run (``CORP%5Cjsmith``). Also by pattern: the name in a user
+profile path, account SIDs, MAC addresses, an AWS ARN's account and IAM names, an
+Azure subscription ID; and an E.164 phone number held by a phone-named field. Any error
 propagates, and the caller refuses the reply: it is never sent raw.
 
 A pseudonym is an HMAC-SHA256 of the value's Entity Key under the ``pseudonym``
@@ -92,6 +94,36 @@ _EMAIL_WHOLE = re.compile(_EMAIL, re.IGNORECASE)
 # from each colon in it (``ip``). `[:]` is a defanged colon.
 _COLON = r"(?::|\[:\])"
 _IPV6 = rf"(?<![0-9a-z])(?:[0-9a-f]{{0,4}}{_COLON}){{2,7}}(?:\d{{1,3}}(?:\.\d{{1,3}}){{3}}|[0-9a-f]{{0,4}})(?:%\w+)?(?![0-9a-z:])"
+# A MAC address: colon, hyphen or Cisco-dotted. It must come before `_IPV6` in the
+# pattern, which would take a colon-separated one and give it back unchanged.
+_MAC = (
+    r"(?<![0-9a-z])(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}(?:\.[0-9a-f]{4}){2})"
+    r"(?![0-9a-z]|[:-][0-9a-f])"
+)
+# An account SID (domain or local), never a well-known one (S-1-5-18).
+_SID = r"(?<![0-9a-z-])S-1-5-21-\d+-\d+-\d+-\d+(?![0-9a-z]|-\d)"
+# A user profile path: only the name is hidden. Not the built-in profiles.
+_SEP = r"[\\/]{1,2}"
+_PROFILE = (
+    rf"(?P<profile>(?:[a-z]:{_SEP}users{_SEP}|(?<![\w.~%-]){_SEP}(?:users|home){_SEP})"
+    r"(?!(?:public|default|all users|shared)(?![\w.$~-]))(?P<pname>[\w.$~-]+)(?=[\\/]))"
+)
+# An AWS ARN holding a 12-digit account: the account, and the name of an IAM user
+# or an assumed role's session, are hidden; role names and the rest stay.
+_ARN = (
+    r"(?P<arn>(?<![0-9a-z])arn:aws[\w-]*:[\w-]*:[\w-]*:(?P<acct>\d{12})(?!\d)"
+    r"(?::(?P<res>(?:[\w+=.@/:-]*[\w+=@/-])?))?)"
+)
+_ARN_NAME = re.compile(
+    r"^(user/(?:[^/]+/)*|assumed-role/[^/]+/)([^/]+)$", re.IGNORECASE
+)
+# The GUID of an Azure subscription in a resource ID.
+_SUBSCRIPTION = (
+    r"(?<=/subscriptions/)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![\w-])"
+)
+# A phone number is hidden only as the value of a field named for one.
+_PHONE = re.compile(r"\+[1-9]\d{6,14}")
+_PHONE_FIELD = ("phone", "mobile")
 # An IPv4 address written for reverse DNS: 5.0.168.192.in-addr.arpa.
 _RDNS = rf"(?<![\d.])\d{{1,3}}(?:{_DOT}\d{{1,3}}){{3}}{_DOT}in-addr{_DOT}arpa"
 _WORD = r"(?<![a-z0-9_])"
@@ -181,6 +213,15 @@ class _Hider:
                     self.known.setdefault(_norm(bare), (kind, entity_key(kind, bare)))
                     self.originals.setdefault(_norm(bare), bare.strip())
 
+    def _know_phones(self, value: Any) -> None:
+        """An E.164 number in a phone-named field is known, so the same number in
+        a title or description of this reply is hidden too."""
+        items = value if isinstance(value, list) else [value]
+        self._know(
+            "phone",
+            [v for v in items if isinstance(v, str) and _PHONE.fullmatch(v.strip())],
+        )
+
     def collect(self, node: Any) -> None:
         if isinstance(node, str):
             # Emails written only in prose still take their link's pseudonym.
@@ -212,6 +253,8 @@ class _Hider:
                 if isinstance(title, str) and title.strip():
                     self.titles.add(_norm(title))
         for name, value in node.items():
+            if isinstance(name, str) and any(f in name.lower() for f in _PHONE_FIELD):
+                self._know_phones(value)
             if name != "source_evidence":
                 self.collect(name)
                 self.collect(value)
@@ -235,7 +278,8 @@ class _Hider:
         values = [v for v in [*self.known, *self.titles] if 3 <= len(v) <= _MAX_KNOWN]
         known = _WORD + "(?:" + _trie(values) + ")" + _END if values else r"(?!x)x"
         self.pattern = re.compile(
-            f"(?P<email>{_EMAIL})|(?P<known>{known})|(?P<rdns>{_RDNS})"
+            f"(?P<email>{_EMAIL})|{_ARN}|{_PROFILE}|(?P<sid>{_SID})|(?P<mac>{_MAC})"
+            f"|(?P<sub>{_SUBSCRIPTION})|(?P<known>{known})|(?P<rdns>{_RDNS})"
             f"|(?P<ipv4>{_IPV4})|(?P<ipv6>{_IPV6})",
             re.IGNORECASE,
         )
@@ -344,6 +388,21 @@ class _Hider:
             return entity_key("email", text)
         return entity_key("email", f"{text[: at.start()]}@{defang(text[at.end():])}")
 
+    def _who(self, name: str) -> str:
+        """An account name written in a path or ARN: an address reads as an email,
+        any other as that user, as it reads elsewhere."""
+        if _EMAIL_WHOLE.fullmatch(name):
+            return self.email(name)
+        return self.pseudonym("user", entity_key("user", name))
+
+    def _arn(self, m: re.Match) -> str:
+        text, res = m.group(0), m.group("res")
+        head = text[: m.start("acct") - m.start()]
+        out = f"{head}ACCT-{self._tok(entity_key('account', m['acct']))}"
+        if res is not None:
+            out += ":" + _ARN_NAME.sub(lambda n: n[1] + self._who(n[2]), res)
+        return out
+
     def exact(self, value: str) -> str:
         """A structured identity field's value, replaced whole. An address in
         any of them (a UPN) reads as an email, so it shares its link's pseudonym."""
@@ -361,6 +420,20 @@ class _Hider:
             return cached
         if group == "email":
             out = self.email(text)
+        elif group == "arn":
+            out = self._arn(match)
+        elif group == "profile":  # only the name; the path stays
+            at = match.start("pname") - match.start()
+            name = match["pname"]
+            out = text[:at] + self._who(name) + text[at + len(name) :]
+        elif group == "sid":
+            out = f"SID-{self._tok(entity_key('sid', text))}"
+        elif group == "mac":  # one spelling, so every spelling shares a token
+            hexes = re.sub(r"[^0-9a-f]", "", text.lower())
+            mac = ":".join(hexes[i : i + 2] for i in range(0, 12, 2))
+            out = f"MAC-{self._tok(entity_key('mac', mac))}"
+        elif group == "sub":
+            out = f"SUB-{self._tok(entity_key('subscription', text))}"
         elif group == "known":
             norm = _norm(text)
             kind, key = self.known.get(norm, ("", ""))
@@ -368,6 +441,8 @@ class _Hider:
                 out = self.pseudonym(kind, key)
             elif kind == "email":  # an email subject's name: the subject's token
                 out = f"EMAIL-{self._tok(key)}"
+            elif kind == "phone":
+                out = f"PHONE-{self._tok(key)}"
             else:
                 # A title, or a spelling the case-insensitive match took that
                 # does not lower to a known value (U+017F): hidden all the same.
