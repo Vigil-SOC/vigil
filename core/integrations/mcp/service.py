@@ -134,6 +134,7 @@ class MCPServer:
         source: bool = False,
         instance_of: Optional[str] = None,
         oauth: Optional[Dict[str, str]] = None,
+        plain_http: bool = False,
     ):
         self.name = name
         self.command = command
@@ -153,6 +154,9 @@ class MCPServer:
         # raw ${VAR} templates, resolved at each connect (MCPService.remote_target).
         self.url = url
         self.headers: Dict[str, str] = dict(headers or {})
+        # A remote entry that may be reached over plain http as well as https
+        # (#7371): an operator's server inside the site, as VulnMCP's.
+        self.plain_http = plain_http
         # A declared source (core.sources): its headers hold {{field}}
         # templates over its own credentials, not ${VAR}.
         self.source = source
@@ -581,6 +585,7 @@ class MCPService:
                         "url": url,
                         "headers": headers,
                         "oauth": oauth,
+                        "plain_http": server_config.get("plain_http") is True,
                     }
                 )
                 continue
