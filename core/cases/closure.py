@@ -376,6 +376,25 @@ class ChallengeOpen(ConclusionStands):
         )
 
 
+class MergedConclusionStands(ConclusionStands):
+    """Vigil's own agent's close refused (#7168): a person's conclusion came with
+    a case merged into this one, and no person has chosen what stands here since."""
+
+    code = "merged_conclusion_stands"
+
+    def __init__(self, category: str, author: str, from_case: str, would: str):
+        self.from_case, self.would = from_case, would
+        super().__init__(
+            category,
+            author,
+            message=f"A person's conclusion came with case {from_case}, merged into "
+            f"this case: {category}, by {author}. Until a person chooses what stands "
+            f"here, no agent may close it as {would}; a person will see both "
+            f"conclusions. If your evidence says otherwise, leave the case open and "
+            f"say why in a note. Nothing was changed.",
+        )
+
+
 class MergeHeld(Exception):
     """A close by one of Vigil's runs refused after a merge (#7078): ``why`` says
     which rule (``merge_refusal.refusal``). A person's close is never refused."""
@@ -480,6 +499,7 @@ __all__: Sequence[str] = (
     "ConclusionStands",
     "FalsePositiveCause",
     "MergeHeld",
+    "MergedConclusionStands",
     "PERSON_CHANNELS",
     "closed_by_agent",
     "closed_by_person",
