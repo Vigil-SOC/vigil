@@ -577,6 +577,7 @@ def _raise(
     open one, with its ``case.challenge`` entry (#7005)."""
     now = utcnow().isoformat() + "Z"
     raised_from = {"from_case": from_case} if from_case else {}
+    prior = closure.challenge  # an answered or ended one, still owed its resolve
     piece = {
         "text": evidence,
         "finding_ids": finding_ids,
@@ -626,6 +627,12 @@ def _raise(
         reopened=reopened,
         **raised_from,
         **({"stood": stood} if current is None else {}),
+    )
+    # Told in this transaction, mailed once it commits; a raise starts clean.
+    from core.cases import case_alarm
+
+    closure.challenge = raised = case_alarm.on_challenge(
+        session, case_id, closure, raised, prior, new=current is None, run_id=run_id
     )
     return raised
 

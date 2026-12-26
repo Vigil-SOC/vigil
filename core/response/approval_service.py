@@ -3950,6 +3950,7 @@ def carried_challenges(session, case_id: str) -> List[Dict[str, Any]]:
     """Open challenges on cases merged into ``case_id`` that the caller can
     read, for its page (#7006). Each is answered on its source."""
     from core.auth.permissions import may_read_case
+    from core.cases import case_alarm
     from core.cases.closure import open_challenge
     from core.storage.models import CaseClosureInfo
 
@@ -3976,6 +3977,7 @@ def carried_challenges(session, case_id: str) -> List[Dict[str, Any]]:
                 "conclusion": challenge.get("conclusion"),
                 "stood_category": (challenge.get("stood") or {}).get("category"),
                 "raised_at": challenge.get("raised_at"),
+                "followup": case_alarm.challenge_followup(session, challenge),
             }
         )
     return carried

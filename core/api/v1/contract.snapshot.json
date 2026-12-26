@@ -1266,6 +1266,16 @@
             ],
             "title": "Conclusion"
           },
+          "followup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeFollowupView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "raised_at": {
             "anyOf": [
               {
@@ -5715,6 +5725,118 @@
         "title": "ChallengeEvidenceView",
         "type": "object"
       },
+      "ChallengeFollowupView": {
+        "description": "Who a challenge told, and its follow-up (#7142): when it is due or went\nout, whether late, its PagerDuty page, and what failed.",
+        "properties": {
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "followed_up_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followed Up At"
+          },
+          "followed_up_late": {
+            "default": false,
+            "title": "Followed Up Late",
+            "type": "boolean"
+          },
+          "no_lead": {
+            "default": false,
+            "title": "No Lead",
+            "type": "boolean"
+          },
+          "nobody": {
+            "default": false,
+            "title": "Nobody",
+            "type": "boolean"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "page_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Error"
+          },
+          "paging_on": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paging On"
+          },
+          "resolve_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolve Error"
+          },
+          "send_failed": {
+            "default": 0,
+            "title": "Send Failed",
+            "type": "integer"
+          },
+          "told": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Told",
+            "type": "array"
+          },
+          "told_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Told At"
+          }
+        },
+        "title": "ChallengeFollowupView",
+        "type": "object"
+      },
       "ChallengeView": {
         "description": "An agent's challenge to a person's conclusion (#7005), and any answer.",
         "properties": {
@@ -5764,6 +5886,16 @@
             },
             "title": "Finding Ids",
             "type": "array"
+          },
+          "followup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeFollowupView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "from_case": {
             "anyOf": [
