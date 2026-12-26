@@ -2347,7 +2347,9 @@ export interface paths {
          * @description Test a listed target (#7382): one threat hunt, started as the caller,
          *     asks the bound weakness_test tool to test it, hunts the steps of what it
          *     proves, and proposes a timed block and a fix. Each waits at the ceiling.
-         *     Refused with the reason when no tool is bound or the target is not listed.
+         *     With ``weakness``, the hunt only tests that stored weakness again, as the
+         *     retest pass would, and proposes nothing. Refused with the reason when no
+         *     tool is bound or the target is not listed.
          */
         post: operations["post_api_autonomy_emulation_test"];
         delete?: never;
@@ -22592,15 +22594,21 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "run" | "step" | "containment" | "alerts" | "keep_open" | "unchecked";
+            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "unchecked";
             /** Part */
             part?: string | null;
             /** Reason */
             reason: string;
+            /** Run Again Id */
+            run_again_id?: string | null;
+            /** Run Again Via */
+            run_again_via?: string | null;
             /** Run Id */
             run_id?: string | null;
             /** Status */
             status?: string | null;
+            /** Step */
+            step?: string | null;
         };
         /** NoiseMarkRequest */
         NoiseMarkRequest: {
@@ -28196,6 +28204,8 @@ export interface components {
             target: string;
             /** Tool */
             tool?: string | null;
+            /** Weakness */
+            weakness?: string | null;
         };
         /**
          * WebAuthnOptions

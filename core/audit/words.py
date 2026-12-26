@@ -439,6 +439,7 @@ _CLOSER_OF = {"cookie": "a person's", "jira": "Jira's"}
 _HELD_BY = {
     "run": "other runs",
     "step": "open steps",
+    "failed_step": "failed steps",
     "containment": "containment in force",
     "alerts": "unread alerts",
     "keep_open": "a person's Keep open",

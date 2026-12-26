@@ -491,10 +491,15 @@ class NeedsYouJira(BaseModel):
 
 
 class NeedsYouUnsettled(BaseModel):
-    kind: Literal["run", "step", "containment", "alerts", "keep_open", "unchecked"]
+    kind: Literal[
+        "run", "step", "failed_step", "containment", "alerts", "keep_open", "unchecked"
+    ]
     reason: str
     run_id: Optional[str] = None
     action_id: Optional[str] = None
+    step: Optional[str] = None
+    run_again_id: Optional[str] = None
+    run_again_via: Optional[str] = None
     status: Optional[str] = None
     finding_ids: Optional[List[str]] = None
     part: Optional[str] = None

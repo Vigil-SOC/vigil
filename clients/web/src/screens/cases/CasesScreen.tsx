@@ -1453,7 +1453,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
   const closingFrom = (mine: CaseEditValues, stored: CaseEditValues) => mine.status === 'closed' && stored.status !== 'closed'
   const closing = closingFrom(values, seen)
   // What the close goes over (#7151), read once the status is set to Closed.
-  const [preview, setPreview] = useClosePreview(c.id, closing)
+  const [preview, setPreview, reread] = useClosePreview(c.id, closing)
   const [workMoved, setWorkMoved] = useState(false)
   const reopeningFrom = (mine: CaseEditValues, stored: CaseEditValues) => stored.status === 'closed' && mine.status !== 'closed'
   const reopening = reopeningFrom(values, seen)
@@ -1628,7 +1628,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
       )}
       {refused && <ClosedRefusal refused={refused} send={(reason) => save(values, seen, reason)} onDismiss={() => setRefused(null)} />}
       {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
-      {closing && <UnsettledList preview={preview} caseId={c.id} moved={workMoved} />}
+      {closing && <UnsettledList preview={preview} caseId={c.id} moved={workMoved} onChanged={reread} />}
       {closing && <FeedIndicators caseId={c.id} variant="dialog" />}
       {closing && <ClosureDispositionNote text={preview?.text ?? ''} />}
       <div className="flex justify-end gap-2.5">
