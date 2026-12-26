@@ -2732,13 +2732,14 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     Five kinds: a person reopened a Vigil run's close, a person closed a case on
          *     the other side of what an agent concluded, a run delivered after a person
-         *     closed the case the other way, and a run's close was refused by a person's
-         *     standing conclusion (the conclusion stands until a person acts). Each is
-         *     one row at its latest stage.
+         *     closed the case the other way, a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts), and a run
+         *     challenged a person's conclusion (open until a person answers it or it ends).
+         *     Each is one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, when the close was refused, or when the challenge was raised. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -12241,13 +12242,14 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     Five kinds: a person reopened a Vigil run's close, a person closed a case on
          *     the other side of what an agent concluded, a run delivered after a person
-         *     closed the case the other way, and a run's close was refused by a person's
-         *     standing conclusion (the conclusion stands until a person acts). Each is
-         *     one row at its latest stage.
+         *     closed the case the other way, a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts), and a run
+         *     challenged a person's conclusion (open until a person answers it or it ends).
+         *     Each is one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, when the close was refused, or when the challenge was raised. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -18574,7 +18576,8 @@ export interface components {
          * DisagreementAgent
          * @description What the agent concluded: a run's close, an investigation's verdict where no run
          *     closed, a run that delivered after a person closed the case (``late_run``), or a run
-         *     whose close a person's standing conclusion refused (``refused``).
+         *     whose close a person's standing conclusion refused (``refused``), or a run that
+         *     challenged a person's conclusion (``challenge``: ``outcome`` is what it would conclude).
          */
         DisagreementAgent: {
             /**
@@ -18592,7 +18595,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "close" | "verdict" | "late_run" | "refused";
+            kind: "close" | "verdict" | "late_run" | "refused" | "challenge";
             /** Outcome */
             outcome?: string | null;
             /** Run Id */
@@ -18601,6 +18604,29 @@ export interface components {
             side?: string | null;
             /** Workflow Id */
             workflow_id?: string | null;
+        };
+        /**
+         * DisagreementChallenge
+         * @description What a challenge row adds: its evidence, where it came from, and how it ended.
+         */
+        DisagreementChallenge: {
+            /** Answer */
+            answer?: string | null;
+            /** Answer Reason */
+            answer_reason?: string | null;
+            /** Answer Reason State */
+            answer_reason_state?: string | null;
+            /** Answered At */
+            answered_at?: string | null;
+            /** Answered By */
+            answered_by?: string | null;
+            changed_to?: components["schemas"]["DisagreementConclusion"] | null;
+            /** Ended Reason */
+            ended_reason?: string | null;
+            /** Evidence Count */
+            evidence_count: number;
+            /** From Case */
+            from_case?: string | null;
         };
         /**
          * DisagreementConclusion
@@ -18673,6 +18699,7 @@ export interface components {
             agent: components["schemas"]["DisagreementAgent"];
             /** Case Id */
             case_id: string;
+            challenge?: components["schemas"]["DisagreementChallenge"] | null;
             closed?: components["schemas"]["DisagreementConclusion"] | null;
             /**
              * Deleted
