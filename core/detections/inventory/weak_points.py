@@ -533,6 +533,7 @@ def _proven(
 
     from core import site
     from core.auth.permissions import may_read_case
+    from core.detections.weakness_retests import ceiling_hold, due_since
     from core.detections.weaknesses import _iso
     from core.integrations import bindings
     from core.storage.models import Case
@@ -568,6 +569,7 @@ def _proven(
         now = f"{utcnow().isoformat(timespec='seconds')}Z"
         rows: List[Any] = []
         cases: Dict[str, Dict[str, Any]] = {}
+        retest_due: Dict[str, str] = {}
         if wanted:
             # Narrowed in SQL by exact value or the text before a selector's first *;
             # each row is then matched to its routes as the selector reads.
@@ -585,7 +587,8 @@ def _proven(
                     session.execute(
                         text("""
                         SELECT id, tool, weakness_id, target, title, change, state,
-                               history, case_id, first_proven_at
+                               history, case_id, first_proven_at, act_ids,
+                               last_tested_at
                         FROM public.weaknesses
                         WHERE state <> 'closed'
                           AND (lower(target) = ANY(:exact)
@@ -596,6 +599,12 @@ def _proven(
                     .mappings()
                     .all()
                 )
+                # Retest due and held at the ceiling (#7432): read as the pass reads it.
+                for r in rows:
+                    if r["act_ids"] and due_since(session, dict(r)):
+                        hold = ceiling_hold(r["tool"], r["target"])
+                        if hold:
+                            retest_due[r["id"]] = hold
                 ids = {r["case_id"] for r in rows if r["case_id"]}
                 for case in (
                     session.query(Case).filter(Case.case_id.in_(ids)) if ids else []
@@ -640,6 +649,7 @@ def _proven(
             items.append(
                 {
                     "kind": PROVEN,
+                    "id": r["id"],
                     "route": route,
                     "entry": entry,
                     "selector": s,
@@ -657,6 +667,11 @@ def _proven(
                     "evidence": f"Proven exploitable on {r['target']}; "
                     f"the tool's id for it is {r['weakness_id']}",
                     **({"change": r["change"]} if r["change"] else {}),
+                    **(
+                        {"retest_due": retest_due[r["id"]]}
+                        if r["id"] in retest_due
+                        else {}
+                    ),
                     **(
                         {"next": {"case": cases[r["case_id"]]}}
                         if r["case_id"] in cases

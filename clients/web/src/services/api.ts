@@ -2224,6 +2224,9 @@ export interface WeakPoint {
   state_source?: string | null
   first_proven_at?: string | null
   tool?: string
+  /** Proven weakness: its stored id, and while a retest is due and the ceiling holds the pass back, why (#7432). */
+  id?: string
+  retest_due?: string
 }
 export type WeaknessState = 'proven' | 'blocked' | 'fixed' | 'reopened' | 'unknown'
 export interface WeakStrength {

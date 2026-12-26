@@ -3,9 +3,12 @@
 ``queue_due`` is the daemon's hourly ``weakness_retest`` pass. A weakness is due
 when one of its acts (``act_ids``) changed after ``last_tested_at``: a block
 carried out, a fix that reached ``fixed``, or a block undone or ended once a fix
-is ``fixed``. Each due weakness gets one ``weakness_test`` intake row naming it,
-with no person (origin schedule), unless a row already names it since that
-change. The retest's hunt only tests again: it proposes nothing.
+is ``fixed`` (:func:`due_since`). Each due weakness gets one ``weakness_test``
+intake row naming it, with no person (origin schedule), unless a row since that
+change is still queued or its run still working, or :func:`ceiling_hold` says an
+unattended run would not make the test call: then it stays retest due, and a
+person's Test again (``weakness_tests.queue`` with ``weakness``) queues the same
+row as theirs. The retest's hunt only tests again: it proposes nothing.
 
 ``retest_of`` and ``record`` are called where ``core.agents.tools_router`` reads
 the test tool's answer, for a run whose intake row names a weakness. Only a
@@ -33,8 +36,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import text
 
@@ -152,9 +155,98 @@ def _changed_at(
 
 # ---- The pass -----------------------------------------------------------------
 
+# A launched row whose run has not shown up yet still counts as asked this long.
+_LAUNCH_GRACE = timedelta(hours=1)
+# A retest whose call failed (history ``unknown``) is not asked again sooner.
+_FAILED_WAIT = timedelta(hours=24)
+
+
+def due_since(session, row: Dict[str, Any]) -> Optional[datetime]:
+    """When the change a retest of ``row`` answers happened, while it is due;
+    else None. ``row`` holds ``id``, ``act_ids``, ``history``, ``last_tested_at``.
+    The pass and the weak-point item both read due here."""
+    from core.detections import weakness_tests
+    from core.workflows.run_status import LIVE_RUN_STATUSES
+
+    history = row["history"] if isinstance(row["history"], list) else []
+    changed = _changed_at(_acts(session, row["act_ids"] or []), history)
+    tested = _utc(row["last_tested_at"])
+    if changed is None or (tested and changed <= tested):
+        return None
+    now = datetime.now(timezone.utc)
+    # A failed call answered this change: a tool that always fails is asked daily.
+    last = history[-1] if history and isinstance(history[-1], dict) else {}
+    failed = _utc(last.get("at")) if last.get("state") == "unknown" else None
+    if failed and failed > changed and now - failed < _FAILED_WAIT:
+        return None
+    # Still asked: a row queued, or launched with its run still working (its
+    # test may wait in Approvals). A run that ended without testing is not.
+    asked = session.execute(
+        text("""
+            SELECT 1 FROM public.intake_triggers t
+            WHERE t.payload->>'trigger_type' = :trigger
+              AND t.payload->>'weakness' = :id AND t.created_at > :since
+              AND (t.state = 'queued' OR (t.state = 'launched' AND (
+                    EXISTS (SELECT 1 FROM public.workflow_runs r
+                            WHERE r.trigger_context->>'investigation_id'
+                                  = t.investigation_id
+                              AND r.status = ANY(:live))
+                    OR (NOT EXISTS (SELECT 1 FROM public.workflow_runs r
+                                    WHERE r.trigger_context->>'investigation_id'
+                                          = t.investigation_id)
+                        AND t.decided_at > :grace))))
+            LIMIT 1
+        """),
+        {
+            "trigger": weakness_tests.TRIGGER,
+            "id": row["id"],
+            # intake_triggers times are naive UTC
+            "since": changed.replace(tzinfo=None),
+            "grace": (now - _LAUNCH_GRACE).replace(tzinfo=None),
+            "live": list(LIVE_RUN_STATUSES),
+        },
+    ).scalar()
+    return None if asked else changed
+
+
+def ceiling_hold(tool: str, target: str) -> Optional[str]:
+    """Why an unattended threat-hunt run would not make ``tool``'s test call on
+    ``target``, or None; modelled on ``emulation.blocked``. A ceiling that
+    cannot be read is a reason. Beyond the act flags, four-eyes and a crown
+    jewel hold a direct call no person started too."""
+    from core.detections.weakness_tests import _subject
+    from core.response.ceiling import (
+        STOPPED,
+        ceiling_refusal,
+        crown_jewel_held,
+        effective_act,
+        is_read,
+        read_ceiling,
+        tool_classes,
+    )
+    from core.workflows.routing import SCHEDULED_WORKFLOW
+
+    try:
+        stored = read_ceiling()
+        if stored.stopped:
+            return STOPPED
+        effect = tool_classes([tool]).get(tool)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("weakness retest of %s not checked; held: %s", tool, exc)
+        return "The test tool's class or the autonomy ceiling could not be read"
+    if is_read(effect):
+        return None
+    if not effective_act(stored, effect, SCHEDULED_WORKFLOW):
+        return ceiling_refusal(tool, effect)
+    if stored.four_eyes:
+        return f"four-eyes is on, so {tool} waits for a person"
+    return crown_jewel_held([v for v in (target, _subject(target)) if v], stored)
+
 
 def queue_due() -> int:
-    """Insert one retest row for each due weakness; how many were inserted."""
+    """Insert one retest row for each due weakness the ceiling would let an
+    unattended run test; how many were inserted. One it would not is left
+    retest due, for a person's Test again."""
     from core.detections import weakness_tests
     from core.response import emulation
     from core.workflows.enablement import is_enabled
@@ -167,32 +259,7 @@ def queue_due() -> int:
                     FROM public.weaknesses
                     WHERE jsonb_array_length(act_ids) > 0
                 """)).mappings()]
-        due = []
-        for row in rows:
-            changed = _changed_at(_acts(session, row["act_ids"]), row["history"])
-            tested = _utc(row["last_tested_at"])
-            if changed is None or (tested and changed <= tested):
-                continue
-            # One row per change: a retest still waiting (its test parked in
-            # Approvals, say) is not asked again every hour. One that never ran
-            # (expired, merged, not offered) is asked again.
-            asked = session.execute(
-                text("""
-                    SELECT 1 FROM public.intake_triggers
-                    WHERE payload->>'trigger_type' = :trigger
-                      AND payload->>'weakness' = :id AND created_at > :since
-                      AND state IN ('queued', 'launched')
-                    LIMIT 1
-                """),
-                {
-                    "trigger": weakness_tests.TRIGGER,
-                    "id": row["id"],
-                    # intake_triggers.created_at is naive UTC
-                    "since": changed.replace(tzinfo=None),
-                },
-            ).scalar()
-            if not asked:
-                due.append(row)
+        due = [row for row in rows if due_since(session, row)]
     if not due:
         return 0
     if not is_enabled(SCHEDULED_WORKFLOW):
@@ -211,19 +278,18 @@ def queue_due() -> int:
                 row["target"],
             )
             continue
+        if hold := ceiling_hold(row["tool"], listed):
+            logger.info("weakness %s retest due, not queued: %s", row["id"], hold)
+            continue
         _queue(row, listed)
         queued += 1
     return queued
 
 
-def _queue(row: Dict[str, Any], listed: str) -> None:
-    from core.detections import weakness_tests
-    from core.storage.intake_queue import insert_intake_trigger
-
+def retest_text(row: Dict[str, Any], listed: str) -> Tuple[str, str]:
+    """A retest row's claim and document: test again, propose nothing."""
     tool, name = row["tool"], row["weakness_id"]
-    payload = weakness_tests.build_payload(
-        listed,
-        tool,
+    return (
         f"The weakness {name} that {tool} proved on {listed} can still be "
         "exploited.",
         f"Vigil asks {tool}, the tool bound to weakness_test, to test the listed "
@@ -233,10 +299,22 @@ def _queue(row: Dict[str, Any], listed: str) -> None:
         "block on it was carried out, its fix merged or resolved, or its block "
         "ended. This retest only tests again: call the tool once on the target, "
         "read its answer, and propose no new block and no new fix.",
-        {
-            "weakness": row["id"],
-            **({"case_id": row["case_id"]} if row.get("case_id") else {}),
-        },
+    )
+
+
+def retest_extra(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "weakness": row["id"],
+        **({"case_id": row["case_id"]} if row.get("case_id") else {}),
+    }
+
+
+def _queue(row: Dict[str, Any], listed: str) -> None:
+    from core.detections import weakness_tests
+    from core.storage.intake_queue import insert_intake_trigger
+
+    payload = weakness_tests.build_payload(
+        listed, row["tool"], *retest_text(row, listed), retest_extra(row)
     )
     insert_intake_trigger(kind="schedule", priority="medium", payload=payload)
     logger.info("weakness %s on %s offered for a retest", row["id"], listed)

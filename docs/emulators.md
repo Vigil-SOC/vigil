@@ -619,13 +619,28 @@ carried out, its fix merged or resolved (it reads `fixed`), or a block ended,
 undone or past its end time, once its fix is `fixed`. The retest is a
 `weakness_test` intake row like a person's Test, with the weakness's id in
 `weakness`, its target, its tool and its `case_id`, and no person, so its
-origin is schedule. A weakness gets one row per change, never one per hour
-while its retest waits; a tool no longer bound or a target no longer listed
-gets none. The retest hunt only tests again: it proposes no block and no fix.
-With no person on it, its call to the tool meets the autonomy ceiling, not
-Approvals: a tool classed reversible is called only once the ceiling lets a
-run no person started take reversible acts; until then the call is refused,
-and the hunt may end without a test, which leaves the state as it was.
+origin is schedule. A tool no longer bound or a target no longer listed gets
+none. The retest hunt only tests again: it proposes no block and no fix.
+
+Before it queues, the pass asks whether a run no person started would make the
+test call. A tool classed read passes. Otherwise the autonomy ceiling must let
+an unattended threat-hunt run take the tool's class, four-eyes must be off, and
+the target must not be a declared crown jewel; a ceiling that cannot be read
+holds too. When one of them would refuse, the pass queues nothing and logs why,
+and the weakness is **retest due**: its weak-point item under **Detections →
+Crown jewels** reads "Retest due: <the reason>" with a **Test again** link
+(shown to a role that may post `/api/autonomy/emulation/test`). Test again asks
+for a confirm, then posts `{target, tool, weakness}`: the endpoint queues the
+same retest row, with the person's signed principal on it, so the run is
+theirs and its test call waits in Approvals like a first test's. A weakness no
+longer stored, a tool no longer bound or a target no longer listed is refused
+with a sentence, shown as given.
+
+A row since the change holds the next pass back only while it is queued, or
+launched and its run is still running or paused (its call may wait in
+Approvals). A retest whose run ended without testing is offered again by the
+next pass. A call that failed (the weakness reads `unknown` after the change)
+is not asked again for 24 hours.
 
 What the test answers sets the weakness's state, once the answer is complete
 (`done: true`, or no `handle`), for the weakness the retest names only:
