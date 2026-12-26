@@ -13,6 +13,7 @@ import { EmptyState } from '../../shared/ui'
 import { NOT_CURRENT, OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../shell/toast'
+import { saveText } from '../../shared/download'
 import { ENTITIES_CLEAR } from '../../shell/landing'
 import { errorDetail, refusedText } from './caseFormat'
 import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
@@ -568,12 +569,11 @@ function IOCExport({ caseId }: { caseId: string }) {
       const { data } = await casesApi.exportIOCs(caseId, format, hide)
       const text = typeof data.content === 'string' ? data.content : JSON.stringify(data.content, null, 2)
       const type = format === 'csv' ? 'text/csv' : 'application/json'
-      const url = URL.createObjectURL(new Blob([text], { type }))
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `iocs-${caseId}-identities-${data.identities}.${format === 'csv' ? 'csv' : format === 'stix' ? 'stix.json' : 'json'}`
-      a.click()
-      URL.revokeObjectURL(url)
+      saveText(
+        `iocs-${caseId}-identities-${data.identities}.${format === 'csv' ? 'csv' : format === 'stix' ? 'stix.json' : 'json'}`,
+        text,
+        type,
+      )
       notify('ok', `Exported ${EXPORT_FORMATS[format]}: identities ${data.identities}`)
     } catch (e) {
       notify('err', errorDetail(e, 'Couldn’t export the IOCs'))

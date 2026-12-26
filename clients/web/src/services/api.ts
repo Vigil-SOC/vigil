@@ -228,6 +228,25 @@ export const findingsApi = {
     sort_order?: 'asc' | 'desc'
   }, signal?: AbortSignal) => api.get('/findings', { params, signal }),
   
+  /** The findings as one CSV, built on the server with the table's columns. A holder of entities.clear
+   * gets real values unless `hideIdentities`; a hidden-identity person's file is always hidden, under
+   * pseudonyms of its own (#7121). `search` and a hidden person's `subnet` are refused. */
+  exportCsv: (params: {
+    severity?: string
+    data_source?: string
+    exclusions?: ExclusionView
+    sort_by?: string
+    sort_order?: 'asc' | 'desc'
+    start?: string
+    end?: string
+    subnet?: string
+    search?: string
+  }, hideIdentities = false, signal?: AbortSignal) =>
+    api.get<Schema<'FindingsExportResponse'>>('/findings/export', {
+      params: { ...params, ...(hideIdentities ? { hide_identities: true } : {}) },
+      signal,
+    }),
+
   getById: (id: string, signal?: AbortSignal) => api.get(`/findings/${id}`, { signal }),
 
   // What OpenCTI links to the indicator behind one of the finding's saved feed matches.
@@ -1672,6 +1691,10 @@ export const timelineApi = {
     data_source?: string
     limit?: number
   }) => api.get('/timeline/range', { params }),
+
+  /** The events `getTimelineRange` returns for the same range and limit, as one CSV built on the server. */
+  exportCsv: (params: { start?: string; end?: string; limit?: number }) =>
+    api.get<Schema<'TimelineExportResponse'>>('/timeline/export', { params }),
   
 }
 

@@ -7,6 +7,10 @@ A person whose role does not hold `entities.clear` (the Junior Analyst and Case 
 Hidden in every reply the console and the REST API send to such a person:
 
 - user names, account names (including `DOMAIN\user`), host names, email addresses (the local part) and internal IP addresses, shown as pseudonyms such as `USER-3FJ8P2LA`, `HOST-91C2VW0E` and `IP-7KQ2M9XD`;
+- the user name in a profile path (`C:\Users\<name>\`, `/home/<name>/`, `/Users/<name>/`; the built-in Public, Default, All Users and Shared profiles stay), shown as that user's pseudonym with the rest of the path kept;
+- account SIDs (`S-1-5-21-…`, as `SID-…`; well-known ones such as `S-1-5-18` stay) and MAC addresses in colon, hyphen or dotted form (as `MAC-…`, one pseudonym whatever the spelling);
+- in an AWS ARN, the 12-digit account (`ACCT-…`), the IAM user name and an assumed role's session name (role names and the rest of the ARN stay), and an Azure subscription GUID in a resource ID (`SUB-…`);
+- an E.164 phone number (`+14155550123`) in a field named for a phone or mobile (`PHONE-…`), and the same number elsewhere in that reply. A number written alone in prose is not found;
 - an identity enrichment's display, first and last names, login, user principal name, manager and job title;
 - the raw source event of a finding, which is replaced whole.
 
@@ -49,6 +53,12 @@ An admin can mark a role as a **wall display** (Settings > System > Team & acces
 The case page's **Indicators of Compromise** card exports JSON, CSV or STIX (`GET /api/v1/cases/{case_id}/iocs/export`). A hidden-identity person's export always hides identities. A person who holds `entities.clear` gets real values, and each such export adds one `case.ioc.export` entry to the audit trail (the case and the format, never a value). Ticking **Hide identities** (`hide_identities=true`) hides them for a holder too, and writes no entry.
 
 A hidden export's pseudonyms are made for that export alone: the same case exported twice reads differently, so two reports can't be matched on a pseudonym. In JSON and CSV every address is a pseudonym, external ones too. In STIX, external addresses, domains and URL hosts stay readable, and an indicator naming an internal address, a person, a host or an email is left out and counted in `skipped`, since a pseudonym is not a STIX pattern. The reply's `identities` says `hidden` or `clear`. A wall display's STIX export hides every address, so external IP indicators are left out too.
+
+## Exporting findings and the timeline
+
+The Findings toolbar's **Export** downloads a CSV built on the server (`GET /api/v1/findings/export`) with the table's columns and the filters on screen: severity, source, excluded IPs, date range, subnet, search and the Time or Source sort. A hidden-identity person's file always hides identities; a holder of `entities.clear` gets real values, or a hidden file by ticking **Hide identities**. A hidden file's pseudonyms are made for that file alone. Search and subnet would confirm a real value, so a hidden file refuses `search`, and a caller without `entities.clear` is refused `subnet`; the console says so. A file with real values adds one `finding.export` entry to the audit trail (the filters and the row count, never a value; a search or subnet is recorded only as used). The server's `search` matches IDs, descriptions and entity context, which differs from the console's search box over displayed columns.
+
+The Timeline's export (`GET /api/timeline/export`) writes `id, severity, technique, kind, timestamp`: it names nobody, so it has no hiding and no audit entry. Both exports stop at 5,000 rows and the reply says when it did.
 
 ## Changing every pseudonym
 
