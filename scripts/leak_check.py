@@ -44,6 +44,10 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    values, read back as the same pseudonyms, and a save left unchanged changes nothing.
    A token naming nothing on the case, a restricted case's host included, is stored
    as typed and labelled; an alert titled with one is stored as is.
+7. A run on the open case (#7129): its ledger holds a tool result naming values no
+   alert or case does. They read the run's routes (the covered walk, and its call read
+   below) as pseudonyms; a directive naming a pseudonym is queued with the real
+   value, one naming nothing on the run is refused, and a holder's runs unchanged.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -110,6 +115,7 @@ REAL = {
         "rawuser_zed",
         "restricted_ruth",
         "ioc_only_user",  # an IOC recorded on the case, in no alert (#7120)
+        "ledger_only_user",  # in a run's tool result alone (#7129)
     ],
     "hosts": [
         "wks-0042",
@@ -117,6 +123,7 @@ REAL = {
         "rawonly-host-77",
         "rhost-secret-01",
         "ioc-only-host-55",
+        "ledger-only-host-88",  # in a run's tool result alone (#7129)
     ],
     "ips": [
         "10.20.3.4",
@@ -194,6 +201,7 @@ def seed(tag: str) -> dict:
     from core.storage.service import DatabaseService
     from core.storage.unit_of_work import unit_of_work
     from core.time import utcnow
+    from sqlalchemy import text
 
     db = get_db_manager()
     if db._engine is None:
@@ -464,6 +472,60 @@ def seed(tag: str) -> dict:
             )
         )
 
+    # A run on the open case, started by the person. Its ledger holds one tool result
+    # naming two values that no alert or case does (#7129).
+    run_id = str(uuid.uuid4())
+    result = (
+        '<vigil:tool_result source="list_findings">\n1 row\n'
+        + json.dumps(
+            [{"usernames": ["ledger_only_user"], "hostnames": ["ledger-only-host-88"]}]
+        )
+        + "\n</vigil:tool_result>"
+    )
+    call_event = {
+        "ref": "r1",
+        "turn": 1,
+        "call_id": "c1",
+        "tool": "list_findings",
+        "arguments": "{}",
+        "result": result,
+        "ok": True,
+        "failure": None,
+    }
+    with unit_of_work() as session:
+        session.execute(
+            text(
+                "INSERT INTO workflow_runs (run_id, workflow_id, workflow_source, "
+                "workflow_name, status, triggered_by, triggered_by_principal_id, "
+                "trigger_context, started_at) VALUES (:run, 'agent-run-compose', "
+                "'agent', 'leak check', 'running', :user, :principal, "
+                "CAST(:ctx AS jsonb), timezone('utc', now()))"
+            ),
+            {
+                "run": run_id,
+                "user": username,
+                "principal": principal,
+                "ctx": json.dumps({"run_kind": "compose", "case_id": cases["open"]}),
+            },
+        )
+        for seq, kind, payload in (
+            (0, "run", {"run_kind": "compose"}),
+            (1, "call", call_event),
+        ):
+            session.execute(
+                text(
+                    "INSERT INTO agent_events (run_id, seq, ts, run_kind, kind, "
+                    "payload, schema_version) VALUES (CAST(:run AS uuid), :seq, now(), "
+                    "'compose', :kind, CAST(:payload AS jsonb), 1)"
+                ),
+                {
+                    "run": run_id,
+                    "seq": seq,
+                    "kind": kind,
+                    "payload": json.dumps(payload),
+                },
+            )
+
     token = mcp_credential_service.mint(user_id, "leak check")
     run = tool_principal.mint(
         username, timedelta(minutes=10), person_id=principal, origin="person"
@@ -477,6 +539,7 @@ def seed(tag: str) -> dict:
         "internal": get_secret("AGENT_INTERNAL_TOKEN") or "",
         "findings": ids,
         "cases": cases,
+        "run_id": run_id,
         "hide_external_was": original,  # put back after pass 2
         "display": display,
         "password_display": password,
@@ -569,6 +632,9 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
     pool = {
         "finding_id": list(seeded["findings"].values()),
         "case_id": list(seeded["cases"].values()),
+        "run_id": [seeded["run_id"]],
+        "ref": ["r1"],
+        "seq": ["1"],
     }
     out = [path]
     for name in names:
@@ -808,6 +874,88 @@ def written(seeded: dict, session: str, errors: list) -> None:
         data.get_finding(fid).title == odd,
         "an alert's pseudonym-shaped title was resolved",
     )
+
+
+def steered(seeded: dict, session: str, errors: list) -> None:
+    """The person reads and steers a run on the open case (#7129). The values its
+    ledger alone names are pseudonyms in every read; a directive naming one is
+    queued with the real value, one naming nothing on the run is refused, and the
+    holder (the case owner) reads and writes real values."""
+    from sqlalchemy import text
+
+    from core.auth.hidden_identities import token
+    from core.memory.entity_keys import entity_key
+    from core.storage.unit_of_work import unit_of_work
+
+    run, real = seeded["run_id"], "ledger-only-host-88"
+    ledger = [real, "ledger_only_user"]
+    base = f"/api/workflows/runs/{run}"
+    pseudonym = f"HOST-{token(entity_key('host', real))}"
+
+    # The run's own reads: hidden for the person, by session or token; real for the holder.
+    for who, tok in (
+        ("session", session),
+        ("API token", seeded["api_token"]),
+        ("holder", seeded["holder"]),
+    ):
+        for path in (base, f"{base}/calls/r1", f"/api/v1/agent-runs/{run}"):
+            code, body = call("GET", path, tok)
+            shown = leaked(body, ledger)
+            if code != 200:
+                errors.append(
+                    f"run: {who} GET {path} answered HTTP {code}: {body[:200]}"
+                )
+            elif who != "holder" and shown:
+                errors.append(f"run: {who} GET {path} shows {shown}")
+        code, body = call("GET", f"{base}/calls/r1", tok)
+        if who == "holder" and not leaked(body, ledger):
+            errors.append("run: the holder's call read does not show the real values")
+        if who != "holder" and not PSEUDONYM.search(body):
+            errors.append(
+                f"run: {who}'s call read holds no pseudonym: nothing was hidden"
+            )
+
+    def steer(tok: str, words: str, fields=None):
+        body = {"kind": "note", "text": words, **({"fields": fields} if fields else {})}
+        return call("POST", f"/api/v1/agent-runs/{run}/directives", tok, body=body)
+
+    def queued() -> str:
+        with unit_of_work() as db:
+            rows = db.execute(
+                text(
+                    "SELECT payload::text FROM agent_directives WHERE run_id = CAST(:r AS uuid)"
+                ),
+                {"r": run},
+            ).all()
+        return "\n".join(r[0] for r in rows)
+
+    code, body = steer(
+        session, f"check {pseudonym} again", {"entity_key": f"host:{pseudonym}"}
+    )
+    held = queued()
+    if code != 202:
+        errors.append(
+            f"run: a directive naming {pseudonym} was refused: HTTP {code} {body[:200]}"
+        )
+    elif (
+        f"check {real} again" not in held
+        or f"host:{real}" not in held
+        or pseudonym in held
+    ):
+        errors.append(
+            f"run: the directive did not reach the queue with {real!r}: {held[:300]}"
+        )
+    nobody = f"HOST-{token(entity_key('host', 'no-such-host-1'))}"
+    code, body = steer(session, f"check {nobody}")
+    if code != 400 or nobody in queued():
+        errors.append(
+            f"run: a directive naming {nobody} (nothing on the run) was not refused: HTTP {code} {body[:200]}"
+        )
+    code, body = steer(seeded["holder"], f"check {real} directly")
+    if code != 202 or f"check {real} directly" not in queued():
+        errors.append(
+            f"run: the holder's directive was not queued as typed: HTTP {code} {body[:200]}"
+        )
 
 
 def mcp_call(token_: str, name: str, args: dict):
@@ -1065,6 +1213,9 @@ def inside(routes: list) -> int:
     before = len(errors)
     written(seeded, session, errors)
     print(f"written: {len(errors) - before} problems", flush=True)
+    before = len(errors)
+    steered(seeded, session, errors)
+    print(f"run: {len(errors) - before} problems", flush=True)
 
     skipped = ""
     if not has_setting():
