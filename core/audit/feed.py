@@ -329,9 +329,11 @@ def _hidden_rows(rows: list[dict]) -> list[dict]:
     except Exception:  # noqa: BLE001 - retry per field, and per payload key
         done = [
             {
-                k: {a: _unchecked(b) for a, b in v.items()}
-                if k == "payload" and isinstance(v, dict)
-                else _unchecked(v)
+                k: (
+                    {a: _unchecked(b) for a, b in v.items()}
+                    if k == "payload" and isinstance(v, dict)
+                    else _unchecked(v)
+                )
                 for k, v in part.items()
             }
             for part in parts
