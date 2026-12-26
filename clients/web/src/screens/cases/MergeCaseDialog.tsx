@@ -9,6 +9,7 @@ import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import { useAuth } from '../../contexts/AuthContext'
 import { inputCls } from './CaseSections'
 import { caseClosed, errorDetail, refusedText } from './caseFormat'
+import { ConclusionQuestion, choiceNeeded, type ConclusionChoice } from './MergeConclusions'
 
 const SHOWN = 15 // per read: the open cases and the closed ones are read apart
 const DEBOUNCE_MS = 250
@@ -71,6 +72,12 @@ export function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMe
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const checking = useRef<AbortController | null>(null)
+  // Which conclusion stands on the target, asked only when the server says so (#7168).
+  const [question, setQuestion] = useState<ReturnType<typeof choiceNeeded>>(null)
+  const [choice, setChoice] = useState<ConclusionChoice | null>(null)
+  const [choiceWhy, setChoiceWhy] = useState('')
+  const [choiceErr, setChoiceErr] = useState('')
+  const clearQuestion = () => { setQuestion(null); setChoice(null); setChoiceWhy(''); setChoiceErr('') }
 
   useEffect(() => {
     if (!open) return
@@ -79,6 +86,7 @@ export function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMe
     setWhy('')
     setWhyErr('')
     setErr('')
+    clearQuestion()
   }, [open])
 
   // Search by ID or title: open and closed cases are read apart (the list leaves closed ones out unless asked).
@@ -117,6 +125,7 @@ export function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMe
     const ctl = new AbortController()
     checking.current = ctl
     setErr('')
+    clearQuestion()
     setChosen({ state: 'checking', id: start.id })
     try {
       const found = await followMerges(start, ctl.signal)
@@ -136,15 +145,28 @@ export function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMe
     const { target } = chosen
     const reason = why.trim()
     if (target.closed && !reason) { setWhyErr(REOPEN_REASON_REQUIRED); return }
+    if (question && !choice) { setChoiceErr('Choose which conclusion stands.'); return }
+    if (question && !choiceWhy.trim()) { setChoiceErr('Say why: your choice needs a reason.'); return }
     setBusy(true)
     setErr('')
+    setChoiceErr('')
     try {
-      await casesApi.merge(target.id, c.id, target.closed ? reason : undefined)
+      await casesApi.merge(
+        target.id,
+        c.id,
+        target.closed ? reason : undefined,
+        question && choice ? { conclusion_choice: choice, conclusion_reason: choiceWhy.trim() } : undefined,
+      )
       onMerged()
       onClose()
     } catch (e) {
       const shut = caseClosed(e)
-      if (shut?.merged_into) {
+      const asked = choiceNeeded(e)
+      if (asked) {
+        // Asked instead of failing: the refusal carries both conclusions; a second ask keeps what was typed.
+        if (question) setChoiceErr(errorDetail(e, 'Choose which conclusion stands.'))
+        setQuestion(asked)
+      } else if (shut?.merged_into) {
         // Merged away since the search, or its link is one this person can't read: the server names where it went.
         const home = shut.merged_into
         try {
@@ -242,11 +264,24 @@ export function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMe
             )}
           </div>
         )}
+        {ready && question && c && (
+          <ConclusionQuestion
+            refusal={question}
+            source={c.id}
+            target={ready.target.id}
+            choice={choice}
+            reason={choiceWhy}
+            error={choiceErr}
+            busy={busy}
+            onChoice={(next) => { setChoice(next); setChoiceErr('') }}
+            onReason={(next) => { setChoiceWhy(next); setChoiceErr('') }}
+          />
+        )}
         {err && <div role="alert" className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn primary" onClick={() => void submit()} disabled={busy || !ready}>
-            {busy ? 'Merging…' : ready?.target.closed ? 'Reopen and merge' : 'Merge case'}
+            {busy ? 'Merging…' : question ? 'Choose and merge' : ready?.target.closed ? 'Reopen and merge' : 'Merge case'}
           </button>
         </div>
       </div>
