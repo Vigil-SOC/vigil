@@ -995,31 +995,9 @@ class ApprovalService:
             stmt = stmt.where(ApprovalActionRow.status.in_([s.value for s in statuses]))
         if workflow_run_id:
             stmt = stmt.where(ApprovalActionRow.workflow_run_id == workflow_run_id)
-        params = ApprovalActionRow.parameters
-        stmt = stmt.where(
-            or_(
-                params["case_ids"].contains([case_id]),
-                params["case_id"].astext == case_id,
-                ApprovalActionRow.workflow_run_id.in_(
-                    select(WorkflowRun.run_id).where(
-                        WorkflowRun.trigger_context["case_id"].astext == case_id
-                    )
-                ),
-                params["investigation_id"].astext.in_(
-                    select(Investigation.investigation_id).where(
-                        Investigation.case_id == case_id
-                    )
-                ),
-                # An alert of the action's is on this case.
-                text(
-                    "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
-                    "CASE WHEN jsonb_typeof(approval_actions.evidence) = 'array' "
-                    "THEN approval_actions.evidence ELSE '[]'::jsonb END) AS e(v) "
-                    "JOIN case_findings cf ON cf.finding_id = e.v "
-                    "WHERE cf.case_id = :case_id)"
-                ).bindparams(case_id=case_id),
-            )
-        ).order_by(ApprovalActionRow.created_at.desc())
+        stmt = stmt.where(_may_name_case(case_id)).order_by(
+            ApprovalActionRow.created_at.desc()
+        )
         with get_db_manager().session_scope() as session:
             candidates = [
                 _row_to_pending(r) for r in session.execute(stmt).scalars().all()
@@ -2214,6 +2192,35 @@ def proposal_case_ids(params: Any) -> List[str]:
             return list(dict.fromkeys(ids))
     direct = _text_id(params.get("case_id"))
     return [direct] if direct else []
+
+
+def _may_name_case(case_id: str):
+    """The SQL clause for the rows that could link to ``case_id`` by any of its
+    links: its own case list, a case, the run's, the investigation's, or an alert.
+    ``_case_ids_for_action`` decides among them in Python."""
+    params = ApprovalActionRow.parameters
+    return or_(
+        params["case_ids"].contains([case_id]),
+        params["case_id"].astext == case_id,
+        ApprovalActionRow.workflow_run_id.in_(
+            select(WorkflowRun.run_id).where(
+                WorkflowRun.trigger_context["case_id"].astext == case_id
+            )
+        ),
+        params["investigation_id"].astext.in_(
+            select(Investigation.investigation_id).where(
+                Investigation.case_id == case_id
+            )
+        ),
+        # An alert of the action's is on this case.
+        text(
+            "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+            "CASE WHEN jsonb_typeof(approval_actions.evidence) = 'array' "
+            "THEN approval_actions.evidence ELSE '[]'::jsonb END) AS e(v) "
+            "JOIN case_findings cf ON cf.finding_id = e.v "
+            "WHERE cf.case_id = :case_id)"
+        ).bindparams(case_id=case_id),
+    )
 
 
 def _case_ids_for_action(
@@ -6217,19 +6224,20 @@ def reparent_for_merge(
     return len(moved)
 
 
-def reparent_timed_for_merge(session, source_case_id: str, target_case_id: str) -> int:
-    """Move the carried-out acts with an end time that name the merged-away case,
-    however they are tied to it (cases, run or investigation), onto the case that
-    survives: a merge says the incident goes on, so closing the source must not
-    end them. Whether they then end is the close rule's: once every case they
-    name is closed. In the caller's transaction; returns how many moved."""
+def reparent_acts_for_merge(session, source_case_id: str, target_case_id: str) -> int:
+    """Move every act that names the merged-away case and is not pending, timed or
+    not, however it is tied to it (cases, run or investigation), onto the case that
+    survives: a merge says the incident goes on, so the act is seen and released
+    there, and closing the source must not end a timed one. Whether a timed act
+    then ends is the close rule's; one with no end time stays in force. Pending
+    asks are ``reparent_for_merge``'s. In the caller's transaction; returns how
+    many moved."""
     candidates = [
         _row_to_pending(row)
         for row in session.execute(
             select(ApprovalActionRow)
-            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
-            .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
-            .where(ApprovalActionRow.parameters["ended"].astext.is_(None))
+            .where(ApprovalActionRow.status != ActionStatus.PENDING.value)
+            .where(_may_name_case(source_case_id))
         ).scalars()
     ]
     lookups = _case_lookups(candidates, session)[:3]
@@ -6241,9 +6249,11 @@ def reparent_timed_for_merge(session, source_case_id: str, target_case_id: str) 
     by_id = {a.action_id: a for a in candidates}
     moved = 0
     for row in _locked(session, named):
-        if row.status != ActionStatus.EXECUTED.value:
+        if row.status == ActionStatus.PENDING.value:
             continue
         cases = _case_ids_for_action(by_id[row.action_id], *lookups)
+        if source_case_id not in cases:
+            continue
         cases = [target_case_id if one == source_case_id else one for one in cases]
         new = dict(row.parameters or {})
         new.pop("case_id", None)
