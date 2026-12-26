@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique, WeakLinkSource, WeakNext, WeakPoint, WeakPoints, WeakRoute } from '../../services/api'
 import { UtcTime } from '../../shared/UtcTime'
+import { relativeTime } from '../settings/integrationHealth'
 import { useAuth } from '../../contexts/AuthContext'
 import { RunModal } from '../workflows/WorkflowsScreen'
 import { BlockLines, countsText, layerName, plural } from './CoverageByLayer'
@@ -112,7 +113,7 @@ const restrictedSteps = (b: Body) => new Set(
 
 const ROUTE: Record<WeakRoute, string> = { crown_jewel: 'crown jewel', administrator: 'administrator', dependency: 'dependency', zone: 'zone' }
 const HUNT_WF = { id: 'threat-hunt', name: 'Threat hunt', huntLike: true, runKind: 'hunt' }
-const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Site traffic' }
+const SOURCE_NAME: Record<string, string> = { weaknesses: 'Proven weaknesses', day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Site traffic' }
 const owned = (o: string[] | string) => (Array.isArray(o) ? `owner ${o.join(', ')}` : o)
 const TITLE: Record<string, string> = {
   new_undeclared_admin: 'New undeclared admin access',
@@ -135,7 +136,8 @@ function weakTitle(w: Partial<WeakPoint>): string {
   if (w.kind === 'sensor') return w.blind_spot ? 'Declared blind spot' : 'Silent sensor'
   if (w.kind === 'flaw') return `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}`
   if (w.kind === 'failing_cloud_control') return `Failing cloud control${w.severity ? `, ${w.severity.toLowerCase()}` : ''}`
-  return TITLE[w.kind ?? ''] ?? (w.state ? RESULT[w.state].label : w.kind ?? '')
+  if (w.kind === 'proven_weakness') return `Proven weakness: ${w.title || w.weakness_id}`
+  return TITLE[w.kind ?? ''] ?? (w.state ? RESULT[w.state as PathResult].label : w.kind ?? '')
 }
 
 /** One source's days and first and last seen; each source said apart, never added. */
@@ -159,12 +161,14 @@ function TrafficFacts({ w }: { w: Partial<WeakPoint> }) {
 }
 
 /** The one next step, offered: a hunt opens the hunt start prefilled; a test reads as the view gives it. */
-function NextStep({ next, onHunt }: { next?: WeakNext | null; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void }) {
+function NextStep({ next, onHunt, own }: { next?: WeakNext | null; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void; own?: boolean }) {
   if (next?.case) {
     const c = next.case
+    // A proven weakness's own Case; a cloud control's is its alert's.
+    const what = own ? 'its case' : "its alert's case"
     return c.case_id
-      ? <div className="x1-muted">Next: its alert's case <Link className="de-link" to={`/cases?case=${encodeURIComponent(c.case_id)}`}>{c.title || c.case_id}</Link></div>
-      : <div className="x1-muted" title="Its alert is on a Case you can’t read: not linked">Next: its alert's case, restricted</div>
+      ? <div className="x1-muted">Next: {what} <Link className="de-link" to={`/cases?case=${encodeURIComponent(c.case_id)}`}>{c.title || c.case_id}</Link></div>
+      : <div className="x1-muted" title={`${own ? 'It' : 'Its alert'} is on a Case you can’t read: not linked`}>Next: {what}, restricted</div>
   }
   if (next?.test) {
     const t = next.test
@@ -201,7 +205,7 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
   return (
     <li className="de-cj-weak">
       <div>
-        {tested && w.state && <><Glyph r={w.state} /> </>}
+        {tested && w.state && <><Glyph r={w.state as PathResult} /> </>}
         <b>{weakTitle(w)}</b>
         {TRAFFIC_KIND.has(w.kind)
           ? <>{' from '}<span className="x1-mono">{w.entry}</span>{' over '}<span className="x1-mono">{w.service}</span></>
@@ -239,14 +243,24 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
           {w.not_alerted && <div className="x1-muted">{w.not_alerted.charAt(0).toUpperCase() + w.not_alerted.slice(1)}.</div>}
         </>
       )}
+      {w.kind === 'proven_weakness' && (
+        <>
+          <div>
+            State: <b>{w.state}</b>{w.state_at && <> since <UtcTime at={w.state_at} utc /></>}
+            {w.state_source && <span className="x1-muted"> · from <span className="x1-mono">{w.state_source}</span></span>}
+          </div>
+          {w.first_proven_at && <div className="x1-muted">First proven {relativeTime(w.first_proven_at)}</div>}
+          {w.change && <div className="x1-muted">Change: {w.change}</div>}
+        </>
+      )}
       <div className="x1-muted">
-        {w.source && <>{w.source} · </>}
-        {/* A traffic line's first day is a day, not a time. */}
-        {w.at && <>{w.at_means ?? 'on'} {w.at.length === 10 ? w.at : <UtcTime at={w.at} utc />} · </>}
+        {w.source && <>{w.kind === 'proven_weakness' ? 'Tool ' : ''}{w.source} · </>}
+        {/* A traffic line's first day is a day, not a time; a proven weakness's state line carries its date. */}
+        {w.at && w.kind !== 'proven_weakness' && <>{w.at_means ?? 'on'} {w.at.length === 10 ? w.at : <UtcTime at={w.at} utc />} · </>}
         {owned(w.owners)}
         {w.unverified_source && <> · {w.unverified_source}</>}
       </div>
-      <NextStep next={w.next} onHunt={onHunt} />
+      <NextStep next={w.next} onHunt={onHunt} own={w.kind === 'proven_weakness'} />
     </li>
   )
 }

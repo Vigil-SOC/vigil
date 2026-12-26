@@ -21,6 +21,7 @@ COMBINED = "combined"
 NEW_ADMIN = "new_undeclared_admin"
 SENSOR = "sensor"
 FLAW = "flaw"
+PROVEN = "proven_weakness"
 CLOUD = "failing_cloud_control"
 NOT_CAUGHT = "tested_not_caught"
 STANDING_ADMIN = "standing_undeclared_admin"
@@ -35,6 +36,7 @@ ORDER = [
     {"kind": NEW_ADMIN, "label": "new undeclared admin access"},
     {"kind": SENSOR, "label": "silent sensor or declared blind spot"},
     {"kind": FLAW, "label": "known-exploited flaw"},
+    {"kind": PROVEN, "label": "weakness a test proved exploitable"},
     {"kind": CLOUD, "label": "failing cloud control"},
     {"kind": NOT_CAUGHT, "label": "tested and not caught"},
     {"kind": STANDING_ADMIN, "label": "standing undeclared admin access"},
@@ -85,7 +87,8 @@ SOURCE = (
     "The routes are the crown jewel, its administered_by entries, its "
     "depends_on entries, and the declared zones the newest Day 1 record's site "
     "traffic saw reaching it over admin-type access; no other link is inferred, "
-    "and a dependency gets the sensor, flaw and cloud control kinds only. Kinds "
+    "and a dependency gets the sensor, flaw, proven weakness and cloud control "
+    "kinds only. Kinds "
     "in a fixed "
     "order: (1) a silent sensor or known-exploited flaw on the crown jewel, "
     "together with undeclared admin access to it: one item that replaces and "
@@ -96,15 +99,19 @@ SOURCE = (
     "module, its date beside it; silent is not heard from within 7 days, or "
     "never heard from in that record); (4) a known-exploited flaw (the KEV "
     "store's rows per source matched through host: selectors only, ransomware "
-    "first, then newest added); (5) a failing cloud control (each tool bound "
+    "first, then newest added); (5) a weakness a test proved exploitable (the "
+    "stored weaknesses not closed whose target a host: or agent: selector "
+    "names, read now; reopened, proven, unknown, blocked, then fixed, then the "
+    "oldest first proven; its next step its Case, when it has one); (6) a "
+    "failing cloud control (each tool bound "
     "to failing_controls, under its own label, on each selector of a kind it "
     "reads, read live: a literal one exactly, one whose only * is last by "
     "prefix where the tool takes one; worst severity first, then a resource an "
     "open Finding from another source names; its next step the case of that "
-    "failure's alert, when one arrived); (6) tested and not "
-    "caught (this view's own path rows); (7) standing undeclared admin access; "
-    "(8) a count of declared blind spots on the zone end of an admin line to the "
-    "crown jewel; (9) a count of "
+    "failure's alert, when one arrived); (7) tested and not "
+    "caught (this view's own path rows); (8) standing undeclared admin access; "
+    "(9) a count of declared blind spots on the zone end of an admin line to the "
+    "crown jewel; (10) a count of "
     "techniques not tested in the last 30 days or not checked, with reasons, "
     "never read as missed. The traffic kinds read the stored traffic section of "
     "that same Day 1 record, never a traffic store: each source's days stay "
@@ -498,6 +505,184 @@ def _flaws(
     items.sort(key=lambda i: i["added"], reverse=True)
     items.sort(key=lambda i: (_route_rank(i["route"]), not i["ransomware"]))
     return items, lines
+
+
+# --- proven weaknesses: what a weakness_test tool proved (#7381, #7384) ------
+
+# Within a route: reopened first, fixed last; closed is never listed.
+_STATE_ORDER = ("reopened", "proven", "unknown", "blocked", "fixed")
+_ON_TARGET = ("host", "agent")
+
+
+def _target_selector_key(target: str) -> Optional[str]:
+    """A stored target as an Entity Key a host: or agent: selector matches."""
+    from core.response.emulation import AGENT_KEY, target_key
+
+    key = target_key(target)
+    if not key:
+        return None
+    return key if key.startswith(AGENT_KEY) else f"host:{key}"
+
+
+def _proven(
+    routes: List[Tuple[str, str, List[str]]], allowed: bool, not_checked: list
+) -> Tuple[List[dict], List[Dict[str, Any]]]:
+    """One item per (route, stored weakness not closed) whose target a host: or
+    agent: selector of the route names; one read for every route. Nothing stored."""
+    from sqlalchemy import text
+
+    from core import site
+    from core.auth.permissions import may_read_case
+    from core.detections.weaknesses import _iso
+    from core.integrations import bindings
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+    from core.time import utcnow
+
+    what = "proven weaknesses"
+    if not allowed:
+        not_checked.append(
+            {"kind": PROVEN, "what": what, "since": None, "reason": NEEDS}
+        )
+        return [], [
+            {
+                "source": "weaknesses",
+                "label": "Proven weaknesses",
+                "read_at": None,
+                "state": NEEDS,
+            }
+        ]
+    wanted = [
+        (route, entry, s.lower())
+        for route, entry, sel in routes
+        for s in sel
+        if s.partition(":")[0] in _ON_TARGET
+    ]
+    try:
+        tools = sorted(b.tool for b in bindings.tools_for(bindings.WEAKNESS_TEST))
+        bound = (
+            f"bound test tools: {', '.join(tools)}"
+            if tools
+            else "no tool is bound to weakness_test"
+        )
+        now = f"{utcnow().isoformat(timespec='seconds')}Z"
+        rows: List[Any] = []
+        cases: Dict[str, Dict[str, Any]] = {}
+        if wanted:
+            # Narrowed in SQL by exact value or the text before a selector's first *;
+            # each row is then matched to its routes as the selector reads.
+            exact, prefixes = set(), set()
+            for _r, _e, s in wanted:
+                kind, _, value = s.partition(":")
+                head = f"{kind}:" if kind == "agent" else ""
+                if "*" in value:
+                    pre = (head + value.split("*", 1)[0]).replace("\\", "\\\\")
+                    prefixes.add(pre.replace("%", "\\%").replace("_", "\\_") + "%")
+                else:
+                    exact.add(head + value)
+            with unit_of_work() as session:
+                rows = (
+                    session.execute(
+                        text("""
+                        SELECT id, tool, weakness_id, target, title, change, state,
+                               history, case_id, first_proven_at
+                        FROM public.weaknesses
+                        WHERE state <> 'closed'
+                          AND (lower(target) = ANY(:exact)
+                               OR lower(target) LIKE ANY(:prefixes))
+                    """),
+                        {"exact": list(exact), "prefixes": list(prefixes)},
+                    )
+                    .mappings()
+                    .all()
+                )
+                ids = {r["case_id"] for r in rows if r["case_id"]}
+                for case in (
+                    session.query(Case).filter(Case.case_id.in_(ids)) if ids else []
+                ):
+                    # A Case the reader cannot read is withheld, as _alerts does.
+                    cases[case.case_id] = (
+                        {"case_id": case.case_id, "title": case.title}
+                        if may_read_case(case)
+                        else {"case_id": None, "restricted": True}
+                    )
+    except Exception as exc:  # noqa: BLE001 - said, never read as none proven
+        logger.error("Weak points: weaknesses not read: %s", type(exc).__name__)
+        not_checked.append(
+            {
+                "kind": PROVEN,
+                "what": what,
+                "since": None,
+                "reason": f"stored weaknesses could not be read: {type(exc).__name__}",
+            }
+        )
+        return [], [
+            {
+                "source": "weaknesses",
+                "label": "Proven weaknesses",
+                "read_at": None,
+                "state": "could not be read",
+            }
+        ]
+    items: List[dict] = []
+    for r in rows:
+        key = _target_selector_key(r["target"])
+        if key is None:
+            continue
+        history = r["history"] if isinstance(r["history"], list) else []
+        last = history[-1] if history and isinstance(history[-1], dict) else {}
+        first = _iso(r["first_proven_at"])
+        seen = set()
+        for route, entry, s in wanted:
+            if (route, entry) in seen or not site.selector_matches(s, key):
+                continue
+            seen.add((route, entry))
+            items.append(
+                {
+                    "kind": PROVEN,
+                    "route": route,
+                    "entry": entry,
+                    "selector": s,
+                    "target": r["target"],
+                    "weakness_id": r["weakness_id"],
+                    "title": r["title"],
+                    "state": r["state"],
+                    "state_at": last.get("at"),
+                    "state_source": last.get("source"),
+                    "first_proven_at": first,
+                    "tool": r["tool"],
+                    "source": r["tool"],
+                    "at": last.get("at") or first,
+                    "at_means": r["state"] if last.get("at") else "first proven",
+                    "evidence": f"Proven exploitable on {r['target']}; "
+                    f"the tool's id for it is {r['weakness_id']}",
+                    **({"change": r["change"]} if r["change"] else {}),
+                    **(
+                        {"next": {"case": cases[r["case_id"]]}}
+                        if r["case_id"] in cases
+                        else {}
+                    ),
+                }
+            )
+    items.sort(
+        key=lambda i: (
+            _route_rank(i["route"]),
+            (
+                _STATE_ORDER.index(i["state"])
+                if i["state"] in _STATE_ORDER
+                else len(_STATE_ORDER)
+            ),
+            i["first_proven_at"] or "",
+        )
+    )
+    return items, [
+        {
+            "source": "weaknesses",
+            "label": "Proven weaknesses",
+            "read_at": now,
+            "state": f"read; {bound}",
+        }
+    ]
 
 
 # --- failing cloud controls: every bound tool, read live (#6586, #6709) ------
@@ -1137,6 +1322,7 @@ def read(body: Dict[str, Any], flaws: bool = True, loop: Any = None) -> Dict[str
         jewel, routes, not_checked, record
     )
     flaw, kev_lines = _flaws(routes, flaws, not_checked)
+    proven, proven_lines = _proven(routes, flaws, not_checked)
     cloud, cloud_lines = _cloud(routes, flaws, not_checked, loop)
     missed, untested, strong = _paths(body, COULD_NOT_READ)
     undeclared, second_hop, zone_owners, traffic_lines = _traffic(
@@ -1165,7 +1351,8 @@ def read(body: Dict[str, Any], flaws: bool = True, loop: Any = None) -> Dict[str
         # A silent entry's other items, and a path whose target (the crown jewel) is silent.
         on_path = item["kind"] in (NOT_CAUGHT, NOT_TESTED, "tested_and_caught")
         # A control a posture tool reports does not hang on a sensor.
-        if item["kind"] not in (SENSOR, COMBINED, CLOUD) and (
+        # Nor does a weakness a test proved.
+        if item["kind"] not in (SENSOR, COMBINED, CLOUD, PROVEN) and (
             entry in silent or (on_path and jewel["name"] in silent)
         ):
             item["unverified"] = UNVERIFIED
@@ -1317,6 +1504,7 @@ def read(body: Dict[str, Any], flaws: bool = True, loop: Any = None) -> Dict[str
             *_newest_first(new_admin),
             *_newest_first(sensor),
             *flaw,
+            *proven,
             *cloud,
             *_newest_first(missed),
             *_newest_first(standing),
@@ -1338,6 +1526,7 @@ def read(body: Dict[str, Any], flaws: bool = True, loop: Any = None) -> Dict[str
         "sources": [
             day1,
             *kev_lines,
+            *proven_lines,
             *cloud_lines,
             paths_line,
             *traffic_lines,
