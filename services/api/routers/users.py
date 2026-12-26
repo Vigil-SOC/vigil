@@ -73,6 +73,7 @@ from core.auth.permissions import (
     STEP_UP,
     builtin_diff,
     case_read_clause,
+    covered,
     deny_unless,
     missing_permission,
     require_person_permission,
@@ -695,6 +696,7 @@ class Person(BaseModel):
 
 
 @router.get("/people", response_model=list[Person])
+@covered  # operators' names stay clear for a hidden-identity role
 def list_people(
     session: UnitOfWorkSession,
     current_user: Annotated[

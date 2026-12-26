@@ -2,9 +2,9 @@
 
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import HIDE_SCOPE_KEY, covered, permission_gate
 from core.detections.tools import get_security_detection_tools
 from core.routing import Auth, RouterMeta
 from core.storage.database_data_service import DatabaseDataService
@@ -17,6 +17,11 @@ from core.threat_intel.mitre_lookup import (
 )
 from core.threat_intel.occurrence_rollup import findings_in_window
 from core.threat_intel.occurrence_rollup import occurrence_rollup as _occurrence_rollup
+
+COVERAGE_HIDDEN = (
+    "A run's coverage evidence is off for hidden-identity roles: it quotes "
+    "tool output that names real values. The technique counts are unchanged"
+)
 
 router = APIRouter()
 router.dependencies.append(permission_gate("findings.read"))
@@ -39,7 +44,10 @@ def occurrence_rollup(min_confidence: float = 0.0, time_range: str = "all"):
 
 
 @router.get("/techniques/rollup")
+# hides=True: counts only, but it lets the run branch below tell a hidden caller.
+@covered(hides=True)
 async def get_technique_rollup(
+    request: Request,
     min_confidence: float = 0.0,
     time_range: str = Query("all", pattern="^(24h|7d|30d|all)$"),
     run_id: Optional[str] = None,
@@ -63,6 +71,9 @@ async def get_technique_rollup(
         layer verdicts and missed-step evidence when a run is selected.
     """
     if run_id:
+        # A run's coverage evidence quotes its tool output, which has no field to hide by.
+        if request.scope.get(HIDE_SCOPE_KEY):
+            raise HTTPException(status_code=403, detail=COVERAGE_HIDDEN)
         return await _coverage_rollup(run_id)
     return occurrence_rollup(min_confidence=min_confidence, time_range=time_range)
 
@@ -92,6 +103,7 @@ async def _coverage_rollup(run_id: str) -> dict:
 
 
 @router.get("/techniques/{technique_id}/findings")
+@covered(hides=True)
 def get_findings_by_technique(
     technique_id: str,
     min_confidence: float = 0.0,

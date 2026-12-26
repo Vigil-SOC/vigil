@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useAuth } from '../contexts/AuthContext'
 import { approvalsApi, type NeedsYouItem } from '../services/api'
 import { errorText } from './errorText'
 import { UtcTime } from './UtcTime'
@@ -28,6 +29,7 @@ function givenWords(one: Given, verb: string): string {
  * already says whether it holds and who permitted it.
  */
 export function ContainmentReview({ item, onAnswered, buttonClass, onCase = false }: { item: NeedsYouItem; onAnswered: () => void; buttonClass: string; onCase?: boolean }) {
+  const { can } = useAuth()
   const review = item.containment_review
   const [mode, setMode] = useState<Answer | null>(null)
   const [reason, setReason] = useState('')
@@ -89,7 +91,7 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
           {first.answer !== 'release' && first.set ? <> (<UtcTime at={first.set} utc />)</> : null}, “{first.reason}”. Nothing was changed.
         </p>
       )}
-      {review.can_answer && !first && (
+      {review.can_answer && can('post /api/approvals/{action_id}/review') && !first && (
         <div className="review-actions">
           {mode === null ? (
             <>

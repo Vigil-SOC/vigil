@@ -556,6 +556,8 @@ class Resolution:
     resolved: List[str] = field(default_factory=list)
     unresolved: List[str] = field(default_factory=list)
     ambiguous: List[str] = field(default_factory=list)
+    # What each resolved pseudonym stands for: (kind, real value, Entity Key).
+    entities: List[Tuple[str, str, str]] = field(default_factory=list)
 
 
 def _strings(node: Any) -> Iterator[str]:
@@ -598,6 +600,14 @@ class Resolver:
 
     def text(self, text: Optional[str]) -> Optional[str]:
         return self(text).text
+
+    def entity(self, pseudonym: str) -> Optional[Tuple[str, str, str]]:
+        """What one bare pseudonym stands for among this record's own values, as
+        (kind, real value, Entity Key). None when it is made up, from another
+        record, ambiguous, or anything but a single pseudonym: all one answer."""
+        res = self(pseudonym.strip())
+        one = len(res.entities) == 1 and not (res.unresolved or res.ambiguous)
+        return res.entities[0] if one and _SHAPE.fullmatch(pseudonym.strip()) else None
 
     def __call__(self, text: Optional[str]) -> Resolution:
         res = Resolution(text)
@@ -716,8 +726,11 @@ class Resolver:
         found = (self._pool or {}).get((group, token, domain), {})
         attr = m.groupdict().get("attr")
         if len(found) == 1 and next(iter(found.values()))[0] == prefix:
-            _, real, shown = next(iter(found.values()))
+            key, (_, real, shown) = next(iter(found.items()))
             res.resolved.append(name)
+            res.entities.append(
+                (prefix.lower(), real, entity_key("ip", real) if group == "I" else key)
+            )
             # A label an earlier save put on this token goes: it resolves now.
             if attr == _LABEL:
                 typed = typed[: -len(_LABEL)]

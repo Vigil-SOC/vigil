@@ -2638,7 +2638,7 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  // Not offered when its read is refused (a role that hides identities, #6997).
+  // Not offered when its read is refused; a hidden-identity role reads it hidden, and its Release/Run again stay can()-gated.
   const containBlock = can('get /api/approvals') ? (
     <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => void loadNeeds()} />
   ) : null

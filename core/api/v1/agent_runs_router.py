@@ -8,6 +8,7 @@ import logging
 import uuid
 from typing import Any, Dict, Optional
 
+import anyio.from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -38,10 +39,11 @@ from core.agents.queue import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, covered, permission_gate
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.workflows.enablement import disabled_message, is_enabled
+from core.workflows.hidden_run import hide_run_reply, resolve_typed
 from core.workflows.hypothesis_subjects import SubjectsRefused
 from core.workflows.redecision_hold import NOT_STARTED_HERE, WORKFLOW_ID
 from core.workflows.run_status import FINISHED_RUN_STATUSES
@@ -139,6 +141,7 @@ class RunListResponse(BaseModel):
 # List agent runs newest-first from workflow_runs (filtered to source=agent);
 # per-run detail is GET /{run_id}, which reads the ledger. See README.
 @router.get("", response_model=RunListResponse)
+@covered(hides=True)
 def list_runs(
     status: Optional[str] = None,
     limit: int = 50,
@@ -343,7 +346,10 @@ def _begin_run_row(
 @router.get(
     "/{run_id}", dependencies=RUN_CONTENT_GATES, response_model=RunStatusResponse
 )
-def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
+@covered(hides=True)
+def get_run(
+    run_id: str, session: UnitOfWorkSession, request: Request
+) -> RunStatusResponse:
     # Canonical form: workflow_runs.run_id is text, so the compare there is exact.
     try:
         run_id = str(uuid.UUID(run_id))
@@ -351,6 +357,8 @@ def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
         raise HTTPException(status_code=404, detail=f"no such run: {run_id}") from None
     if run_hidden(session, run_id):
         raise HTTPException(status_code=404, detail=f"no such run: {run_id}")
+    # A sync handler: the ledger read runs on the event loop that serves it.
+    anyio.from_thread.run(hide_run_reply, request, run_id)
 
     counted = session.execute(
         text(
@@ -431,9 +439,11 @@ class DirectiveResponse(BaseModel):
     response_model=DirectiveResponse,
     status_code=202,
 )
+@covered(hides=True)
 def queue_directive(
     run_id: str,
     body: DirectiveRequest,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ) -> DirectiveResponse:
@@ -451,14 +461,24 @@ def queue_directive(
     refuse_unpermitted(
         session, run_id, body.kind, body.fields, current_user.user_id, principal
     )
+    # A hidden person writes pseudonyms: the run is told the real values, or the
+    # directive is refused when one names nothing on the run.
+    fields = dict(body.fields) if body.fields else body.fields
+    typed = {"text": body.text}
+    if fields and isinstance(fields.get("entity_key"), str):
+        typed["entity_key"] = fields["entity_key"]
+    typed = anyio.from_thread.run(resolve_typed, request, run_id, typed)
+    if "entity_key" in typed:
+        fields["entity_key"] = typed["entity_key"]
+    text_ = typed["text"] or ""
     try:
         directive = enqueue_directive(
             session,
             run_id=run_id,
             kind=body.kind,
-            body=body.text,
+            body=text_,
             actor=current_user.username,
-            fields=body.fields,
+            fields=fields,
             actor_principal_id=principal,
         )
     except UnknownRun as exc:
@@ -475,7 +495,7 @@ def queue_directive(
     if body.kind == "abort":
         from core.workflows.run_cancel import withdraw_on_stop
 
-        withdraw_on_stop(run_id, current_user.username, body.text)
+        withdraw_on_stop(run_id, current_user.username, text_)
 
     return DirectiveResponse(
         directive_id=directive["directive_id"],

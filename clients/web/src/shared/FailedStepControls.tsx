@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useAuth } from '../contexts/AuthContext'
 import { approvalsApi, type NeedsYouItem } from '../services/api'
 import { errorText } from './errorText'
 
@@ -14,6 +15,7 @@ export function FailedStepControls({
   variant: 'home' | 'case'
   onChanged: () => void
 }) {
+  const { can } = useAuth()
   const [busy, setBusy] = useState(false)
   const [dealing, setDealing] = useState(false)
   const [why, setWhy] = useState('')
@@ -27,7 +29,8 @@ export function FailedStepControls({
   if (item.closed_case) {
     return <p className={noteClass}>Its case is closed: answering a step there comes later.</p>
   }
-  if (!item.can_decide) return null
+  // the answers go to routes a hidden-identity person is refused: not offered
+  if (!item.can_decide || !can('post /api/approvals/{action_id}/dealt-with')) return null
 
   const run = async (call: () => Promise<string | void>) => {
     setBusy(true)

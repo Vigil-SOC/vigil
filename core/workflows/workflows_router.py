@@ -33,7 +33,7 @@ from core.agents.run_limits import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, covered, permission_gate
 from core.config import get_settings
 from core.deps import (
     provide_custom_workflows,
@@ -62,6 +62,7 @@ from core.workflows.handoff_cases import (
     resolve_narrative,
     resolve_projection,
 )
+from core.workflows.hidden_run import hide_run_reply, resolve_typed
 from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
 from core.workflows.workflow_ai_generator import WorkflowAIGenerator
@@ -793,8 +794,10 @@ def _stamp_rated_status(
 
 
 @router.get("/workflows/runs/{run_id}", dependencies=_RUN_READ)
+@covered(hides=True)
 async def get_workflow_run(
     run_id: str,
+    http: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -814,6 +817,7 @@ async def get_workflow_run(
     row = run_service.get_run(run_id, readable=True)
     if not row:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    await hide_run_reply(http, run_id)
     row["phases"] = run_service.list_phases(run_id)
     _stamp_rated_status(run_service, [row])
     # Whether the signed-in person may stop it, by the rule the stop routes apply.
@@ -841,9 +845,11 @@ async def get_workflow_run(
 
 
 @router.post("/workflows/runs/{run_id}/cancel")
+@covered(hides=True)
 async def cancel_workflow_run(
     run_id: str,
     request: WorkflowRunCancelRequest,
+    http: Request,
     session: UnitOfWorkSession,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
     current_user: User = Depends(get_current_user),
@@ -866,6 +872,11 @@ async def cancel_workflow_run(
             status_code=409,
             detail=f"Run {run_id} has already finished (status={run.get('status')})",
         )
+    # A hidden person's reason names pseudonyms: the run gets the real values.
+    await hide_run_reply(http, run_id)
+    request.reason = (await resolve_typed(http, run_id, {"reason": request.reason}))[
+        "reason"
+    ] or ""
 
     # Ask the run to stop: the abort lets a hunt settle itself and write a report, and
     # the supervision pass ends one that cannot. The row finishes when the run's ending
@@ -891,8 +902,10 @@ async def cancel_workflow_run(
 
 
 @router.post("/workflows/runs/{run_id}/narrate", dependencies=[*_CHAT, *_RUN_READ])
+@covered(hides=True)
 async def narrate_workflow_run(
     run_id: str,
+    http: Request,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
 ):
     """Write a fresh account of ``run_id`` from its ledger.
@@ -905,6 +918,7 @@ async def narrate_workflow_run(
 
     if not run_service.get_run(run_id, readable=True):
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    await hide_run_reply(http, run_id)
     if run_id in _narrating:
         raise HTTPException(
             status_code=409,
@@ -925,8 +939,10 @@ async def narrate_workflow_run(
 
 
 @router.get("/workflows/runs/{run_id}/replay", dependencies=_RUN_READ)
+@covered(hides=True)
 async def replay_workflow_run(
     run_id: str,
+    http: Request,
     decision_id: Optional[str] = None,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
 ):
@@ -938,6 +954,7 @@ async def replay_workflow_run(
     """
     if not run_service.get_run(run_id, readable=True):
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    await hide_run_reply(http, run_id)
     try:
         report = await read_replay(run_id, decision_id)
     except Exception as exc:  # noqa: BLE001 — the operator is owed the reason
@@ -951,8 +968,10 @@ async def replay_workflow_run(
 
 
 @router.get("/workflows/runs/{run_id}/calls/{ref}", dependencies=_RUN_READ)
+@covered(hides=True)
 async def read_workflow_run_call(
     run_id: str,
+    http: Request,
     ref: str = Path(..., pattern=r"^r\d+$"),
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
 ):
@@ -963,6 +982,7 @@ async def read_workflow_run_call(
     """
     if not run_service.get_run(run_id, readable=True):
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    await hide_run_reply(http, run_id)
     try:
         call = await read_call(run_id, ref)
     except Exception as exc:  # noqa: BLE001 — logged; the reader gets a fixed message
@@ -976,8 +996,10 @@ async def read_workflow_run_call(
 
 
 @router.get("/workflows/runs/{run_id}/frames/{seq}", dependencies=_RUN_READ)
+@covered(hides=True)
 async def read_workflow_run_frame(
     run_id: str,
+    http: Request,
     seq: int = Path(..., ge=0, le=2**31 - 1),
     ledger: Optional[str] = Query(
         None,
@@ -993,6 +1015,7 @@ async def read_workflow_run_frame(
     """
     if not run_service.get_run(run_id, readable=True):
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    await hide_run_reply(http, run_id)
     try:
         frame = await read_frame(run_id, seq, ledger)
     except Exception as exc:  # noqa: BLE001 — logged; the reader gets a fixed message
@@ -1005,7 +1028,9 @@ async def read_workflow_run_frame(
     return frame
 
 
+# Counts and the first broken seq: no identity values.
 @router.get("/workflows/runs/{run_id}/verify", dependencies=_RUN_READ)
+@covered
 async def verify_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
