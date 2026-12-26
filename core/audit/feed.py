@@ -39,6 +39,7 @@ import httpx
 from sqlalchemy import text
 
 from core.audit import narrow, retention, trail
+from core.auth import hidden_identities
 from core.config import get_settings
 from core.platform.notices import send_notices
 from core.secrets_manager import delete_secret, get_secret, set_secret
@@ -279,6 +280,72 @@ def cef(row: dict) -> bytes:
         msg = msg[: _MSG_MAX - 1] + "…"
     parts.append(f"msg={_esc(msg)}")
     return (head + " ".join(parts)).encode("utf-8")
+
+
+# What a shared channel gets hidden (#7123): the row's text fields and payload.
+# Operator names stay, so the payload's actor and acted-for person are set aside.
+_HIDDEN_FIELDS = (
+    "source_ip",
+    "operator_text",
+    "actor_text",
+    "attempted_name",
+    "personal",
+    "sentence",
+)
+_OPERATORS = (trail.ACTOR, trail.ON_BEHALF_OF)
+
+
+def _unchecked(value):
+    """``value`` hidden on its own, or the unchecked marker when that fails."""
+    try:
+        return hidden_identities.hide(value)
+    except Exception:  # noqa: BLE001 - one field never costs the event
+        return hidden_identities.UNCHECKED
+
+
+def _hidden_rows(rows: list[dict]) -> list[dict]:
+    """Copies of ``rows`` as a shared channel gets them, when the setting is on.
+
+    Delivery only: the trail and its stored rows are never rewritten, so the
+    delivered ``entry_hash`` is still the stored one and a hidden event does not
+    re-verify downstream. Run before ``cef`` cuts ``msg``, so a value is not cut
+    in half and past the pattern. A failure never drops the event or sends the
+    raw field: that field goes as the unchecked marker."""
+    try:
+        if not hidden_identities.hide_in_shared_channels():
+            return rows
+    except Exception:  # noqa: BLE001 - an unreadable setting reads as on
+        logger.warning("audit feed hiding setting unreadable; hiding")
+    parts = []
+    for row in rows:
+        part = {k: row[k] for k in _HIDDEN_FIELDS if row.get(k) is not None}
+        payload = row.get("payload")
+        if isinstance(payload, dict):
+            payload = {k: v for k, v in payload.items() if k not in _OPERATORS}
+        part["payload"] = payload
+        parts.append(part)
+    try:
+        done = hidden_identities.hide(parts)
+    except Exception:  # noqa: BLE001 - retry per field, and per payload key
+        done = [
+            {
+                k: {a: _unchecked(b) for a, b in v.items()}
+                if k == "payload" and isinstance(v, dict)
+                else _unchecked(v)
+                for k, v in part.items()
+            }
+            for part in parts
+        ]
+    out = []
+    for row, part in zip(rows, done):
+        if isinstance(row.get("payload"), dict):
+            # The operator names back, in the stored key order.
+            part["payload"] = {
+                k: part["payload"].get(k, v) if k not in _OPERATORS else v
+                for k, v in row["payload"].items()
+            }
+        out.append({**row, **part})
+    return out
 
 
 def frame(message: bytes) -> bytes:
@@ -616,7 +683,7 @@ def _send(clock: SendClock) -> None:
     if not rows:
         return
     try:
-        deliver(dest, [cef(row) for row in rows])
+        deliver(dest, [cef(row) for row in _hidden_rows(rows)])
     except Exception as exc:  # noqa: BLE001 - the next tick resends this batch
         logger.warning("audit feed send failed: %s", type(exc).__name__)
         with _tx() as session:
@@ -1096,7 +1163,8 @@ def _send_webhook(clock: SendClock) -> None:
     first, last = rows[0]["seq"], rows[-1]["seq"]
     through = max(through, last)
     try:
-        post_webhook(hook, f"vigil-audit-{first}-{last}", [cloudevent(r) for r in rows])
+        events = [cloudevent(r) for r in _hidden_rows(rows)]
+        post_webhook(hook, f"vigil-audit-{first}-{last}", events)
     except Exception as exc:  # noqa: BLE001 - the next due tick resends this batch
         logger.warning(
             "audit webhook send failed: %s; next try in %.0fs",
