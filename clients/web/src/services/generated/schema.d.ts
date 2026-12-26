@@ -22592,7 +22592,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "run" | "step" | "alerts" | "keep_open" | "unchecked";
+            kind: "run" | "step" | "containment" | "alerts" | "keep_open" | "unchecked";
             /** Part */
             part?: string | null;
             /** Reason */
