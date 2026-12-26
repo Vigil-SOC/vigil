@@ -328,6 +328,12 @@ async def _prove(
                 "source": SOURCE,
                 "reason": "a Wazuh copy has no on-demand run: its shadow is its proof",
             }
+        elif language == "kql":
+            out[record.native_key] = {
+                "result": "not_run",
+                "source": SOURCE,
+                "reason": "a Defender copy has no on-demand run: its shadow is its proof",
+            }
         else:
             check, docs = await _prove_copy(
                 language,

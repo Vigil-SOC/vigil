@@ -94,7 +94,13 @@ While Stop is set (or the ceiling cannot be read) no copy is run: no search,
 no checks written, no findings. Its last successful run stays put, so the stopped
 period is searched on the first run after Stop lifts.
 
-Nothing is written to Elasticsearch, Kibana or Splunk.
+A Defender copy (``kql`` under ``defender/``) runs its KQL, exactly as stored,
+through Graph's ``runHuntingQuery`` with its window as ``Timespan``, spending
+microsoft-defender's budget; a 403 or any other failure is a failed run with its
+reason. Its rows' ids are ``DeviceId:ReportId:Timestamp`` (a digest of the row
+when the query projects them away). It is never linted, so the sweep never
+promotes it, and it is never deployed.
+Nothing is written to Elasticsearch, Kibana, Splunk or Defender.
 """
 
 from __future__ import annotations
@@ -171,6 +177,10 @@ OFF_AFTER_FAILURES = 3
 # Links under which a SIEM copy runs an overlay rule in its place.
 HANDOFF_LINKS = ("same_id", "known_name", "agent")
 WAZUH = "wazuh"
+KQL = "kql"
+DEFENDER = "microsoft-defender"
+DEFENDER_FOLDER = "defender/"  # the only record that a kql copy targets Defender
+DEFENDER_CALL_S = 60.0
 # What a Wazuh deploy says while Vigil cannot run Wazuh rules in shadow.
 UNTESTED = "not shadow-tested: Vigil has not validated this Wazuh copy in shadow"
 NO_STAGE_AT = datetime.fromtimestamp(0, timezone.utc)
@@ -192,7 +202,7 @@ class Copy:
     rule_id: int
     version: int
     name: str
-    language: str  # "elastic", "splunk" or "wazuh"
+    language: str  # "elastic", "splunk", "wazuh" or "kql" (a Defender copy)
     stage: str  # "" for a Wazuh copy: Vigil runs none in shadow yet
     stage_at: datetime  # NO_STAGE_AT with no stage
     checks: Dict[str, Any]
@@ -230,10 +240,11 @@ def _toml_rule(content: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _rule_of(language: str, content: Mapping[str, Any]) -> Dict[str, Any]:
     # A Splunk copy's content is its ESCU YAML as JSON; an Elastic one's is its TOML;
-    # a Wazuh one's XML is read by wazuh_shadow from Copy.toml.
+    # a Wazuh one's XML is read by wazuh_shadow from Copy.toml; a Defender one's
+    # content is its KQL YAML as JSON.
     if language == "wazuh":
         return {}
-    return dict(content) if language == "splunk" else _toml_rule(content)
+    return dict(content) if language in ("splunk", KQL) else _toml_rule(content)
 
 
 def _copies() -> List[Copy]:
@@ -279,7 +290,7 @@ def _copies() -> List[Copy]:
             .outerjoin(hold, hold.c.rule_id == DetectionRule.id)
             .where(
                 DetectionRule.source == readers.OVERLAY_SOURCE,
-                DetectionRule.language.in_(("elastic", "splunk", WAZUH)),
+                DetectionRule.language.in_(("elastic", "splunk", WAZUH, KQL)),
                 DetectionRule.status == "active",
                 # A Splunk or Elastic copy always has a stage; a Wazuh one has none.
                 or_(current.c.stage.isnot(None), DetectionRule.language == WAZUH),
@@ -573,6 +584,13 @@ _ENTITY_FIELDS = (
     ("src_ips", ("source", "ip"), ("src_ip", "src")),
     ("dest_ips", ("destination", "ip"), ("dest_ip",)),
 )
+# The same, as Advanced Hunting's columns name them.
+_DEFENDER_ENTITY_FIELDS = {
+    "hostnames": ("DeviceName",),
+    "usernames": ("AccountName", "InitiatingProcessAccountName"),
+    "src_ips": ("LocalIP",),
+    "dest_ips": ("RemoteIP",),
+}
 
 
 def _entities(source: Mapping[str, Any], language: str) -> Dict[str, List[str]]:
@@ -588,6 +606,9 @@ def _entities(source: Mapping[str, Any], language: str) -> Dict[str, List[str]]:
     for key, path, cim in _ENTITY_FIELDS:
         if language == "splunk":
             value = next((source[f] for f in cim if source.get(f)), None)
+        elif language == KQL:
+            names = _DEFENDER_ENTITY_FIELDS[key]
+            value = next((source[f] for f in names if source.get(f)), None)
         else:
             value = get(*path)
         if isinstance(value, (str, int)):
@@ -601,6 +622,8 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
     source = doc.get("_source") if isinstance(doc.get("_source"), dict) else {}
     if copy.language == "splunk":
         ts = "_time"
+    elif copy.language == KQL:
+        ts = "Timestamp"
     else:
         ts = copy.rule.get("timestamp_override") or "@timestamp"
     stamp = source.get(ts) if isinstance(source.get(ts), str) else end.isoformat()
@@ -613,7 +636,7 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
     return {
         "finding_id": f"overlay-{digest}",
         "external_id": fit_id("", f"overlay:{copy.rule_id}:{hit_id}", EXTERNAL_ID_MAX),
-        "data_source": copy.language,
+        "data_source": "microsoft_defender" if copy.language == KQL else copy.language,
         "timestamp": stamp,
         "severity": severity,
         "title": str(copy.rule.get("name") or copy.name),
@@ -2361,7 +2384,12 @@ def _deployable(copies: List[Copy]) -> List[Copy]:
     """The copies a person may deploy: live ones, and any Wazuh copy, which Vigil
     may not be able to validate in shadow (archives off, or a rule it can't
     translate)."""
-    return [c for c in copies if c.stage == "live" or c.language == WAZUH]
+    # A Defender copy never: Vigil writes nothing to Defender.
+    return [
+        c
+        for c in copies
+        if c.language != KQL and (c.stage == "live" or c.language == WAZUH)
+    ]
 
 
 def deploy_overlay_only(
@@ -2517,6 +2545,7 @@ def run_copies(live: bool) -> RolloutReport:
         ("elastic", _run_elastic_copies),
         ("splunk", _run_splunk_copies),
         ("wazuh", _run_wazuh_copies),
+        (KQL, _run_defender_copies),
     ):
         mine = [c for c in copies if c.language == language]
         if not mine:
@@ -2619,6 +2648,82 @@ def _run_splunk_copies(
             report,
         )
     )
+    report.written += _write_unrunnable(blocked, now)
+    _finish(ready, results, now, report)
+
+
+def _defender_doc(row: Any) -> Dict[str, Any]:
+    """An Advanced Hunting row in the shape of an Elasticsearch hit. Its id is
+    DeviceId:ReportId:Timestamp; a query that projects those away gets a digest."""
+    from core.detections.engineering import siem_replay
+
+    source = dict(row) if isinstance(row, Mapping) else {"value": row}
+    keyed = all(source.get(k) not in (None, "") for k in siem_replay.DEFENDER_ID_KEYS)
+    hit_id = siem_replay.defender_id(source) if keyed else _digest(source)
+    return {"_id": hit_id, "_index": None, "_source": source}
+
+
+async def _defender_query(
+    service: Any, copy: Copy, start: datetime, end: datetime
+) -> Tuple[int, List[Dict[str, Any]]]:
+    """The stored KQL, unchanged, bounded by Graph's Timespan over [start, end)."""
+    from core.detections.engineering.siem_replay import DEFENDER_DAYS, _iso_z
+
+    # Advanced Hunting keeps 30 days: a window left open longer reads what is kept.
+    start = max(start, end - timedelta(days=DEFENDER_DAYS))
+    from core.detections.inventory.defender_sees import _failure
+    from core.integrations.microsoft_defender.ingestion import MachineReadError
+
+    try:
+        rows = await asyncio.to_thread(
+            service.hunting_query,
+            str(copy.rule.get("query") or ""),
+            DEFENDER_CALL_S,
+            f"{_iso_z(start)}/{_iso_z(end)}",
+        )
+    except MachineReadError as exc:  # a 403 included: a failed run, never zero hits
+        raise RuntimeError(_failure(exc)) from exc
+    # The count is every row Graph returned; at most MAX_DOCS are kept, as elsewhere.
+    return len(rows), [_defender_doc(r) for r in rows[:MAX_DOCS]]
+
+
+def _run_defender_copies(
+    copies: List[Copy], now: datetime, report: RolloutReport
+) -> None:
+    from core.detections.engineering import siem_replay
+
+    if not siem_replay._defender_ready():
+        report.skipped.append("microsoft-defender not enabled or missing its login")
+        return
+
+    def why(c: Copy) -> Optional[str]:
+        if not (c.path or "").startswith(DEFENDER_FOLDER):
+            return "a kql copy runs on Defender XDR only from the overlay's defender/"
+        if not str(c.rule.get("query") or "").strip():
+            return "a defender copy needs a query: add query: <KQL> to its YAML"
+        return None
+
+    blocked = [(c, w) for c in copies if (w := why(c))]
+    blocked += _held([c for c in copies if not why(c)])
+    held = {id(c) for c, _ in blocked}
+    ready = [c for c in copies if id(c) not in held]
+    results: Dict[int, tuple] = {}
+    if ready:
+        from core.integrations.microsoft_defender.ingestion import (
+            MicrosoftDefenderIngestion,
+        )
+
+        results = asyncio.run(
+            _run_all(
+                DEFENDER,
+                MicrosoftDefenderIngestion(),
+                _defender_query,
+                ready,
+                sees.DEFAULT_PER_HOUR,
+                now,
+                report,
+            )
+        )
     report.written += _write_unrunnable(blocked, now)
     _finish(ready, results, now, report)
 

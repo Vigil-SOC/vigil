@@ -332,19 +332,25 @@ def _read_federated(service) -> Optional[dict]:
     """
     from core.integrations.splunk.client import SplunkSearchError
 
+    path = "/services/data/federated/provider"
     try:
-        providers = (
-            service._get_json("/services/data/federated/provider", count=0).get("entry")
-            or []
-        )
+        providers = service._get_json(path, count=0).get("entry") or []
         if not providers:
             return {"providers": [], "indexes": [], "withheld": 0}
-        entries = (
-            service._get_json("/services/data/federated/index", count=0).get("entry")
-            or []
-        )
+        path = "/services/data/federated/index"
+        entries = service._get_json(path, count=0).get("entry") or []
     except SplunkSearchError as exc:
         if exc.status_code in (403, 404):
+            # An account without the capability gets this 403 with no federation too,
+            # so the line names what is missing, not that providers exist.
+            if exc.status_code == 403:
+                logger.info(
+                    "Splunk refused %s: this account cannot read federated providers; "
+                    "if this search head has any, its role needs the "
+                    "list_all_objects capability (docs/federated-search.md, "
+                    "'The Splunk account's role')",
+                    path,
+                )
             return {"providers": [], "indexes": [], "withheld": 0}
         logger.info("Splunk federated providers unread: %s", exc)
         return None
