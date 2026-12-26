@@ -3,10 +3,16 @@
 from datetime import date
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import (
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
+    covered,
+    permission_gate,
+)
+from core.findings.overview import alert_values
 from core.reporting.analytics_service import get_finding_calls
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.site import UnknownZone
@@ -25,7 +31,9 @@ ROUTER_META = RouterMeta(
 # Plain def: the read is synchronous, so FastAPI runs it in its threadpool
 # instead of on the event loop.
 @router.get("/triage")
+@covered(hides=True)
 def get_triage(
+    request: Request,
     kind: Optional[str] = Query(None),
     source: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
@@ -62,6 +70,11 @@ def get_triage(
         )
     except UnknownZone as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Titles and descriptions name their alerts' values with no field beside them.
+    if request.scope.get(HIDE_SCOPE_KEY):
+        request.scope[KNOWN_SCOPE_KEY] = alert_values(
+            [row.get("finding_id") for row in payload.get("rows") or []]
+        )
     return JSONResponse(payload)
 
 
