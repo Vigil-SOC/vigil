@@ -26,6 +26,7 @@ import {
   type CaseStatus,
 } from './useCases'
 import { ConfirmDialog, EmptyState, FilterButton, FilterGroup, Popup, Select, activateOnKey } from '../../shared/ui'
+import { Containments } from './Containments'
 import { FilterChip } from '../../shared/FilterChip'
 import { PageHead } from '../../shared/PageHead'
 import { StatCard, StatCards } from '../../shared/StatCard'
@@ -270,7 +271,7 @@ const PARAMS = {
   state: 'state', needsYou: 'needs_you', working: 'working', idle: 'idle', closedBy: 'closed_by',
   alertsFrom: 'alerts_from', alertsOrNewFrom: 'alerts_or_new_from', assignee: 'owner', unassigned: 'unassigned',
   query: 'q', kind: 'kind', priority: 'priority', sla: 'sla', workflow: 'workflow', dataSource: 'source',
-  zone: 'zone', figure: 'figure', model: 'model', like: 'like', view: 'view', period: 'period', since: 'since', until: 'until',
+  zone: 'zone', figure: 'figure', model: 'model', like: 'like', view: 'view', sub: 'show', period: 'period', since: 'since', until: 'until',
 } as const satisfies Record<keyof Omit<CaseFilters, 'limit' | 'offset'>, string>
 
 /** Every CaseFilters field but the page, from the URL; a missing param is the default. */
@@ -303,7 +304,8 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     figure: isFigure(figure) ? figure : '',
     model: isFigure(figure) ? get('model') : '',
     like: figure === 'same_way' ? get('like') : '',
-    view: get('view') === 'disagreements' ? 'disagreements' : '',
+    view: (['disagreements', 'in_force', 'alone'] as const).find((v) => v === get('view')) ?? '',
+    sub: (['cant_tell', 'person', 'unrecorded'] as const).find((v) => v === get('sub')) ?? '',
     period: (['24h', '30d', 'dates'] as const).find((p) => p === get('period')) ?? (oldDraw ? 'dates' : '7d'),
     since: DATE.test(get('since')) ? get('since') : '',
     until: DATE.test(get('until')) ? get('until') : '',
@@ -632,7 +634,7 @@ function CasesTable({
         <PageHead
           title="Cases"
           level="h1"
-          description={filters.view ? 'Where a person overruled an agent, by when they did.' : filters.figure ? 'The cases a figure about agents counted, open or closed, whatever team owns them.' : `Every open case, who owns it and what it is waiting on.${clear ? '' : ' A pseudonym typed in the box filters only the cases on this page.'}`}
+          description={filters.view === 'in_force' ? 'What is still contained, across every case, closed ones included.' : filters.view === 'alone' ? 'Containment Vigil carried out, by who ran it and when.' : filters.view ? 'Where a person overruled an agent, by when they did.' : filters.figure ? 'The cases a figure about agents counted, open or closed, whatever team owns them.' : `Every open case, who owns it and what it is waiting on.${clear ? '' : ' A pseudonym typed in the box filters only the cases on this page.'}`}
           actions={
             <>
               {clear && (
@@ -737,17 +739,31 @@ function CasesTable({
             <SavedViews screen="cases" />
             <FilterChip
               list
-              active={!!filters.view}
+              active={filters.view === 'disagreements'}
               label="Disagreements"
               title="Where a person overruled an agent"
-              onClick={() => setFilters(filters.view ? { view: '', period: '7d', since: '', until: '' } : { view: 'disagreements', ...noFigure })}
+              onClick={() => setFilters(filters.view === 'disagreements' ? { view: '', period: '7d', since: '', until: '' } : { view: 'disagreements', sub: '', ...noFigure })}
+            />
+            <FilterChip
+              list
+              active={filters.view === 'in_force'}
+              label="Containment in force"
+              title="What is still contained, across cases, closed ones included"
+              onClick={() => setFilters(filters.view === 'in_force' ? { view: '', sub: '' } : { view: 'in_force', sub: '', ...noFigure })}
+            />
+            <FilterChip
+              list
+              active={filters.view === 'alone'}
+              label="Contained alone"
+              title="Containment Vigil carried out without a person, in a period"
+              onClick={() => setFilters(filters.view === 'alone' ? { view: '', sub: '', period: '7d', since: '', until: '' } : { view: 'alone', sub: '', ...noFigure })}
             />
             <FilterChip
               list
               active={!!filters.figure}
               label="Agent closes"
               title="The cases behind the figures about what agents did alone"
-              onClick={() => setFilters(filters.figure ? { ...noFigure, period: '7d', since: '', until: '' } : { figure: 'closed_by_agent_alone', view: '' })}
+              onClick={() => setFilters(filters.figure ? { ...noFigure, period: '7d', since: '', until: '' } : { figure: 'closed_by_agent_alone', view: '', sub: '' })}
             />
             {filters.figure && (
               <Select
@@ -759,7 +775,7 @@ function CasesTable({
                 onSelect={(figure) => setFilters({ figure: figure as CaseFigure })}
               />
             )}
-            {(filters.view || filters.figure) && (
+            {((filters.view && filters.view !== 'in_force') || filters.figure) && (
               <>
                 <Select
                   name="Period"
@@ -886,7 +902,9 @@ function CasesTable({
         </div>
       )}
       {filters.view ? (
-        <Disagreements filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
+        filters.view === 'disagreements'
+          ? <Disagreements filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
+          : <Containments filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
       ) : (<>
       <div className="cases-card list-scroll" data-testid="cases-scroll">
         <div className={`cases-grid${filters.figure ? ' has-close' : ''}`} role="table" aria-label="Cases">

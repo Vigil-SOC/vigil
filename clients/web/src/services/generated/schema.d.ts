@@ -887,6 +887,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/containments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Containments
+         * @description One row per containment, from the approval rows' own readings (#7184).
+         *
+         *     Whether an act holds is ``standing_of``'s answer; nothing is asked of a vendor.
+         *     The ``alone`` list goes by ``executed_at`` in ``period`` or ``since``..``until``
+         *     (UTC dates). Restricted cases' rows are left out and counted in ``left_out``.
+         *     A database failure is an error, never an empty list. No figure by person.
+         */
+        get: operations["get_api_approvals_containments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/needs-you": {
         parameters: {
             query?: never;
@@ -11687,6 +11712,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/containments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Containments
+         * @description One row per containment, from the approval rows' own readings (#7184).
+         *
+         *     Whether an act holds is ``standing_of``'s answer; nothing is asked of a vendor.
+         *     The ``alone`` list goes by ``executed_at`` in ``period`` or ``since``..``until``
+         *     (UTC dates). Restricted cases' rows are left out and counted in ``left_out``.
+         *     A database failure is an error, never an empty list. No figure by person.
+         */
+        get: operations["get_api_v1_approvals_containments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/needs-you": {
         parameters: {
             query?: never;
@@ -17922,6 +17972,105 @@ export interface components {
         ConsoleTourSeenRequest: {
             /** User Id */
             user_id?: string | null;
+        };
+        /** ContainmentCase */
+        ContainmentCase: {
+            /** Case Id */
+            case_id: string;
+            /**
+             * Closed
+             * @default false
+             */
+            closed: boolean;
+            /**
+             * Deleted
+             * @description The case no longer exists.
+             * @default false
+             */
+            deleted: boolean;
+            /** Title */
+            title?: string | null;
+        };
+        /** ContainmentListResponse */
+        ContainmentListResponse: {
+            /**
+             * Counts
+             * @description in_force: in_force and cant_tell. alone: alone, person and unrecorded.
+             */
+            counts: {
+                [key: string]: number;
+            };
+            /** Has More */
+            has_more: boolean;
+            /**
+             * Left Out
+             * @description Rows left out because the caller may not read their case.
+             */
+            left_out: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Rows */
+            rows: components["schemas"]["ContainmentRow"][];
+            /** Since */
+            since?: string | null;
+            /** Total */
+            total: number;
+            /** Until */
+            until?: string | null;
+        };
+        /** ContainmentRow */
+        ContainmentRow: {
+            /** Action Id */
+            action_id: string;
+            /**
+             * By
+             * @description alone: the ceiling or a run's direct call. local_account: dev mode's account (a person).
+             * @enum {string}
+             */
+            by: "alone" | "person" | "local_account" | "unrecorded";
+            /**
+             * Cases
+             * @description Empty when the act has no case link.
+             */
+            cases: components["schemas"]["ContainmentCase"][];
+            /**
+             * Confirmed At
+             * @description ``in_force.at``: when Vigil last confirmed it.
+             */
+            confirmed_at?: string | null;
+            /** Executed At */
+            executed_at?: string | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Permitted By
+             * @description What permitted it; ``not recorded`` where absent.
+             */
+            permitted_by?: string | null;
+            /**
+             * Run By
+             * @description ``execution_result.run_by``, as a case page shows it.
+             */
+            run_by?: string | null;
+            /**
+             * State
+             * @description ``standing_of``'s state: in_force, cant_tell, ...
+             */
+            state: string;
+            /** Target */
+            target?: string | null;
+            /**
+             * Until
+             * @description ``parameters.until``.
+             */
+            until?: string | null;
+            /**
+             * Words
+             * @description ``standing_of``'s words, as the case page shows them.
+             */
+            words: string;
         };
         /**
          * ContentBlock
@@ -30058,6 +30207,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_approvals_containments: {
+        parameters: {
+            query?: {
+                /** @description in_force: containment in force across cases, closed cases included, with no period. alone: containment carried out in the period. */
+                list?: "in_force" | "alone";
+                /** @description in_force list: those Vigil last confirmed, or those it can't tell. */
+                state?: "in_force" | "cant_tell";
+                /** @description alone list: Vigil alone (the ceiling or a run's direct call), a person ran it (dev mode's local account included), or the row does not say. */
+                who?: "alone" | "person" | "unrecorded";
+                /** @description alone list: back from now, default 7 days. */
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainmentListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -49433,6 +49626,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_approvals_containments: {
+        parameters: {
+            query?: {
+                /** @description in_force: containment in force across cases, closed cases included, with no period. alone: containment carried out in the period. */
+                list?: "in_force" | "alone";
+                /** @description in_force list: those Vigil last confirmed, or those it can't tell. */
+                state?: "in_force" | "cant_tell";
+                /** @description alone list: Vigil alone (the ceiling or a run's direct call), a person ran it (dev mode's local account included), or the row does not say. */
+                who?: "alone" | "person" | "unrecorded";
+                /** @description alone list: back from now, default 7 days. */
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainmentListResponse"];
                 };
             };
             /** @description Validation Error */

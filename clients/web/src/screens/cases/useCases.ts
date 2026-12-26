@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { utcDayClock } from '../../shared/utc'
-import { casesApi } from '../../services/api'
+import { approvalsApi, casesApi } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import { mapApiCase, mapQueueCase } from '../../data/mappers'
 import type { CaseRecord, CaseRow } from '../../data/data'
@@ -187,7 +187,9 @@ export interface CaseFilters {
   // the agent close that what-else-went-the-same-way matches
   like: string
   // the disagreements view (#7060): where a person overruled an agent, by when they did
-  view: '' | 'disagreements'
+  view: '' | 'disagreements' | 'in_force' | 'alone'
+  // the containment views (#7184): in force opens on those confirmed, 'cant_tell' lists the rest; alone opens on Vigil's own, 'person' on those a person ran
+  sub: '' | 'cant_tell' | 'person' | 'unrecorded'
   period: '24h' | '7d' | '30d' | 'dates'
   // the two UTC dates (YYYY-MM-DD) of period 'dates'; either may be empty
   since: string
@@ -217,6 +219,7 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   model: '',
   like: '',
   view: '',
+  sub: '',
   period: '7d',
   since: '',
   until: '',
@@ -280,6 +283,46 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   }
   if (teamIds.length) params.team = teamIds
   return params
+}
+
+/** The containment lists (#7184): in force across cases, or carried out alone in the period; mounted only while the view is on. */
+export function useContainments(filters: CaseFilters) {
+  const [data, setData] = useState<Schema<'ContainmentListResponse'> | null>(null)
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  const { view, sub, period, since, until, limit, offset } = filters
+
+  useEffect(() => {
+    window.addEventListener(CASES_CHANGED, reload)
+    return () => window.removeEventListener(CASES_CHANGED, reload)
+  }, [reload])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setPhase('loading')
+    setError(null)
+    const params =
+      view === 'alone'
+        ? { list: 'alone' as const, who: sub === 'person' || sub === 'unrecorded' ? sub : ('alone' as const), ...(period === 'dates' ? { since: since || undefined, until: until || undefined } : { period }), limit, offset }
+        : { list: 'in_force' as const, state: sub === 'cant_tell' ? ('cant_tell' as const) : ('in_force' as const), limit, offset }
+    approvalsApi
+      .containments(params, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return
+        setData(res.data)
+        setPhase('ready')
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return
+        setError(errorText(e, 'Failed to read the containment list'))
+        setPhase('error')
+      })
+    return () => controller.abort()
+  }, [view, sub, period, since, until, limit, offset, reloadKey])
+
+  return { data, phase, error, reload }
 }
 
 export const CASES_CHANGED = 'vigil:cases-changed'
