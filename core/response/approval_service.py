@@ -929,11 +929,13 @@ class ApprovalService:
         limit: int = 500,
         control_id: Optional[str] = None,
         tool: Optional[str] = None,
+        weakness: Optional[str] = None,
     ) -> List[PendingAction]:
         """List actions with optional filters, newest first. ``control_id``
         keeps the cloud fixes (``parameters.fix.control_id``) for that control;
         ``tool`` those whose control a tool reads (``parameters.fix.tool``; a fix
-        with none was Security Hub's, ``FIX_TOOL_BEFORE``)."""
+        with none was Security Hub's, ``FIX_TOOL_BEFORE``); ``weakness`` the
+        acts proposed for that stored weakness (``parameters.weakness``)."""
         try:
             db = get_db_manager()
             with db.session_scope() as session:
@@ -963,7 +965,12 @@ class ApprovalService:
                     fix = ApprovalActionRow.parameters["fix"]
                     stmt = stmt.where(
                         fix.isnot(None),
+                        fix["control_id"].astext.isnot(None),  # not a weakness's
                         func.coalesce(fix["tool"].astext, FIX_TOOL_BEFORE) == tool,
+                    )
+                if weakness:
+                    stmt = stmt.where(
+                        ApprovalActionRow.parameters["weakness"].astext == weakness
                     )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()

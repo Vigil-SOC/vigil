@@ -57,6 +57,8 @@ objectives:
   - "Enrich every observable and attribute where the evidence supports it"
   - "Report the hypothesis as confirmed, refuted or inconclusive, with reasons"
   - "When asked to test a listed target and holding weakness_test, test it; search retention for the steps of each weakness it proves; propose a block on a control the site has bound and an open_fix, each naming the weakness"
+  - "Before proposing a block or fix for a weakness, read list_approval_actions for how earlier ones held (weakness_outcome)"
+  - "When asked to retest a weakness, call weakness_test once on its target and propose nothing: a retest only tests again"
 ---
 
 # Threat Hunt Workflow
