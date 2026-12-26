@@ -22,6 +22,7 @@ import { SkillLibraryPanel } from './SkillLibraryPanel'
 import { SkillImportDialog } from './SkillImportDialog'
 import { skillsApi, skillsManagedText } from '../../services/skillsApi'
 import { useAuth } from '../../contexts/AuthContext'
+import { useToast } from '../../shell/toast'
 import { readRefused, useFailText } from './refused'
 import { NEEDS_APPROVER, refusalOf } from '../../shared/decisionOffer'
 import { ReaderPicker, useReaderNames } from '../cases/RestrictCase'
@@ -1418,6 +1419,11 @@ export interface RunSeed {
   maxWall?: number
   /** What the last run reported, shown read-only above the prefilled fields. */
   reported?: string
+  /** Text the run reads as material, kept on its case as `documentName` once it starts. */
+  document?: string
+  documentName?: string
+  /** What the seed left out and why, shown above the fields. */
+  note?: string
 }
 
 const seeded = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '')
@@ -1451,7 +1457,9 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   const [error, setError] = useState<string | null>(null)
   const failText = useFailText()
   // false once a refusal has re-read the person: what was typed stays, the start is not offered again
-  const mayRun = useAuth().can('post /api/workflows/{workflow_id}/execute')
+  const { can } = useAuth()
+  const mayRun = can('post /api/workflows/{workflow_id}/execute')
+  const { notify } = useToast()
   const [startedId, setStartedId] = useState<string | null>(null) // watched in place, rather than closing
   const [limits, setLimits] = useState<WfLimits | null>(null)
   const [findingOpts, setFindingOpts] = useState<{ id: string; label: string }[]>([])
@@ -1591,8 +1599,21 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         setStarting(false)
         return
       }
-      const res = await workflowApi.execute(wf.id, { ...withTurns, ...ids })
+      const document = seed?.document
+      const res = await workflowApi.execute(wf.id, { ...withTurns, ...ids, ...(document && { document }) })
       const started = (res.data as { run_id?: string })?.run_id ?? null
+      // Kept on the case as /hunt does. The run has started, so a failed attach only warns.
+      const keptOn = res.data?.case_id
+      if (document && keptOn) {
+        const name = seed?.documentName ?? 'document.md'
+        if (!can('post /api/cases/{case_id}/attachments')) {
+          notify('info', `The run started with ${name} as its material, but it was not kept on the case: that needs permission to change cases.`)
+        } else {
+          await casesApi
+            .attachDocument(keptOn, new File([document], name, { type: 'text/markdown' }), { pages: 1 })
+            .catch((e: unknown) => notify('err', `The run started, but ${name} could not be kept on the case: ${errMsg(e)}`))
+        }
+      }
       setStarting(false)
       if (started !== null && onWatch) onWatch(started)
       else if (started === null) onStarted() // nothing to confirm or link to
@@ -1618,6 +1639,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
           ? `Pick an alert or a case for ${wf.name} to work on, with its own tools. Closing a case where it may, or reopening one, also updates that case's alerts in Elastic without asking. Anything else that would change something outside Vigil still asks a person first.`
           : 'Provide at least one target, then start the run — the agents work it on the server and History reports where it got to. A finding or case gives the run something to work from, and the report comes back onto the case you pick. A run that tests beliefs takes what you state: each line of Hypothesis goes on the board as its own, and the benign explanation goes up beside them as the claim to beat.'}</p>
         {error && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--crit)' }}>{error}</div>}
+        {seed?.note && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{seed.note}</div>}
         {seed?.reported && (
           <div className="run-reported text-[12.5px] leading-[1.5]">
             <b>What the last run reported</b>
