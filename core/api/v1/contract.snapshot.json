@@ -3015,6 +3015,15 @@
             "title": "Format",
             "type": "string"
           },
+          "identities": {
+            "default": "clear",
+            "enum": [
+              "hidden",
+              "clear"
+            ],
+            "title": "Identities",
+            "type": "string"
+          },
           "skipped": {
             "anyOf": [
               {
@@ -15652,6 +15661,16 @@
               "default": "json",
               "title": "Format",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hide_identities",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hide Identities",
+              "type": "boolean"
             }
           },
           {
