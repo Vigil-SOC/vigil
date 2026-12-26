@@ -836,9 +836,12 @@ def _unmapped_ip(value: Any) -> str:
     return text[7:] if text.lower().startswith("::ffff:") else text
 
 
+DEFENDER_ID_KEYS = ("DeviceId", "ReportId", "Timestamp")
+
+
 def defender_id(row: Mapping[str, Any]) -> str:
     """A row's stable id: DeviceId:ReportId:Timestamp."""
-    return f"{row.get('DeviceId') or ''}:{row.get('ReportId') or ''}:{row.get('Timestamp') or ''}"
+    return ":".join(str(row.get(k) or "") for k in DEFENDER_ID_KEYS)
 
 
 def defender_doc(row: Mapping[str, Any]) -> Dict[str, Any]:

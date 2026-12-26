@@ -63,6 +63,7 @@ SAVE_ARG = {
     "elastic": "elastic_toml",
     "sigma": "sigma_yaml",
     "wazuh": "wazuh_xml",
+    "kql": "defender_yaml",  # saved only where microsoft-defender is configured
 }
 # What an import reads, at most: the zip, its entries, and any one entry.
 MAX_ZIP_BYTES = 5 * 1024 * 1024
@@ -430,7 +431,7 @@ def _save(
     dropped = bool(xml) and wazuh.is_v5()
     if dropped:
         copies = [c for c in copies if c not in xml]
-        if not any(c["language"] in ("splunk", "elastic") for c in copies):
+        if not any(c["language"] in ("splunk", "elastic", "kql") for c in copies):
             raise Refused(
                 f"Its only SIEM copy is Wazuh XML: {wazuh.V5_XML}, so there is "
                 "nothing to import"

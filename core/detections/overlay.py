@@ -6,7 +6,9 @@ YAML), ``elastic/<id>.toml`` (detection-rules TOML), ``sigma/<id>.yml``,
 ``wazuh/<id>.xml`` (one Wazuh 4.x rule, its id in Wazuh's custom range) or, on a
 Wazuh 5 manager, ``wazuh/<id>.yml`` (one Wazuh 5 Sigma rule, a uuid id, its
 product an integration the install has and every detection field one of
-``wazuh-events-v5*``'s, checked on the indexer before anything is written). Every
+``wazuh-events-v5*``'s, checked on the indexer before anything is written) or
+``defender/<id>.yaml`` (KQL YAML run on Defender XDR's Advanced Hunting, saved
+only while microsoft-defender is configured). Every
 copy is parsed with the inventory readers, and the Sigma form and each Splunk
 and Elastic query linted, before any file is written; one bad part writes nothing. A copy keeps the id it
 carries, so a change to a rule lands on that rule as a new version; a copy
@@ -82,6 +84,9 @@ LAYOUT = {
     "elastic": ("elastic", ".toml"),
     "sigma": ("sigma", ".yml"),
     "wazuh": ("wazuh", ".xml"),
+    # A Defender XDR copy: KQL YAML (id, name, query, relevantTechniques). The
+    # folder is the only record of its target; rollout runs it on Advanced Hunting.
+    "kql": ("defender", ".yaml"),
 }
 # The [rule] header line, with any comment or CR after it.
 _RULE_TABLE = re.compile(r"^[ \t]*\[[ \t]*rule[ \t]*\][^\n]*$", re.MULTILINE)
@@ -454,8 +459,17 @@ def _record_replay(key: str, replay: Dict[str, Any]) -> None:
 
 
 def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
-    if not ({"splunk", "elastic", "wazuh"} & copies.keys()):
-        raise Refused("a rule needs a splunk, an elastic or a wazuh copy")
+    if not ({"splunk", "elastic", "wazuh", "kql"} & copies.keys()):
+        raise Refused("a rule needs a splunk, an elastic, a wazuh or a defender copy")
+    if "kql" in copies:
+        from core.detections.engineering import siem_replay
+
+        # Vigil runs it on Advanced Hunting: with no Defender to run on, nothing would.
+        if not siem_replay._defender_ready():
+            raise Refused(
+                "defender copy is refused: microsoft-defender is not enabled with its "
+                "credentials, so Vigil could not run it"
+            )
     prepared = []
     for language, text in copies.items():
         if language == "wazuh" and wazuh_shadow.is_sigma(text):
@@ -473,7 +487,7 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
             if why:
                 raise Refused(f"elastic copy is refused: {why}")
         record = _parse(language, text)
-        if language in sync.STAGED_LANGUAGES or language == "wazuh":
+        if language in sync.LINTED_LANGUAGES:
             lint = lint_record(record)
             if lint and not lint["passed"]:
                 raise Refused(
@@ -701,6 +715,7 @@ def save_rule(
     exceptions: Optional[Dict[str, Any]] = None,
     wazuh_xml: Optional[str] = None,
     all_or_nothing: bool = False,
+    defender_yaml: Optional[str] = None,
     proven_event_ids: Optional[Dict[str, Any]] = None,
     attack_started_at: Optional[str] = None,
     attack_ended_at: Optional[str] = None,
@@ -716,7 +731,10 @@ def save_rule(
     ``NotSaved``: the files written are put back as they were and the overlay is
     synced again, so no copy is left active without its exceptions. A copy that
     leaves is marked as removed by a failed import, and the same skill can be
-    imported again."""
+    imported again.
+
+    ``defender_yaml`` is a Defender copy as KQL YAML, saved as ``defender/<id>.yaml``.
+    The proposal's Shadow step passes it; the agent tool does not."""
     # A per-pod State Directory: an overlay only this pod knows has its rules
     # marked removed by every other pod's sync, so nothing is written.
     if state_dir_ephemeral():
@@ -728,6 +746,7 @@ def save_rule(
             ("elastic", elastic_toml),
             ("sigma", sigma_yaml),
             ("wazuh", wazuh_xml),
+            ("kql", defender_yaml),
         )
         if text and text.strip()
     }
