@@ -25,6 +25,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy import text as sql
 
+from core.auth.hidden_identities import hide_in_shared_channels
 from core.auth.permissions import (
     ENTITIES_CLEAR,
     RUN_CONTENT_READ,
@@ -293,7 +294,8 @@ def _services_once() -> tuple[Any, Any]:
 
 async def _turn(asker, case_id: str, ledger: str, said: list[tuple]) -> str:
     """One read-only Ask Vigil turn by ``asker``, collected whole and hidden once
-    for a person without entities.clear."""
+    for a person without entities.clear, or while identities are hidden in shared
+    channels."""
     from core.agents.projections import agent_route
     from core.chat.turn import TurnRefused, agent_headers, build_turn, merge_turns
     from core.integrations.mcp.surface import acting_as
@@ -345,9 +347,13 @@ async def _turn(asker, case_id: str, ledger: str, said: list[tuple]) -> str:
         return RETRY
     if answer is None:
         return RETRY
-    if turn.hidden_known is None:
-        return answer
     try:
+        # An asker who sees identities still posts into a shared thread: hidden
+        # as well while the install setting is on (#7122).
+        if turn.hidden_known is None and not await asyncio.to_thread(
+            hide_in_shared_channels
+        ):
+            return answer
         return await _hidden(
             answer, asker, case_id, turn.payload["run_id"], turn.hidden_known
         )

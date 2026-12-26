@@ -9,6 +9,7 @@ import httpx
 from core.config import get_settings, is_integration_enabled
 from core.integrations._base.config import resolve
 from core.integrations.pagerduty.descriptor import PAGERDUTY
+from core.integrations.pagerduty.ready import routing_key
 
 logger = logging.getLogger(__name__)
 
@@ -51,13 +52,21 @@ def page_proposed_containment(
         if not routing_key:
             logger.warning("PagerDuty not configured, skipping page for %s", case_id)
             return
-        if _restricted(case_id):
-            summary = "Containment proposed on a restricted case; open Vigil to review"
-            details = {"run_id": run_id, "proposed_count": len(actions)}
-        else:
+        summary = details = None
+        if not _restricted(case_id):
             lines = [f"{title}: {target}" for title, target in actions]
             summary = f"Containment proposed on case {case_id}: " + "; ".join(lines)
             details = {"case_id": case_id, "run_id": run_id, "proposed_actions": lines}
+            try:  # identities hidden while the setting is on (#7122)
+                from core.auth.hidden_identities import hide_shared
+
+                summary, details = hide_shared([summary, details], case_id)
+            except Exception:  # noqa: BLE001 - page on, with no values; none logged
+                logger.warning("PagerDuty page for case %s: hiding failed", case_id)
+                summary = None
+        if summary is None:
+            summary = "Containment proposed on a restricted case; open Vigil to review"
+            details = {"run_id": run_id, "proposed_count": len(actions)}
         response = httpx.post(
             EVENTS_URL,
             json={
@@ -84,35 +93,15 @@ def page_proposed_containment(
         logger.error("PagerDuty page for case %s failed: %s", case_id, e)
 
 
-def _routing_key() -> str:
-    """The Events API key when paging is on, the integration enabled and keyed; else ''."""
-    if not get_settings().daemon_pagerduty_enabled:
-        return ""
-    if not is_integration_enabled("pagerduty"):
-        return ""
-    return resolve(PAGERDUTY).get("integration_key") or ""
-
-
-def paging_ready() -> bool:
-    """Whether an attack page would go now. Never raises."""
-    try:
-        return bool(_routing_key())
-    except Exception:  # noqa: BLE001
-        logger.warning("could not read the PagerDuty switch", exc_info=True)
-        return False
-
-
 def _event(body: dict, *, switched: bool = True) -> Optional[str]:
     """Send one Events API event: None when PagerDuty took it, else why not.
     ``switched=False`` needs only the key: a resolve still goes once paging is off."""
-    routing_key = (
-        _routing_key() if switched else resolve(PAGERDUTY).get("integration_key")
-    )
-    if not routing_key:
+    key = routing_key() if switched else resolve(PAGERDUTY).get("integration_key")
+    if not key:
         return "paging is off"
     response = httpx.post(
         EVENTS_URL,
-        json={"routing_key": routing_key, **body},
+        json={"routing_key": key, **body},
         timeout=TIMEOUT_S,
         follow_redirects=True,
     )

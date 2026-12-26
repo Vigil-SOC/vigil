@@ -36,7 +36,11 @@ is the only switch; clearing their Slack user ID stops it.
 ## Audience
 
 Everyone in `default_channel` reads every answer. Use a private channel whose
-members may see the cases Vigil posts about.
+members may see the cases Vigil posts about. While **Hide identities in shared
+channels** is on (Settings → System → Hidden identities; on for a new install, off
+after an upgrade until an admin switches it on), every answer shows pseudonyms in
+place of real users, hosts, email addresses and internal IP addresses, whoever
+asked; an answer that can't be checked is not posted.
 
 ## Slack app scopes
 

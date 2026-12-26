@@ -7186,6 +7186,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/hidden-identities/shared-channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Shared Channels */
+        get: operations["get_api_hidden-identities_shared-channels"];
+        /**
+         * Set Shared Channels
+         * @description Install-wide: identities out of case notices, pages and exports Vigil sends.
+         */
+        put: operations["put_api_hidden-identities_shared-channels"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ingest/history/connected": {
         parameters: {
             query?: never;
@@ -24464,6 +24485,11 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** SharedChannels */
+        SharedChannels: {
+            /** Enabled */
+            enabled: boolean;
+        };
         /** SharedFigures */
         SharedFigures: {
             /** Abstained */
@@ -40168,6 +40194,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HiddenSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_shared-channels": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedChannels"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_hidden-identities_shared-channels": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SharedChannels"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedChannels"];
                 };
             };
             /** @description Validation Error */

@@ -13,10 +13,10 @@ const PROXY_OPTIONS = [
 
 export default function SystemSection({ notify }: SectionProps) {
   return (
-    <>
+    <div className="flex flex-col gap-4">
       <PlatformProxyCard notify={notify} />
       <HiddenIdentitiesCard notify={notify} />
-    </>
+    </div>
   )
 }
 
