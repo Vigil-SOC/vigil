@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 # How long a person's reversal holds that kind on that target.
 HOLD = timedelta(days=7)
 # Deciders that are not a person: a run's own withdrawal, expiry, settle-on-close,
-# the sign-in stop, and the ceiling.
+# the sign-in stop, and the ceiling. A run's own direct call is ``run <id>`` and
+# an ``agent:`` name is an agent's (both prefixes, see ``by_person``).
 _NOT_PEOPLE = frozenset({"agent", "system", CEILING_APPROVER})
 
 
@@ -55,7 +56,7 @@ class PersonHold(str):
 
 
 def by_person(name: Optional[str], principal_id: Optional[str]) -> bool:
-    if not name or name in _NOT_PEOPLE or name.startswith("agent:"):
+    if not name or name in _NOT_PEOPLE or name.startswith(("agent:", "run ")):
         return False
     return principal_id not in ("system",) and not (principal_id or "").startswith(
         "agent:"
