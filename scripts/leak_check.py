@@ -49,6 +49,11 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    the restricted case, and no reply shows a seeded value. A pseudonym from another
    record, a made-up one and a holder's all answer the same empty list; a restricted
    case they can't read answers 404.
+9. More by field (#7131): an EDR device ID (a CrowdStrike-shaped finding), a flat import's
+   raw row (a phishing subject and an internal hostname), the path and query of internal
+   URLs in prose, and a stored chat whose tool result holds a city, coordinates and a
+   machine ID the assistant repeats. All gone, an external URL intact, and a
+   ``DEVICE-`` pseudonym and a hidden path seen: a walk that saw none is red.
 8. A run on the open case (#7129): its ledger holds a tool result naming values no
    alert or case does. They read the run's routes (the covered walk, and its call read
    below) as pseudonyms; a directive naming a pseudonym is queued with the real
@@ -99,7 +104,7 @@ API = "http://127.0.0.1:6987"
 PLACEHOLDER = "leak-check"
 METHODS = ("get", "post", "put", "patch", "delete")
 # Pseudonyms the reply edge writes (core/auth/hidden_identities.py).
-PSEUDONYM = re.compile(r"\b(?:USER|HOST|IP|EMAIL)-[A-Z2-7]{8}\b")
+PSEUDONYM = re.compile(r"\b(?:USER|HOST|IP|EMAIL|DEVICE)-[A-Z2-7]{8}\b")
 DEFANGED = (
     ("[.]", "."),
     ("(.)", "."),
@@ -109,6 +114,12 @@ DEFANGED = (
     ("[@]", "@"),
     ("[:]", ":"),
 )
+
+DEVICE = "f0a1b2c3d4e5f60718293a4b5c6d7e8f"  # CrowdStrike's entity_context.device_id
+MACHINE = "mdeaaaa1111bbbb2222cccc3333dddd4444eeee"  # Defender's machine_id, in a chat
+CITY = "reykjavik"
+# An external URL: readable by every hidden person, unchanged.
+EXTERNAL_URL = "https://docs.example.org/guide/public-page?ref=ok"
 
 # Every real value seeded: what a hidden person must never read, in any spelling.
 REAL = {
@@ -129,6 +140,8 @@ REAL = {
         "rhost-secret-01",
         "ioc-only-host-55",
         "ledger-only-host-88",  # in a run's tool result alone (#7129)
+        "intranet-wiki-03",  # the host of an internal URL (#7131)
+        "mailgw-int-12.corp.example",  # only in a flat import's raw row (#7131)
     ],
     "ips": [
         "10.20.3.4",
@@ -138,6 +151,7 @@ REAL = {
         "203.0.113.50",
         "10.99.88.77",
         "10.66.0.9",
+        "10.20.3.9",  # the host of an internal URL (#7131)
     ],
     "emails": [
         "j.doe@corp.example",
@@ -145,6 +159,12 @@ REAL = {
         "jordan.smithers@corp.example",
     ],
     "entra": ["jordan smithers", "priya ramanathan", "principal payroll architect"],
+    # #7131: an EDR device ID, a city and its coordinates, a raw row's phishing
+    # subject, and what follows the host of an internal URL.
+    "devices": [DEVICE, MACHINE],
+    "places": [CITY, "64.1466", "-21.9426"],
+    "raw row": ["urgent: verify your payroll login"],
+    "url paths": ["salaries-q3", "topsecret-q", "keys-rotation"],
 }
 SEEDED = [v for vs in REAL.values() for v in vs]
 # Public, in no declared zone: readable until the setting hides it, so not in SEEDED.
@@ -378,12 +398,19 @@ def seed(tag: str) -> dict:
                 "to Priya Ramanathan) used fileserver01.corp.example; mail went to "
                 "svc_backup[at]corp[.]example and j.doe@corp.example. IPv6 FD12:3456::42 "
                 "and fd12[:]3456[:][:]42. Seen in http://portal/q?u=CORP%5Cjsmith&m="
-                "j.doe%40corp.example&ip=10%2E20%2E3%2E4&h=fileserver01%2Ecorp%2Eexample"
+                "j.doe%40corp.example&ip=10%2E20%2E3%2E4&h=fileserver01%2Ecorp%2Eexample. "
+                "Wiki http://intranet-wiki-03/hr/salaries-q3?q=topsecret-q and "
+                "hxxp://10[.]20[.]3[.]9/admin/keys-rotation#top; vendor notes at "
+                f"{EXTERNAL_URL}."
             ),
             entity_context={
                 "usernames": ["jsmith", "CORP\\jsmith", "adm-kowalski"],
                 "user": "svc_backup",
-                "hostnames": ["WKS-0042", "fileserver01.corp.example"],
+                "hostnames": [
+                    "WKS-0042",
+                    "fileserver01.corp.example",
+                    "intranet-wiki-03",
+                ],
                 "src_ips": ["10.20.3.4"],
                 "dest_ips": ["fd12:3456::42"],
                 "emails": ["j.doe@corp.example", "svc_backup@corp.example"],
@@ -394,6 +421,27 @@ def seed(tag: str) -> dict:
                 },
                 "identity": {"facts": [entra]},
                 "source_evidence": raw_event,
+            },
+        ),
+        # A CrowdStrike-shaped finding (adapter: entity_context.device_id) (#7131).
+        "edr": dict(
+            title="Detection on WKS-0042",
+            description="Falcon detection; the sensor is the same device as before.",
+            entity_context={
+                "device_id": DEVICE,
+                "hostnames": ["WKS-0042"],
+                "source_evidence": raw_event,
+            },
+        ),
+        # A flat import stores its whole row under raw_features (#7131).
+        "flat": dict(
+            title="Imported row 14",
+            description="From a CSV import.",
+            entity_context={
+                "raw_features": {
+                    "subject": "Urgent: verify your payroll login",
+                    "relay": "mailgw-int-12.corp.example",
+                },
             },
         ),
         "restricted": dict(
@@ -442,7 +490,9 @@ def seed(tag: str) -> dict:
         "restricted": f"case-leak-{tag}-restricted",
         "second": f"case-leak-{tag}-second",
     }
-    data.create_case(cases["open"], "Leak check: open", [ids["open"]])
+    data.create_case(
+        cases["open"], "Leak check: open", [ids["open"], ids["edr"], ids["flat"]]
+    )
     data.create_case(cases["second"], "Leak check: second", [ids["second"]])
     data.create_case(
         cases["restricted"],
@@ -509,10 +559,23 @@ def seed(tag: str) -> dict:
     # A run on the open case, started by the person. Its ledger holds one tool result
     # naming two values that no alert or case does (#7129).
     run_id = str(uuid.uuid4())
+    geo = {
+        "city": CITY.title(),
+        "lat": 64.1466,
+        "lon": -21.9426,
+        "country": "IS",
+        "machine_id": MACHINE,
+    }
     result = (
         '<vigil:tool_result source="list_findings">\n1 row\n'
         + json.dumps(
-            [{"usernames": ["ledger_only_user"], "hostnames": ["ledger-only-host-88"]}]
+            [
+                {
+                    "usernames": ["ledger_only_user"],
+                    "hostnames": ["ledger-only-host-88"],
+                    **geo,
+                }
+            ]
         )
         + "\n</vigil:tool_result>"
     )
@@ -526,39 +589,73 @@ def seed(tag: str) -> dict:
         "ok": True,
         "failure": None,
     }
-    with unit_of_work() as session:
-        session.execute(
-            text(
-                "INSERT INTO workflow_runs (run_id, workflow_id, workflow_source, "
-                "workflow_name, status, triggered_by, triggered_by_principal_id, "
-                "trigger_context, started_at) VALUES (:run, 'agent-run-compose', "
-                "'agent', 'leak check', 'running', :user, :principal, "
-                "CAST(:ctx AS jsonb), timezone('utc', now()))"
-            ),
-            {
-                "run": run_id,
-                "user": username,
-                "principal": principal,
-                "ctx": json.dumps({"run_kind": "compose", "case_id": cases["open"]}),
-            },
-        )
-        for seq, kind, payload in (
-            (0, "run", {"run_kind": "compose"}),
-            (1, "call", call_event),
-        ):
+
+    def ledger(run: str, kind: str, context: dict, call: dict) -> None:
+        with unit_of_work() as session:
             session.execute(
                 text(
-                    "INSERT INTO agent_events (run_id, seq, ts, run_kind, kind, "
-                    "payload, schema_version) VALUES (CAST(:run AS uuid), :seq, now(), "
-                    "'compose', :kind, CAST(:payload AS jsonb), 1)"
+                    "INSERT INTO workflow_runs (run_id, workflow_id, workflow_source, "
+                    "workflow_name, status, triggered_by, triggered_by_principal_id, "
+                    "trigger_context, started_at) VALUES (:run, :wf, "
+                    "'agent', 'leak check', 'running', :user, :principal, "
+                    "CAST(:ctx AS jsonb), timezone('utc', now()))"
                 ),
                 {
-                    "run": run_id,
-                    "seq": seq,
-                    "kind": kind,
-                    "payload": json.dumps(payload),
+                    "run": run,
+                    "wf": f"agent-run-{kind}",
+                    "user": username,
+                    "principal": principal,
+                    "ctx": json.dumps({"run_kind": kind, **context}),
                 },
             )
+            for seq, event, payload in (
+                (0, "run", {"run_kind": kind}),
+                (1, "call", call),
+            ):
+                session.execute(
+                    text(
+                        "INSERT INTO agent_events (run_id, seq, ts, run_kind, kind, "
+                        "payload, schema_version) VALUES (CAST(:run AS uuid), :seq, "
+                        "now(), :kind, :event, CAST(:payload AS jsonb), 1)"
+                    ),
+                    {
+                        "run": run,
+                        "seq": seq,
+                        "kind": kind,
+                        "event": event,
+                        "payload": json.dumps(payload),
+                    },
+                )
+
+    ledger(run_id, "compose", {"case_id": cases["open"]}, call_event)
+
+    # A stored chat of the person's own: its tool result holds a city, coordinates and
+    # a machine ID, and the assistant repeats the city and the ID (#7131).
+    from core.chat import conversation_service
+    from core.llm.chat_layers import run_id_for
+
+    conversation = f"leak-chat-{tag}"
+    if not conversation_service.ensure_conversation(
+        conversation, user_id, first_user_text="Where was that sign-in from?"
+    ):
+        sys.exit("::error::could not create the seed's conversation")
+    for role, content in (
+        ("user", "Where was that sign-in from?"),
+        (
+            "assistant",
+            f"It came from {CITY.title()} on device {MACHINE}; the country is IS.",
+        ),
+    ):
+        conversation_service.append_message(conversation, role, content)
+    chat_call = {
+        **call_event,
+        "ref": "r1",
+        "tool": "ip_geolocation",
+        "result": '<vigil:tool_result source="ip_geolocation">\n1 row\n'
+        + json.dumps([geo])
+        + "\n</vigil:tool_result>",
+    }
+    ledger(run_id_for(conversation), "chat", {}, chat_call)
 
     token = mcp_credential_service.mint(user_id, "leak check")
     run = tool_principal.mint(
@@ -575,6 +672,7 @@ def seed(tag: str) -> dict:
         "cases": cases,
         "approval": approval.action_id,
         "run_id": run_id,
+        "conversation": conversation,
         "hide_external_was": original,  # put back after pass 2
         "display": display,
         "password_display": password,
@@ -669,6 +767,7 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
         "case_id": list(seeded["cases"].values()),
         "action_id": [seeded["approval"]],
         "run_id": [seeded["run_id"]],
+        "conversation_id": [seeded["conversation"]],
         "ref": ["r1"],
         "seq": ["1"],
     }
@@ -956,7 +1055,7 @@ def pivoted(seeded: dict, session: str, errors: list) -> None:
             code, text, body = ask(pseudonym, **record)
             tag = f"{what} from {next(iter(record))}"
             check(code == 200, f"{tag}: HTTP {code} {text[:200]}")
-            check(not leaked(text), f"{tag}: shows {leaked(text)}")
+            check(not leaked(text), f"{tag}: shows {leaked(text)}: {text[:600]}")
             cases = {c["case_id"] for c in body.get("cases", [])}
             finds = {f["finding_id"] for f in body.get("findings", [])}
             check(want_case <= cases, f"{tag}: the other case is missing: {cases}")
@@ -1228,6 +1327,8 @@ def inside(routes: list) -> int:
     for who, token in (("session", session), ("API token", seeded["api_token"])):
         saw_findings, saw_evidence, refused, hiding = set(), 0, 0, 0
         saw_external = saw_triage = saw_approval = False
+        saw_more = dict.fromkeys(("DEVICE-", "[path hidden]", "[city hidden]"), False)
+        saw_url = False
         for route in covered:
             for path in fill(route, seeded, True):
                 code, text = call("GET", path, token)
@@ -1249,6 +1350,10 @@ def inside(routes: list) -> int:
                         )
                 if code == 200 and leaked(text, [EXTERNAL]):
                     saw_external = True
+                if code == 200:
+                    for mark in saw_more:
+                        saw_more[mark] |= mark in text
+                    saw_url |= EXTERNAL_URL in text
                 if code == 200 and route == "/api/triage":
                     saw_triage |= seeded["findings"]["open"] in text
                 if code == 200 and route.startswith("/api/approvals"):
@@ -1287,6 +1392,13 @@ def inside(routes: list) -> int:
             errors.append(
                 f"{who}: no covered reply held a raw event: it proves nothing"
             )
+        for mark, seen in saw_more.items():
+            if not seen:
+                errors.append(
+                    f"{who}: no covered reply held {mark!r}: #7131's walk proves nothing"
+                )
+        if not saw_url:
+            errors.append(f"{who}: no covered reply kept {EXTERNAL_URL} as written")
         if not saw_external:
             errors.append(
                 f"{who}: no covered reply showed {EXTERNAL}: with the setting off it "
