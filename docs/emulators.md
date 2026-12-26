@@ -622,7 +622,10 @@ undone or past its end time, once its fix is `fixed`. The retest is a
 origin is schedule. A weakness gets one row per change, never one per hour
 while its retest waits; a tool no longer bound or a target no longer listed
 gets none. The retest hunt only tests again: it proposes no block and no fix.
-Its call to the tool parks in Approvals as any test call does.
+With no person on it, its call to the tool meets the autonomy ceiling, not
+Approvals: a tool classed reversible is called only once the ceiling lets a
+run no person started take reversible acts; until then the call is refused,
+and the hunt may end without a test, which leaves the state as it was.
 
 What the test answers sets the weakness's state, once the answer is complete
 (`done: true`, or no `handle`), for the weakness the retest names only:

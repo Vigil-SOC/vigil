@@ -258,7 +258,8 @@ def retest_of(
             row = (
                 session.execute(
                     text("""
-                    SELECT w.id, w.tool, w.weakness_id, w.target, w.state
+                    SELECT w.id, w.tool, w.weakness_id, w.target, w.state,
+                           w.last_tested_at
                     FROM public.workflow_runs r
                     JOIN public.intake_triggers t
                       ON t.investigation_id = r.trigger_context->>'investigation_id'
@@ -344,8 +345,10 @@ def _record(
         state = row["state"]
         history = list(row["history"] or [])
         since = _last_proven(history, skip=run_id)
+        # Before this answer: a proven one has stamped it already.
+        tested = _utc(retest.get("last_tested_at")) or since
         # The acts this retest speaks for: a block in force or ended since the
-        # weakness was last proven, and a fix fixed since then.
+        # last test, and a fix fixed since the weakness was last proven.
         speaks_for = [
             a
             for a in acts
@@ -353,8 +356,8 @@ def _record(
             or _in_force(a)
             or (
                 _is_block(a)
-                and (_utc((a["execution_result"] or {}).get("undone_at")) or since)
-                > since
+                and (_utc((a["execution_result"] or {}).get("undone_at")) or tested)
+                > tested
             )
         ]
         if error is not None:
