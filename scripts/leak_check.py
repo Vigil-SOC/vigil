@@ -711,7 +711,7 @@ def mcp_call(token_: str, name: str, args: dict):
         req = urllib.request.Request(
             API + "/mcp", data=json.dumps(body).encode(), headers={**headers, **extra}
         )
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.build_opener().open(req, timeout=120) as r:
             return r.headers, r.read().decode()
 
     def answer(raw: str) -> dict:
