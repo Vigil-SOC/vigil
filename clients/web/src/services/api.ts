@@ -303,6 +303,20 @@ export interface IpExclusion {
   hidden_findings?: number | null
 }
 
+/** Other cases and findings holding the entity a pseudonym stands for (#7127). */
+export interface EntityPivot {
+  cases: { case_id: string; title: string; status: string; priority: string; updated_at: string | null }[]
+  findings: { finding_id: string; title: string | null; severity: string | null; timestamp: string | null }[]
+  has_more: boolean
+}
+
+export const pivotApi = {
+  entity: (pseudonym: string, record: { caseId: string } | { findingId: string }) =>
+    api.get<EntityPivot>('/pivot/entity', {
+      params: { pseudonym, ...('caseId' in record ? { case_id: record.caseId } : { finding_id: record.findingId }) },
+    }),
+}
+
 export const exclusionsApi = {
   list: (includeRemoved = false) =>
     api.get<{ exclusions: IpExclusion[]; total: number; hidden_findings_total: number }>('/exclusions', {

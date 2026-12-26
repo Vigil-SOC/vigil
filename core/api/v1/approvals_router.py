@@ -13,13 +13,23 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core.agents.projections import read_events
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.hidden_identities import UNCHECKED, call_results
+from core.auth.permissions import (
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
+    covered,
+    permission_gate,
+)
 from core.auth.tool_principal import Claims
+from core.cases.case_access import readable
+from core.cases.case_brief import case_values
 from core.deps import provide_approvals, provide_mcp_registry
+from core.findings.overview import alert_values
 from core.integrations.mcp.registry import MCPRegistry
 from core.response import containment
 from core.response.approval_decisions import (
@@ -45,12 +55,14 @@ from core.response.approval_service import (
     answer_review,
     deal_with_step,
     needs_you,
+    proposal_case_ids,
     screen_action,
     screen_actions,
     withdraw_review_answer,
 )
 from core.response.proposal_targets import check_until
 from core.routing import Auth, RouterMeta
+from core.run_ids import run_id_for
 from core.storage.models import User
 
 router = APIRouter()
@@ -741,8 +753,61 @@ def _person(user: User) -> Claims:
     )
 
 
+async def _know_approvals(request: Request, rows: List[Dict[str, Any]]) -> None:
+    """A hidden reader's titles, targets and parameters name hosts with no field
+    beside them: the values are those of each row's run ledger, its cases and its
+    alerts, read once per distinct one. A failed read is never sent raw."""
+    if not request.scope.get(HIDE_SCOPE_KEY):
+        return
+    runs, cases, alerts = set(), set(), set()
+    for row in rows:
+        params = (
+            row.get("parameters") if isinstance(row.get("parameters"), dict) else {}
+        )
+        close = (
+            row.get("ready_to_close")
+            if isinstance(row.get("ready_to_close"), dict)
+            else {}
+        )
+        runs.update(
+            r
+            for r in (
+                row.get("run_id"),
+                row.get("workflow_run_id"),
+                params.get("run_id"),
+                close.get("run_id"),
+            )
+            if isinstance(r, str) and r
+        )
+        if isinstance(params.get("investigation_id"), str):
+            runs.add(run_id_for(params["investigation_id"]))
+        cases.update(row.get("case_ids") or [])
+        cases.update(proposal_case_ids(params))
+        cases.update(c for c in (row.get("case_id"),) if c)
+        alerts.update(
+            row.get("evidence") if isinstance(row.get("evidence"), list) else []
+        )
+        alerts.add(row.get("finding_id"))
+    try:
+        known: List[Any] = []
+        for events in await asyncio.gather(*(read_events(r) for r in runs)):
+            known += call_results(events)
+        for case_id in cases:
+            if await asyncio.to_thread(readable, case_id):
+                known += await case_values(case_id)
+        known += await asyncio.to_thread(
+            alert_values, [a for a in alerts if isinstance(a, str)]
+        )
+    except Exception as exc:  # noqa: BLE001 - unchecked is never sent raw
+        logger.error("approval known values unread: %s", exc)
+        raise HTTPException(status_code=500, detail=UNCHECKED) from None
+    request.scope[KNOWN_SCOPE_KEY] = known
+
+
 @router.get("/approvals", response_model=ApprovalListResponse)
+@covered(hides=True)
 async def list_approvals(
+    request: Request,
     status: Optional[str] = Query(
         default=None,
         description=(
@@ -811,10 +876,9 @@ async def list_approvals(
             limit=limit or 100,
         )
         actions = screen_actions(listed)
-    return {
-        "count": len(actions),
-        "actions": [asdict(a) for a in actions],
-    }
+    rows = [asdict(a) for a in actions]
+    await _know_approvals(request, rows)
+    return {"count": len(actions), "actions": rows}
 
 
 @router.get("/approvals/pending")
@@ -828,7 +892,9 @@ async def list_pending_approvals(
 
 
 @router.get("/approvals/needs-you", response_model=NeedsYouResponse)
+@covered(hides=True)
 async def list_needs_you(
+    request: Request,
     case_id: Optional[str] = Query(
         default=None,
         description="Only items whose resolved case id is this one.",
@@ -856,6 +922,7 @@ async def list_needs_you(
         current_user.user_id,
         getattr(current_user, "principal_id", None) or current_user.user_id,
     )
+    await _know_approvals(request, found["items"] + nested)
     return found
 
 
@@ -963,8 +1030,10 @@ async def answer_released_outside(
 
 
 @router.get("/approvals/{action_id}", response_model=PendingActionResponse)
+@covered(hides=True)
 async def get_approval(
     action_id: str,
+    request: Request,
     service: ApprovalService = Depends(provide_approvals),
     registry: MCPRegistry = Depends(provide_mcp_registry),
 ):
@@ -975,7 +1044,9 @@ async def get_approval(
     action = screen_action(action)
     if action is None:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
-    return asdict(action)
+    row = asdict(action)
+    await _know_approvals(request, [row])
+    return row
 
 
 @router.post(

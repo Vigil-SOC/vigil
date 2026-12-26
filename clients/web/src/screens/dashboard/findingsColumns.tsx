@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import SourceChip from '../../shared/SourceChip'
+import { Pseudonym } from '../../shared/PseudonymPivot'
 import type { ColumnDef } from '../../shared/DataTable'
 import { NO_CONFIDENCE, type Finding } from '../../data/data'
 import { STATE_RANK, stateWord, type TerminalState } from '../../shared/findingState'
@@ -64,12 +65,12 @@ export function baseFindingColumns(
     {
       key: 'host', label: 'Host',
       // wraps, then clamps: a pseudonym with its attribute (#6994) is longer than a name
-      render: (f) => <span className="mono cell-clamp whitespace-normal break-words max-w-[240px]">{f.host}</span>,
+      render: (f) => <span className="mono cell-clamp whitespace-normal break-words max-w-[240px]"><Pseudonym value={f.host} findingId={f.id} /></span>,
       searchVal: (f) => f.host,
     },
     {
       key: 'user', label: 'User',
-      render: (f) => <span className="mono muted cell-clamp whitespace-normal break-words max-w-[240px]">{f.user}</span>,
+      render: (f) => <span className="mono muted cell-clamp whitespace-normal break-words max-w-[240px]"><Pseudonym value={f.user} findingId={f.id} /></span>,
       searchVal: (f) => f.user,
     },
     {

@@ -11,6 +11,7 @@ import { useAttack, type LayerVerdict } from './useAttack'
 import { EVENT_LIMIT, useTimeline } from './useTimeline'
 import { EmptyState, FilterButton, FilterGroup } from '../../shared/ui'
 import { DataTable, useTableSort, searchRows, sortRows, ColumnPicker } from '../../shared/DataTable'
+import { pseudonymFilter } from '../../shared/pseudonymFilter'
 import { baseFindingColumns, extraFindingColumns } from './findingsColumns'
 import FindingPopup from './FindingPopup'
 import ExclusionsSection from './ExclusionsSection'
@@ -176,6 +177,11 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
       (!inSubnet || inSubnet(f))
   }, [dateStart, dateEnd, hasDateFilter, inSubnet])
   const invalidScope = !validDateRange || inSubnet === null
+  // A role that hides identities filters the loaded rows by a typed pseudonym; a real value matches none (#7127).
+  const findSearch = useCallback(
+    (list: Finding[], q: string) => (clear ? searchRows(list, allColumns, q) : pseudonymFilter(list, q, (f) => [f.host, f.user, ...(f.ips ?? [])])),
+    [clear, allColumns],
+  )
   const filtered = useMemo(() => {
     if (invalidScope) return []
     const byFacet = rows.filter((f) => {
@@ -187,8 +193,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     // allColumns, not the visibility-filtered columns: search and sort must
     // still work on a field whose column the user hid (e.g. the active Time
     // sort key). The helpers only touch the column matching the query/sort key.
-    return searchRows(byFacet, allColumns, query)
-  }, [rows, query, sev, src, allColumns, invalidScope, matchesScope])
+    return findSearch(byFacet, query)
+  }, [rows, query, sev, src, invalidScope, matchesScope, findSearch])
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
@@ -335,6 +341,15 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
                 aria-invalid={inSubnet === null} value={subnet} onChange={(e) => setSubnet(e.target.value)} />
             </div>
           </>
+        )}
+        {!clear && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="search" style={{ maxWidth: 300 }}>
+              <span><Icon name="search" /></span>
+              <input aria-label="Filter findings by pseudonym" placeholder="Filter by pseudonym, e.g. HOST-91C2VW0E" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <span className="pivot-note">Matches only the findings loaded on this page.</span>
+          </div>
         )}
         <FilterButton
           activeCount={(sev !== 'any' ? 1 : 0) + (src !== 'any' ? 1 : 0) + (exView !== 'hide' ? 1 : 0) + (inSubnet ? 1 : 0) + (hasDateFilter ? 1 : 0)}
