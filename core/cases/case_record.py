@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from core.auth import principals
-from core.auth.hidden_identities import AUTHOR_HIDDEN_WORD
+from core.auth.hidden_author import AUTHOR_HIDDEN_WORD
 from core.call_view_frozen import rows_in
 from core.cases.closure import (
     AGENT_KINDS,

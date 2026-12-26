@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
-from core.auth.hidden_identities import hidden_flag
+from core.auth.hidden_author import hidden_flag
 from core.cases import case_trail
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.cases.linked_entities import LINKED_SOURCE

@@ -323,7 +323,7 @@ def _audit_escalation(
     """One ``case.escalation`` entry when a hidden-identity person hands the case
     to another person or hands their own ownership back (#7125). Principal ids
     only: no name, no text. A claim for yourself is not one."""
-    from core.auth.hidden_identities import author_hidden
+    from core.auth.hidden_author import author_hidden
 
     caller = _blank(actor_identity(session)[1])
     given = newly_set_owner(previous, new)
@@ -883,7 +883,7 @@ def record_reopen(
     is the text the reopen cleared, by field: the payload names the fields, the
     text sits beside the hash in ``personal``.
     """
-    from core.auth.hidden_identities import hidden_flag
+    from core.auth.hidden_author import hidden_flag
 
     reason = (reason or "").strip() or None
     moved: dict = {}
