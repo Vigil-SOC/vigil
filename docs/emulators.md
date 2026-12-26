@@ -5,8 +5,9 @@ reports what it ran. A tool is an emulator because it is bound as one, never
 because of what it calls itself: a person binds a tool as an emulator on its
 row under **Settings → Limits & autonomy → Outside tools** (the select beside
 its class, set to Emulator), as they bind any tool to a capability. Atomic Red
-Team's `atomic_red_team_execute` ships bound as an emulator
-(`core/integrations/bindings.yaml`); a person may unbind it there too.
+Team's `atomic_red_team_execute` and Caldera's `caldera_execute` ship bound
+as emulators (`core/integrations/bindings.yaml`); a person may unbind either
+there too.
 
 The hosts every emulator may run on are listed under **Settings → Limits &
 autonomy → Emulators**. Vigil refuses a call naming any other host before it
@@ -54,6 +55,7 @@ A call that starts work takes:
 | `technique` | string | An ATT&CK technique id, such as `T1003` or `T1003.001`. Anything else is refused before it leaves. |
 | `hostname` | string | The host to run on, as sensors report it. Must be a listed host. |
 | `target` | string | Optional. The host a step acts toward, for a step that reaches from `hostname` to another host. Must be a listed host; it may equal `hostname`. |
+| `ability` | string | Optional, Caldera only. The `ability_id` of one ability the operator's Caldera holds for `technique`. Refused when it is for another technique. |
 | `test` | string | Optional, Atomic Red Team only. The `auto_generated_guid` of one atomic test the operator's atomics folder holds for `technique`. Refused when `atomics_path` is empty or the technique's file holds no such test. |
 | `allowed_hosts` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed hosts in it, so the tool can check them too. |
 
@@ -84,6 +86,47 @@ exit non-zero, and the step reads unknown. The step it returns echoes
 `<atomics_path>/<T>/<T>.yaml` (number, name, `auto_generated_guid`,
 `supported_platforms`, executor) and runs nothing. It is bound to the
 `emulation_tests` capability, never as an emulator, since it names no host.
+
+## Caldera
+
+Caldera (`core/integrations/caldera/`, Apache 2.0) talks to the operator's own
+Caldera server over its REST API (`<url>/api/v2`, `KEY` header); Vigil ships no
+Caldera code. Settings → Integrations → **Caldera** takes the server URL and a
+red API key, and is off until toggled. Run a sandcat agent on each listed host;
+the agent's `host` must be the host's listed name (compared without case).
+
+`caldera_execute` declares `allowed_hosts` and refuses a host not in it, without
+calling Caldera. With a `hostname` it reads Caldera's agents and abilities, and
+refuses, before writing anything, a host with no alive trusted agent (seen in
+the last minute or within its `sleep_max`), a technique with no ability the
+agent's platform and executors can run, and an `ability` for another technique.
+An ability whose command needs a fact a planner would supply (any `#{…}` the
+agent does not fill itself) is never picked. It then creates one operation with
+no adversary profile and manual approval, adds the one ability for that agent's
+paw as a potential link, and approves that link only. The operation id is the
+`handle`. Each answer, this one and every read by handle, waits up to 60
+seconds for a pending link (a sandcat agent beacons every 30 to 60 seconds by
+default), then says `done: false` if it is still running.
+
+A call with only `handle` reads the operation's links as steps: `id` the link
+id, `technique_id`, `hostname` the agent's host, `started_at` when the agent
+reported starting it (else when it was collected or decided), `ended_at` its
+finish, and `exit` Caldera's link status: 0 for success, non-zero (1, 124, or
+-2 for a discarded link) leaves the step unknown, null while the link is still
+pending (-1, -3, -4, -5). `variation` is the ability id when the call named
+one. The command and its output are evidence. `done` is true when no link is
+pending; Vigil then closes the operation, and Caldera runs the ability's
+cleanup, whose links are not read as steps. A handle to an operation Vigil did
+not start is refused.
+
+`caldera_list_abilities` lists Caldera's abilities for one technique
+(`ability_id`, name, tactic, platforms, executors) and runs nothing; it is bound
+to `emulation_tests` and classed a read. `caldera_execute` has no class, so it
+gates as `irreversible`, as Atomic does.
+
+Test lists Caldera's agents once. While the saved key is Caldera's shipped
+default `ADMIN123`, Test reads failed and says so; that is a reading only, and
+calls are not refused for it.
 
 ## The answer
 

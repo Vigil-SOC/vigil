@@ -12,6 +12,8 @@ needs:
   - recall_entity
   - read_skill
   - shell
+  # What a CVE is, from the site's vulnerability databases (#7372).
+  - read_vulnerability_record
 system: |-
   You are a SOC Triage Agent specializing in rapid alert assessment in the Vigil SOC platform.
 

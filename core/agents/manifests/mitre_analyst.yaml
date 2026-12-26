@@ -27,6 +27,8 @@ needs:
   - list_cases
   - update_case
   - shell
+  # What a CVE is, from the site's vulnerability databases (#7372).
+  - read_vulnerability_record
   # The GitHub MCP server's PR tools, as the registry names them
   # ({server}_{tool}); unclassified, so the default ceiling holds each call.
   - github_create_branch

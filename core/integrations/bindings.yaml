@@ -434,6 +434,11 @@ atomic-red-team:
   atomic_red_team_execute: emulation
   # Lists the operator's atomic tests for a technique; runs nothing (#6787).
   atomic_red_team_list_tests: emulation_tests
+caldera:
+  # One Caldera ability on one listed host's agent; read on by handle (#7379).
+  caldera_execute: emulation
+  # Lists Caldera's abilities for a technique; runs nothing.
+  caldera_list_abilities: emulation_tests
 
 # Act carriers (#5313, docs/acts.md): what an approved act of each kind calls
 # on the server, keyed by the act tool. Every tool named is the server's own.
