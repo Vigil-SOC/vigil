@@ -1586,6 +1586,27 @@
             ],
             "title": "Closed By Kind"
           },
+          "closer_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person",
+                  "run",
+                  "chat",
+                  "api_token",
+                  "mcp",
+                  "jira",
+                  "local",
+                  "unrecorded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closer Kind"
+          },
           "code": {
             "const": "CASE_CLOSED",
             "title": "Code",
@@ -2992,6 +3013,15 @@
           },
           "format": {
             "title": "Format",
+            "type": "string"
+          },
+          "identities": {
+            "default": "clear",
+            "enum": [
+              "hidden",
+              "clear"
+            ],
+            "title": "Identities",
             "type": "string"
           },
           "skipped": {
@@ -15631,6 +15661,16 @@
               "default": "json",
               "title": "Format",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hide_identities",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hide Identities",
+              "type": "boolean"
             }
           },
           {

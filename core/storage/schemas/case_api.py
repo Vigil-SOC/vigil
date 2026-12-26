@@ -50,6 +50,12 @@ class CaseClosedResponse(BaseModel):
     closed_by: Optional[str] = None
     # person, agent, jira, ... as the closure banner names it.
     closed_by_kind: Optional[str] = None
+    # The closer in full, as ``CaseClosureView.closer_kind`` (#7154).
+    closer_kind: Optional[
+        Literal[
+            "person", "run", "chat", "api_token", "mcp", "jira", "local", "unrecorded"
+        ]
+    ] = None
     closed_at: Optional[str] = None
     # The case it was merged into, where additions go instead (#7104).
     merged_into: Optional[str] = None
@@ -864,8 +870,11 @@ class CaseIOCExportResponse(BaseModel):
     withheld: int = 0
     # STIX only: indicators left out as marked false positive.
     false_positives: Optional[int] = None
-    # STIX only: values left out for having no valid pattern.
+    # STIX only: values left out for having no valid pattern, and, in a hidden
+    # export, the indicators left out for naming an identity.
     skipped: Optional[int] = None
+    # "hidden" when identities were replaced by this report's own pseudonyms (#7120).
+    identities: Literal["hidden", "clear"] = "clear"
 
 
 class CaseTaskRead(CaseTaskSchema):

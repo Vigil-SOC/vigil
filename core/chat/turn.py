@@ -445,7 +445,10 @@ async def build_turn(
         ledgers = await asyncio.gather(
             *(read_events(r) for r in [run_id, *([parent_run_id] if parent_ok else [])])
         )
-        known = [*hidden_known, *(c for events in ledgers for c in call_results(events))]
+        known = [
+            *hidden_known,
+            *(c for events in ledgers for c in call_results(events)),
+        ]
         # A token naming nothing stays as typed, with no label for the agent.
         reader = resolver(None, known=known, label=False)
         await asyncio.to_thread(_resolve_turns, turns, reader)

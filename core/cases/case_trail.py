@@ -57,6 +57,8 @@ CONCLUSION_CHOSEN = "case.conclusion.chosen"
 JIRA_KEEP_OPEN = "case.jira.keep_open"
 # A person sent the closed case to OpenCTI as a report (#6959).
 OPENCTI_SEND = "case.opencti.send"
+# A person exported the case's IOCs with real values (#7120): never the values.
+IOC_EXPORT = "case.ioc.export"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"
 LINK = "case.link"

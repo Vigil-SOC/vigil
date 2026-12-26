@@ -14,6 +14,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from core.auth import notice_mail  # noqa: F401  registers the mail shield
 from core.platform.notices import notify
 from core.storage.models import McpCredential, User
 

@@ -105,12 +105,14 @@ REAL = {
         "adm-kowalski",
         "rawuser_zed",
         "restricted_ruth",
+        "ioc_only_user",  # an IOC recorded on the case, in no alert (#7120)
     ],
     "hosts": [
         "wks-0042",
         "fileserver01.corp.example",
         "rawonly-host-77",
         "rhost-secret-01",
+        "ioc-only-host-55",
     ],
     "ips": [
         "10.20.3.4",
@@ -135,6 +137,8 @@ EXTERNAL = "8.8.4.4"
 # An address pseudonym; ``internal · IP-…`` or ``external · IP-…`` once all IPs are hidden.
 IP_PSEUDONYM = re.compile(r"\bIP-[A-Z2-7]{8}\b")
 SEARCH_FOR = "jsmith"
+EXPORT_PATH = "/iocs/export"
+EXPORTS = ("json", "csv", "stix")
 
 
 def has_setting() -> bool:
@@ -380,6 +384,9 @@ def seed(tag: str) -> dict:
             cases["open"], "log", "Logon by jsmith", owner_name, description=prose
         )
         CaseIOCService().add_ioc(cases["open"], "ip", "10.20.3.4", context=prose)
+        # Recorded straight on the case: no linked alert makes these known (#7120).
+        CaseIOCService().add_ioc(cases["open"], "user", "ioc_only_user")
+        CaseIOCService().add_ioc(cases["open"], "host", "ioc-only-host-55")
         with unit_of_work() as session:
             case_records_service.add_task(
                 session,
@@ -515,7 +522,12 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
             for p in out
             for v in pool.get(name, [PLACEHOLDER])
         ]
-    return out
+    # The case IOC export is walked in each of its three formats (#7120).
+    return (
+        [f"{p}?format={f}" for p in out for f in EXPORTS]
+        if path.endswith(EXPORT_PATH)
+        else out
+    )
 
 
 def written(seeded: dict, session: str, errors: list) -> None:
@@ -763,7 +775,9 @@ def all_ips_pass(covered: list, seeded: dict, session: str) -> list:
                 for path in fill(route, seeded, True):
                     code, text = call("GET", path, token)
                     if code >= 500:
-                        errors.append(f"all IPs, {who}: GET {path} answered HTTP {code}")
+                        errors.append(
+                            f"all IPs, {who}: GET {path} answered HTTP {code}"
+                        )
                     for value in leaked(text, [*SEEDED, EXTERNAL]):
                         errors.append(
                             f"all IPs, {who}: GET {path} (HTTP {code}) shows {value!r}"
