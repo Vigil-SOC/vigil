@@ -44,6 +44,7 @@ import { ModelComparison } from './ModelComparison'
 import { EFFORT_OPTIONS, type Effort } from './effort'
 import { ModelRecordTable } from './ModelRecord'
 import { PICK_AGENT_MODEL } from './modelPrompt'
+import { AccessNote, CHANGES_PLATFORM, useWriteFailure } from './access'
 import type { SectionProps } from './types'
 import { providerLabel } from './providerLabels'
 import './aiModels.css'
@@ -542,6 +543,13 @@ function DropList({ preview, label }: { preview: ModelChangePreview; label: stri
 function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useModelAssignment>; classOf: (m: AIModelInfo) => ResidencyClass } & SectionProps) {
   const { components, assignments, models, phase, error, reload, assign, clearAssign } = ma
   const { notifyUndoable, pending: fusing, settled } = useToast()
+  const { can } = useAuth()
+  // Change, the pickers and every reset call put or delete on the component; offered only when both allow it.
+  const canEdit = can('put /api/ai/config/{component}') && can('delete /api/ai/config/{component}')
+  const writeFailure = useWriteFailure()
+  // A refusal after the fact says so and keeps the picked value; any other failure is the server's words.
+  const failText = (e: unknown, fallback: string) =>
+    writeFailure(e, 'Your role can no longer change these. Nothing was saved.', () => (e as { message?: string })?.message || fallback)
   const [rows, setRows] = useState<Record<string, RowState>>({})
   const [editing, setEditing] = useState<string | null>(null)
   const editingRef = useRef<string | null>(null)
@@ -625,8 +633,9 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       notify('ok', `${component} saved.`)
       return true
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || `Failed to save ${component}.`)
-      setRows((prev) => ({ ...prev, [component]: rowFor(component, assignments[component]) }))
+      const f = failText(e, `Failed to save ${component}.`)
+      notify('err', f.text)
+      if (!f.refused) setRows((prev) => ({ ...prev, [component]: rowFor(component, assignments[component]) }))
       return false
     }
   }
@@ -658,7 +667,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       }))
       return true
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to clear agent overrides.')
+      notify('err', failText(e, 'Failed to clear agent overrides.').text)
       return false
     }
   }
@@ -725,7 +734,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       text: `${targets.length} ${targets.length === 1 ? 'agent' : 'agents'} back on the default model.`,
       commit: () => Promise.all(targets.map((c) => clearAssign(c))),
       doneText: 'Agents reset to the default model.',
-      failText: (e) => (e as { message?: string })?.message || 'Failed to reset the agents to the default model.',
+      failText: (e) => failText(e, 'Failed to reset the agents to the default model.').text,
     })
   }
 
@@ -776,7 +785,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       })
       notify('ok', `${component} fallback ${fallback ? 'saved' : 'cleared'}.`)
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || `Failed to save ${component} fallback.`)
+      notify('err', failText(e, `Failed to save ${component} fallback.`).text)
     } finally {
       lock(component, false)
     }
@@ -953,9 +962,11 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       title="Model for each agent"
       desc="Choose a model and thinking level for each agent. Unassigned agents use Chat (Ask Vigil); workflows use the investigation assignment. If a provider has multiple keys for the chosen model, the gateway automatically selects an enabled key by weight."
       actions={
-        <button className="btn ghost" disabled={resettable.length === 0 || resetting} onClick={resetAll}>
-          Reset to defaults
-        </button>
+        canEdit ? (
+          <button className="btn ghost" disabled={resettable.length === 0 || resetting} onClick={resetAll}>
+            Reset to defaults
+          </button>
+        ) : undefined
       }
     >
       {phase === 'loading' && <EmptyState loading compact icon="sparkle" title="Loading AI config…" />}
@@ -996,7 +1007,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                         <div className="aim-note">{meta.description}</div>
                       </td>
                       <td style={{ minWidth: 260 }}>
-                        {editing === c ? (
+                        {canEdit && editing === c ? (
                           <div className="aim-model">
                             <Select
                               value={row.inherit ? USE_DEFAULT : row.providerId}
@@ -1032,7 +1043,9 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                       <td>
                         <div className="aim-fallback">
                           {/* only a row with its own assignment has a fallback to pick */}
-                          {ownOf(c) ? (
+                          {ownOf(c) && !canEdit ? (
+                            <span>{fallbackOptions(c).find((o) => o.value === fallbackOf(c))?.label ?? 'Stops'}</span>
+                          ) : ownOf(c) ? (
                             <Select
                               label={`Fallback model for ${meta.label}`}
                               value={fallbackOf(c)}
@@ -1050,6 +1063,8 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                       <td style={{ minWidth: 120 }}>
                         {inherits ? (
                           <span className="aim-muted">—</span>
+                        ) : !canEdit ? (
+                          <span>{EFFORT_OPTIONS.find((o) => o.value === (savedEffort(ownOf(c)) || 'default'))?.label}</span>
                         ) : (
                           <Select
                             value={row.effort || 'default'}
@@ -1061,16 +1076,18 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                       </td>
                       <td className="aim-nowrap col-low"><NotMeasured /></td>
                       <td className="aim-nowrap col-act">
-                        <button
-                          className="btn ghost"
-                          disabled={resetting && c !== CHAT_DEFAULT_KEY && editing !== c}
-                          onClick={() => {
-                            if (editing) stopEditing(editing)
-                            if (editing !== c) setEditing(c)
-                          }}
-                        >
-                          {editing === c ? 'Cancel' : 'Change'}
-                        </button>
+                        {canEdit && (
+                          <button
+                            className="btn ghost"
+                            disabled={resetting && c !== CHAT_DEFAULT_KEY && editing !== c}
+                            onClick={() => {
+                              if (editing) stopEditing(editing)
+                              if (editing !== c) setEditing(c)
+                            }}
+                          >
+                            {editing === c ? 'Cancel' : 'Change'}
+                          </button>
+                        )}
                       </td>
                     </tr>
                     {c === 'investigation' && (
@@ -1123,6 +1140,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
               </tbody>
             </table>
           </div>
+          {!canEdit && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
         </>
       )}
       <ConfirmDialog
