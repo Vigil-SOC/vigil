@@ -80,6 +80,12 @@ source_modules =
 forbidden_modules =
     core.federation
 ignore_imports =
+    ; A notice's mail is hidden for a recipient who may not clear identities
+    ; (#7123). The imports sit inside the shield, which runs only after a notice
+    ; commits and is mailed; ingestion never calls it.
+    core.auth.notice_mail -> core.auth.hidden_identities
+    core.auth.notice_mail -> core.cases.case_access
+    core.auth.notice_mail -> core.cases.case_brief
     ; The key ring's host command stops runs on an emergency rotation. The
     ; imports sit inside that command, which the ingestion path never runs.
     core.auth.key_ring -> core.auth.sign_in_runs

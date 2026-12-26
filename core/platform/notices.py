@@ -12,12 +12,11 @@ register a function ``(user) -> [{"message", "link"}]`` in ``CONDITIONS``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import threading
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import quote
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -46,6 +45,19 @@ _LINE_UNCONFIRMED = "email not confirmed"
 # (where a sign-in came from) must not become a second copy. The send runs
 # on this process, after the commit, and reads it back from here.
 _mail_bodies: Dict[int, str] = {}
+
+# Hides a notice's mail for a recipient who may not clear identities:
+# (user_id, subject, body, link) -> (subject, body). Registered by
+# core.auth.notice_mail, which this tier may not import; with none registered
+# nothing is mailed.
+MailShield = Callable[[str, str, str, Optional[str]], tuple]
+_mail_shield: Optional[MailShield] = None
+
+
+def register_mail_shield(shield: MailShield) -> None:
+    global _mail_shield
+    _mail_shield = shield
+
 
 # The notice to a person whose oldest sign-in a newer one ended under the sign-in limit.
 SIGN_IN_LIMIT_KIND = "sign_in_limit"
@@ -282,39 +294,14 @@ def _send_one(notice_id: int) -> None:
         _finish(notice_id, sent=False)
         return
     try:
-        from core.auth.permissions import ENTITIES_CLEAR, missing_permission
-
-        # A person who may not clear identities gets what their bell shows,
-        # not the stored text. A refused check reads as no permission.
-        if missing_permission(user_id, ENTITIES_CLEAR):
-            subject, body = _hidden_mail(subject, body, link)
+        if _mail_shield is None:
+            raise RuntimeError("the mail shield is not registered")
+        subject, body = _mail_shield(user_id, subject, body, link)
     except Exception as exc:  # noqa: BLE001 - send nothing, never the raw text
         _finish(notice_id, sent=False, error=type(exc).__name__)
         return
     error = send_email(to=to, subject=subject, body=body)
     _finish(notice_id, sent=error is None, error=error)
-
-
-def _hidden_mail(subject: str, body: str, link: Optional[str]) -> tuple[str, str]:
-    """Subject and body hidden together, over the values of the readable case the
-    notice links to, as the bell is hidden at the reply edge. The console link
-    the body may carry is kept: hiding would rewrite its private address."""
-    from core.auth.hidden_identities import hide
-    from core.cases.case_access import readable
-    from core.cases.case_brief import case_values
-    from core.config import get_settings
-
-    case = next(iter(parse_qs(urlparse(link or "").query).get("case", [])), None)
-    known = (
-        asyncio.run(case_values(case, run_content=False))
-        if case and readable(case)
-        else []
-    )
-    base = get_settings().vigil_frontend_url.strip().rstrip("/")
-    console = f"{base}{link}" if base and link else None
-    pieces = body.split(console) if console and console in body else [body]
-    hidden = hide([subject, *pieces], known=known)
-    return hidden[0], (console or "").join(hidden[1:])
 
 
 def _finish(notice_id: int, *, sent: bool, error: Optional[str] = None) -> None:

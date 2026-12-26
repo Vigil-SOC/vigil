@@ -39,7 +39,10 @@ import httpx
 from sqlalchemy import text
 
 from core.audit import narrow, retention, trail
-from core.auth import hidden_identities
+from core.auth import (  # noqa: F401  registers the mail shield
+    hidden_identities,
+    notice_mail,
+)
 from core.config import get_settings
 from core.platform.notices import send_notices
 from core.secrets_manager import delete_secret, get_secret, set_secret
