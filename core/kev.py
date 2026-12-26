@@ -386,12 +386,47 @@ def _merge(sources: list[tuple[str, dict]]) -> tuple[list, list]:
                 )
                 if ransomware == "Known":
                     entry["knownRansomwareCampaignUse"] = "Known"
-                entry["catalogs"].append({"name": name, "date": when})
+                # Only a CISA-shaped copy states ransomware use; record which one did.
+                item = {"name": name, "date": when}
+                if ransomware:
+                    item["ransomware"] = ransomware
+                entry["catalogs"].append(item)
             else:
                 held.setdefault(cve, {"cveID": cve, "catalogs": []})["catalogs"].append(
                     {"name": name, "date": when, "reason": reason}
                 )
     return list(acting.values()), [h for c, h in held.items() if c not in acting]
+
+
+def named(copy: dict) -> bool:
+    """Whether any catalog beside CISA's lists an entry: only then do lines name catalogs,
+    so with CISA's alone every line reads as before."""
+    return any(
+        c["name"] != CISA_NAME
+        for e in copy["vulnerabilities"] + copy.get("held", [])
+        for c in e["catalogs"]
+    )
+
+
+def listed_by(entry: dict) -> str:
+    """``CISA KEV (2024-01-01), ENISA (2026-12-25)``: each catalog with its date."""
+    return ", ".join(
+        f"{c['name']} ({(c.get('date') or 'undated')[:10]})" for c in entry["catalogs"]
+    )
+
+
+def names(entry: dict) -> str:
+    return ", ".join(c["name"] for c in entry["catalogs"])
+
+
+def ransomware_use(entry: dict, by_name: bool = True) -> str:
+    """``Known`` or ``Unknown`` as a CISA-shaped catalog states it (``Known (<names>)``
+    with ``by_name``); ``not stated by <names>`` when none that lists it states it."""
+    stated = [c for c in entry["catalogs"] if c.get("ransomware")]
+    known = [c["name"] for c in stated if c["ransomware"] == "Known"]
+    if known:
+        return f"Known ({', '.join(known)})" if by_name else "Known"
+    return "Unknown" if stated else f"not stated by {names(entry)}"
 
 
 def _sources(session: Session, cisa: dict, skip: str = "", extra=None) -> list:

@@ -54,7 +54,7 @@ _HYPOTHESIS = (
 )
 # A rule counts as covering a CVE only when it names it in a field Vigil reads.
 _KEV_HINT = (
-    " A known exploited (CISA KEV) gap names its CVE: put it in the rule's "
+    " A known exploited gap names its CVE: put it in the rule's "
     "tags (cve.<year>-<number>) so the rule is known to cover it."
 )
 # A rename gap is no technique to draft: the goal is new versions of Vigil's copies.

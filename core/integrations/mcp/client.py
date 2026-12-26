@@ -208,6 +208,8 @@ class RemoteParams:
     headers: Dict[str, str]
     # The entry's oauth marker: reads then carry its stored grant (#6678).
     oauth: Optional[Dict[str, str]] = None
+    # The entry takes http as well as https (#7371).
+    plain_http: bool = False
 
 
 def _remote_http_client(params: RemoteParams, on_response=()):
@@ -229,10 +231,12 @@ def _remote_http_client(params: RemoteParams, on_response=()):
     from core.platform.url_safety import guard_request_async
 
     parts = urlsplit(params.url)
-    if parts.scheme != "https" or not parts.hostname:
+    schemes = ("https", "http") if params.plain_http else ("https",)
+    if parts.scheme not in schemes or not parts.hostname:
         # Never the URL itself: it may carry a credential.
         raise ValueError(
-            f"{params.name}: url must resolve to an https URL with a host "
+            f"{params.name}: url must resolve to an "
+            f"{' or '.join(schemes)} URL with a host "
             f"(got scheme {parts.scheme or 'none'!r}"
             f"{', no host' if not parts.hostname else ''})"
         )
@@ -247,7 +251,7 @@ def _remote_http_client(params: RemoteParams, on_response=()):
     def var(name: str) -> str:  # lower-case first, as curl and urllib read them
         return env.get(name.lower()) or env.get(name) or ""
 
-    proxy = var("HTTPS_PROXY") or var("ALL_PROXY") or None
+    proxy = var(f"{parts.scheme.upper()}_PROXY") or var("ALL_PROXY") or None
     if proxy and urllib.request.proxy_bypass_environment(
         parts.hostname, {"no": var("NO_PROXY")}
     ):
@@ -754,7 +758,9 @@ class MCPClient:
                 url, headers = await asyncio.to_thread(
                     self.mcp_service.remote_target, server
                 )
-                server_params = RemoteParams(server_name, url, headers, server.oauth)
+                server_params = RemoteParams(
+                    server_name, url, headers, server.oauth, server.plain_http
+                )
             elif runner is None:
                 env = await asyncio.to_thread(
                     stdio_env, server, str(self.mcp_service.project_root)

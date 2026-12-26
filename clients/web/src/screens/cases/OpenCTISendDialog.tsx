@@ -68,6 +68,9 @@ export function OpenCTISendDialog({ open, caseId, defaultTitle, defaultSummary, 
   const listed = review?.listed ?? []
   // The report's name is fixed at the first send; later sends add to it.
   const fixedName = review?.report?.name ?? null
+  // "Hide identities in shared channels" is on: the text goes out hidden (#7248).
+  const hidden = review?.identities_hidden ? review : null
+  const outContexts = (hidden?.outgoing?.contexts ?? []).filter((c) => ticked.has(c.ioc_id))
 
   const toggle = (id: number, on: boolean) => setTicked((prev) => {
     const next = new Set(prev)
@@ -146,6 +149,12 @@ export function OpenCTISendDialog({ open, caseId, defaultTitle, defaultSummary, 
           {review && review.withheld > 0 && (
             <p className="muted feed-ind-note">{review.withheld} left out by the do-not-share list.</p>
           )}
+          {hidden && (
+            <p className="muted feed-ind-note">
+              Identities are hidden by the “Hide identities in shared channels” setting.
+              {hidden.hidden_out > 0 && ` ${hidden.hidden_out} internal address${hidden.hidden_out === 1 ? '' : 'es'} left out.`}
+            </p>
+          )}
           {iocs === null || review === null ? (
             <p className="muted feed-ind-note">Loading…</p>
           ) : offered.length === 0 ? (
@@ -164,6 +173,25 @@ export function OpenCTISendDialog({ open, caseId, defaultTitle, defaultSummary, 
             </ul>
           )}
         </div>
+        {hidden?.outgoing && (
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wide text-tx-3">What OpenCTI receives</span>
+            <div className="text-[13px] leading-[1.45] text-tx [overflow-wrap:anywhere]">{hidden.outgoing.name}</div>
+            {hidden.outgoing.summary && (
+              <div className="whitespace-pre-wrap text-[13px] leading-[1.45] text-tx-2 [overflow-wrap:anywhere]">{hidden.outgoing.summary}</div>
+            )}
+            {outContexts.length > 0 && (
+              <ul className="side-rows">
+                {outContexts.map((c) => (
+                  <li key={c.ioc_id}>
+                    <span className="side-row-main mono">{offered.find((i) => i.ioc_id === c.ioc_id)?.value}</span>
+                    <div className="side-meta [overflow-wrap:anywhere]">{c.context || 'No description'}</div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         {err && <div role="alert" className="text-[13px] text-crit [overflow-wrap:anywhere]">{err}</div>}
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>

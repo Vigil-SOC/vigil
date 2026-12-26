@@ -95,6 +95,8 @@ Args = Dict[str, Any]
 
 # The entity fact read: the run-start read (#4742) and the lookup (#6473), see _entity_facts.
 FACTS_TOOL = "read_entity_facts"
+# What a CVE is (#7371), from each tool bound to vulnerability_record; bound to none.
+VULNERABILITY_TOOL = "read_vulnerability_record"
 # The site proposal's save (#5229): core/site_proposal.py; not on /mcp.
 SITE_PROPOSAL_TOOL = "save_site_proposal"
 
@@ -144,6 +146,7 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "lookup_indicators": "findings.read",
     "propose_feed_hunts": "findings.read",
     "list_rss_entries": "integrations.read",
+    VULNERABILITY_TOOL: "findings.read",
     RECALL_TOOL: "automation.read",
     FACTS_TOOL: "findings.read",
     "check_hunt_coverage": "automation.read",
@@ -2203,10 +2206,21 @@ def _rss_entries(args: Args) -> Any:
         raise MCPFailure("invalid_args", str(exc)) from None
 
 
+# What a CVE is (#7371): data about the flaw, never which hosts carry it.
+async def _vulnerability_record(args: Args) -> Any:
+    from core.integrations import entity_facts
+
+    try:
+        return await entity_facts.read_vulnerability(args.get("cve"))
+    except entity_facts.NotACve as exc:
+        raise MCPFailure("invalid_args", str(exc)) from None
+
+
 _INTEL_TOOLS: Dict[str, Callable[[Args], Any]] = {
     "lookup_indicators": _indicator_lookup,
     "list_rss_entries": _rss_entries,
     "propose_feed_hunts": _propose_feed_hunts,
+    VULNERABILITY_TOOL: _vulnerability_record,
 }
 
 
@@ -2530,7 +2544,10 @@ async def _execute_backend_tool(
         return await getattr(get_security_detection_tools(), tool_name)(**args), True
 
     if tool_name in _INTEL_TOOLS:
-        return _INTEL_TOOLS[tool_name](args), True
+        result = _INTEL_TOOLS[tool_name](args)
+        if inspect.isawaitable(result):
+            result = await result
+        return result, True
 
     if tool_name in _MEMORY_TOOLS:
         result = _MEMORY_TOOLS[tool_name](args)
