@@ -40,6 +40,7 @@ from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO, Claims
 from core.cases.case_access import lost_reader, run_home
 from core.deps import provide_mcp_registry
+from core.detections import weaknesses
 from core.exceptions import CaseClosed
 from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
@@ -192,6 +193,19 @@ def _errored(result: Any) -> Optional[str]:
     if isinstance(result, dict) and isinstance(result.get("error"), str):
         return result["error"]
     return None
+
+
+# What Vigil stored from a weakness test's answer (#7381), on the first object
+# that holds weaknesses, so the agent reads it with the answer it came from.
+def _with_note(result: Any, note: Dict[str, Any]) -> Any:
+    items = result if isinstance(result, list) else [result]
+    for i, item in enumerate(items):
+        if isinstance(item, dict) and isinstance(item.get("weaknesses"), list):
+            noted = {**item, "vigil_stored": note}
+            if not isinstance(result, list):
+                return noted
+            return [*result[:i], noted, *result[i + 1 :]]
+    return result
 
 
 # The names a row cap travels under: "limit" alone misses splunk_execute's max_results,
@@ -869,11 +883,18 @@ async def _run(
         if handled and targets is not None:
             # As for an emulator's hosts: flagged on the trail, the answer unchanged.
             stray = emulation.unlisted_targets(targets, result)
+            run_id = body.run_id or (claims.run_id if claims else None)
             if stray:
-                run_id = body.run_id or (claims.run_id if claims else None)
                 await asyncio.to_thread(
                     emulation.note_unlisted_targets, tool, run_id, stray
                 )
+            # Proven weaknesses on listed targets are kept, their steps scored as
+            # an engagement (#7381); the agent sees what was stored beside the answer.
+            stored = await asyncio.to_thread(
+                weaknesses.store_answer, targets, tool, raw, result, run_id
+            )
+            if stored is not None:
+                result = _with_note(result, stored)
         if not handled:
             outcome = "refused"
         elif _errored(result) is not None:

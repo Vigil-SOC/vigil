@@ -323,6 +323,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "get /api/v1/findings/stats/summary": [["findings.read"]],
   "get /api/v1/findings/{finding_id}": [["findings.read"]],
   "get /api/v1/vulnerabilities/{cve}": [["findings.read"]],
+  "get /api/v1/weaknesses": [["findings.read"]],
   "get /api/v1/workflows": [["automation.read"]],
   "get /api/v1/workflows/{workflow_id}": [["automation.read"]],
   "get /api/workflows": [["automation.read"]],
