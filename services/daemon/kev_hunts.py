@@ -253,10 +253,20 @@ def _document(cve: str, hosts: Dict[str, List[str]]) -> str:
             (e for e in kev.effective(session)["vulnerabilities"] if e["cveID"] == cve),
             {},
         )
+        site = kev.site_entry(session, cve)
     lines = [f"CISA KEV entry {cve}, added {entry.get('dateAdded', 'unknown')}"]
     lines += [f"{f}: {entry[f]}" for f in _CVE_FIELDS if entry.get(f)]
     if entry.get("knownRansomwareCampaignUse") == "Known":
         lines.append("Known ransomware campaign use: yes")
+    if site and not site["removed"]:
+        # The adder's own words: inside the document the brief fences as data.
+        source = site["source"]
+        lines += [
+            f"Listed by {kev.SITE_NAME}: added {site['added_at'][:10]} by "
+            f"{site['added_by']} ({site['added_by_kind']})",
+            f"Reason given: {site['reason']}",
+            f"Source: {source['kind']} {source.get('id') or source.get('text')}",
+        ]
     lines += [
         "",
         "Hosts this vulnerability was detected on, with the source that saw it:",
