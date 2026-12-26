@@ -44,6 +44,11 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    values, read back as the same pseudonyms, and a save left unchanged changes nothing.
    A token naming nothing on the case, a restricted case's host included, is stored
    as typed and labelled; an alert titled with one is stored as is.
+7. What they pivot on (#7127): a pseudonym of one user and one address, asked of the
+   open case and of its alert, lists the other case and alerts holding them and never
+   the restricted case, and no reply shows a seeded value. A pseudonym from another
+   record, a made-up one and a holder's all answer the same empty list; a restricted
+   case they can't read answers 404.
 """
 
 from __future__ import annotations
@@ -387,9 +392,19 @@ def seed(tag: str) -> dict:
             title="restricted_ruth on rhost-secret-01 (10.66.0.9)",
             description="Only the case's readers know restricted_ruth.",
             entity_context={
-                "usernames": ["restricted_ruth"],
+                "usernames": ["restricted_ruth", "CORP\\jsmith"],
                 "hostnames": ["rhost-secret-01"],
                 "src_ips": ["10.66.0.9"],
+                "source_evidence": raw_event,
+            },
+        ),
+        # The same user and address on a second case (#7127).
+        "second": dict(
+            title="Second logon by CORP\\jsmith from 10.20.3.4",
+            description="Same account again.",
+            entity_context={
+                "usernames": ["CORP\\jsmith"],
+                "src_ips": ["10.20.3.4"],
                 "source_evidence": raw_event,
             },
         ),
@@ -417,8 +432,10 @@ def seed(tag: str) -> dict:
     cases = {
         "open": f"case-leak-{tag}-open",
         "restricted": f"case-leak-{tag}-restricted",
+        "second": f"case-leak-{tag}-second",
     }
     data.create_case(cases["open"], "Leak check: open", [ids["open"]])
+    data.create_case(cases["second"], "Leak check: second", [ids["second"]])
     data.create_case(
         cases["restricted"],
         "Leak check: restricted",
@@ -810,6 +827,98 @@ def written(seeded: dict, session: str, errors: list) -> None:
     )
 
 
+def pivoted(seeded: dict, session: str, errors: list) -> None:
+    """The hidden person asks where a pseudonym shows up (#7127)."""
+    from core.auth.hidden_identities import token
+    from core.memory.entity_keys import entity_key
+
+    case_open, case_second = seeded["cases"]["open"], seeded["cases"]["second"]
+    case_secret = seeded["cases"]["restricted"]
+    find_open, find_second = seeded["findings"]["open"], seeded["findings"]["second"]
+    find_loose = seeded["findings"]["loose"]
+    find_secret = seeded["findings"]["restricted"]
+
+    def check(ok: bool, what: str) -> None:
+        if not ok:
+            errors.append(f"pivot: {what}")
+
+    def ask(pseudonym: str, who: str = session, **record):
+        query = "&".join(
+            f"{k}={quote(v)}" for k, v in {"pseudonym": pseudonym, **record}.items()
+        )
+        code, text = call("GET", f"/api/pivot/entity?{query}", who)
+        return code, text, (json.loads(text) if code == 200 else {})
+
+    # The display forms as they read them on the open alert.
+    code, text = call("GET", f"/api/findings/{find_open}", session)
+    shown = json.loads(text).get("entity_context", {}) if code == 200 else {}
+    jsmith = entity_key("user", "CORP\\jsmith")
+    user_tok = f"USER-{token(jsmith)}"
+    user = next((u for u in shown.get("usernames", []) if u.startswith(user_tok)), "")
+    addr = next((a for a in shown.get("src_ips", []) if "IP-" in a), "")
+    if not (user and addr):
+        errors.append(
+            f"pivot: the open alert shows no pseudonym to ask about: {shown!r}"
+        )
+        return
+
+    empty = {"cases": [], "findings": [], "has_more": False}
+    for what, pseudonym, want_case, want_find in (
+        ("user", user, {case_second}, {find_second, find_loose}),
+        ("address", addr, {case_second}, {find_second}),
+    ):
+        for record in ({"finding_id": find_open}, {"case_id": case_open}):
+            code, text, body = ask(pseudonym, **record)
+            tag = f"{what} from {next(iter(record))}"
+            check(code == 200, f"{tag}: HTTP {code} {text[:200]}")
+            check(not leaked(text), f"{tag}: shows {leaked(text)}")
+            cases = {c["case_id"] for c in body.get("cases", [])}
+            finds = {f["finding_id"] for f in body.get("findings", [])}
+            check(want_case <= cases, f"{tag}: the other case is missing: {cases}")
+            check(want_find <= finds, f"{tag}: the other alerts are missing: {finds}")
+            check(
+                case_open not in cases and find_open not in finds,
+                f"{tag}: lists the record asked about",
+            )
+            check(
+                case_secret not in text and find_secret not in text,
+                f"{tag}: names the restricted case or its alert",
+            )
+            check(body.get("has_more") is False, f"{tag}: has_more on a short list")
+
+    # A pseudonym of another record's value, a made-up one, a bare token and the
+    # same with an unreadable record: one empty answer, no oracle.
+    ruth = f"USER-{token(entity_key('user', 'restricted_ruth'))}"
+    for what, pseudonym in (
+        ("another record's", ruth),
+        ("made up", "USER-AAAAAAAA"),
+        ("a bare token", user_tok.split("-")[1]),
+        ("prose", f"seen {user} twice"),
+    ):
+        code, text, body = ask(pseudonym, finding_id=find_open)
+        check(
+            code == 200 and body == empty,
+            f"{what} pseudonym answered {code} {text[:200]}",
+        )
+    code, text = call(
+        "GET",
+        f"/api/pivot/entity?pseudonym={quote(ruth)}&case_id={case_secret}",
+        session,
+    )
+    check(code == 404 and not leaked(text), f"a restricted case answered HTTP {code}")
+    code, text = call(
+        "GET", f"/api/pivot/entity?pseudonym={quote(user)}&case_id=case-nope", session
+    )
+    check(code == 404, f"a missing case answered HTTP {code}")
+    code, _ = call("GET", f"/api/pivot/entity?pseudonym={quote(user)}", session)
+    check(code == 422, f"no record answered HTTP {code}, not 422")
+    # A holder of entities.clear reads real values: no pseudonym to ask about.
+    code, text, body = ask(user, who=seeded["holder"], finding_id=find_open)
+    check(
+        code == 200 and body == empty, f"a holder's pivot answered {code} {text[:200]}"
+    )
+
+
 def mcp_call(token_: str, name: str, args: dict):
     """(ok, text) of one plugin tool over /mcp, as a client with an API token."""
     headers = {
@@ -1065,6 +1174,9 @@ def inside(routes: list) -> int:
     before = len(errors)
     written(seeded, session, errors)
     print(f"written: {len(errors) - before} problems", flush=True)
+    before = len(errors)
+    pivoted(seeded, session, errors)
+    print(f"pivot: {len(errors) - before} problems", flush=True)
 
     skipped = ""
     if not has_setting():
