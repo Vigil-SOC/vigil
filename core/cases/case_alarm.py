@@ -638,7 +638,7 @@ def tick(interval: int) -> int:
     """One daemon tick: each open alarm's timer, in its own transaction. Returns
     how many were followed up."""
     from core.auth.permissions import builtin_reader
-    from core.integrations.pagerduty.page import paging_ready
+    from core.integrations.pagerduty.ready import paging_ready
     from core.platform.notices import send_notices
     from core.storage.unit_of_work import unit_of_work
 
@@ -816,7 +816,7 @@ def view(session: Optional[Session], row: dict) -> Optional[dict]:
     alarm = case.alarm if case is not None else None
     if not isinstance(alarm, dict):
         return None
-    from core.integrations.pagerduty.page import paging_ready
+    from core.integrations.pagerduty.ready import paging_ready
     from core.orchestrator_settings import unclaimed_alarm_minutes
 
     state = alarm_state(session, alarm, case.assignee, case.status, case.team_id)
