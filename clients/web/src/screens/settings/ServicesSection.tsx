@@ -7,6 +7,8 @@ import { Icon } from '../../shared/icons'
 import { SettingsCard, ToggleRow } from '../../shared/ui'
 import { localServicesApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
+import { useAuth, type RouteKey } from '../../contexts/AuthContext'
+import { AccessNote, CHANGES_PLATFORM, useWriteFailure } from './access'
 import type { SectionProps } from './types'
 
 interface ServiceRow {
@@ -24,12 +26,24 @@ interface ServiceRow {
   detail?: string | null
 }
 
+const detailText = (e: unknown, fallback: string) => {
+  const msg = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  return typeof msg === 'string' && msg ? msg : fallback
+}
+
 function StatusPill({ s }: { s: ServiceRow }) {
   const tone = s.running ? 'ok' : s.installed ? 'idle' : 'warn'
   return <span className={`status ${tone === 'ok' ? 'open' : 'closed'}`}>{s.status}</span>
 }
 
+// Splunk has routes of its own; every other service takes the generic ones.
+const routeOf = (name: string, action: 'start' | 'stop'): RouteKey =>
+  name === 'splunk' ? `post /api/services/splunk/${action}` : `post /api/services/{name}/${action}`
+
 export default function ServicesSection({ notify }: SectionProps) {
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canAutostart = can('put /api/services/autostart')
   const [rows, setRows] = useState<ServiceRow[]>([])
   const [autostart, setAutostart] = useState<string[]>([])
   const [dockerOk, setDockerOk] = useState(true)
@@ -65,8 +79,7 @@ export default function ServicesSection({ notify }: SectionProps) {
       await load()
     } catch (e) {
       if (stepUpDetailOf(e)) return
-      const msg = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      notify('err', typeof msg === 'string' && msg ? msg : `Couldn't ${action} ${name}`)
+      notify('err', writeFailure(e, `Your role can no longer ${action} services. Nothing was changed.`, () => detailText(e, `Couldn't ${action} ${name}`)).text)
     } finally {
       setBusy(null)
     }
@@ -82,8 +95,7 @@ export default function ServicesSection({ notify }: SectionProps) {
     } catch (e) {
       setAutostart(previous)
       if (stepUpDetailOf(e)) return
-      const msg = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      notify('err', typeof msg === 'string' && msg ? msg : "Couldn't save the autostart list")
+      notify('err', writeFailure(e, 'Your role can no longer change what starts automatically. Nothing was saved.', () => detailText(e, "Couldn't save the autostart list")).text)
     }
   }
 
@@ -123,14 +135,16 @@ export default function ServicesSection({ notify }: SectionProps) {
                     {s.detail || s.description}
                   </span>
                 </div>
-                <button
-                  className="btn primary"
-                  disabled={busy === s.name || s.running || !s.startable || !s.installed}
-                  onClick={() => void act(s.name, 'start')}
-                >
-                  {busy === s.name ? 'Starting…' : s.running ? 'Running' : 'Start'}
-                </button>
-                {s.stoppable && (
+                {can(routeOf(s.name, 'start')) && (
+                  <button
+                    className="btn primary"
+                    disabled={busy === s.name || s.running || !s.startable || !s.installed}
+                    onClick={() => void act(s.name, 'start')}
+                  >
+                    {busy === s.name ? 'Starting…' : s.running ? 'Running' : 'Start'}
+                  </button>
+                )}
+                {s.stoppable && can(routeOf(s.name, 'stop')) && (
                   <button
                     className="btn ghost"
                     disabled={busy === s.name || !s.running}
@@ -141,6 +155,7 @@ export default function ServicesSection({ notify }: SectionProps) {
             ))}
           </div>
         )}
+        {rows.some((s) => !can(routeOf(s.name, 'start'))) && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
       </SettingsCard>
 
       <SettingsCard
@@ -148,7 +163,7 @@ export default function ServicesSection({ notify }: SectionProps) {
         desc="Services ./start.sh brings up on boot. Heavy ones (Splunk, Kafka, observability) are off by default so startup stays fast."
         wide
       >
-        {rows.map((s) => (
+        {rows.map((s) => canAutostart ? (
           <ToggleRow
             key={s.name}
             label={s.name}
@@ -159,7 +174,17 @@ export default function ServicesSection({ notify }: SectionProps) {
             disabled={s.required}
             onChange={(v) => void toggleAutostart(s.name, v)}
           />
+        ) : (
+          // can't be saved, so plain text rather than a switch that would only be refused
+          <div key={s.name} className="toggle-row">
+            <div className="toggle-row-text">
+              <span className="toggle-row-label">{s.name}</span>
+              <span className="toggle-row-hint">{s.required ? `${s.description} · required, always on` : s.description}</span>
+            </div>
+            <span className="muted">{s.required || autostart.includes(s.name) ? 'On' : 'Off'}</span>
+          </div>
         ))}
+        {!canAutostart && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
       </SettingsCard>
     </>
   )

@@ -43,6 +43,7 @@ import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import type { LastTest } from './integrationHealth'
 import { notifyAgentModelsChanged } from './modelPrompt'
+import { readFailure } from './access'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 
 export type Phase = 'loading' | 'ready' | 'error'
@@ -924,6 +925,8 @@ export function useStorage() {
   const [configured, setConfigured] = useState(false)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // The status read was refused for lack of access: said so, and a retry would only be refused again.
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -931,6 +934,7 @@ export function useStorage() {
     let cancelled = false
     setPhase('loading')
     setError(null)
+    setRefused(false)
     Promise.all([
       storageApi.getStatus(),
       storageApi.getHealth(),
@@ -945,7 +949,9 @@ export function useStorage() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError((e as { message?: string })?.message || 'Failed to load storage status')
+        const f = readFailure(e, 'Your role doesn’t allow reading storage status.', () => (e as { message?: string })?.message || 'Failed to load storage status')
+        setError(f.text)
+        setRefused(f.refused)
         setPhase('error')
       })
     return () => {
@@ -959,7 +965,7 @@ export function useStorage() {
     [reload],
   )
 
-  return { status, health, configured, phase, error, reload, reconnect, savePostgres }
+  return { status, health, configured, phase, error, refused, reload, reconnect, savePostgres }
 }
 
 interface SplunkStatus {

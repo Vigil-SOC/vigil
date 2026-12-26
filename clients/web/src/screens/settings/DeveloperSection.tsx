@@ -2,11 +2,20 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { Field, PasswordInput, SettingsCard } from '../../shared/ui'
 import { useSplunk, useStorage } from './useSettings'
+import { useAuth } from '../../contexts/AuthContext'
+import { AccessNote, CHANGES_PLATFORM, useWriteFailure } from './access'
 import type { SectionProps } from './types'
 
 export default function DeveloperSection({ notify }: SectionProps) {
-  const { status, health, phase, error, reload, reconnect, savePostgres } = useStorage()
+  const { status, health, phase, error, refused, reload, reconnect, savePostgres } = useStorage()
   const splunk = useSplunk()
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canReconnect = can('post /api/storage/reconnect')
+  const canSave = can('post /api/config/postgresql')
+  const canStart = can('post /api/services/splunk/start')
+  const canStop = can('post /api/services/splunk/stop')
+  const canRestart = can('post /api/services/splunk/restart')
 
   const [connStr, setConnStr] = useState('')
   const [saving, setSaving] = useState(false)
@@ -23,7 +32,8 @@ export default function DeveloperSection({ notify }: SectionProps) {
       setConnStr('')
       notify('ok', 'PostgreSQL config saved.')
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to save PostgreSQL config.')
+      // a refusal re-reads the person so the field goes; what was typed stays until then
+      notify('err', writeFailure(e, 'Your role can no longer change the connection. Nothing was saved.', () => (e as { message?: string })?.message || 'Failed to save PostgreSQL config.').text)
     } finally {
       setSaving(false)
     }
@@ -35,7 +45,7 @@ export default function DeveloperSection({ notify }: SectionProps) {
       await reconnect()
       notify('ok', 'Reconnected to storage backend.')
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to reconnect.')
+      notify('err', writeFailure(e, 'Your role can no longer reconnect storage. Nothing was changed.', () => (e as { message?: string })?.message || 'Failed to reconnect.').text)
     } finally {
       setReconnecting(false)
     }
@@ -46,7 +56,7 @@ export default function DeveloperSection({ notify }: SectionProps) {
       await fn()
       notify('ok', ok)
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Splunk action failed.')
+      notify('err', writeFailure(e, 'Your role can no longer change Splunk. Nothing was changed.', () => (e as { message?: string })?.message || 'Splunk action failed.').text)
     }
   }
 
@@ -56,8 +66,14 @@ export default function DeveloperSection({ notify }: SectionProps) {
   if (phase === 'error') {
     return (
       <div className="py-16 text-center flex flex-col items-center gap-2.5">
-        <span className="text-sm text-tx-3">Couldn’t load storage status: {error}</span>
-        <button className="btn ghost" onClick={reload}>Retry</button>
+        {refused ? (
+          <span className="text-sm text-tx-3">{error}</span>
+        ) : (
+          <>
+            <span className="text-sm text-tx-3">Couldn’t load storage status: {error}</span>
+            <button className="btn ghost" onClick={reload}>Retry</button>
+          </>
+        )}
       </div>
     )
   }
@@ -76,9 +92,11 @@ export default function DeveloperSection({ notify }: SectionProps) {
             <button className="btn ghost" onClick={reload}>
               <Icon name="refresh" /> Refresh
             </button>
-            <button className="btn primary" onClick={handleReconnect} disabled={reconnecting}>
-              <Icon name="refresh" /> {reconnecting ? 'Reconnecting…' : 'Reconnect'}
-            </button>
+            {canReconnect && (
+              <button className="btn primary" onClick={handleReconnect} disabled={reconnecting}>
+                <Icon name="refresh" /> {reconnecting ? 'Reconnecting…' : 'Reconnect'}
+              </button>
+            )}
           </>
         }
       >
@@ -103,23 +121,26 @@ export default function DeveloperSection({ notify }: SectionProps) {
           </div>
         )}
 
-        <div className="max-w-[520px] flex flex-col gap-3">
-          <Field
-            label="Connection String"
-            hint="Write-only — the stored value is never returned. Leave blank to keep the current one."
-          >
-            <PasswordInput
-              value={connStr}
-              placeholder="postgresql://user:pass@localhost:5432/db"
-              onChange={(e) => setConnStr(e.target.value)}
-            />
-          </Field>
-          <div>
-            <button className="btn primary" onClick={handleSave} disabled={saving}>
-              <Icon name="check2" /> {saving ? 'Saving…' : 'Save'}
-            </button>
+        {canSave && (
+          <div className="max-w-[520px] flex flex-col gap-3">
+            <Field
+              label="Connection String"
+              hint="Write-only — the stored value is never returned. Leave blank to keep the current one."
+            >
+              <PasswordInput
+                value={connStr}
+                placeholder="postgresql://user:pass@localhost:5432/db"
+                onChange={(e) => setConnStr(e.target.value)}
+              />
+            </Field>
+            <div>
+              <button className="btn primary" onClick={handleSave} disabled={saving}>
+                <Icon name="check2" /> {saving ? 'Saving…' : 'Save'}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
+        {!(canReconnect && canSave) && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
       </SettingsCard>
 
       <SettingsCard
@@ -169,7 +190,7 @@ export default function DeveloperSection({ notify }: SectionProps) {
 
         <div className="flex gap-2 flex-wrap">
           {!sp?.running ? (
-            <button
+            canStart && <button
               className="btn primary"
               disabled={splunk.busy}
               onClick={() => splunkAction(splunk.start, 'Starting Splunk…')}
@@ -178,23 +199,28 @@ export default function DeveloperSection({ notify }: SectionProps) {
             </button>
           ) : (
             <>
-              <button
-                className="btn danger"
-                disabled={splunk.busy}
-                onClick={() => splunkAction(splunk.stop, 'Stopping Splunk…')}
-              >
-                <Icon name="pause" /> Stop
-              </button>
-              <button
-                className="btn ghost"
-                disabled={splunk.busy}
-                onClick={() => splunkAction(splunk.restart, 'Restarting Splunk…')}
-              >
-                <Icon name="refresh" /> Restart
-              </button>
+              {canStop && (
+                <button
+                  className="btn danger"
+                  disabled={splunk.busy}
+                  onClick={() => splunkAction(splunk.stop, 'Stopping Splunk…')}
+                >
+                  <Icon name="pause" /> Stop
+                </button>
+              )}
+              {canRestart && (
+                <button
+                  className="btn ghost"
+                  disabled={splunk.busy}
+                  onClick={() => splunkAction(splunk.restart, 'Restarting Splunk…')}
+                >
+                  <Icon name="refresh" /> Restart
+                </button>
+              )}
             </>
           )}
         </div>
+        {!(canStart && canStop && canRestart) && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
       </SettingsCard>
     </>
   )
