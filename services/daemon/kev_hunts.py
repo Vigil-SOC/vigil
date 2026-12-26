@@ -55,7 +55,6 @@ logger = logging.getLogger(__name__)
 # Hosts on one claim; memory keeps 12 subjects per claim (core/memory/distil.py).
 MAX_HOSTS = 12
 DAY = timedelta(days=1)
-_CVE_FIELDS = ("vulnerabilityName", "vendorProject", "product", "shortDescription")
 
 
 class _Stop(Exception):
@@ -226,14 +225,17 @@ def _queue(cve: str, hosts: Dict[str, List[str]], case_id: Optional[str]) -> int
     # The claim's subjects and the document name the same hosts.
     hosts = {h: s for h, s in hosts.items() if host_key(h)}
     keys = [host_key(h) for h in hosts]
+    entry = _entry(cve)
     payload: Dict[str, Any] = {
         "workflow_id": SCHEDULED_WORKFLOW,
         "trigger_type": TRIGGER,
         "finding_ids": [],
         "hypothesis": claim,
         "hypothesis_subjects": {claim: keys},
-        "document": _document(cve, hosts),
+        "document": _document(cve, entry, hosts),
         "cve": cve,
+        # The catalogs listing it now, for the per-catalog record (#7364).
+        "catalogs": [c["name"] for c in entry.get("catalogs", [])],
         "enabled_by": enabled_by(),
     }
     if case_id:
@@ -246,17 +248,22 @@ def _queue(cve: str, hosts: Dict[str, List[str]], case_id: Optional[str]) -> int
     return 1
 
 
-def _document(cve: str, hosts: Dict[str, List[str]]) -> str:
-    """The KEV entry and the hosts, as material for the hunt: the brief fences it as data."""
+def _entry(cve: str) -> Dict[str, Any]:
+    """The acting entry for ``cve`` in the merged copy; empty when it is gone."""
     with unit_of_work() as session:
-        entry = next(
+        return next(
             (e for e in kev.effective(session)["vulnerabilities"] if e["cveID"] == cve),
             {},
         )
-    lines = [f"CISA KEV entry {cve}, added {entry.get('dateAdded', 'unknown')}"]
-    lines += [f"{f}: {entry[f]}" for f in _CVE_FIELDS if entry.get(f)]
+
+
+def _document(cve: str, entry: Dict[str, Any], hosts: Dict[str, List[str]]) -> str:
+    """The KEV entry and the hosts, as material for the hunt: the brief fences it as data."""
+    listed = kev.listed_by(entry) if entry.get("catalogs") else "no catalog now"
+    lines = [f"Known-exploited entry {cve}, listed by {listed}"]
     if entry.get("knownRansomwareCampaignUse") == "Known":
-        lines.append("Known ransomware campaign use: yes")
+        known = [c["name"] for c in entry["catalogs"] if c.get("ransomware") == "Known"]
+        lines.append(f"Known ransomware campaign use: yes ({', '.join(known)})")
     lines += [
         "",
         "Hosts this vulnerability was detected on, with the source that saw it:",
@@ -300,6 +307,12 @@ def panel(with_pairs: bool) -> Dict[str, Any]:
         else:
             with unit_of_work() as session:
                 context = due_context(session, kev_rows(session))
+                copy = kev.effective(session)
+            listed = (
+                {e["cveID"]: kev.listed_by(e) for e in copy["vulnerabilities"]}
+                if kev.named(copy)
+                else {}
+            )
             due = due_cves(context, ranked, now)
             pairs.update(
                 covered=due.covered,
@@ -309,6 +322,7 @@ def panel(with_pairs: bool) -> Dict[str, Any]:
                     {
                         "place": place,
                         "cve": cve,
+                        "listed_by": listed.get(cve),
                         "host_count": len(hosts),
                         "hosts": [
                             {

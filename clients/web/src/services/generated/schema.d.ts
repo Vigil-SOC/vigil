@@ -13085,6 +13085,23 @@ export interface paths {
         patch: operations["patch_api_v1_findings_finding_id"];
         trace?: never;
     };
+    "/api/v1/vulnerabilities/{cve}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Vulnerability */
+        get: operations["get_api_v1_vulnerabilities_cve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows": {
         parameters: {
             query?: never;
@@ -20561,12 +20578,21 @@ export interface components {
             /** Cve */
             cve: string;
             follow?: components["schemas"]["KevFollow"] | null;
+            /**
+             * Held
+             * @default false
+             */
+            held: boolean;
             /** Hosts */
             hosts: components["schemas"]["KevHost"][];
             /** Hunt */
             hunt?: string | null;
+            /** Listed By */
+            listed_by?: string | null;
             /** Ransomware */
             ransomware: boolean;
+            /** Ransomware Use */
+            ransomware_use?: string | null;
             /** State */
             state: string;
         };
@@ -20686,6 +20712,8 @@ export interface components {
         KevOtherEntry: {
             /** Cve */
             cve: string;
+            /** Listed By */
+            listed_by?: string | null;
             /** State */
             state: string;
         };
@@ -20693,8 +20721,12 @@ export interface components {
         KevRankedEntry: {
             /** Cve */
             cve: string;
+            /** Listed By */
+            listed_by?: string | null;
             /** Ransomware */
             ransomware: boolean;
+            /** Ransomware Use */
+            ransomware_use?: string | null;
         };
         /** KevRankedHost */
         KevRankedHost: {
@@ -22049,6 +22081,28 @@ export interface components {
             /** Value */
             value: string;
         };
+        /**
+         * OpenCTIOutgoing
+         * @description The text as OpenCTI will receive it (#7248).
+         */
+        OpenCTIOutgoing: {
+            /**
+             * Contexts
+             * @default []
+             */
+            contexts: components["schemas"]["OpenCTIOutgoingContext"][];
+            /** Name */
+            name: string;
+            /** Summary */
+            summary: string;
+        };
+        /** OpenCTIOutgoingContext */
+        OpenCTIOutgoingContext: {
+            /** Context */
+            context?: string | null;
+            /** Ioc Id */
+            ioc_id: number;
+        };
         /** OpenCTIReport */
         OpenCTIReport: {
             /** Name */
@@ -22079,6 +22133,16 @@ export interface components {
              */
             default_marking: string;
             /**
+             * Hidden Out
+             * @default 0
+             */
+            hidden_out: number;
+            /**
+             * Identities Hidden
+             * @default false
+             */
+            identities_hidden: boolean;
+            /**
              * Listed
              * @default []
              */
@@ -22099,6 +22163,7 @@ export interface components {
              * @default []
              */
             offered_ioc_ids: number[];
+            outgoing?: components["schemas"]["OpenCTIOutgoing"] | null;
             /** Refused */
             refused?: string | null;
             report?: components["schemas"]["OpenCTIReport"] | null;
@@ -22381,6 +22446,8 @@ export interface components {
             host_count: number;
             /** Hosts */
             hosts: components["schemas"]["PanelHost"][];
+            /** Listed By */
+            listed_by?: string | null;
             /** Place */
             place: number;
         };
@@ -27395,6 +27462,32 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VulnerabilityRecord */
+        VulnerabilityRecord: {
+            /** Cve */
+            cve: string;
+            /** Record */
+            record?: string | null;
+            /** Set Up */
+            set_up: boolean;
+            /** Sources */
+            sources?: components["schemas"]["VulnerabilitySource"][];
+        };
+        /** VulnerabilitySource */
+        VulnerabilitySource: {
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            } | null;
+            /** Label */
+            label: string;
+            /** Read At */
+            read_at: string;
+            /** Record */
+            record?: string | null;
+            /** Unverified */
+            unverified?: string | null;
         };
         /**
          * WatcherAdd
@@ -51013,6 +51106,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_vulnerabilities_cve: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                cve: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnerabilityRecord"];
                 };
             };
             /** @description Validation Error */

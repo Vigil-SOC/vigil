@@ -9,7 +9,9 @@ whatever the caller already showed:
   and is not restricted;
 - each named indicator is recorded on the case, not a false positive, of a sent
   type (addresses, domains, URLs, hashes) with a valid STIX pattern, and not on
-  the do-not-share list; the title and summary hold no listed value.
+  the do-not-share list; the title and summary hold no listed value;
+- while "Hide identities in shared channels" is on (#7248), an internal address
+  is not sent, and the title, summary and indicator descriptions go out hidden.
 
 The report's identity (name and publication date: OpenCTI derives its id from
 both) is committed on a ``case_external_links`` row before the first call, so a
@@ -18,6 +20,7 @@ retry or a later send adds to the same report.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 
 from core.audit import outside, trail
+from core.auth.hidden_identities import hide_in_shared_channels, hide_shared, replacer
 from core.auth.permissions import case_restricted
 from core.cases import case_trail
 from core.cases.case_ioc_service import (
@@ -90,22 +94,50 @@ def unsendable(session, case: Case) -> Optional[str]:
 
 
 def offered(
-    session, case_id: str, selectors: List[str]
-) -> Tuple[List[Dict[str, Any]], int]:
+    session, case_id: str, selectors: List[str], hidden: bool = False
+) -> Tuple[List[Dict[str, Any]], int, List[int]]:
     """The indicators a send may carry, each with its STIX ``pattern`` and its
-    context after the do-not-share list; and how many the list left out."""
+    context after the do-not-share list; how many the list left out; and, when
+    ``hidden``, the ids left out because hiding would rewrite them (internal
+    addresses: a pseudonym in a pattern is not STIX), as the hidden STIX export
+    decides it."""
     rows, withheld = CaseIOCService()._export_rows(case_id, session, selectors)
-    out = []
+    names = None
+    if hidden:
+        from core.cases.case_brief import linked_values
+
+        names = replacer(linked_values([case_id]))
+    out, left = [], []
     # The value as its pattern carries it (refanged, trimmed): the indicator's name.
     for r in rows:
         if r["is_false_positive"] or (r["type"] or "").lower() not in SENT_TYPES:
             continue
         pattern = CaseIOCService._map_ioc_to_stix_type(r["type"], r["value"])
-        if pattern:
-            out.append(
-                {**r, "pattern": pattern, "sent": defang(trim_edges(r["value"]))}
-            )
-    return out, withheld
+        if not pattern:
+            continue
+        sent = defang(trim_edges(r["value"]))
+        if names and (names(r["value"] or "") or names(sent)):
+            left.append(r["ioc_id"])
+            continue
+        out.append({**r, "pattern": pattern, "sent": sent})
+    return out, withheld, left
+
+
+def outgoing(
+    case_id: str, title: str, summary: str, rows: List[Dict[str, Any]]
+) -> Tuple[str, str, List[Optional[str]]]:
+    """The title, summary and each row's context as OpenCTI gets them: hidden in
+    one call (so pseudonyms agree) while the setting is on, else as they are.
+    Blocking; raises when the setting or hiding fails."""
+    out = hide_shared(
+        {
+            "report_title": title,
+            "report_summary": summary,
+            "indicator_contexts": [r.get("context") for r in rows],
+        },
+        case_id,
+    )
+    return out["report_title"], out["report_summary"], out["indicator_contexts"]
 
 
 def listed_text(selectors: List[str], **texts: Optional[str]) -> List[Dict[str, str]]:
@@ -253,7 +285,12 @@ async def send(
     except SiteUnreadable:
         # Nothing goes out unredacted.
         raise Refused(503, "the declared site could not be read; try again")
-    rows, _ = offered(session, case_id, selectors)
+    try:
+        hidden = hide_in_shared_channels()
+        rows, _, left = offered(session, case_id, selectors, hidden)
+    except Exception:  # noqa: BLE001 - no values in the log
+        logger.error("OpenCTI send of case %s: identity hiding unreadable", case_id)
+        raise Refused(503, "identity hiding could not be applied; nothing was sent")
     by_id = {r["ioc_id"]: r for r in rows}
     recorded = {
         r["ioc_id"]: r for r in CaseIOCService()._export_rows(case_id, session, [])[0]
@@ -261,6 +298,12 @@ async def send(
     for ioc_id in dict.fromkeys(ioc_ids):
         if ioc_id in by_id:
             continue
+        if ioc_id in left:
+            raise Refused(
+                422,
+                f"indicator {ioc_id} is an internal address, "
+                "left out while identities are hidden",
+            )
         row = recorded.get(ioc_id)
         if row is None:
             why = "is not recorded on this case"
@@ -279,11 +322,23 @@ async def send(
         where = "; ".join(f"the {x['field']} holds {x['value']}" for x in listed)
         raise Refused(422, f"Remove the do-not-share values: {where}")
 
+    # Hiding runs after the do-not-share checks, and before anything is recorded
+    # or OpenCTI is reached. A name already stored stays: it is in OpenCTI, and
+    # _identity ignores the title once a link row exists.
+    sent = [by_id[i] for i in dict.fromkeys(ioc_ids)]
+    try:
+        title, summary, contexts = await asyncio.to_thread(
+            outgoing, case_id, title, summary or "", sent
+        )
+    except Exception:  # noqa: BLE001 - no values in the log
+        logger.error("OpenCTI send of case %s: identity hiding failed", case_id)
+        raise Refused(503, "identity hiding could not be applied; nothing was sent")
+    sent = [{**r, "context": c} for r, c in zip(sent, contexts)]
+
     service, absent = configured_service()
     if service is None:
         raise Refused(400, f"OpenCTI is missing {', '.join(absent)}")
     name, published = _identity(case_id, title)
-    sent = [by_id[i] for i in dict.fromkeys(ioc_ids)]
     actor = case_trail._actor(session, username)
     # A trail that cannot take the intent means the send is not attempted.
     try:

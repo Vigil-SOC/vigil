@@ -422,6 +422,7 @@ def _flaws(
                     )
                     continue
                 by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
+                named = kev.named(copy)
                 found: Dict[Tuple[str, str, str], set] = {}
                 for cve, vendor_state, host, _short in kh._rows(session, source, copy):
                     if vendor_state != DETECTED:
@@ -458,6 +459,17 @@ def _flaws(
                                     "ransomware": by_id[c]["knownRansomwareCampaignUse"]
                                     == "Known",
                                     "added": by_id[c]["dateAdded"],
+                                    # Only while a catalog beside CISA's is held.
+                                    **(
+                                        {
+                                            "listed_by": kev.listed_by(by_id[c]),
+                                            "ransomware_use": kev.ransomware_use(
+                                                by_id[c]
+                                            ),
+                                        }
+                                        if named
+                                        else {}
+                                    ),
                                 }
                                 for c in ordered
                             ],

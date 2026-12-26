@@ -125,9 +125,12 @@ function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
     >
       <p>
         <span className="d1-kev-id">{entry.cve}</span>
-        {entry.ransomware
-          ? " · used in ransomware campaigns (Known)"
-          : ""} · {hosts(count)}
+        {entry.listed_by
+          ? ` · listed by ${entry.listed_by}${entry.ransomware_use ? ` · ransomware use: ${entry.ransomware_use}` : ""}`
+          : entry.ransomware
+            ? " · used in ransomware campaigns (Known)"
+            : ""}{" "}
+        · {hosts(count)}
         {entry.state !== "detected" ? ` · ${entry.state}` : ""}
       </p>
       {entry.follow && (
@@ -188,14 +191,15 @@ function RankedHost({ host, source }: { host: Ranked; source: Source }) {
             >
               {entry.cve}
             </a>{" "}
-            · ransomware use: {entry.ransomware ? "Known" : "Unknown"} (CISA,
-            release of {source.release?.slice(0, 10)})
+            {entry.listed_by
+              ? `· ransomware use: ${entry.ransomware_use} · listed by ${entry.listed_by}`
+              : `· ransomware use: ${entry.ransomware ? "Known" : "Unknown"} (CISA, release of ${source.release?.slice(0, 10) ?? ""})`}
           </li>
         ))}
         {(host.other ?? []).map((entry) => (
           <li key={`${entry.cve}-${entry.state}`}>
             <span className="d1-kev-id">{entry.cve}</span> · {entry.state}, not
-            ranked
+            ranked{entry.listed_by ? ` · listed by ${entry.listed_by}` : ""}
           </li>
         ))}
       </ul>
@@ -305,7 +309,11 @@ function SourceList({ source }: { source: Source }) {
           {other.length > 0 && (
             <>
               <p className="d1-facts">
-                Not counted as detected, as {source.label} labels them:
+                Not counted as detected, as {source.label} labels them
+                {other.some((e) => e.held)
+                  ? " or as a catalog holds them (not confirmed)"
+                  : ""}
+                :
               </p>
               <div className="d1-rows">
                 {other.map((entry) => (
