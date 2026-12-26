@@ -397,6 +397,8 @@ export interface Role {
   description: string
   permissions: Record<string, boolean>
   is_system_role: boolean
+  /** a wall display role (#7119) */
+  is_display?: boolean
   kind: 'builtin' | 'custom' | 'legacy'
   /** built-in edited in this install's database; diff is per key */
   modified?: boolean
@@ -429,6 +431,8 @@ export interface RolePayload {
   name: string
   description: string
   permissions: Record<string, boolean>
+  /** A wall display: replies hide every IP, the sign-in lasts up to 24 hours (#7119). */
+  is_display?: boolean
 }
 
 const EMPTY_ROLES_META: RolesMeta = {

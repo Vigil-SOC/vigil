@@ -549,12 +549,23 @@ def policy() -> SessionPolicy:
             return SessionPolicy()
 
 
+# A wall display's sign-in (#7119): a screen can't re-authenticate when idle, so it
+# has no idle limit and runs up to this long. Not configurable.
+DISPLAY_ABSOLUTE = timedelta(hours=24)
+
+
 def limits(
     permissions: Iterable[str],
     service_account: bool = False,
     current: Optional[SessionPolicy] = None,
+    display: bool = False,
 ) -> Limits:
     """The limits for an account holding ``permissions``.
+
+    ``display`` is a role an admin marked as a wall display: no idle limit, 24 hours
+    in all, the same sign-in limit. Only while it holds nothing but ``.read``
+    permissions (the role editor refuses more); a marked role that somehow does gets
+    the standard or privileged limits, never a long session with write power.
 
     A service account is bound by the absolute limit only: it has no person
     whose idleness could end it, and no sign-in limit. An idle setting of 0 is
@@ -565,6 +576,9 @@ def limits(
     absolute = timedelta(minutes=current.absolute_minutes)
     if service_account:
         return Limits(None, absolute)
+    permissions = set(permissions)
+    if display and all(name.endswith(".read") for name in permissions):
+        return Limits(None, DISPLAY_ABSOLUTE, current.sign_in_limit)
     privileged = not PRIVILEGED_PERMISSIONS.isdisjoint(permissions)
     minutes = (
         current.idle_privileged_minutes if privileged else current.idle_standard_minutes

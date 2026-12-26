@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
 import { savedViewsApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
 import { DRAWER_PARAM } from '../shell/drawerCase'
@@ -50,6 +51,8 @@ function groups(views: View[]): { label: string; views: View[] }[] {
 export function SavedViews({ screen }: { screen: Screen }) {
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
+  // A hidden-identity reader (a wall display) opens views; saving, renaming and deleting are refused them.
+  const canWrite = useAuth().can('post /api/saved-views')
   const [data, setData] = useState<Schema<'SavedViewList'> | null>(null)
   const [open, setOpen] = useState(false)
   // the dialog: a new view of the current list, or an existing one being edited
@@ -131,11 +134,13 @@ export function SavedViews({ screen }: { screen: Screen }) {
         <div className="filter-pop saved-views-pop" role="dialog" aria-label="Saved views">
           <div className="filter-pop-head">
             <span className="filter-pop-title">Saved views</span>
-            <button type="button" className="filter-clear-all" onClick={() => startEdit('new')}>
-              Save view…
-            </button>
+            {canWrite && (
+              <button type="button" className="filter-clear-all" onClick={() => startEdit('new')}>
+                Save view…
+              </button>
+            )}
           </div>
-          {views.length === 0 && <p className="saved-views-empty">No saved views yet. Set the filters, then save the list as a view.</p>}
+          {views.length === 0 && <p className="saved-views-empty">{canWrite ? 'No saved views yet. Set the filters, then save the list as a view.' : 'No saved views.'}</p>}
           {groups(views).map((g) => (
             <div key={g.label} className="filter-grp" role="group" aria-label={g.label}>
               <span className="filter-grp-label">{g.label}</span>
@@ -145,22 +150,26 @@ export function SavedViews({ screen }: { screen: Screen }) {
                     <button type="button" className="saved-views-name" onClick={() => pick(v)} aria-current={v === current || undefined}>
                       {v.name}
                     </button>
-                    <button type="button" className="btn ghost icon" title="Rename" aria-label={`Rename ${v.name}`} onClick={() => startEdit(v)}>
-                      <Icon name="edit" size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost icon"
-                      title="Delete"
-                      aria-label={`Delete ${v.name}`}
-                      onClick={() => {
-                        setOpen(false)
-                        setErr('')
-                        setDeleting(v)
-                      }}
-                    >
-                      <Icon name="trash" size={13} />
-                    </button>
+                    {canWrite && (
+                      <>
+                        <button type="button" className="btn ghost icon" title="Rename" aria-label={`Rename ${v.name}`} onClick={() => startEdit(v)}>
+                          <Icon name="edit" size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost icon"
+                          title="Delete"
+                          aria-label={`Delete ${v.name}`}
+                          onClick={() => {
+                            setOpen(false)
+                            setErr('')
+                            setDeleting(v)
+                          }}
+                        >
+                          <Icon name="trash" size={13} />
+                        </button>
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>

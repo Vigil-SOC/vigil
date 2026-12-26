@@ -31,5 +31,6 @@ class RoleSchema(ORMSchema):
     description: Optional[str] = None
     permissions: Optional[Any] = None
     is_system_role: Optional[bool] = None
+    is_display: Optional[bool] = None
     created_at: OptDateTime = None
     updated_at: OptDateTime = None

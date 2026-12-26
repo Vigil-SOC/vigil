@@ -17423,6 +17423,11 @@ export interface components {
              * @default
              */
             description: string;
+            /**
+             * Is Display
+             * @default false
+             */
+            is_display: boolean;
             /** Name */
             name: string;
             /** Permissions */
@@ -26647,6 +26652,8 @@ export interface components {
         UpdateRoleRequest: {
             /** Description */
             description?: string | null;
+            /** Is Display */
+            is_display?: boolean | null;
             /** Name */
             name?: string | null;
             /** Permissions */

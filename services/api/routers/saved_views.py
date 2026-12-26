@@ -5,17 +5,23 @@ Any signed-in person manages its own views. A person sees its own views and ever
 view on a team it is on, archived teams included; the owner and that team's
 members may rename or delete one, and only the owner changes who it is shared
 with. A view grants nothing: the screen it opens keeps its own gates.
+
+A hidden-identity reader, a wall display included (#7119), opens views: the list is
+covered and its reply edge hides what a saved filter holds; a view with free-text
+search is left out of it, as that search is refused them. Create, change and
+delete stay refused to them: the first two echo a filter, and none is a read.
 """
 
 import uuid
 from typing import Literal, Optional
+from urllib.parse import parse_qsl
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from core.auth.permissions import teams_of
+from core.auth.permissions import HIDE_SCOPE_KEY, SEARCH_PARAMS, covered, teams_of
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import SavedView, Team, User
 from core.time import utcnow
@@ -101,6 +107,10 @@ def _refuse_share(session: Session, team_id: Optional[str], mine: frozenset) -> 
         )
 
 
+def _free_text(query: str) -> bool:
+    return any(k in SEARCH_PARAMS and v.strip() for k, v in parse_qsl(query))
+
+
 def _out(view: SavedView, me: str, teams: dict[str, Team]) -> SavedViewOut:
     team = teams.get(view.team_id) if view.team_id else None
     return SavedViewOut(
@@ -136,8 +146,10 @@ def _editable(session: Session, view_id: str, me: str) -> tuple[SavedView, froze
 
 
 @router.get("", response_model=SavedViewList)
+@covered(hides=True)
 def list_views(
     screen: Screen,
+    request: Request,
     session: UnitOfWorkSession,
     user: User = Depends(get_current_active_user),
 ):
@@ -154,6 +166,10 @@ def list_views(
             .order_by(func.lower(SavedView.name), SavedView.created_at)
         )
     )
+    if request.scope.get(HIDE_SCOPE_KEY):
+        # Free text names a real value no pattern can find, and a hidden reader's own
+        # search is refused: a view holding one is not offered to them.
+        views = [v for v in views if not _free_text(v.query)]
     teams = _teams(session, {v.team_id for v in views if v.team_id})
     return SavedViewList(
         views=[_out(v, me, teams) for v in views],

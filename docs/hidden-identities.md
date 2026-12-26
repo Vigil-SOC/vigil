@@ -32,6 +32,10 @@ Every reply the reply edge hides or refuses carries the header `X-Vigil-Identiti
 
 **Settings > System > Hidden identities > Hide external IPs too** is off by default. On, every address a hidden-identity person would otherwise read is a pseudonym: `internal · IP-…` or `external · IP-…`, with no zone or role words. Loopback, link-local, unspecified and multicast stay readable. The card's **How addresses read** panel counts the newest 500 findings' addresses as internal by the built-in rule, internal by a declared `cidr:` zone, or external, and lists the ten most frequent external ones. IPv6 ranges and public ranges the organisation owns read as external until they are declared as a `cidr:` zone in Site context.
 
+## Wall displays
+
+An admin can mark a role as a **wall display** (Settings > System > Team & access > Roles). Its replies always hide every address, as with **Hide external IPs too**, whatever that setting is. Its holders' sign-in has no idle limit and lasts up to 24 hours, with MFA still asked at sign-in; this is a stated exception, because a wall can't re-authenticate when idle, and no other role gets it. Only a role holding read permissions (every permission ends `.read`, so no `entities.clear`) can be marked, and the save refuses either way round. Saved views open for a display, except one holding free-text search, which is refused to hidden readers.
+
 ## Changing every pseudonym
 
 A pseudonym is computed from a value and the `pseudonym` key in the key ring. Nothing is stored under it, and there is no way to turn a pseudonym back into a value.

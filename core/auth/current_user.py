@@ -227,7 +227,9 @@ def _check_sign_in(
         role = db.get(Role, user.role_id)
         held = [name for name, on in ((role and role.permissions) or {}).items() if on]
         current = session_policy.policy()
-        limit = session_policy.limits(held, machine, current)
+        limit = session_policy.limits(
+            held, machine, current, display=bool(role and role.is_display)
+        )
         now = utcnow()
         over = None
         if sign_ins.end_of(row, limit.absolute) <= now:

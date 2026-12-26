@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from fastapi import Depends, Header, HTTPException, Request, status
+from sqlalchemy import select
 
 from core.auth import current_user as current_user_module
 from core.auth import step_up
@@ -29,7 +30,7 @@ from core.auth.mcp_credential_service import looks_like_mcp_token
 from core.auth.tool_principal import current_claims
 from core.integrations.mcp.surface import current_caller
 from core.storage import case_read_hook
-from core.storage.models import Case, TeamMembership, User
+from core.storage.models import Case, Role, TeamMembership, User
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -557,6 +558,19 @@ SEARCH_PARAMS = ("search", "query")
 # only to put the reply's extra known values (hide(known=)) under KNOWN_SCOPE_KEY.
 HIDE_SCOPE_KEY = "vigil.hide_identities"
 KNOWN_SCOPE_KEY = "vigil.hide_known"
+# Set beside HIDE_SCOPE_KEY when the caller's role is a wall display (#7119): the
+# reply edge hides every address then, whatever the install setting says.
+DISPLAY_SCOPE_KEY = "vigil.hide_display"
+
+
+def is_display_role(role_id: Optional[str]) -> bool:
+    """Whether the role is one an admin marked as a wall display."""
+    if not role_id:
+        return False
+    with unit_of_work() as session:
+        return bool(
+            session.scalar(select(Role.is_display).where(Role.role_id == role_id))
+        )
 
 
 def covered(endpoint: Optional[Callable] = None, *, hides: bool = False) -> Callable:
@@ -600,6 +614,8 @@ def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
         if any((request.query_params.get(k) or "").strip() for k in SEARCH_PARAMS):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=SEARCH_HIDDEN)
         request.scope[HIDE_SCOPE_KEY] = True
+        if is_display_role(user.role_id):
+            request.scope[DISPLAY_SCOPE_KEY] = True
 
     # Read by the generated route table: a route behind this gate and not
     # covered is closed to a hidden-identity caller.
