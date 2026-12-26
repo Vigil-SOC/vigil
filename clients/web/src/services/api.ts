@@ -2163,7 +2163,7 @@ export interface WeakNext {
 }
 /** One weak point; fields beyond kind, route and entry depend on the kind. */
 export interface WeakPoint {
-  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'failing_cloud_control' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
+  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'proven_weakness' | 'failing_cloud_control' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
   /** On a sensor item: a declared blind spot, not a sensor gone quiet. */
   blind_spot?: boolean
   route: WeakRoute
@@ -2184,7 +2184,8 @@ export interface WeakPoint {
   entries?: { cve: string; ransomware: boolean; added: string; listed_by?: string; ransomware_use?: string }[]
   unverified_source?: string
   technique?: string
-  state?: PathResult
+  /** A path kind's result; on a proven weakness, its stored state (never closed). */
+  state?: PathResult | WeaknessState
   reason?: string
   must_change?: string | string[]
   hosts?: { from: string[]; to: string[] }
@@ -2216,7 +2217,15 @@ export interface WeakPoint {
   named_by_open_finding?: boolean
   /** No alert of it reached Vigil: there is no next step. */
   not_alerted?: string
+  /** Proven weakness (#7384): the listed target, the latest history entry's date and source (a run or act id), and when first proven. */
+  target?: string
+  weakness_id?: string
+  state_at?: string | null
+  state_source?: string | null
+  first_proven_at?: string | null
+  tool?: string
 }
+export type WeaknessState = 'proven' | 'blocked' | 'fixed' | 'reopened' | 'unknown'
 export interface WeakStrength {
   kind: 'tested_and_caught' | 'heard_from'
   route: WeakRoute
