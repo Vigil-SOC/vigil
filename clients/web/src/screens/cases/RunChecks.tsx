@@ -67,7 +67,7 @@ function cell(value: unknown): string {
 function argumentsOf(text: string): { query: string | null; rest: [string, string][] } {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>
-    const key = ['spl_query', 'query', 'search', 'kql', 'sql', 'q'].find((one) => typeof parsed[one] === 'string')
+    const key = ['spl_query', 'query', 'search', 'kql', 'sql', 'q', 'command'].find((one) => typeof parsed[one] === 'string')
     return {
       query: key ? (parsed[key] as string) : null,
       rest: Object.entries(parsed).filter(([name]) => name !== key).map(([name, value]) => [name, cell(value)]),

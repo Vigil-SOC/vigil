@@ -37,7 +37,7 @@ from urllib.parse import quote, unquote
 
 from core.auth import key_ring
 from core.cases.linked_entities import ENTITY_KEYS, SUMMARY_KEYS
-from core.memory.entity_keys import entity_key
+from core.memory.entity_keys import entity_key, is_internal_address
 from core.storage.defang import defang
 from core.storage.entity_context import CONTEXT_LISTS, CONTEXT_SCALARS
 
@@ -74,7 +74,6 @@ _FACT_NAMES = (
 _FACT_MANAGER = "manager"
 _FACT_TITLE = "title"
 TITLE_HIDDEN = "[job title hidden]"
-_SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # entity_facts' rule
 
 # Defanged spellings a pattern also takes: entity_keys' defang undoes them.
 _DOT = r"(?:\.|\[\.\]|\(\.\)|\{\.\})"
@@ -141,7 +140,8 @@ def _trie(values: Iterable[str]) -> str:
 
 
 class _Hider:
-    def __init__(self) -> None:
+    def __init__(self, all_ips: bool = False) -> None:
+        self.all_ips = all_ips
         self.known: Dict[str, Tuple[str, str]] = {}  # normalised value -> (kind, key)
         self.facts: Dict[str, Dict[str, Any]] = {}  # entity key -> enrichment fields
         self.titles: set = set()
@@ -284,7 +284,8 @@ class _Hider:
         return f"HOST-{self._tok(key)} ({attr or NO_SITE})"
 
     def ip(self, text: str) -> Optional[str]:
-        """The pseudonym of an internal address; None for any other text."""
+        """The pseudonym of an internal address (any address with ``all_ips``);
+        None for any other text, and for loopback, link-local and multicast."""
         text = defang(text)
         try:
             ip = ipaddress.ip_address(text.split("%", 1)[0])
@@ -299,11 +300,14 @@ class _Hider:
             return None
         key = f"ip:{ip.compressed}"
         found = self._site(key)
-        internal = ip.is_private or (ip.version == 4 and ip in _SHARED_SPACE)
-        if not internal and not any(
+        declared = any(
             m["kind"] == "zones" or str(m["selector"]).startswith("cidr:")
             for m in found
-        ):
+        )
+        internal = is_internal_address(ip) or declared
+        if self.all_ips:  # no zone or role words: they spell out the network layout
+            return f"{'internal' if internal else 'external'} · IP-{token(key)}"
+        if not internal:
             return None
         zone = next((m["name"] for m in found if m["kind"] == "zones"), None)
         role = next((_words(m["name"]) for m in found if m["kind"] == "roles"), None)
@@ -417,14 +421,22 @@ def hidden_evidence(evidence: Any) -> Dict[str, Any]:
     }
 
 
-def hide(body: Any, known: Iterable[Any] = ()) -> Any:
+def hide(body: Any, known: Iterable[Any] = (), all_ips: Optional[bool] = None) -> Any:
     """``body`` with every identity value a hidden-identity person may not see
     replaced. Raises on any error; the caller refuses the reply.
+
+    ``all_ips`` hides external addresses too, and drops an internal one's zone
+    and role words. None follows the install setting (Hide external IPs too),
+    read now; True or False overrides it, for a caller that decides for itself.
 
     ``known`` is more of the body's world, read for known values only and never
     rewritten or returned: a chat block or stored message names no entity
     fields, so its run's tool results (:func:`call_results`) are passed here."""
-    hider = _Hider()
+    if all_ips is None:
+        from core.auth import hidden_settings
+
+        all_ips = hidden_settings.hide_external_ips()
+    hider = _Hider(all_ips)
     for extra in known:
         hider.collect(extra)
     hider.collect(body)
