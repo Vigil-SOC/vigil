@@ -14,7 +14,9 @@ Cursor keys, plain JSON: ``history_id``, ``comment_id``, ``updated``, ``status``
 ``kept_open`` {``by``, ``at``, ``history_id``}, ``unreadable_since``, and ``look``
 {``history_id``, ``at``, ``refused``}: the look queued for a new resolution (#6945), when
 it was queued, and why none was when a gate refused (``off``, ``live``, ``recent``, ``hold``,
-``unreadable``); a refusal keeps the ``at`` of the look before it.
+``unreadable``); a refusal keeps the ``at`` of the look before it. A merge moves a link to the
+surviving case and sets ``from_case_id`` (the first case it was on, kept through chained
+merges) and ``merged_at`` (the latest merge's time).
 """
 
 from __future__ import annotations
@@ -275,6 +277,15 @@ def _apply(
         # they stand for; what names nothing stays as typed, labelled. It reads
         # the case in its own session, and never refuses the write.
         resolve = resolver(case_id).text
+        # With several tickets on the case the comment's text names its own.
+        several = (
+            session.query(CaseExternalLink)
+            .filter(
+                CaseExternalLink.case_id == case_id, CaseExternalLink.system == SYSTEM
+            )
+            .count()
+            > 1
+        )
         for comment in comments:
             if _int(comment.get("id")) <= cursor.get("comment_id", -1):
                 continue
@@ -282,6 +293,8 @@ def _apply(
             body = body if isinstance(body, str) else json.dumps(body)
             if body.strip():
                 body = resolve(body) or body
+                if several:
+                    body = f"{key}: {body}"
                 written = CaseCollaborationService().add_comment(
                     case_id=case_id,
                     author=_person(comment)[:_NAME_MAX],
@@ -513,6 +526,27 @@ def countable(
     )
 
 
+def before_merge(cursor: dict[str, Any], at: Any) -> bool:
+    """Whether the time ``at`` is earlier than the merge that moved the link; False
+    for a link never moved."""
+    merged, then = when(cursor.get("merged_at")), when(at)
+    return merged is not None and then is not None and then < merged
+
+
+def own_resolution(cursor: dict[str, Any]) -> bool:
+    """Whether the link has a resolution of its own: one that is not a moved ticket's
+    resolved before the merge, which is only counted beside another's."""
+    return bool(cursor.get("resolution")) and not before_merge(
+        cursor, cursor.get("resolved_at")
+    )
+
+
+def kept_open_before_merge(cursor: dict[str, Any]) -> bool:
+    """Whether a person kept the case open over this moved ticket before the merge."""
+    kept = cursor.get("kept_open")
+    return isinstance(kept, dict) and before_merge(cursor, kept.get("at"))
+
+
 def ticket_view(key: str, cursor: dict[str, Any]) -> dict[str, Any]:
     """One issue as the case page and Needs you read it. ``unreadable_since`` shows
     only once it is a day old."""
@@ -528,6 +562,9 @@ def ticket_view(key: str, cursor: dict[str, Any]) -> dict[str, Any]:
         "resolved_at": cursor.get("resolved_at"),
         "unreadable_since": since if old else None,
         "kept_open": cursor.get("kept_open") or None,
+        # Where a ticket moved by a merge came from, and when it moved.
+        "from_case_id": cursor.get("from_case_id"),
+        "merged_at": cursor.get("merged_at"),
     }
 
 
@@ -541,6 +578,29 @@ def tickets(session, case_id: str) -> list[dict[str, Any]]:
         .filter(CaseExternalLink.case_id == case_id, CaseExternalLink.system == SYSTEM)
         .order_by(CaseExternalLink.link_id)
     ]
+
+
+def move_links(session, source_id: str, target_id: str, merged_at: datetime) -> None:
+    """In a merge's transaction: the source's Jira tickets follow the target, marked
+    with where they came from (``from_case_id``, ``merged_at``). Runs with both cases
+    held, and the poller takes a link before its case: a link it holds is not
+    waited for. The case is busy, nothing moves (``CaseBusy``, a 423)."""
+    from core.cases import slack_thread
+
+    query = session.query(CaseExternalLink).filter(
+        CaseExternalLink.case_id == source_id, CaseExternalLink.system == SYSTEM
+    )
+    total = query.count()
+    if len(query.with_for_update(skip_locked=True).all()) < total:
+        raise CaseBusy(source_id)
+
+    def mark(raw: Optional[str]) -> str:
+        cursor = cursor_of(raw)
+        cursor["from_case_id"] = cursor.get("from_case_id") or source_id
+        cursor["merged_at"] = _stamp(merged_at)
+        return json.dumps(cursor)
+
+    slack_thread.move_links(session, source_id, target_id, SYSTEM, mark)
 
 
 def keep_open(session, case_id: str, by: str) -> list[str]:
