@@ -42,6 +42,12 @@ The case page's **Indicators of Compromise** card exports JSON, CSV or STIX (`GE
 
 A hidden export's pseudonyms are made for that export alone: the same case exported twice reads differently, so two reports can't be matched on a pseudonym. In JSON and CSV every address is a pseudonym, external ones too. In STIX, external addresses, domains and URL hosts stay readable, and an indicator naming an internal address, a person, a host or an email is left out and counted in `skipped`, since a pseudonym is not a STIX pattern. The reply's `identities` says `hidden` or `clear`. A wall display's STIX export hides every address, so external IP indicators are left out too.
 
+## Exporting findings and the timeline
+
+The Findings toolbar's **Export** downloads a CSV built on the server (`GET /api/v1/findings/export`) with the table's columns and the filters on screen: severity, source, excluded IPs, date range, subnet, search and the Time or Source sort. A hidden-identity person's file always hides identities; a holder of `entities.clear` gets real values, or a hidden file by ticking **Hide identities**. A hidden file's pseudonyms are made for that file alone. Search and subnet would confirm a real value, so a hidden file refuses `search`, and a caller without `entities.clear` is refused `subnet`; the console says so. A file with real values adds one `finding.export` entry to the audit trail (the filters and the row count, never a value; a search or subnet is recorded only as used). The server's `search` matches IDs, descriptions and entity context, which differs from the console's search box over displayed columns.
+
+The Timeline's export (`GET /api/timeline/export`) writes `id, severity, technique, kind, timestamp`: it names nobody, so it has no hiding and no audit entry. Both exports stop at 5,000 rows and the reply says when it did.
+
 ## Changing every pseudonym
 
 A pseudonym is computed from a value and the `pseudonym` key in the key ring. Nothing is stored under it, and there is no way to turn a pseudonym back into a value.

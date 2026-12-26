@@ -196,6 +196,12 @@ def _ioc_export(p: Mapping[str, Any]) -> str:
     )
 
 
+def _finding_export(p: Mapping[str, Any]) -> str:
+    n = p.get("rows")
+    rows = f"{n} finding{'' if n == 1 else 's'}" if isinstance(n, int) else "findings"
+    return f"Exported {rows} as CSV, with real values"
+
+
 def _opencti_send(p: Mapping[str, Any]) -> str:
     n = p.get("indicators")
     count = f" with {n} indicator{'' if n == 1 else 's'}" if isinstance(n, int) else ""
@@ -1115,6 +1121,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     trail.ACTION_FINDING_NOISE_CLEAR: _noise_clear,
     trail.ACTION_FINDING_RESCUE: _rescue,
     trail.ACTION_FINDING_DISMISS: _dismiss,
+    trail.ACTION_FINDING_EXPORT: _finding_export,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",

@@ -7,7 +7,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import covered, permission_gate
+from core.findings.csv_export import EXPORT_ROW_CAP, timeline_csv
 from core.routing import Auth, RouterMeta
 from core.storage.database_data_service import get_database_data_service
 from core.threat_intel.mitre_lookup import TECHNIQUE_ID, iter_techniques, top_technique
@@ -73,27 +74,14 @@ class TimelineResponse(BaseModel):
     end_time: Optional[datetime] = None
 
 
-@router.get("/range", response_model=TimelineResponse)
-def get_timeline_range(
-    start: Optional[datetime] = Query(None, description="Start time (ISO format)"),
-    end: Optional[datetime] = Query(None, description="End time (ISO format)"),
-    severity: Optional[str] = Query(None, description="Filter by severity"),
-    data_source: Optional[str] = Query(None, description="Filter by data source"),
-    limit: int = Query(default=500, ge=1, le=5000),
-):
-    """
-    Get timeline events for a specific time range.
-
-    Args:
-        start: Start time (ISO format)
-        end: End time (ISO format)
-        severity: Filter by severity
-        data_source: Filter by data source
-        limit: Maximum number of events
-
-    Returns:
-        Timeline events in the specified range
-    """
+def _range_events(
+    start: Optional[datetime],
+    end: Optional[datetime],
+    severity: Optional[str],
+    data_source: Optional[str],
+    limit: int,
+) -> List[TimelineEvent]:
+    """The newest ``limit`` findings in the range as events, oldest first."""
     data_service = get_database_data_service()
 
     start_time = _aware(start) if start else None
@@ -163,6 +151,44 @@ def get_timeline_range(
 
     # Sort events by timestamp
     events.sort(key=lambda e: e.start)
+    return events
+
+
+class TimelineExportResponse(BaseModel):
+    format: str = "csv"
+    content: str
+    rows: int
+    cap: int
+    truncated: bool
+
+
+# TimelineEvent holds a finding id, severity, technique, source and score: no
+# entity value to name as known, but a hidden-identity caller's reply is still hidden.
+@router.get("/range", response_model=TimelineResponse)
+@covered(hides=True)
+def get_timeline_range(
+    start: Optional[datetime] = Query(None, description="Start time (ISO format)"),
+    end: Optional[datetime] = Query(None, description="End time (ISO format)"),
+    severity: Optional[str] = Query(None, description="Filter by severity"),
+    data_source: Optional[str] = Query(None, description="Filter by data source"),
+    limit: int = Query(default=500, ge=1, le=5000),
+):
+    """
+    Get timeline events for a specific time range.
+
+    Args:
+        start: Start time (ISO format)
+        end: End time (ISO format)
+        severity: Filter by severity
+        data_source: Filter by data source
+        limit: Maximum number of events
+
+    Returns:
+        Timeline events in the specified range
+    """
+    events = _range_events(start, end, severity, data_source, limit)
+    start_time = _aware(start) if start else None
+    end_time = _aware(end) if end else None
 
     # Calculate actual time range from events
     actual_start = min(e.start for e in events) if events else start_time
@@ -173,4 +199,28 @@ def get_timeline_range(
         total=len(events),
         start_time=actual_start,
         end_time=actual_end,
+    )
+
+
+@router.get("/export", response_model=TimelineExportResponse)
+@covered
+def export_timeline(
+    start: Optional[datetime] = Query(None, description="Start time (ISO format)"),
+    end: Optional[datetime] = Query(None, description="End time (ISO format)"),
+    limit: int = Query(default=500, ge=1, le=EXPORT_ROW_CAP),
+):
+    """The events ``/range`` returns for the same ``start``, ``end`` and ``limit``
+    as one CSV (``id, severity, technique, kind, timestamp``), oldest first.
+
+    It names nobody, so there is no hiding and no audit entry. ``truncated`` says
+    more findings fell in the range than ``limit``; the newest are kept.
+    """
+    events = _range_events(start, end, None, None, limit + 1)
+    truncated = len(events) > limit
+    events = events[-limit:]
+    return TimelineExportResponse(
+        content=timeline_csv([e.model_dump() for e in events]),
+        rows=len(events),
+        cap=EXPORT_ROW_CAP,
+        truncated=truncated,
     )

@@ -8,20 +8,21 @@ import { refreshOpenCases, useOpenCases } from '../../shared/openCases'
 import type { Finding } from '../../data/data'
 import { formatFindingScore } from '../../data/mappers'
 import { useAttack, type LayerVerdict } from './useAttack'
-import { useTimeline } from './useTimeline'
+import { EVENT_LIMIT, useTimeline } from './useTimeline'
 import { EmptyState, FilterButton, FilterGroup } from '../../shared/ui'
 import { DataTable, useTableSort, searchRows, sortRows, ColumnPicker } from '../../shared/DataTable'
 import { baseFindingColumns, extraFindingColumns } from './findingsColumns'
 import FindingPopup from './FindingPopup'
 import ExclusionsSection from './ExclusionsSection'
-import { consoleApi, type ExclusionView } from '../../services/api'
+import { findingsApi, timelineApi, type ExclusionView } from '../../services/api'
+import { errorDetail } from '../cases/caseFormat'
+import { saveText } from '../../shared/download'
 import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
 import { useAuth } from '../../contexts/AuthContext'
 import { ENTITIES_CLEAR } from '../../shell/landing'
-import { csvCell, downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
 import {
   isFindingsSeverityFilter,
   loadFindingsViewPreferences,
@@ -192,51 +193,46 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
   const [exporting, setExporting] = useState(false)
+  // a holder's export has real values unless they ask for it hidden; anyone else's is always hidden
+  const [hideIds, setHideIds] = useState(false)
   const exportControllerRef = useRef<AbortController | null>(null)
   useEffect(() => () => { exportControllerRef.current?.abort() }, [])
+  // a search would confirm a real name, so a hidden export refuses it
+  const searchRefused = (!clear || hideIds) && query.trim() !== ''
 
   const exportFindings = async () => {
     if (exporting || invalidScope) return
+    if (searchRefused) {
+      notify('err', 'Search isn’t available while identities are hidden. Clear the search or untick Hide identities.')
+      return
+    }
     const controller = new AbortController()
     exportControllerRef.current = controller
     setExporting(true)
     try {
-      const health = await consoleApi.getHealth(controller.signal)
+      // The server builds the file with the same filters; sorting by a column it can't sort leaves the newest first.
+      const sortBy = sort.key === 'time' ? 'timestamp' : sort.key === 'src' ? 'data_source' : undefined
+      const { data } = await findingsApi.exportCsv({
+        ...(sev !== 'any' ? { severity: sev } : {}),
+        ...(src !== 'any' ? { data_source: src } : {}),
+        exclusions: exView,
+        ...(sortBy ? { sort_by: sortBy, sort_order: sort.dir } : {}),
+        ...(hasDateFilter ? { start: dateStart, end: dateEnd } : {}),
+        ...(subnet.trim() ? { subnet: subnet.trim() } : {}),
+        ...(query.trim() ? { search: query.trim() } : {}),
+      }, hideIds, controller.signal)
       if (controller.signal.aborted) return
-      const demoFlag = health.data?.demo_mode ?? health.data?.storage?.demo_mode
-      if (typeof demoFlag !== 'boolean') {
-        throw new Error('Could not determine storage mode for export. Try again.')
-      }
-      const trimmedQuery = query.trim()
-      const exported = demoFlag
-        ? sorted
-        : sortRows(
-            await fetchAllFindingsForExport({
-              severity: sev !== 'any' ? sev : undefined,
-              dataSource: src !== 'any' ? src : undefined,
-              exclusions: exView,
-              signal: controller.signal,
-              matchesRow: (finding) => {
-                if (!matchesScope(finding)) return false
-                return !trimmedQuery || searchRows(
-                  [finding],
-                  [...allColumns, ...extraFindingColumns([finding])],
-                  trimmedQuery,
-                ).length > 0
-              },
-            }),
-            allColumns,
-            sort,
-          )
-      if (controller.signal.aborted) return
-      if (exported.length === 0) {
+      if (data.rows === 0) {
         notify('info', 'No matching findings to export.')
         return
       }
-      downloadFindingsCsv(exported)
+      saveText(`vigil-findings-${new Date().toISOString().slice(0, 10)}-identities-${data.identities}.csv`, data.content, 'text/csv')
+      const rows = `${data.rows.toLocaleString()} finding${data.rows === 1 ? '' : 's'}`
       notify(
-        'ok',
-        `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV.`,
+        data.truncated ? 'info' : 'ok',
+        data.truncated
+          ? `Exported the first ${rows} (the ${data.cap.toLocaleString()}-row cap); more match. Narrow the filters to export the rest. Identities ${data.identities}.`
+          : `Exported ${rows} as CSV. Identities ${data.identities}.`,
       )
     } catch (error) {
       if (
@@ -246,7 +242,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
       ) {
         return
       }
-      notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+      notify('err', errorDetail(error, 'Failed to export findings.'))
     } finally {
       if (exportControllerRef.current === controller) {
         exportControllerRef.current = null
@@ -380,10 +376,20 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         </FilterButton>
         <div className="flex-1" />
         <button className="btn ghost icon" title="Refresh" onClick={refresh}><Icon name="refresh" /></button>
+        {clear ? (
+          <label className="flex items-center gap-2 text-[12px] text-tx2">
+            <input type="checkbox" checked={hideIds} onChange={(e) => setHideIds(e.target.checked)} disabled={exporting} />
+            Hide identities
+          </label>
+        ) : (
+          <span className="text-xs text-tx-3">Identities hidden: the CSV reads pseudonyms made for it alone.</span>
+        )}
         <button
           className="btn primary"
-          disabled={exporting || invalidScope || (sorted.length === 0 && rows.length < 1000)}
-          title="Export filtered findings as CSV"
+          disabled={exporting || invalidScope || searchRefused || (sorted.length === 0 && rows.length < 1000)}
+          title={searchRefused
+            ? 'Search isn’t available while identities are hidden. Clear the search or untick Hide identities.'
+            : 'Export filtered findings as CSV, built on the server'}
           onClick={() => void exportFindings()}
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
@@ -392,6 +398,12 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <DateControls scope="Findings" range={range} changeRange={setRange} />
         {'days' in range && <span className="text-xs text-tx-3">Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh</span>}
       </div>
+      {searchRefused && (
+        <div className="exclusions-banner" role="status">
+          <Icon name="lock" size={14} />
+          Export is off while a search is set: a search would confirm a real name, and identities are hidden in this file. Clear the search{clear ? ' or untick Hide identities' : ''}.
+        </div>
+      )}
       {inSubnet === null && (
         <div className="exclusions-banner" role="alert">Enter an IPv4 or IPv6 subnet in CIDR notation, such as 192.0.2.0/24 or 2001:db8::/32.</div>
       )}
@@ -399,7 +411,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <div className="exclusions-banner" role="status">
           <Icon name="filter" size={14} />
           Search, filters and sorting apply to the {rows.length.toLocaleString()} loaded findings of {total.toLocaleString()} in this view.
-          {(inSubnet || hasDateFilter) && ' Outside demo mode, export checks every page for matches.'}
+          {(inSubnet || hasDateFilter || query.trim()) && ' Export reads every matching finding on the server, not only these.'}
         </div>
       )}
       {staleAsOf && (
@@ -854,6 +866,7 @@ function DateControls({ scope, range, changeRange }: {
 }
 
 function TimelineTab() {
+  const { notify } = useToast()
   const [filter, setFilter] = useState<'all' | 'finding'>('all')
   const [range, setRange] = useState<DateRange>(EMPTY_RANGE)
   const [speed, setSpeed] = useState(1)
@@ -997,18 +1010,16 @@ function TimelineTab() {
     setZoom(1)
     positionPlayhead()
   }
-  const exportCsv = () => {
-    const rows = [
-      ['id', 'severity', 'technique', 'kind', 'timestamp'],
-      ...events.map((e) => [e.id, e.sev, e.tech, e.kind, new Date(e.t).toISOString()]),
-    ]
-    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = 'timeline-events.csv'
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  const exportCsv = async () => {
+    if (!validDateRange) return
+    try {
+      // the same range and limit as the tab, so the file holds the events it shows
+      const { data } = await timelineApi.exportCsv({ start: dateStart, end: dateEnd, limit: EVENT_LIMIT })
+      saveText('timeline-events.csv', data.content, 'text/csv')
+      notify('ok', `Exported ${data.rows.toLocaleString()} event${data.rows === 1 ? '' : 's'} as CSV${data.truncated ? ` (the latest ${data.rows.toLocaleString()}; narrow the date range for earlier ones)` : ''}.`)
+    } catch (error) {
+      notify('err', errorDetail(error, 'Failed to export the timeline.'))
+    }
   }
 
   return (
@@ -1032,11 +1043,11 @@ function TimelineTab() {
             <button key={s} className={speed === s ? 'active' : ''} onClick={() => { setSpeed(s); speedRef.current = s }}>{s}×</button>
           ))}
         </div>
-        <button className="tl-iconbtn" title="Export visible events (CSV)" onClick={exportCsv}><Icon name="download" /></button>
+        <button className="tl-iconbtn" title="Export visible events (CSV)" onClick={() => void exportCsv()}><Icon name="download" /></button>
       </div>
       {hasMore && (
         <div className="exclusions-banner" role="status">
-          Timeline shows the latest {tlEvents.length} events. The CSV includes only visible events. Narrow the date range to see earlier activity.
+          Timeline shows the latest {tlEvents.length} events. The CSV holds the same events. Narrow the date range to see earlier activity.
         </div>
       )}
       <div className="tl-hint">

@@ -20,6 +20,7 @@ from core.auth.hidden_author import hidden_flag
 from core.cases import case_trail
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.cases.linked_entities import LINKED_SOURCE
+from core.csv_cell import csv_line
 from core.exceptions import NotFoundError
 from core.memory.case_distil import flag_mark
 from core.memory.entity_keys import entity_key, text_entity_keys
@@ -669,10 +670,11 @@ class CaseIOCService:
             return json.dumps(out, indent=2, ensure_ascii=False), withheld
 
     def export_iocs_csv(
-        self, case_id: str, session: Optional[Session] = None
+        self, case_id: str, session: Optional[Session] = None, quote_all: bool = False
     ) -> Tuple[str, int]:
         """Case IOCs as CSV (the mark last, so earlier positions hold); and how
-        many the do-not-share list left out."""
+        many the do-not-share list left out. ``quote_all`` for a hidden export:
+        a pseudonym holds commas the reply edge writes in after the cells are cut."""
         with unit_of_work(session) as session:
             rows, withheld = self._export_rows(case_id, session)
             lines = [
@@ -681,10 +683,19 @@ class CaseIOCService:
             ]
             for r in rows:
                 lines.append(
-                    f'{r["type"]},{r["value"]},{r["threat_level"] or ""},'
-                    f'{r["confidence"] or ""},{r["source"] or ""},'
-                    f'{r["first_seen"] or ""},{r["last_seen"] or ""},'
-                    f'{str(r["is_false_positive"]).lower()}'
+                    csv_line(
+                        [
+                            r["type"],
+                            r["value"],
+                            r["threat_level"] or "",
+                            r["confidence"] or "",
+                            r["source"] or "",
+                            r["first_seen"] or "",
+                            r["last_seen"] or "",
+                            str(r["is_false_positive"]).lower(),
+                        ],
+                        quote_all,
+                    )
                 )
             return "\n".join(lines), withheld
 

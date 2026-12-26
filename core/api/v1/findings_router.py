@@ -6,11 +6,13 @@ on the unversioned router in ``services/api/routers/findings.py``. It is an
 operator/console action, not part of the frozen surface.
 """
 
+import ipaddress
 import logging
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -22,21 +24,33 @@ from pydantic import (
     model_validator,
 )
 
-from core.auth.permissions import covered, permission_gate
+from core.audit import trail
+from core.auth.current_user import get_current_user
+from core.auth.permissions import (
+    ENTITIES_CLEAR,
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
+    covered,
+    missing_permission,
+    permission_gate,
+)
+from core.cases import case_trail
 from core.detections.inventory.catalog import rule_for_finding
 from core.findings.alert_outcomes import (
     TERMINAL_LABELS,
     stored_finding_states,
     unreadable_cases,
 )
+from core.findings.csv_export import EXPORT_ROW_CAP, findings_csv, in_subnet
 from core.findings.exclusions import current_active_ips, excluded_ips_of
 from core.findings.source_evidence import (
     StoredSourceEvidence,
     normalize_finding_source_evidence,
     project_finding_source_evidence_for_list,
 )
-from core.routing import Auth, RouterMeta
+from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta
 from core.storage.database_data_service import DatabaseDataService
+from core.storage.models import User
 from core.storage.schemas.finding import FindingSchema
 from core.storage.technique_confidence import restore_bool_confidences
 
@@ -184,6 +198,15 @@ class FindingListResponse(BaseModel):
     has_more: bool
 
 
+class FindingsExportResponse(BaseModel):
+    format: Literal["csv"] = "csv"
+    content: str
+    rows: int
+    cap: int
+    truncated: bool
+    identities: Literal["hidden", "clear"]
+
+
 class FindingsSummaryResponse(BaseModel):
     total: int
     by_severity: Dict[str, int] = Field(default_factory=dict)
@@ -263,6 +286,160 @@ def get_findings(
         "offset": offset,
         "limit": limit,
         "has_more": (offset + limit) < total,
+    }
+
+
+_SUBNET_HIDDEN = (
+    "A subnet filter confirms which addresses a finding names, so it is not "
+    "available while identities are hidden from you."
+)
+
+
+def _utc(value: datetime) -> datetime:
+    """``value`` as the naive UTC ``findings.timestamp`` holds, for a query bound."""
+    value = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _demo_filter(page: List[Dict[str, Any]], filters: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The filters and sort the demo data service ignores (it has no excluded IPs)."""
+    low, high = filters["timestamp_start"], filters["timestamp_end"]
+    terms = (filters["search_query"] or "").replace(",", " ").lower().split()
+    severity, source = filters["severity"], filters["data_source"]
+
+    def match(f: Dict[str, Any]) -> bool:
+        when = _utc(datetime.fromisoformat(f["timestamp"])) if f.get("timestamp") else None
+        text = f"{f.get('finding_id')} {f.get('description')} {f.get('entity_context')}".lower()
+        return (
+            (not severity or (f.get("severity") or "").lower() == severity.lower())
+            and (not source or f.get("data_source") == source)
+            and (not low or (when is not None and when >= low))
+            and (not high or (when is not None and when <= high))
+            and all(t in text for t in terms)
+        )
+
+    kept = [] if filters["exclusions"] == "only" else [f for f in page if match(f)]
+    key = filters["sort_by"]
+    have = sorted(
+        (f for f in kept if f.get(key) is not None),
+        key=lambda f: f[key],
+        reverse=filters["sort_order"] == "desc",
+    )
+    return have + [f for f in kept if f.get(key) is None]
+
+
+@router.get("/export", response_model=FindingsExportResponse)
+@covered(hides=True, report=True)
+def export_findings(
+    request: Request,
+    session: OptionalUnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+    severity: Optional[str] = Query(None),
+    data_source: Optional[str] = Query(None),
+    exclusions: ExclusionView = _EXCLUSIONS_QUERY,
+    sort_by: Literal[
+        "timestamp", "created_at", "anomaly_score", "severity", "data_source"
+    ] = Query("timestamp"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
+    start: Optional[datetime] = Query(None, description="Earliest finding time"),
+    end: Optional[datetime] = Query(None, description="Latest finding time"),
+    subnet: Optional[str] = Query(
+        None, description="Only findings naming an address in this CIDR range"
+    ),
+    search: Optional[str] = Query(
+        None,
+        description="As the list's search: IDs, descriptions and entity context, "
+        "not the console table's displayed columns. Refused while identities are hidden.",
+    ),
+    hide_identities: bool = False,  # read by the hidden-identity gate, not here
+):
+    """The findings as one CSV, with the console table's columns and the same filters.
+
+    The reply is ``{format, content, rows, cap, truncated, identities}``. At most
+    ``EXPORT_ROW_CAP`` rows; ``truncated`` says more matched. A hidden-identity
+    caller's export always hides identities under pseudonyms made for it alone,
+    as does a holder's with ``hide_identities=true``; one with real values is
+    audited (#7121). ``search`` matches as the list's does, which differs from the
+    console's search box over displayed columns. ``subnet`` filters on real
+    addresses, so a caller without ``entities.clear`` is refused it.
+    """
+    hidden = bool(request.scope.get(HIDE_SCOPE_KEY))
+    network = None
+    if subnet and subnet.strip():
+        if missing_permission(current_user.user_id, ENTITIES_CLEAR) is not None:
+            raise HTTPException(status_code=403, detail=_SUBNET_HIDDEN)
+        try:
+            network = ipaddress.ip_network(subnet.strip(), strict=False)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Subnet must be a CIDR range")
+    filters = {
+        "severity": severity,
+        "data_source": data_source,
+        "exclusions": exclusions,
+        "sort_by": sort_by,
+        "sort_order": sort_order,
+        "search_query": search,
+        "timestamp_start": _utc(start) if start else None,
+        "timestamp_end": _utc(end) if end else None,
+    }
+    demo = data_service.is_demo_mode()
+    findings: List[Dict[str, Any]] = []
+    # The subnet is read in Python, so page until the cap is passed or the
+    # findings run out; without one a single read is enough.
+    size = 1000 if network else EXPORT_ROW_CAP + 1
+    offset = 0
+    seen: set = set()
+    while True:
+        page = data_service.get_findings(limit=size, offset=offset, **filters)
+        done = demo or len(page) < size
+        if demo:  # the demo service ignores every filter: apply them here
+            page = _demo_filter(page, filters)
+        # a finding arriving between pages shifts the next one: keep each once
+        findings += [
+            f
+            for f in page
+            if (not network or in_subnet(f, network)) and f["finding_id"] not in seen
+        ]
+        seen.update(f["finding_id"] for f in page)
+        if done or len(findings) > EXPORT_ROW_CAP:
+            break
+        offset += size
+    truncated = len(findings) > EXPORT_ROW_CAP
+    findings = findings[:EXPORT_ROW_CAP]
+    _annotate_states(findings)
+    if hidden:  # a CSV is a string: the findings' own values are what to hide
+        request.scope[KNOWN_SCOPE_KEY] = [
+            {k: v for k, v in f["entity_context"].items() if k != "source_evidence"}
+            for f in findings
+            if isinstance(f.get("entity_context"), dict)
+        ]
+    elif session is not None:  # real values leave: filters and count, never a value
+        case_trail.append_case(
+            session,
+            trail.ACTION_FINDING_EXPORT,
+            None,
+            rows=len(findings),
+            filters={
+                k: v
+                for k, v in {
+                    "severity": severity,
+                    "data_source": data_source,
+                    "exclusions": exclusions,
+                    "start": start.isoformat() if start else None,
+                    "end": end.isoformat() if end else None,
+                    "search": bool(search and search.strip()) or None,
+                    "subnet": bool(network) or None,
+                }.items()
+                if v is not None
+            },
+        )
+    return {
+        "format": "csv",
+        "content": findings_csv(findings, hidden),
+        "rows": len(findings),
+        "cap": EXPORT_ROW_CAP,
+        "truncated": truncated,
+        "identities": "hidden" if hidden else "clear",
     }
 
 

@@ -4,7 +4,7 @@ import { timelineApi } from '../../services/api'
 import type { TimelineEvent, TimelineKind } from './attackData'
 import type { Phase } from '../cases/useCases'
 
-const EVENT_LIMIT = 200
+export const EVENT_LIMIT = 200
 
 interface RangeEvent {
   id: string
