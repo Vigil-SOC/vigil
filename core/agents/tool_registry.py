@@ -1862,9 +1862,12 @@ async def _read_case_shell(args: Args) -> Args:
             f"the case shell answered {response.status_code}: {answer.get('error') or response.text[:300]}",
         )
     if answer.get("timed_out"):
+        # The shell answered: too slow, not unreachable. Its own limit, not the tool's bound.
+        limit = answer.get("timeout_ms")
         raise MCPFailure(
-            "unavailable",
-            f"the command passed its {answer.get('timeout_ms')} ms limit and was killed",
+            "timeout",
+            f"the command passed its {limit} ms limit and was killed",
+            timeout_ms=limit if isinstance(limit, int) else None,
         )
     return {
         "case_id": case_id,

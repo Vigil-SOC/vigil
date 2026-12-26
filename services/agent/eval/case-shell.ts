@@ -61,8 +61,8 @@ async function caseShell(one: EvalCase, args: Record<string, unknown>): Promise<
     writeFileSync(join(dir, "case.json"), JSON.stringify({ case_id: caseId, records: rows.filter((row) => !isComment(row)) }, null, 2) + "\n");
     writeFileSync(join(dir, "comments.json"), JSON.stringify(commentsFile(rows.filter(isComment)), null, 2) + "\n");
     const ran = await bash(command, dir);
-    // As the backend reports a sidecar timeout: unavailable, not an answer.
-    if (ran === null) return { failure: "unavailable", detail: `the command passed its ${SHELL_TIMEOUT_MS} ms limit and was killed` };
+    // As the backend reports a sidecar timeout: a timeout carrying the shell's own limit.
+    if (ran === null) return { failure: "timeout", timeoutMs: SHELL_TIMEOUT_MS, detail: `the command passed its ${SHELL_TIMEOUT_MS} ms limit and was killed` };
     return { rows: [{ case_id: caseId, ...ran }] };
   } finally {
     rmSync(dir, { recursive: true, force: true });

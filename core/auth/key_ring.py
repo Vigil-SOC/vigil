@@ -928,6 +928,18 @@ def wrapped_since(session=None) -> Optional[datetime]:
         ).scalar_one()
 
 
+def current_since(purpose: str) -> Optional[datetime]:
+    """When ``purpose``'s current key was created: its age, no key material."""
+    with unit_of_work() as session:
+        return session.execute(
+            text(
+                "SELECT created_at FROM public.auth_keys "
+                "WHERE purpose = :p AND state = 'current'"
+            ),
+            {"p": purpose},
+        ).scalar_one_or_none()
+
+
 def wrapping_secret_is_stored() -> bool:
     """True when the secret in use is the one in ``secrets.enc``, which Vigil
     can replace. One from the environment or ``.env`` is the operator's."""

@@ -355,6 +355,8 @@ export interface CaseRecordRow {
     comment_ids?: string[]
     notes_moved?: number
   } | null
+  /** The closure text a close or reopen replaced, per field; text is null once erased. */
+  replaced_text?: { field: string; text: string | null }[] | null
 }
 
 export interface CaseRecordResponse {

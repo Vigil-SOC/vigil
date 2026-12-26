@@ -519,6 +519,10 @@ A run whose principal names it and is still live is left alone and resumes after
 
 A restricted case's reader list is part of the case row, so a restore brings back the list as it was when the backup was taken. **Restoring a backup taken before a case was restricted reopens that case** to everyone who can read cases. Revisions run forward only (`core/upgrade/__init__.py`), so this holds for Vigil's restore and for a Helm rollback from your own backup alike. After a restore, restrict again any case that must stay restricted; the audit trail's `case.restrict` entries name them.
 
+## Hidden identities and rolling back
+
+Releases before hiding know nothing of `entities.clear`. **Rolling back shows real values to every hidden-identity person**, and it restores closing and restricting for every role holding `cases.write`: the separate `cases.close` and `cases.restrict` permissions are not read there. Deactivate or re-role those people before rolling back if that matters. See [Hidden identities](hidden-identities.md).
+
 ## What teams add to the case API
 
 Teams (1.1.2, epic #4306) keep the case API's routes and tools and add two refusals to them. Nothing is migrated, and a caller that sets no owner and merges within one team sees no change.

@@ -137,6 +137,10 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
   const optional = strings(raw["optional"] ?? [], `${where}: optional`);
   const stray = optional.filter((need) => !needs.includes(need));
   if (stray.length > 0) throw new SpecError(`${where}: optional names ${stray.join(", ")}, which needs does not`);
+  const reads = raw["reads"];
+  if (reads !== undefined && (typeof reads !== "object" || reads === null || Array.isArray(reads) || !Object.values(reads).every((one) => typeof one === "string"))) {
+    throw new SpecError(`${where}: reads must map each tool id to the server it reads`);
+  }
 
   return {
     id,
@@ -144,6 +148,7 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
     system: text_(raw, "system", where),
     needs,
     ...(optional.length === 0 ? {} : { optional }),
+    ...(reads === undefined ? {} : { reads: reads as Record<string, string> }),
     skills,
     ...(missing_skills.length === 0 ? {} : { missing_skills }),
     conclusion,

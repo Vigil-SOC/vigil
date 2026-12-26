@@ -59,6 +59,7 @@ escalation_guard: { ... }           # optional; the same shape for the other end
 max_turns: 24                       # optional; else the deployment's runtime.max_turns
 record: required                    # off | available (the default) | required
 min_results: 4                      # optional; see below
+reads: { <tool id>: <server> }       # rootcause only: the telemetry tools its v3 engine has an adapter for, checked against them at load and read by the backend before a handoff starts a run
 ```
 
 `min_results`: a run that stops calling tools with turns left and fewer than this
