@@ -495,6 +495,29 @@ token may not list one. Removing one needs `ai_autonomy.stop`. Each change goes
 on the audit trail in `autonomy.emulation_changed` (`targets_added`,
 `targets_removed`).
 
+### Test on a listed target
+
+**Test** beside each listed target (or `POST /api/autonomy/emulation/test`,
+`{"target": ..., "tool": ...}`, `ai_chat.use`) starts one threat hunt as the
+person who clicked: a `kind="schedule"` intake row with
+`trigger_type="weakness_test"` and their signed principal, so its origin is
+person. `tool` is needed only when more than one tool is bound to
+`weakness_test`; the console then shows a picker. With no tool bound, a
+target that is not listed, or a tool that is not bound, the call is refused
+with the reason, and the console shows it as given.
+
+The hunt holds the bound test tools (an optional need: with none bound it
+goes without, and journals no blind spot), and its call to one parks in
+Approvals as any run's direct action does. Each weakness the answer proves is
+stored with the hunt's Case as `case_id`, and the answer's
+`vigil_stored.weaknesses` gives each one's `id`. The hunt then searches
+retention for the steps and may propose, through `create_approval_action`, a
+block on a control the site has bound and an `open_fix`, each naming the
+weakness in `weakness`. A proposal naming a weakness keeps it in
+`parameters.weakness` and adds its action id to the weakness's `act_ids`; a
+block with no `until` ends 14 days ahead. A `weakness` that names no stored
+weakness is refused (`weakness_unknown`).
+
 ### The call
 
 | Field | Type | |

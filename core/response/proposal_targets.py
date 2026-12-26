@@ -36,6 +36,10 @@ REASON_SENTENCES = {
     "target_not_an_agent": "the target is not an agent's Entity Key (agent:<name>)",
     "target_is_a_pattern": "the target holds *, so it names no one agent or resource",
     "until_refused": "its end time is not a time ahead, or the act has no undo",
+    "weakness_unknown": (
+        "the weakness is not one Vigil stored: name the id vigil_stored gave"
+        " with the test tool's answer"
+    ),
     "target_not_a_tool": (
         "the target is not a tool's key (tool:<server>/<tool> or tool:<server>/*,"
         " optionally followed by @agent:<name>)"

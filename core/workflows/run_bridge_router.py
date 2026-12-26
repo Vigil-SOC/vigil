@@ -1053,6 +1053,18 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
     if code is None and raw.get("until"):
         until, why = check_until(action_type, raw["until"])
         code = "until_refused" if why else None
+    # The weakness it answers (#7382): a block on one with no end time ends
+    # BLOCK_DAYS ahead, and its act is kept on the weakness.
+    weakness = None
+    if code is None and raw.get("weakness"):
+        from core.detections import weaknesses
+
+        try:
+            weakness = weaknesses.resolve(raw["weakness"])
+            code = None if weakness else "weakness_unknown"
+        except Exception:  # noqa: BLE001 — unread: filed without the link
+            logger.exception("weakness %r not read", raw["weakness"])
+        until = until or weaknesses.default_until(action_type)
     if code:
         return code, kind
     return {
@@ -1060,7 +1072,16 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
         "target": target,
         "reason": reason.strip(),
         **({"until": until} if until else {}),
+        **({"weakness": weakness} if weakness else {}),
     }
+
+
+# The act a proposal naming a weakness (#7382) filed or joined, kept on it.
+def _link_weakness(weakness: Optional[str], action_id: str) -> None:
+    if weakness:
+        from core.detections import weaknesses
+
+        weaknesses.link_act(weakness, action_id)
 
 
 # Each proposal becomes a pending approval on the case. Not linked to the run by
@@ -1106,10 +1127,12 @@ def _propose_actions(
         action_type, target = proposal["action_type"], proposal["target"]
         title = f"{PROPOSAL_TITLES[action_type]} {target}"
         key = f"run-proposal:{run_id}:{action_type}:{target}"
+        weakness = proposal.get("weakness")
         try:
             match = service.run_proposal_match(key, action_type, target)
             if match and match.idempotency_key == key and match.status != "failed":
                 filed.append(match.action_id)  # a re-sent terminal
+                _link_weakness(weakness, match.action_id)
                 continue
             # This run's own ask failed before: a re-sent terminal files it again
             # for a person, not for the ceiling.
@@ -1130,6 +1153,7 @@ def _propose_actions(
                     until=proposal.get("until"),
                 )
             ):
+                _link_weakness(weakness, match.action_id)  # that ask answers it too
                 continue
             # What the vendor says now, which also sees what was done outside Vigil.
             vendor = None if resent else _in_force(action_type, target, registry)
@@ -1165,6 +1189,11 @@ def _propose_actions(
                     "run_id": run_id,
                     "step_score": step_score,
                     **({"until": proposal["until"]} if "until" in proposal else {}),
+                    **(
+                        {"weakness": proposal["weakness"]}
+                        if "weakness" in proposal
+                        else {}
+                    ),
                 },
                 idempotency_key=key,
                 # A run's proposal never releases itself: a person decides each one.
@@ -1177,6 +1206,7 @@ def _propose_actions(
             unfiled += 1
             continue
         filed.append(action.action_id)
+        _link_weakness(weakness, action.action_id)
         if inserted and not resent and run_claims is not None:
             action = _release_under_ceiling(action, run_claims, registry)
         # One the ceiling carried out is no one's to decide: nobody is paged.

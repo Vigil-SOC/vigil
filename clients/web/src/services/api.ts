@@ -3223,6 +3223,9 @@ export type Emulation = Schema<'EmulationResponse'>
 export const autonomyApi = {
   emulation: () => api.get<Emulation>('/autonomy/emulation'),
   updateEmulation: (body: Schema<'EmulationBody'>) => api.put<Emulation>('/autonomy/emulation', body),
+  // A person's Test on a listed target (#7382): queues the threat hunt that tests it
+  testTarget: (body: Schema<'WeaknessTestBody'>) =>
+    api.post<{ trigger_id: number | null; target: string; tool: string }>('/autonomy/emulation/test', body),
   rolloutLimits: () => api.get<RolloutLimits>('/autonomy/rollout-limits'),
   updateRolloutLimits: (body: Schema<'RolloutLimitsBody'>) =>
     api.put<RolloutLimits>('/autonomy/rollout-limits', body),

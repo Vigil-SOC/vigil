@@ -16,18 +16,19 @@ description: Test a hunt's hypotheses against the estate's telemetry, to a suppo
 # what LogLM flagged on it and the hunts that tested it. identity_lookup reads one
 # account from the connected identity provider (Azure AD or Okta), never a write;
 # host_record one host or address record from an EDR or a system of record.
+# weakness_test is an outside test tool, for a person's Test on a listed target.
 # Mirrors HUNT_CAPABILITIES in core/workflows/playbook_resolver.py, less
 # challenge_conclusion (#7005) and read_vulnerability_record (#7372), what a CVE is
 # from the site's vulnerability databases: HUNT_ONLY_CAPABILITIES binds both by id,
 # so neither is a need.
 needs: [findings_search, get_finding, telemetry_search, indicator_lookup, entity_recall,
         detection_coverage, intel_observable, intel_indicator, intel_entities,
-        intel_relationships, identity_lookup, host_record]
+        intel_relationships, identity_lookup, host_record, weakness_test]
 # Held when answered; when not, the hunt goes without and journals no blind spot, so
 # an opt-in intel platform or a missing coverage read never counts against a
 # verdict. Mirrors OPTIONAL_CAPABILITIES.
 optional: [detection_coverage, intel_observable, intel_indicator, intel_entities,
-           intel_relationships, identity_lookup, host_record]
+           intel_relationships, identity_lookup, host_record, weakness_test]
 
 # The record is required, and the hunt's own: link_evidence, propose_hypothesis
 # and open_question write the hunt's hypothesis, link and question events.

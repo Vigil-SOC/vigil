@@ -736,11 +736,15 @@ HUNT_CAPABILITIES = (
     "identity_lookup",
     # The host or address a hunt is about, from an EDR or a system of record.
     "host_record",
+    # A person's Test on a listed target (#7382): the outside test tool.
+    WEAKNESS_TEST,
 )
 # A hunt's alone, not adjudicate's, which executes nothing (#7005): a challenge to a
 # person's conclusion its evidence contradicts. With Vigil's read of what a CVE is
 # (#7372), always present in-process. Both bound by id, so no plugin need.
 HUNT_ONLY_CAPABILITIES = ("challenge_conclusion", "read_vulnerability_record")
+# Vigil's own proposal tool, bound by id to a hunt that holds weakness_test.
+PROPOSE_TOOL = "create_approval_action"
 
 # Needs a run of any kind holds when the deployment answers them and goes without
 # otherwise, with no blind spot journalled: an opt-in integration that is not
@@ -765,6 +769,8 @@ OPTIONAL_CAPABILITIES = (
     "topology_legend",
     # An emulator's test list is opt-in with the emulator.
     "emulation_tests",
+    # So is an outside test tool (#7382).
+    WEAKNESS_TEST,
 )
 
 # A hunt is bounded by iterations rather than phases. Separate ceilings: max_calls
@@ -1109,6 +1115,10 @@ def resolve_hunt(
     if definition.run_kind == "hunt":
         tools += _bound_capabilities(list(HUNT_ONLY_CAPABILITIES), catalogue)
     provided = {tool.get("provides") for tool in tools}
+    # A hunt holding a test tool proposes the block and the fix for what it
+    # proves (#7382), by id as the hunt-only tools are; each waits at the ceiling.
+    if WEAKNESS_TEST in provided:
+        tools += _bound_capabilities([PROPOSE_TOOL], catalogue)
     # The enabled source behind each capability that bound nothing, for its blind spot.
     sources = enabled_sources([c for c in HUNT_CAPABILITIES if c not in provided])
     config = {
@@ -1124,7 +1134,11 @@ def resolve_hunt(
         "tools": tools + [_expand_tool()],
         # The hunt gates on its own checkpoint classes, which are a property of
         # what it is about to conclude rather than of a tool it happens to call.
-        "approvals": [],
+        # A test tool's call is the exception (#7382): it attacks a target, so a
+        # gated one parks for a person as any run's direct action does.
+        "approvals": _approvals_of(
+            [t for t in tools if t.get("provides") == WEAKNESS_TEST]
+        ),
         "thresholds": hunt_thresholds,
         "hypothesis_loop": HUNT_HYPOTHESIS_LOOP,
         **({"unbound_sources": sources} if sources else {}),
