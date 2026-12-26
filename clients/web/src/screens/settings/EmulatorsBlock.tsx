@@ -8,6 +8,14 @@ import type { useEmulation } from './useSettings'
 
 // As core/response/emulation.py: one hostname, nothing a runner could read as a flag
 const validHost = (h: string) => h.length > 0 && h.length <= 253 && !h.startsWith('-') && !/\s/.test(h)
+// As valid_target there: an agent: Entity Key, or one hostname that is not a URL (an IP address included)
+const targetError = (t: string) => {
+  if (!validHost(t)) return 'One hostname or agent: key, with no spaces and no leading “-”.'
+  if (/^agent:/i.test(t)) return t.length > 6 ? '' : 'Name the agent after “agent:”.'
+  if (t.includes('://') || t.includes('/') || t.includes('@')) return 'A hostname, not a URL: list the host the URL is on.'
+  if (t.includes(':') && !isIPv6(t)) return 'A hostname without a port.'
+  return ''
+}
 const STOPPED_LOOSEN = 'Stopped: resume first'
 // The autonomy ceiling's card, which a blocked scheduled run points to
 export const CEILING_CARD_ID = 'lim-ceiling'
@@ -163,6 +171,7 @@ export default function EmulatorsBlock({
               save={(next, ok) => run({ addresses: { ...data.addresses, [h]: next } }, ok)}
             />
           ))}
+          <TestTargets data={data} stopped={stopped} canRaise={canRaise} canLower={canLower} busy={busy} save={run} />
           <Schedule data={data} stopped={stopped} canRaise={canRaise} canLower={canLower} busy={busy} save={run} />
         </>
       )}
@@ -173,6 +182,103 @@ export default function EmulatorsBlock({
         confirmLabel="List host"
         busy={busy}
         onConfirm={confirm}
+        onClose={() => !busy && setPending(null)}
+      />
+    </div>
+  )
+}
+
+/** The targets a tool bound to weakness_test may test (#7380), a consent apart from the hosts: adding one needs
+ * ai_autonomy.write and asks first, refused while stopped; removing needs ai_autonomy.stop. */
+function TestTargets({
+  data,
+  stopped,
+  canRaise,
+  canLower,
+  busy,
+  save,
+}: {
+  data: Emulation
+  stopped: boolean
+  canRaise: boolean
+  canLower: boolean
+  busy: boolean
+  save: (body: { test_targets: string[] }, ok: string) => void
+}) {
+  const [value, setValue] = useState('')
+  const [pending, setPending] = useState<string | null>(null)
+  const listed = data.test_targets
+  const typed = value.trim()
+  const error = !typed
+    ? ''
+    : targetError(typed) || (listed.some((t) => t.toLowerCase() === typed.toLowerCase()) ? 'Already listed.' : '')
+  const add = () => typed && !error && setPending(typed)
+  const mayAdd = canRaise && !stopped
+  return (
+    <div className="lim-row lim-emu-hosts lim-emu-wide">
+      <span className="lim-row-title">
+        Test targets
+        <span>
+          The applications and AI agents a tool bound to Weakness test may test: a hostname, or an agent: key. A call
+          on any other target is refused before it leaves; a URL passes when its host is listed.
+        </span>
+      </span>
+      <span className={`lim-row-tag${listed.length ? '' : ' fair'}`}>
+        {listed.length
+          ? `${listed.length} ${listed.length === 1 ? 'target' : 'targets'}`
+          : 'None listed: every weakness test is refused'}
+      </span>
+      <span className="lim-row-ctl lim-emu-add">
+        {canRaise && (
+          <>
+            <TextInput
+              aria-label="Test target to list"
+              placeholder="shop.example.com"
+              value={value}
+              disabled={!mayAdd || busy}
+              title={stopped ? STOPPED_LOOSEN : undefined}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && add()}
+            />
+            <button type="button" className="btn" disabled={!mayAdd || busy || !typed || !!error} onClick={add}>
+              Add
+            </button>
+          </>
+        )}
+      </span>
+      {error && <span className="lim-emu-err">{error}</span>}
+      {listed.length > 0 && (
+        <span className="lim-emu-chips">
+          {listed.map((t) => (
+            <span className="chip" key={t}>
+              <span className="lim-tool-name">{t}</span>
+              {canLower && (
+                <button
+                  type="button"
+                  className="lim-emu-x"
+                  aria-label={`Remove test target ${t}`}
+                  disabled={busy}
+                  onClick={() => save({ test_targets: listed.filter((x) => x !== t) }, `${t} removed from test targets.`)}
+                >
+                  <Icon name="close" size={11} />
+                </button>
+              )}
+            </span>
+          ))}
+        </span>
+      )}
+      <ConfirmDialog
+        open={pending != null}
+        title={`Let weakness tests test ${pending ?? ''}?`}
+        body="Every tool bound to Weakness test may then attack this target to prove what is weak in it. Your name goes on the audit trail."
+        confirmLabel="List target"
+        busy={busy}
+        onConfirm={() => {
+          if (!pending) return
+          save({ test_targets: [...listed, pending] }, `${pending} listed. Weakness tests may test it now.`)
+          setPending(null)
+          setValue('')
+        }}
         onClose={() => !busy && setPending(null)}
       />
     </div>
