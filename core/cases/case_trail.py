@@ -49,6 +49,8 @@ NEED = "case.need"
 REOPEN = "case.reopen"
 # An agent's challenge to a person's conclusion: raised, or evidence added (#7005).
 CHALLENGE = "case.challenge"
+# A merging person chose which conclusion stands on the surviving case (#7168).
+CONCLUSION_CHOSEN = "case.conclusion.chosen"
 # A person kept the case open against a Jira resolution (#6942).
 JIRA_KEEP_OPEN = "case.jira.keep_open"
 # A person sent the closed case to OpenCTI as a report (#6959).

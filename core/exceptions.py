@@ -114,6 +114,29 @@ class ChallengeAnswerRefused(SOCError):
             self.body = {"answer": answer}
 
 
+class ConclusionChoiceNeeded(SOCError):
+    """A person's merge that must say which conclusion stands on the surviving
+    case (#7168), refused before anything is written. ``body`` carries both
+    conclusions and the merged-away case's open challenge, so the console can
+    ask from the refusal alone."""
+
+    status_code = 422
+
+    def __init__(self, conclusions: dict, challenge: "dict | None", reason_only: bool):
+        super().__init__(
+            (
+                "Say why you chose that conclusion: a choice needs a reason. Nothing "
+                "was changed."
+                if reason_only
+                else "A person's conclusion stands on the case you are merging, and it "
+                "differs from this case's or is challenged: choose which conclusion "
+                "stands here, and say why. Nothing was changed."
+            ),
+            "conclusion_choice_required",
+        )
+        self.body = {"conclusions": conclusions, "open_challenge": challenge}
+
+
 class TeamRefused(SOCError):
     """A team change the caller can correct.
 
