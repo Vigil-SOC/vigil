@@ -35,7 +35,11 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    setting is put back as it was. An image that predates the setting (the nightly Compose
    leg runs the latest beta's backend) has no pass 2: that is a ``::warning::`` and the
    run says so on its last line, never a silent pass.
-5. What they write (#7124): pseudonyms they read, written back in a comment, a title
+5. A display role (#7119): a view-only role marked as a wall display, one person in it,
+   with the install setting still off. Their covered walk, and a saved view whose filter
+   holds seeded addresses, must show the same as pass 2: every address, internal and
+   external, a pseudonym. An image that predates display roles skips it, with a warning.
+6. What they write (#7124): pseudonyms they read, written back in a comment, a title
    and a description, over REST and the plugin's tools, are stored as the case's own
    values, read back as the same pseudonyms, and a save left unchanged changes nothing.
    A token naming nothing on the case, a restricted case's host included, is stored
@@ -150,6 +154,13 @@ def has_setting() -> bool:
     return True
 
 
+def has_display() -> bool:
+    """Whether this backend's image has display roles (it may predate them)."""
+    from core.storage.models import Role
+
+    return hasattr(Role, "is_display")
+
+
 def set_hide_external(on: bool) -> None:
     """Turn Hide external IPs too on or off through the backend's own code."""
     from core.auth import hidden_settings
@@ -179,7 +190,7 @@ def seed(tag: str) -> dict:
     from core.site import SITE_APPLIED_KEY, applied_site, parse_site
     from core.storage.config_service import get_config_service
     from core.storage.connection import get_db_manager
-    from core.storage.models import EntityFact, Role
+    from core.storage.models import EntityFact, Role, SavedView
     from core.storage.service import DatabaseService
     from core.storage.unit_of_work import unit_of_work
     from core.time import utcnow
@@ -278,6 +289,48 @@ def seed(tag: str) -> dict:
             owner.username,
         )
     user_id, username, principal, owner_principal, owner_name = ids
+    display = None
+    if has_display():
+        # View-only: read permissions, no entities.clear. Marked a wall display.
+        with unit_of_work() as session:
+            role = Role(
+                role_id=f"role-custom-leakwall-{tag}",
+                name=f"Leak check wall {tag}",
+                description="Read-only wall display",
+                permissions={
+                    k: True
+                    for k in CATALOG["builtins"]["role-analyst"]
+                    if k.endswith(".read")
+                },
+                is_system_role=False,
+                is_display=True,
+            )
+            session.add(role)
+            session.flush()
+            wall = AuthService.create_user(
+                f"leakwall-{tag}",
+                f"leakwall-{tag}@example.com",
+                password,
+                "Leak Wall",
+                role.role_id,
+                session=session,
+            )
+            if wall is None:
+                sys.exit("::error::could not create the display account")
+            now = utcnow()
+            # A saved filter holding addresses, internal and external.
+            session.add(
+                SavedView(
+                    view_id=f"view-leak-{tag}",
+                    screen="cases",
+                    name="Leak check view",
+                    query=f"severity=high&ip=10.20.3.4&ip={EXTERNAL}&ip=203.0.113.50",
+                    principal_id=wall.principal_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            display = wall.username
 
     raw_event = {
         "version": 1,
@@ -425,6 +478,8 @@ def seed(tag: str) -> dict:
         "findings": ids,
         "cases": cases,
         "hide_external_was": original,  # put back after pass 2
+        "display": display,
+        "password_display": password,
     }
 
 
@@ -527,6 +582,50 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
         [f"{p}?format={f}" for p in out for f in EXPORTS]
         if path.endswith(EXPORT_PATH)
         else out
+    )
+
+
+def walk_all_ips(
+    who: str, paths: list, seeded: dict, token: str, errors: list, label: str
+) -> None:
+    """GET each path as ``token``: no address in any form, every one an
+    `internal · IP-…` or `external · IP-…` pseudonym, and at least one of each seen."""
+    kinds = {"internal": 0, "external": 0}
+    for route in paths:
+        for path in fill(route, seeded, True):
+            code, text = call("GET", path, token)
+            if code >= 500:
+                errors.append(f"{label}, {who}: GET {path} answered HTTP {code}")
+            for value in leaked(text, [*SEEDED, EXTERNAL]):
+                errors.append(
+                    f"{label}, {who}: GET {path} (HTTP {code}) shows {value!r}"
+                )
+            try:
+                said = "\n".join(strings(json.loads(text)))
+            except ValueError:
+                said = text
+            for m in IP_PSEUDONYM.finditer(said):
+                before = said[max(0, m.start() - 11) : m.start()]
+                kind = before[:8]
+                # `internal · IP-…`: no zone or role word between them
+                if before[8:] == " · " and kind in kinds:
+                    kinds[kind] += 1
+                else:
+                    errors.append(
+                        f"{label}, {who}: GET {path} has an address reading "
+                        f"{(before + m.group(0))!r}, not `internal · IP-…` "
+                        "or `external · IP-…`"
+                    )
+    for kind, count in kinds.items():
+        if not count:
+            errors.append(
+                f"{label}, {who}: no covered reply held a `{kind} · IP-` "
+                "pseudonym: the pass showed nothing"
+            )
+    print(
+        f"{label}, {who}: covered walk done; internal pseudonyms "
+        f"{kinds['internal']}, external {kinds['external']}",
+        flush=True,
     )
 
 
@@ -770,47 +869,41 @@ def all_ips_pass(covered: list, seeded: dict, session: str) -> list:
     set_hide_external(True)
     try:
         for who, token in (("session", session), ("API token", seeded["api_token"])):
-            kinds = {"internal": 0, "external": 0}
-            for route in covered:
-                for path in fill(route, seeded, True):
-                    code, text = call("GET", path, token)
-                    if code >= 500:
-                        errors.append(
-                            f"all IPs, {who}: GET {path} answered HTTP {code}"
-                        )
-                    for value in leaked(text, [*SEEDED, EXTERNAL]):
-                        errors.append(
-                            f"all IPs, {who}: GET {path} (HTTP {code}) shows {value!r}"
-                        )
-                    try:
-                        said = "\n".join(strings(json.loads(text)))
-                    except ValueError:
-                        said = text
-                    for m in IP_PSEUDONYM.finditer(said):
-                        before = said[max(0, m.start() - 11) : m.start()]
-                        kind = before[:8]
-                        # `internal · IP-…`: no zone or role word between them
-                        if before[8:] == " · " and kind in kinds:
-                            kinds[kind] += 1
-                        else:
-                            errors.append(
-                                f"all IPs, {who}: GET {path} has an address reading "
-                                f"{(before + m.group(0))!r}, not `internal · IP-…` "
-                                "or `external · IP-…`"
-                            )
-            for kind, count in kinds.items():
-                if not count:
-                    errors.append(
-                        f"all IPs, {who}: no covered reply held a `{kind} · IP-` "
-                        "pseudonym: the pass showed nothing"
-                    )
-            print(
-                f"all IPs, {who}: covered walk done; internal pseudonyms "
-                f"{kinds['internal']}, external {kinds['external']}",
-                flush=True,
-            )
+            walk_all_ips(who, covered, seeded, token, errors, "all IPs")
     finally:
         set_hide_external(seeded["hide_external_was"])
+    return errors
+
+
+def display_pass(covered: list, seeded: dict) -> list:
+    """Pass 3 (#7119): a display role's walk with the install setting off: the same
+    result as pass 2, and its saved view opens with its filter's addresses hidden."""
+    code, body = call(
+        "POST",
+        "/api/auth/login",
+        body={
+            "username_or_email": seeded["display"],
+            "password": seeded["password_display"],
+        },
+    )
+    token = json.loads(body).get("access_token") if code == 200 else None
+    if not token:
+        return [
+            f"display: the display person could not sign in: HTTP {code} {body[:200]}"
+        ]
+    errors: list = []
+    set_hide_external(False)
+    walk_all_ips(
+        "session",
+        [*covered, "/api/saved-views?screen=cases"],
+        seeded,
+        token,
+        errors,
+        "display",
+    )
+    code, text = call("GET", "/api/saved-views?screen=cases", token)
+    if code != 200 or "Leak check view" not in text:
+        errors.append(f"display: the saved view did not open: HTTP {code} {text[:200]}")
     return errors
 
 
@@ -979,6 +1072,12 @@ def inside(routes: list) -> int:
         print(f"::warning::{skipped[2:]}", flush=True)
     else:
         errors += all_ips_pass(covered, seeded, session)
+        if seeded["display"]:
+            errors += display_pass(covered, seeded)
+            set_hide_external(seeded["hide_external_was"])
+        else:
+            skipped = "; display pass SKIPPED: this image predates display roles"
+            print(f"::warning::{skipped[2:]}", flush=True)
 
     for e in errors:
         print(f"::error::{e}")

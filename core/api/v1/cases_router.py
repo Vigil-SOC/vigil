@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from core.auth.current_user import get_current_user
 from core.auth.hidden_identities import replacer, resolver
 from core.auth.permissions import (
+    DISPLAY_SCOPE_KEY,
     HIDE_SCOPE_KEY,
     KNOWN_SCOPE_KEY,
     REPORT_SCOPE_KEY,
@@ -1926,11 +1927,14 @@ def export_iocs(
     hidden = bool(request.scope.get(HIDE_SCOPE_KEY))
     names_identity = None
     if hidden and format == "stix":
-        # External indicators stay readable; internal ones are left out. The
-        # edge's known values for this route (linked alerts' and the case's own
+        # External indicators stay readable unless this is a wall display,
+        # which hides every address. Internal ones are left out. The edge's
+        # known values for this route (linked alerts' and the case's own
         # user and host IOCs) decide which patterns it would rewrite.
-        request.scope[REPORT_SCOPE_KEY]["all_ips"] = False
-        names_identity = replacer(linked_values([case_id]))
+        display = bool(request.scope.get(DISPLAY_SCOPE_KEY))
+        if not display:
+            request.scope[REPORT_SCOPE_KEY]["all_ips"] = False
+        names_identity = replacer(linked_values([case_id]), all_ips=display)
 
     try:
         if format == "stix":

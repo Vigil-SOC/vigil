@@ -14,11 +14,11 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from pydantic import BaseModel
-from sqlalchemy import event, or_
+from sqlalchemy import event, or_, select
 from sqlalchemy.orm import Session
 
 from core.platform.user_agent import browser_of
-from core.storage.models import Principal, SignIn, User
+from core.storage.models import Principal, Role, SignIn, User
 from core.storage.schemas.base import IsoDateTime, OptDateTime
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -91,8 +91,20 @@ def tighten_open(session: Session, absolute: timedelta) -> None:
     Record it on the row. A later raise does not give the time back, and a
     row that had no cap gains one. A raise leaves these rows alone, so one
     that still has no cap lengthens until a cap is recorded at its start.
+
+    A wall display's sign-in is left alone: its 24 hours do not follow the policy
+    (#7119).
     """
-    rows = session.query(SignIn).filter(SignIn.ended_at.is_(None)).all()
+    displays = (
+        select(User.principal_id)
+        .join(Role, Role.role_id == User.role_id)
+        .where(Role.is_display)
+    )
+    rows = (
+        session.query(SignIn)
+        .filter(SignIn.ended_at.is_(None), SignIn.principal_id.notin_(displays))
+        .all()
+    )
     for row in rows:
         earlier = _counted_from(row) + absolute
         if row.capped_at is None or earlier < row.capped_at:

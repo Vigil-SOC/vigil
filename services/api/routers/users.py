@@ -164,12 +164,15 @@ class CreateRoleRequest(BaseModel):
     description: str = ""
     permissions: Optional[dict[str, bool]] = None
     copy_from: Optional[str] = None
+    # A wall display (#7119): hides every IP, holds a long view-only session.
+    is_display: bool = False
 
 
 class UpdateRoleRequest(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     permissions: Optional[dict[str, bool]] = None
+    is_display: Optional[bool] = None
 
 
 ROLES_MANAGE = "roles.manage"
@@ -3241,6 +3244,22 @@ def _editable_role(session: Session, role_id: str) -> Role:
     return role
 
 
+def _refuse_display(is_display: bool, permissions: dict) -> None:
+    """A wall display holds read permissions only: an unattended 24-hour session
+    must carry no write power, ``entities.clear`` included (#7119)."""
+    if not is_display:
+        return
+    beyond = sorted(k for k in _granted(permissions) if not k.endswith(".read"))
+    if beyond:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "A display role may hold read permissions only: its sign-in lasts "
+                f"up to 24 hours with no idle limit. Not allowed: {', '.join(beyond)}"
+            ),
+        )
+
+
 def _record_role(
     session: Session, action: str, current_user: User, role: Role, before, after
 ) -> None:
@@ -3251,6 +3270,7 @@ def _record_role(
         role_id=role.role_id,
         permissions_before=sorted(_granted(before)),
         permissions_after=sorted(_granted(after)),
+        display=role.is_display,
     )
 
 
@@ -3282,6 +3302,7 @@ def create_role(
                     k: v for k, v in (copied or {}).items() if k in KNOWN_PERMISSIONS
                 }
         permissions = _known(permissions or {})
+        _refuse_display(request.is_display, permissions)
         name = _role_name(session, request.name)
         _refuse_uncovered(current_user, permissions, session, "Cannot create this role")
         _refuse_machine_widening(current_user, session, None, permissions)
@@ -3291,6 +3312,7 @@ def create_role(
             description=request.description.strip(),
             permissions=permissions,
             is_system_role=False,
+            is_display=request.is_display,
         )
         session.add(role)
         session.flush()
@@ -3316,6 +3338,9 @@ def update_role(
         after = (
             _known(request.permissions) if request.permissions is not None else before
         )
+        display = role.is_display if request.is_display is None else request.is_display
+        # Both ways: marking a role that holds write power, and adding it to a marked one.
+        _refuse_display(display, after)
         involved = {key: True for key in _granted(before) | _granted(after)}
         _refuse_uncovered(current_user, involved, session, "Cannot edit this role")
         _refuse_machine_widening(current_user, session, before, after)
@@ -3332,6 +3357,7 @@ def update_role(
         if request.description is not None:
             role.description = request.description.strip()
         role.permissions = after
+        role.is_display = display
         session.flush()
         _record_role(session, "role.updated", current_user, role, before, after)
         holders = session.query(User).filter(User.role_id == role.role_id).count()

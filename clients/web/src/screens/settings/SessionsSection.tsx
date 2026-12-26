@@ -40,7 +40,7 @@ interface FieldDef {
 const FIELDS: FieldDef[] = [
   {
     key: 'idle_standard_minutes', title: 'Idle limit', unit: 'min', none: 'No idle limit', zeroIsOff: true,
-    hint: 'A sign-in with no action from the person for this long ends. Only clicks, keystrokes and page changes count; polling and live streams do not. 0: no idle limit.',
+    hint: 'A sign-in with no action from the person for this long ends. Only clicks, keystrokes and page changes count; polling and live streams do not. 0: no idle limit. One exception, stated: a role an admin marks as a wall display (Team & access → Roles) has no idle limit and up to 24 hours, because a wall can\'t re-authenticate when idle; it holds read permissions only.',
   },
   {
     key: 'idle_privileged_minutes', title: 'Idle limit, privileged roles', unit: 'min', none: 'No idle limit', zeroIsOff: true,
@@ -48,7 +48,7 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: 'absolute_minutes', title: 'Sign-in length', unit: 'minutes',
-    hint: 'How many minutes a sign-in lasts, however active it was, shown here in hours and minutes. Through single sign-on, when the provider\'s MFA counted, it is counted from that sign-in. Service accounts have this limit only. Raising it does not lengthen a sign-in already open.',
+    hint: 'How many minutes a sign-in lasts, however active it was, shown here in hours and minutes. Through single sign-on, when the provider\'s MFA counted, it is counted from that sign-in. Service accounts have this limit only. Raising it does not lengthen a sign-in already open. A wall display role is the exception: up to 24 hours (see Idle limit).',
   },
   {
     key: 'sign_in_limit', title: 'Open sign-ins per account', unit: 'sign-ins', optional: true, none: 'No limit',
