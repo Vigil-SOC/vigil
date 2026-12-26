@@ -114,6 +114,9 @@ INVESTIGATE_CAPABILITIES = (
     # A challenge to a person's conclusion on any case it reads (#7005). Bound by
     # id, so the plugin's needs leave it out (pluginGrants).
     "challenge_conclusion",
+    # What a CVE is, from the site's vulnerability databases (#7372). Vigil's own
+    # read, bound by id and always present, so never a blind spot.
+    "read_vulnerability_record",
     # OpenCTI's graph, held when it is connected (OPTIONAL_CAPABILITIES).
     "intel_observable",
     "intel_indicator",
@@ -203,6 +206,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     "entity_recall": {"timeout_ms": 30_000, "max_rows": 200},
     # One answer; the read holds its own few-second budget per part.
     "entity_facts": {"timeout_ms": 30_000, "max_rows": 1},
+    # One answer inside entity facts' budget, which an operator may raise to 60s.
+    "read_vulnerability_record": {"timeout_ms": 65_000, "max_rows": 1},
     # A first render extracts every attachment (PARSE_TIMEOUT_S, 60s, in
     # parallel), then the command runs to the sidecar's own 30s limit. One
     # answer, so the row cap is only the bounds model's shape.
@@ -729,8 +734,9 @@ HUNT_CAPABILITIES = (
     "host_record",
 )
 # A hunt's alone, not adjudicate's, which executes nothing (#7005): a challenge to a
-# person's conclusion its evidence contradicts. Bound by id, so no plugin need.
-HUNT_ONLY_CAPABILITIES = ("challenge_conclusion",)
+# person's conclusion its evidence contradicts. With Vigil's read of what a CVE is
+# (#7372), always present in-process. Both bound by id, so no plugin need.
+HUNT_ONLY_CAPABILITIES = ("challenge_conclusion", "read_vulnerability_record")
 
 # Needs a run of any kind holds when the deployment answers them and goes without
 # otherwise, with no blind spot journalled: an opt-in integration that is not
