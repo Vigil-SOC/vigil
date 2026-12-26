@@ -609,6 +609,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "put /api/day1-report/selection/identity-findings": [["platform.write"]],
   "put /api/federation/settings": [["integrations.read"], ["integrations.write"]],
   "put /api/hidden-identities/settings": [["platform.read"], ["platform.write"]],
+  "put /api/hidden-identities/shared-channels": [["platform.write"]],
   "put /api/kafka/config": [["integrations.read"], ["integrations.write"]],
   "put /api/kev-hunts/per-day": [["platform.write"]],
   "put /api/kev/download": [["platform.write"]],

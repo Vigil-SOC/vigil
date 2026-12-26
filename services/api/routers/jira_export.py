@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from core.audit import outside, trail
+from core.auth.hidden_identities import UNCHECKED, hide_shared
 from core.auth.permissions import may_read_case, permission_gate
 from core.cases import case_trail
 from core.cases.jira_readback import add_link
@@ -174,9 +175,6 @@ def export_case_to_jira(
 
         # Add link
         description += f"*Full report available in AI SOC (Case ID: {case_id})*\n"
-        description += (
-            f"*Exported by: {current_user.full_name} ({current_user.email})*\n"
-        )
 
         # Map priority
         priority_map = {
@@ -186,6 +184,34 @@ def export_case_to_jira(
             "low": "Low",
         }
         jira_priority = priority_map.get(case.priority.lower(), "Medium")
+
+        # Subtasks as they will be created: their text, hidden along with the issue's.
+        summary = f"[Security Case] {case.title}"
+        subtasks = []
+        if request.include_findings and findings:
+            for finding in findings[:5]:  # Limit to 5 subtasks
+                subtasks.append(
+                    {
+                        "summary": f"[{(finding.severity or 'unknown').upper()}] {getattr(finding, 'title', None) or finding.finding_id}",
+                        "description": finding.description or "See parent issue",
+                    }
+                )
+        # Identities hidden while the setting is on (#7122), before anything is
+        # recorded or sent. Nothing is created when that can't be checked.
+        try:
+            hidden = hide_shared(
+                {"summary": summary, "description": description, "subtasks": subtasks},
+                case_id,
+            )
+        except Exception:  # noqa: BLE001 - no values in the log
+            logger.error("JIRA export of %s not attempted: hiding failed", case_id)
+            return JiraExportResponse(success=False, error=UNCHECKED)
+        summary, subtasks = hidden["summary"], hidden["subtasks"]
+        # The exporter is the operator, not a hidden identity: outside the hiding.
+        description = (
+            hidden["description"]
+            + f"*Exported by: {current_user.full_name} ({current_user.email})*\n"
+        )
 
         # One intent covers the issue and its subtasks, committed before either
         # request. A trail that cannot take it means the push is not attempted.
@@ -208,7 +234,7 @@ def export_case_to_jira(
             jira,
             {
                 "project": {"key": project_key},
-                "summary": f"[Security Case] {case.title}",
+                "summary": summary,
                 "description": description,
                 "issuetype": {"name": "Task"},
                 "priority": {"name": jira_priority},
@@ -222,16 +248,12 @@ def export_case_to_jira(
         subtasks_created = 0
         subtasks_failed = 0
         if request.include_findings and findings:
-            for finding in findings[:5]:  # Limit to 5 subtasks
+            for finding, sub in zip(findings[:5], subtasks):
                 subtask_fields = {
                     "project": {"key": project_key},
                     "parent": {"key": issue_key},
-                    "summary": f"[{(finding.severity or 'unknown').upper()}] {getattr(finding, 'title', None) or finding.finding_id}",
-                    "description": (
-                        finding.description[:500]
-                        if finding.description
-                        else "See parent issue"
-                    ),
+                    "summary": sub["summary"],
+                    "description": sub["description"][:500],
                     "issuetype": {"name": "Sub-task"},
                 }
 

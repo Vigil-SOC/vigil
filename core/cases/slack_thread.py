@@ -27,6 +27,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
+from core.auth.hidden_identities import UNCHECKED, hide_shared
 from core.auth.permissions import builtin_reader, case_restricted
 from core.config import get_settings, is_integration_enabled
 from core.storage.models import Case, CaseExternalLink, SystemConfig
@@ -419,6 +420,26 @@ async def send(
     return list(await asyncio.gather(*sends))
 
 
+async def _shared(chat: str, title: str, notice: Notice) -> Optional[tuple[str, str]]:
+    """``(title, text)`` as the chat gets them, identities hidden while the setting
+    is on; None when that can't be checked. The link stays out of the hiding: a
+    private-IP frontend URL would be rewritten."""
+    tail = f"\nOpen in Vigil: {notice.link}" if notice.link else ""
+    body = notice.text.removesuffix(tail)
+    try:
+        out = await asyncio.to_thread(
+            hide_shared, {"title": title, "message": body}, notice.case_id
+        )
+    except Exception:  # noqa: BLE001 - no values in the log
+        logger.warning("%s notice not sent: hiding failed", CHATS[chat])
+        return None
+    return out["title"], out["message"] + tail
+
+
+# What a notice that can't be checked reads as: `_note` records it for the bell.
+UNSENT = {"error": UNCHECKED, "delivery": "failed"}
+
+
 async def _send_slack(
     inv_id: Optional[str],
     title: str,
@@ -431,7 +452,11 @@ async def _send_slack(
         notice = await asyncio.to_thread(
             read_notice, inv_id, message, case_id, run_id, with_title
         )
-        args: dict[str, Any] = {"message": notice.text, "title": title}
+        shared = await _shared(SLACK, title, notice)
+        if shared is None:
+            return await _note(SLACK, UNSENT)
+        title, text = shared
+        args: dict[str, Any] = {"message": text, "title": title}
         if notice.thread:
             args["channel"], args["thread_ts"] = notice.thread.split(":", 1)
         destination = (
@@ -461,7 +486,10 @@ async def _send_teams(
     notice = await asyncio.to_thread(
         read_notice, inv_id, message, case_id, run_id, with_title
     )
-    args = {"title": title, "message": notice.text, "severity": "high"}
+    shared = await _shared(TEAMS, title, notice)
+    if shared is None:
+        return await _note(TEAMS, UNSENT)
+    args = {"title": shared[0], "message": shared[1], "severity": "high"}
     if notice.link:
         args["link"] = notice.link
     data = await _call(TEAMS, "teams_send_alert", args)
