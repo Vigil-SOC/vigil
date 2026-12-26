@@ -6889,6 +6889,49 @@
         "title": "FindingUpdateResponse",
         "type": "object"
       },
+      "FindingsExportResponse": {
+        "properties": {
+          "cap": {
+            "title": "Cap",
+            "type": "integer"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "format": {
+            "const": "csv",
+            "default": "csv",
+            "title": "Format",
+            "type": "string"
+          },
+          "identities": {
+            "enum": [
+              "hidden",
+              "clear"
+            ],
+            "title": "Identities",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content",
+          "rows",
+          "cap",
+          "truncated",
+          "identities"
+        ],
+        "title": "FindingsExportResponse",
+        "type": "object"
+      },
       "FindingsSummaryResponse": {
         "properties": {
           "by_data_source": {
@@ -8575,6 +8618,57 @@
         "title": "OpenCTIListedValue",
         "type": "object"
       },
+      "OpenCTIOutgoing": {
+        "description": "The text as OpenCTI will receive it (#7248).",
+        "properties": {
+          "contexts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OpenCTIOutgoingContext"
+            },
+            "title": "Contexts",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "summary"
+        ],
+        "title": "OpenCTIOutgoing",
+        "type": "object"
+      },
+      "OpenCTIOutgoingContext": {
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "ioc_id": {
+            "title": "Ioc Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ioc_id"
+        ],
+        "title": "OpenCTIOutgoingContext",
+        "type": "object"
+      },
       "OpenCTIReport": {
         "properties": {
           "name": {
@@ -8633,6 +8727,16 @@
             "title": "Default Marking",
             "type": "string"
           },
+          "hidden_out": {
+            "default": 0,
+            "title": "Hidden Out",
+            "type": "integer"
+          },
+          "identities_hidden": {
+            "default": false,
+            "title": "Identities Hidden",
+            "type": "boolean"
+          },
           "listed": {
             "default": [],
             "items": {
@@ -8662,6 +8766,16 @@
             },
             "title": "Offered Ioc Ids",
             "type": "array"
+          },
+          "outgoing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenCTIOutgoing"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "refused": {
             "anyOf": [
@@ -16338,6 +16452,219 @@
           }
         },
         "summary": "Get Findings",
+        "tags": [
+          "findings"
+        ]
+      }
+    },
+    "/api/v1/findings/export": {
+      "get": {
+        "operationId": "get_api_v1_findings_export",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Severity"
+            }
+          },
+          {
+            "in": "query",
+            "name": "data_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Data Source"
+            }
+          },
+          {
+            "description": "Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`.",
+            "in": "query",
+            "name": "exclusions",
+            "required": false,
+            "schema": {
+              "default": "include",
+              "description": "Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`.",
+              "enum": [
+                "include",
+                "hide",
+                "only"
+              ],
+              "title": "Exclusions",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "timestamp",
+              "enum": [
+                "timestamp",
+                "created_at",
+                "anomaly_score",
+                "severity",
+                "data_source"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Sort Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Earliest finding time",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Earliest finding time",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Latest finding time",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Latest finding time",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Only findings naming an address in this CIDR range",
+            "in": "query",
+            "name": "subnet",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only findings naming an address in this CIDR range",
+              "title": "Subnet"
+            }
+          },
+          {
+            "description": "As the list's search: IDs, descriptions and entity context, not the console table's displayed columns. Refused while identities are hidden.",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "As the list's search: IDs, descriptions and entity context, not the console table's displayed columns. Refused while identities are hidden.",
+              "title": "Search"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hide_identities",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hide Identities",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingsExportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Findings",
         "tags": [
           "findings"
         ]

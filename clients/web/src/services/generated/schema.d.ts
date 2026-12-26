@@ -6907,6 +6907,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/findings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Findings
+         * @description The findings as one CSV, with the console table's columns and the same filters.
+         *
+         *     The reply is ``{format, content, rows, cap, truncated, identities}``. At most
+         *     ``EXPORT_ROW_CAP`` rows; ``truncated`` says more matched. A hidden-identity
+         *     caller's export always hides identities under pseudonyms made for it alone,
+         *     as does a holder's with ``hide_identities=true``; one with real values is
+         *     audited (#7121). ``search`` matches as the list's does, which differs from the
+         *     console's search box over displayed columns. ``subnet`` filters on real
+         *     addresses, so a caller without ``entities.clear`` is refused it.
+         */
+        get: operations["get_api_findings_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/findings/stats/summary": {
         parameters: {
             query?: never;
@@ -10443,6 +10471,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Timeline
+         * @description The events ``/range`` returns for the same ``start``, ``end`` and ``limit``
+         *     as one CSV (``id, severity, technique, kind, timestamp``), oldest first.
+         *
+         *     It names nobody, so there is no hiding and no audit entry. ``truncated`` says
+         *     more findings fell in the range than ``limit``; the newest are kept.
+         */
+        get: operations["get_api_timeline_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/range": {
         parameters: {
             query?: never;
@@ -13100,6 +13152,34 @@ export interface paths {
          *         Paginated list of findings with total count and has_more flag.
          */
         get: operations["get_api_v1_findings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Findings
+         * @description The findings as one CSV, with the console table's columns and the same filters.
+         *
+         *     The reply is ``{format, content, rows, cap, truncated, identities}``. At most
+         *     ``EXPORT_ROW_CAP`` rows; ``truncated`` says more matched. A hidden-identity
+         *     caller's export always hides identities under pseudonyms made for it alone,
+         *     as does a holder's with ``hide_identities=true``; one with real values is
+         *     audited (#7121). ``search`` matches as the list's does, which differs from the
+         *     console's search box over displayed columns. ``subnet`` filters on real
+         *     addresses, so a caller without ``entities.clear`` is refused it.
+         */
+        get: operations["get_api_v1_findings_export"];
         put?: never;
         post?: never;
         delete?: never;
@@ -19176,6 +19256,28 @@ export interface components {
             success: boolean;
             /** Updated Fields */
             updated_fields?: string[];
+        };
+        /** FindingsExportResponse */
+        FindingsExportResponse: {
+            /** Cap */
+            cap: number;
+            /** Content */
+            content: string;
+            /**
+             * Format
+             * @default csv
+             * @constant
+             */
+            format: "csv";
+            /**
+             * Identities
+             * @enum {string}
+             */
+            identities: "hidden" | "clear";
+            /** Rows */
+            rows: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /** FindingsSummaryResponse */
         FindingsSummaryResponse: {
@@ -26976,6 +27078,22 @@ export interface components {
             start: string;
             /** Type */
             type: string;
+        };
+        /** TimelineExportResponse */
+        TimelineExportResponse: {
+            /** Cap */
+            cap: number;
+            /** Content */
+            content: string;
+            /**
+             * Format
+             * @default csv
+             */
+            format: string;
+            /** Rows */
+            rows: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /**
          * TimelineResponse
@@ -40187,6 +40305,53 @@ export interface operations {
             };
         };
     };
+    get_api_findings_export: {
+        parameters: {
+            query?: {
+                severity?: string | null;
+                data_source?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                exclusions?: "include" | "hide" | "only";
+                sort_by?: "timestamp" | "created_at" | "anomaly_score" | "severity" | "data_source";
+                sort_order?: "asc" | "desc";
+                /** @description Earliest finding time */
+                start?: string | null;
+                /** @description Latest finding time */
+                end?: string | null;
+                /** @description Only findings naming an address in this CIDR range */
+                subnet?: string | null;
+                /** @description As the list's search: IDs, descriptions and entity context, not the console table's displayed columns. Refused while identities are hidden. */
+                search?: string | null;
+                hide_identities?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingsExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_findings_stats_summary: {
         parameters: {
             query?: {
@@ -46673,6 +46838,43 @@ export interface operations {
             };
         };
     };
+    get_api_timeline_export: {
+        parameters: {
+            query?: {
+                /** @description Start time (ISO format) */
+                start?: string | null;
+                /** @description End time (ISO format) */
+                end?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelineExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_timeline_range: {
         parameters: {
             query?: {
@@ -51295,6 +51497,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_findings_export: {
+        parameters: {
+            query?: {
+                severity?: string | null;
+                data_source?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                exclusions?: "include" | "hide" | "only";
+                sort_by?: "timestamp" | "created_at" | "anomaly_score" | "severity" | "data_source";
+                sort_order?: "asc" | "desc";
+                /** @description Earliest finding time */
+                start?: string | null;
+                /** @description Latest finding time */
+                end?: string | null;
+                /** @description Only findings naming an address in this CIDR range */
+                subnet?: string | null;
+                /** @description As the list's search: IDs, descriptions and entity context, not the console table's displayed columns. Refused while identities are hidden. */
+                search?: string | null;
+                hide_identities?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingsExportResponse"];
                 };
             };
             /** @description Validation Error */
