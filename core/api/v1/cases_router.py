@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.auth.current_user import get_current_user
+from core.auth.hidden_identities import resolver
 from core.auth.permissions import (
     HIDE_SCOPE_KEY,
     KNOWN_SCOPE_KEY,
@@ -43,6 +44,7 @@ from core.cases import (
     case_trail,
     elastic_alert_sync,
     jira_readback,
+    merge_refusal,
     opencti_send,
 )
 from core.cases.agent_closure import title_edited_activity
@@ -150,6 +152,7 @@ from core.storage.schemas.case_api import (
     CaseUpdateResponse,
     ChallengeAnswerResponse,
     ClosureDispositionsResponse,
+    ConclusionChoiceResponse,
     DisagreementListResponse,
 )
 from core.storage.service import (
@@ -420,6 +423,12 @@ class MergeRequest(BaseModel):
     # Reopens a closed target in the same save, with this reason (#7104);
     # ignored when the target is open. Without one a closed target is sealed.
     reopen_reason: Optional[str] = None
+    # Which conclusion stands on this case (#7168): the merged case's, this
+    # case's own, or neither, with a reason. A person in the console must choose
+    # when a person's conclusion stands on an open source and this case's
+    # differs or the source is challenged; otherwise it is ignored.
+    conclusion_choice: Optional[Literal["source", "target", "neither"]] = None
+    conclusion_reason: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
@@ -973,6 +982,9 @@ def get_case(
             session, case_id
         )
         case["carried_challenges"] = carried_challenges(session, case_id)
+        case["merged_conclusions"] = merge_refusal.recorded_conclusions(
+            session, case_id, session.get(CaseClosureInfo, case_id)
+        )
     # Past the read check above: a case the caller can't read never gets here.
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if session is not None and (row := session.get(Case, case_id)) is not None:
@@ -1291,6 +1303,9 @@ def _close_check(
     return items, None
 
 
+# What a person writes into a case here, in their own words.
+_WRITTEN = ("title", "description", "notes")
+
 _STALE_RESPONSE = {
     409: {
         "model": Union[CaseConflictResponse, CaseClosedResponse, CaseUnsettledResponse],
@@ -1312,6 +1327,7 @@ _STALE_RESPONSE = {
 def update_case(
     case_id: str,
     case_data: CaseUpdate,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
@@ -1336,6 +1352,22 @@ def update_case(
             detail="A reason goes with a close or a reopen: send the status it "
             "explains, or leave the reason out",
         )
+    if request.scope.get(HIDE_SCOPE_KEY):
+        # A hidden person's pseudonyms are stored as the values they stand for, and
+        # `expected` holds the pseudonymised text they read: resolved alike (#7124).
+        # Before the case's lock: the case's values are read on another connection.
+        resolve = resolver(case_id).text
+        update: dict = {n: resolve(getattr(case_data, n)) for n in _WRITTEN}
+        if case_data.expected:
+            seen = case_data.expected
+            update["expected"] = seen.model_copy(
+                update={
+                    n: resolve(getattr(seen, n))
+                    for n in ("title", "description")
+                    if n in seen.model_fields_set
+                }
+            )
+        case_data = case_data.model_copy(update=update)
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
     # lock has other edits of the case queued up holding theirs. On a closed
@@ -1496,6 +1528,7 @@ def update_case(
 def move_case(
     case_id: str,
     body: CaseMove,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
@@ -1509,7 +1542,9 @@ def move_case(
         case_id,
         source_team_id=body.source_team_id,
         destination_team_id=body.destination_team_id,
-        reason=body.reason,
+        reason=resolver(case_id, hidden=bool(request.scope.get(HIDE_SCOPE_KEY))).text(
+            body.reason
+        ),
         owner=body.owner,
         username=current_user.username,
         user_id=current_user.user_id,
@@ -2202,7 +2237,13 @@ def keep_close_open(
     "/{case_id}/merge",
     dependencies=_CASES_CLOSE,
     response_model=CaseMergeResponse,
-    responses=CLOSED_RESPONSE,
+    responses={
+        **CLOSED_RESPONSE,
+        422: {
+            "model": ConclusionChoiceResponse,
+            "description": "Choose which conclusion stands (`conclusion_choice_required`).",
+        },
+    },
 )
 def merge_cases(
     case_id: str,
@@ -2219,6 +2260,10 @@ def merge_cases(
     A closed target is reopened first, in the same save, when
     ``reopen_reason`` is given; a target that was itself merged away is
     refused, naming the case it went into.
+
+    A person in the console who must choose which conclusion stands and sent
+    no ``conclusion_choice`` or reason gets a 422 ``conclusion_choice_required``
+    carrying both conclusions and the source's open challenge (#7168).
     """
     if case_id == data.source_case_id:
         raise HTTPException(status_code=400, detail="Cannot merge a case into itself")
@@ -2234,6 +2279,8 @@ def merge_cases(
         current_user.username,
         current_user,
         reopen_reason=data.reopen_reason,
+        conclusion_choice=data.conclusion_choice,
+        conclusion_reason=data.conclusion_reason,
         source_threads=threads,
     )
     # After the commit, on the app's loop; a failure never reaches the merge.

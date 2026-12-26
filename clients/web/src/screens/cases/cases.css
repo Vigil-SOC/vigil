@@ -896,6 +896,8 @@
 .case-page .challenge-choice label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; cursor: pointer; }
 .case-page .challenge-choice input { margin-top: 2px; flex: none; }
 .case-page .challenge-buttons { justify-content: flex-end; }
+/* The merged-in conclusion that stands on this case (#7168). */
+.case-page .merged-stands { font-size: 12px; font-weight: 650; color: var(--good); white-space: nowrap; }
 
 .case-page .case-assess > span:first-child { margin-right: 4px; }
 .case-page .case-assess .case-assess-done { color: var(--tx1); }

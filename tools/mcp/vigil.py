@@ -17,7 +17,7 @@ from core.agents.custom_agent_service import CustomAgentService, StaleEdit
 from core.agents.custom_agent_service import start_try as start_try_run
 from core.agents.mcp_tools import MCPFailure
 from core.audit import reads, trail
-from core.auth.hidden_identities import UNCHECKED, hide
+from core.auth.hidden_identities import UNCHECKED, hide, resolver
 from core.auth.permissions import (
     ENTITIES_CLEAR,
     HIDDEN_ROUTE,
@@ -93,14 +93,23 @@ def tool(
 _past_edge: ContextVar[bool] = ContextVar("vigil_mcp_past_edge", default=False)
 
 
-def _hides_for() -> bool:
+def _hidden_caller() -> bool:
     """Whether this call came through /mcp from a person without entities.clear."""
     user_id = surface_user()
     return (
-        user_id is not None
-        and not _past_edge.get()
-        and missing_permission(user_id, ENTITIES_CLEAR) is not None
+        user_id is not None and missing_permission(user_id, ENTITIES_CLEAR) is not None
     )
+
+
+def _hides_for() -> bool:
+    """The same, at the edge: not again inside a tool it already runs."""
+    return not _past_edge.get() and _hidden_caller()
+
+
+def _own_words(case_id: str) -> Callable[[Optional[str]], Optional[str]]:
+    """What a hidden caller writes into ``case_id``, its pseudonyms resolved to the
+    case's own values (#7124). Inside a tool, so past the edge; others pass through."""
+    return resolver(case_id, hidden=_hidden_caller()).text
 
 
 def _known_contexts(body: Any) -> list:
@@ -534,7 +543,7 @@ def create_case(
     )
 
 
-@tool("Update case", destructive=True)
+@tool("Update case", destructive=True, hides=True)
 @requires("cases.write")
 def update_case(
     case_id: str,
@@ -567,15 +576,18 @@ def update_case(
     to close over it: live runs stop, proposed steps become Not taken, and the
     close's Record entry lists what it went over. Unread alerts alone don't
     refuse. A part that couldn't be checked refuses either way."""
+    if _hidden_caller() and (refused := _not_found(case_id)) is not None:
+        return refused
+    own = _own_words(case_id)
     return _call(
         tool_registry.update_case,
         case_id=case_id,
-        title=title,
-        description=description,
+        title=own(title),
+        description=own(description),
         status=status,
         priority=priority,
         assignee=assignee,
-        add_note=add_note,
+        add_note=own(add_note),
         reason=reason,
         dropped_suggestions=dropped_suggestions,
         close_over_open_work=close_over_open_work,
@@ -1000,6 +1012,7 @@ def add_case_comment(
         from core.platform.notices import send_notices
 
         notice_ids: list = []
+        content = _own_words(case_id)(content)  # before the session below
         with service_session() as session:
             comment = CaseCollaborationService().add_comment(
                 case_id=case_id,
@@ -1700,6 +1713,7 @@ def move_case(
     if (refused := _not_found(case_id)) is not None:
         return refused
     try:
+        reason = _own_words(case_id)(reason)  # before the session below
         with service_session() as session:
             moved = move_case_row(
                 session,
@@ -1841,6 +1855,9 @@ def close_case(
             return jdump(refusal)
         # Nor while a challenge is open, whatever it concludes (#7005).
         if refusal := tool_registry.challenge_refusal(case_id):
+            return jdump(refusal)
+        # Nor against a person's conclusion a merge brought, unchosen (#7168).
+        if refusal := tool_registry.merged_conclusion_refusal(case_id, category.value):
             return jdump(refusal)
         # After the arguments are checked, before anything is written. A
         # re-close of a closed case is held too, with no "left open" activity.
