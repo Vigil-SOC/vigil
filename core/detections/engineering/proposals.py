@@ -17,8 +17,10 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
   Wazuh 5 manager a Wazuh XML copy is refused (``wazuh.V5_XML``) and the Sigma form stays,
   and a Wazuh 5 (YAML) copy is checked as a save checks it (``overlay.wazuh5_refusal``);
 - each step names who took it: a signed-in person, an agent run, or Vigil itself;
-- shadow and live come in a later change (#4157 step 4), and drafting with the model is
-  not here;
+- shadow saves a converted proposal's copies and Sigma form through the overlay, as an
+  agent draft is saved, and the rollout sweep runs and promotes them; leaving shadow (back
+  to draft, or rejected) switches the copies off as a person's switch-off. Live is a
+  later change (#4157 step 4), and drafting with the model is not here;
 - the daily gaps run opens one proposal per gap a rule can answer, recording the gap and
   its evidence, and the copies its agent run saves are attached to it (``for_gaps``,
   ``attach_saved``). Those copies keep the automatic rollout every agent draft has: the
@@ -203,6 +205,10 @@ def _stage_view(session: Session, rule_ids: List[int]) -> List[Dict[str, Any]]:
     ]
 
 
+# The steps that name a run or the rules saved for a proposal.
+_LINK_STEPS = ("run", "attach", "shadow")
+
+
 def _links(
     proposal: DetectionProposal, evidence: Iterable[Dict[str, Any]]
 ) -> Dict[str, Any]:
@@ -210,7 +216,7 @@ def _links(
     run_id: Optional[str] = None
     rule_ids: List[int] = []
     for item in evidence:
-        if item.get("step") not in ("run", "attach"):
+        if item.get("step") not in _LINK_STEPS:
             continue
         run_id = item.get("run_id") or run_id
         rule_ids += [r for r in item.get("rule_ids") or () if r not in rule_ids]
@@ -239,7 +245,7 @@ def _link_steps(session: Session, ids: List[str]) -> Dict[str, List[Dict[str, An
         select(DetectionProposalEvent.proposal_id, DetectionProposalEvent.evidence)
         .where(
             DetectionProposalEvent.proposal_id.in_(ids),
-            DetectionProposalEvent.evidence["step"].astext.in_(("run", "attach")),
+            DetectionProposalEvent.evidence["step"].astext.in_(_LINK_STEPS),
         )
         .order_by(DetectionProposalEvent.id)
     ).all()
@@ -394,9 +400,28 @@ def listing(state: Optional[str] = None) -> List[Dict[str, Any]]:
         ]
 
 
-def replay_proves(evidence: Dict[str, Any]) -> bool:
-    """siem_replay proves a rule only on whole reads; anything else proved nothing."""
-    return bool(evidence.get("evaluated")) and bool(evidence.get("proven"))
+def _target_proof(
+    evidence: Dict[str, Any], target: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The replay's row for one copy's own SIEM and why it did not prove the rule there
+    (None when it did). No row is returned for a SIEM not read whole (not configured,
+    deferred or failed): its reason then says why, and no reason to go on waives it."""
+    row = next(
+        (s for s in evidence.get("siems") or () if s.get("siem") == target), None
+    )
+    name = target.title()
+    if row is None:
+        return None, f"{name} was not read."
+    if "hits" not in row:
+        if row.get("deferred"):
+            return None, f"{name} was not read: {row['deferred']}."
+        return None, f"{name} could not be read: {row.get('error') or 'no result'}"
+    if "proven" in row:
+        return row, row.get("unproven_because")
+    # A replay recorded before rows were judged alone: judge the row now.
+    return row, siem_replay._unproven_because(
+        [row], (), evidence.get("rule_fields") or ()
+    )
 
 
 _SAMPLE_KEYS = frozenset({"hit_samples", "false_positive_samples", "samples"})
@@ -561,8 +586,12 @@ def edit(
         raise Refused("A proposal needs Sigma text.")
     with unit_of_work() as session:
         proposal = _locked(session, proposal_id)
-        _to_draft(proposal, sigma, actor, _kind(kind), {"step": "edit"}, reason)
-        return _view(session, proposal)
+        off = _to_draft(proposal, sigma, actor, _kind(kind), {"step": "edit"}, reason)
+        view = _view(session, proposal)
+    if off:
+        _switch_off(proposal_id, off, actor, reason or LEFT_SHADOW)
+        return get(proposal_id)
+    return view
 
 
 def _to_draft(
@@ -572,9 +601,14 @@ def _to_draft(
     kind: str,
     evidence: Dict[str, Any],
     reason: str,
-) -> None:
+) -> List[int]:
+    """Back to draft with new text. Returns the saved copies to switch off once the
+    move is committed (``_switch_off``), when it leaves shadow."""
     # The copies it held were checked against the old text: convert again.
     proposal.copies = {}
+    off = _leaving_shadow(proposal)
+    if off:
+        evidence = {**evidence, "switched_off": off}
     if proposal.state is ProposalState.DRAFT:
         _note(proposal, actor, kind, evidence, reason, sigma=sigma)
     else:
@@ -586,6 +620,7 @@ def _to_draft(
             reason=reason,
             sigma=sigma,
         )
+    return off
 
 
 def _lint_step(proposal: DetectionProposal, actor: str, kind: str) -> bool:
@@ -715,7 +750,7 @@ async def tune(
             text = sigma_text.add_exclusion(proposal.sigma, exclusion)
         except sigma_text.NotARule as exc:
             raise Refused(str(exc)) from exc
-        _to_draft(
+        off = _to_draft(
             proposal,
             text,
             actor,
@@ -734,6 +769,8 @@ async def tune(
         named = before.evidence.get("named") if before else None
         days = (before.evidence.get("days") if before else None) or None
         passed = _lint_step(proposal, actor, kind)
+    if off:
+        _switch_off(proposal_id, off, actor, reason)
     if not passed:
         return get(proposal_id)
     return await replay(proposal_id, actor, kind=kind, named=named, days=days)
@@ -810,8 +847,10 @@ def convert(
 ) -> Dict[str, Any]:
     """One row per pasted copy, refusals included. Moves when at least one copy reads.
 
-    A replay that did not prove the rule takes a person's written reason, and the heat map
-    still counts the rule unproven.
+    Each copy is judged on its own target's replay row. A copy whose SIEM was not read
+    whole is refused; one whose SIEM's replay did not prove the rule takes a person's
+    written reason (``accepted_unproven`` names its targets), and the heat map still
+    counts the rule unproven.
     """
     kind = _kind(kind)
     # Asked before the row is locked: it may call the manager and the indexer.
@@ -823,12 +862,6 @@ def convert(
         replayed = _current_replay(_events(session, proposal), proposal.sigma)
         if replayed is None:
             raise Refused("Replay this text before converting it.")
-        if not replay_proves(replayed) and not accept_reason.strip():
-            raise Refused(
-                "The replay did not prove this rule: "
-                f"{replayed.get('unproven_because')} Tune it, or give a reason to go on.",
-                replay=_counts(replayed),
-            )
         rows = []
         for language, query in (pasted or {}).items():
             if language not in COPY_LANGUAGES:
@@ -837,6 +870,23 @@ def convert(
                 rows.append(_copy_row(language, query, actor, wazuh_why))
         if not rows:
             raise Refused("Paste a Splunk, Elastic or Wazuh copy of the rule.")
+        # Each copy stands on its own SIEM's replay: one SIEM's proof never
+        # qualifies another's copy.
+        accepted: List[Dict[str, Any]] = []
+        for r in rows:
+            if r["status"] != "pasted":
+                continue
+            proof, because = _target_proof(replayed, r["target"])
+            if proof is None:
+                r.update(status="refused", reason=because)
+            elif because and not accept_reason.strip():
+                r.update(
+                    status="refused",
+                    reason=f"The replay did not prove this rule on "
+                    f"{r['target'].title()}: {because} Tune it, or give a reason to go on.",
+                )
+            elif because:
+                accepted.append({"target": r["target"], **_counts(proof)})
         usable = {r["target"]: r["text"] for r in rows if r["status"] == "pasted"}
         evidence: Dict[str, Any] = {
             "step": "convert",
@@ -844,10 +894,11 @@ def convert(
             "targets": [{k: v for k, v in r.items() if k != "text"} for r in rows],
             "siem_written": False,
         }
-        if accept_reason.strip():
+        if accepted:
             evidence["accepted_unproven"] = {
                 "by": actor,
                 "reason": accept_reason.strip(),
+                "targets": accepted,
                 "replay": _counts(replayed),
             }
         if usable:
@@ -882,11 +933,12 @@ def reject(
             raise Refused(
                 "Its run is still working on this gap: try again once the run ends."
             )
+        off = _leaving_shadow(proposal)
         proposal.move_to(
             ProposalState.REJECTED,
             actor=actor,
             actor_kind=_kind(kind),
-            evidence={"step": "reject"},
+            evidence={"step": "reject", **({"switched_off": off} if off else {})},
             reason=reason,
         )
         if trail.in_use(session):
@@ -903,7 +955,168 @@ def reject(
                     "by": kind,
                 },
             )
-        return _view(session, proposal)
+        view = _view(session, proposal)
+    if off:
+        _switch_off(proposal_id, off, actor, reason)
+        return get(proposal_id)
+    return view
+
+
+LEFT_SHADOW = "proposal moved back to draft"
+
+
+def _leaving_shadow(proposal: DetectionProposal) -> List[int]:
+    """A shadow proposal's saved SIEM copies still in shadow or live, which leaving
+    shadow switches off. A copy already off is passed over."""
+    from core.detections.inventory import stages
+
+    if proposal.state is not ProposalState.SHADOW:
+        return []
+    session = Session.object_session(proposal)
+    step = _latest_step(_events(session, proposal), "shadow")
+    copies = (step.evidence.get("copies") or ()) if step else ()
+    return [
+        c["rule_id"]
+        for c in copies
+        if c.get("language") != "sigma"
+        and stages.stage_of(c["rule_id"]) in ("shadow", "live")
+    ]
+
+
+def _switch_off(proposal_id: str, rule_ids: List[int], actor: str, reason: str) -> None:
+    """A person's switch-off of each copy, after the move is committed (switch_off opens
+    its own session). One that fails is recorded on the proposal."""
+    from core.agents.attribution import principal_id_for_username
+    from core.detections.inventory import stages
+
+    who = (actor, principal_id_for_username(actor) or actor)
+    failed: List[Dict[str, Any]] = []
+    for rule_id in rule_ids:
+        try:
+            stages.switch_off(rule_id, who, reason)
+        except ValueError:
+            pass  # off already, since it was read
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 -- the move stands; say what was left on
+            logger.exception(
+                "Proposal %s: switching off rule %s failed", proposal_id, rule_id
+            )
+            failed.append({"rule_id": rule_id, "error": str(exc) or type(exc).__name__})
+    if failed:
+        with unit_of_work() as session:
+            proposal = _locked(session, proposal_id)
+            _note(proposal, SYSTEM, SYSTEM, {"step": "switch_off", "failed": failed})
+
+
+def shadow(proposal_id: str, actor: str, kind: str = PERSON) -> Dict[str, Any]:
+    """Save a converted proposal's copies and Sigma form to the overlay, all or nothing,
+    and move it to shadow. The sync stages the SIEM copies in shadow and the rollout
+    sweep runs and promotes them as any saved draft: nothing holds them. A gaps run's
+    proposal is refused (its copies are in rollout already), and so is a per-pod State
+    Directory, before anything is written."""
+    from core.detections import overlay
+    from core.secrets import OVERLAY_WRITE_REFUSED_DETAIL, state_dir_ephemeral
+
+    kind = _kind(kind)
+    with unit_of_work() as session:
+        proposal = _locked(session, proposal_id)
+        if (proposal.origin or {}).get("source") == GAPS_RUN:
+            raise Refused(
+                "The gaps run's copies are in rollout already: follow them on the rule."
+            )
+        if proposal.state is not ProposalState.CONVERTED:
+            raise InvalidProposalMove(proposal.state, ProposalState.SHADOW)
+        sigma, copies = proposal.sigma, dict(proposal.copies)
+    if not copies:
+        raise Refused("Convert it first: it has no SIEM copy to save.")
+    if state_dir_ephemeral():
+        raise Refused(OVERLAY_WRITE_REFUSED_DETAIL)
+    # The save syncs the overlay and may call Wazuh: outside the proposal's row lock.
+    try:
+        result = overlay.save_rule(
+            splunk_yaml=copies.get("splunk"),
+            elastic_toml=copies.get("elastic"),
+            wazuh_xml=copies.get("wazuh"),
+            sigma_yaml=sigma,
+            all_or_nothing=True,
+        )
+    except overlay.NotSaved as exc:
+        raise Refused(f"The copies were not saved: {exc}") from exc
+    if result.get("error") or not result.get("saved"):
+        raise Refused(result.get("error") or "The overlay saved none of the copies.")
+    saved = [
+        {"rule_id": r["rule_id"], "language": r["source"], "native_key": r["id"]}
+        for r in result["saved"]
+    ]
+    rule_ids = [c["rule_id"] for c in saved]
+    siem_ids = [c["rule_id"] for c in saved if c["language"] != "sigma"]
+    try:
+        lifted = _into_rollout(siem_ids, actor)
+    except ValueError as exc:
+        _switch_off(
+            proposal_id, siem_ids, actor, "its proposal's shadow step was refused"
+        )
+        raise Refused(f"A saved copy cannot run: {exc}.") from exc
+    with unit_of_work() as session:
+        proposal = _locked(session, proposal_id)
+        changed = (
+            proposal.state is not ProposalState.CONVERTED
+            or proposal.sigma != sigma
+            or proposal.copies != copies
+        )
+        if not changed:
+            proposal.move_to(
+                ProposalState.SHADOW,
+                actor=actor,
+                actor_kind=kind,
+                evidence={
+                    "step": "shadow",
+                    "rule_ids": rule_ids,
+                    "copies": saved,
+                    **{k: v for k, v in lifted.items() if v},
+                },
+            )
+            # The copy the stages follow: a SIEM's, else the Sigma form.
+            proposal.rule_id = next(
+                (c["rule_id"] for c in saved if c["language"] != "sigma"), rule_ids[0]
+            )
+            return _view(session, proposal)
+        if (
+            proposal.state is ProposalState.SHADOW
+            and proposal.sigma == sigma
+            and proposal.copies == copies
+        ):
+            # A second request for the same step (a retry) saved the same copies.
+            return _view(session, proposal)
+    # Changed while saving: the saved copies judged other text, so they do not run.
+    _switch_off(
+        proposal_id, siem_ids, actor, "the proposal changed while its copies were saved"
+    )
+    raise Refused("The proposal changed while its copies were saved. Convert it again.")
+
+
+def _into_rollout(rule_ids: List[int], actor: str) -> Dict[str, List[int]]:
+    """Put saved copies a person had taken out of rollout back in: an unchanged copy
+    a person switched off stays off when saved again, and a changed one enters shadow
+    held. A copy that cannot be switched on raises ValueError."""
+    from core.agents.attribution import principal_id_for_username
+    from core.detections.inventory import stages
+
+    who = (actor, principal_id_for_username(actor) or actor)
+    reason = "put into shadow by its proposal"
+    lifted: Dict[str, List[int]] = {"switched_on": [], "released": []}
+    for rule_id in rule_ids:
+        if stages.stage_of(rule_id) == "off":
+            stages.switch_on(rule_id, who, reason)
+            lifted["switched_on"].append(rule_id)
+            continue
+        try:
+            stages.release(rule_id, who, reason)
+            lifted["released"].append(rule_id)
+        except ValueError:
+            pass  # not held
+    return lifted
 
 
 def from_rule(rule_id: int, actor: str, kind: str = PERSON) -> Dict[str, Any]:
@@ -927,9 +1140,16 @@ def from_rule(rule_id: int, actor: str, kind: str = PERSON) -> Dict[str, Any]:
                 "This is a Sigma correlation rule: it correlates other rules' "
                 "matches and cannot be replayed on its own."
             )
+        # Its rule_id moves to the saved SIEM copy in shadow: its origin still names it.
         existing = session.scalar(
             select(DetectionProposal).where(
-                DetectionProposal.rule_id == rule_id,
+                or_(
+                    DetectionProposal.rule_id == rule_id,
+                    and_(
+                        DetectionProposal.origin["source"].astext == "inventory",
+                        DetectionProposal.origin["rule_id"].astext == str(rule_id),
+                    ),
+                ),
                 DetectionProposal.state != ProposalState.REJECTED,
             )
         )

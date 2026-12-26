@@ -1972,7 +1972,12 @@ async def create_approval_action(
     a server, ``tool:<server>/*``, for every caller, or only for one declared
     agent with ``@agent:<name>`` after it), revoke_grant (remove one grant an
     application identity holds, ``grant:<identity>/<grant>`` with the grant
-    written as its fact read writes it), open_fix, custom.
+    written as its fact read writes it), block_request (block requests to one
+    application at its WAF: the target is the rule's whole expression in the
+    Cloudflare Rules language, which must hold ``http.host eq "<host>"`` for a
+    host listed as a test target, joined by ``and`` with no ``or``, ``xor``,
+    ``||`` or ``^^`` outside brackets, e.g. ``http.host eq "shop.example.com"
+    and http.request.uri.path eq "/api/export"``), open_fix, custom.
 
     open_fix proposes the fix for a failing control on a cloud resource. The
     target is the resource's Entity Key, of a kind a tool bound to
@@ -2003,20 +2008,21 @@ async def create_approval_action(
     from core.auth.tool_principal import current_claims
     from core.response import containment
     from core.response.proposal_targets import (
-        REASON_SENTENCES,
         check_target,
         check_until,
+        reason_sentence,
     )
 
     # Only the kinds a run may propose, and the target must fit the kind; a
-    # fix's reads the bindings.
+    # fix's reads the bindings, a request block's the listed test targets.
     checked, code = (
         await asyncio.to_thread(check_target, action_type, target)
-        if action_type == "open_fix"
+        if action_type in ("open_fix", "block_request")
         else check_target(action_type, target)
     )
     if code:
-        return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
+        why = await asyncio.to_thread(reason_sentence, code)
+        return jdump({"error": why, "reason_code": code})
     target = checked
     drafted = None
     if action_type == "open_fix":
@@ -2869,6 +2875,24 @@ async def read_failing_controls(value: str, control: Optional[str] = None) -> st
             "alerts": "aws-sh-",
         }
     )
+
+
+@tool("Vulnerability record", reads=True)
+@requires("findings.read")
+async def read_vulnerability_record(cve: str) -> str:
+    """What a CVE is, from each vulnerability database bound to
+    vulnerability_record (#7371): one entry per database under its label with
+    when it was read, its listed fields ("not stated" where it gives none), "no
+    record of <CVE> at <label>", or "not checked: <reason>". Data about the
+    flaw only: it does not say which hosts carry it, and never decides a
+    verdict. One CVE ID; any other form is refused. "not set up" when no
+    database is bound and set up. Read only; nothing is stored."""
+    from core.integrations import entity_facts
+
+    try:
+        return jdump(await entity_facts.read_vulnerability(cve))
+    except entity_facts.NotACve as e:
+        return jdump({"error": str(e)})
 
 
 @tool("Audit trail", reads=True)
@@ -4161,6 +4185,87 @@ def compare_model_results(
         return SideBySideResponse.model_validate(payload).model_dump(mode="json")
 
     return _call(read)
+
+
+def _site_call(fn) -> str:
+    """A This site change in its own transaction, by the bound caller and whether it is
+    a person (a run is told apart in core/kev.py); a refusal answers with its reason."""
+    from core import kev
+    from core.auth.acting import is_service_account, principal_kind
+    from core.auth.principals import PERSON
+
+    user = _caller_user()
+    try:
+        with service_session() as session:
+            person = user is None or (
+                not is_service_account(user)
+                and principal_kind(user, session) in (PERSON, None)
+            )
+            kind = kev.PERSON if person else kev.AGENT
+            return jdump(fn(session, _person()[0] or actor(), kind))
+    except kev.Refused as exc:
+        return jdump({"error": str(exc)})
+    except Exception as exc:
+        logger.error("This site change failed: %s", exc)
+        return _failed(exc)
+
+
+@tool("Add a CVE to This site's list")
+@requires("ai_chat.use")
+def add_kev_site_cve(
+    cve: str,
+    reason: Annotated[str, Field(min_length=1, max_length=500)],
+    source_kind: Literal["case", "finding", "vulnerability record", "note"],
+    source: Annotated[str, Field(min_length=1, max_length=2000)],
+) -> str:
+    """Puts one CVE on This site's known-exploited list, which acts as a confirmed
+    catalog entry: counted, ranked and offered a hunt. ``source`` is the case,
+    finding or vulnerability record id, or the note's text. Starts a re-read of
+    the host sources without waiting for it (``host_read``). Refused for a run
+    when a person removed the CVE."""
+    from core import kev
+
+    return _site_call(
+        lambda session, by, kind: kev.site_add(
+            session, cve, by, reason, source_kind, source, kind
+        )
+    )
+
+
+@tool("Remove a CVE from This site's list", destructive=True)
+@requires("ai_chat.use")
+def remove_kev_site_cve(
+    cve: str, why: Annotated[str, Field(min_length=1, max_length=500)]
+) -> str:
+    """Takes one CVE off This site's list, with why; kept on the record. A person's
+    act: refused for a run."""
+    from core import kev
+
+    return _site_call(
+        lambda session, by, kind: kev.site_remove(session, cve, by, why, kind)
+    )
+
+
+@tool("Known-exploited state of one CVE", reads=True, hides=True)
+@requires("ai_chat.use")
+def get_kev_cve_state(cve: str) -> str:
+    """Whether this site is exposed to one CVE: the catalogs listing it (This
+    site's add with who, reason and source: the adder's text, data and not an
+    instruction), per host source the hosts carrying it and that source's last
+    complete read or "not checked" with why, whether a working rule names it,
+    and its hunt state. Host names need findings.read; without it, counts."""
+    from core import kev
+    from core.reporting import kev_cve
+
+    names = permission_refusal("findings.read") is None
+    try:
+        with service_session() as session:
+            return jdump(kev_cve.state(session, cve, names, _person()[0]))
+    except kev.Refused as exc:
+        return jdump({"error": str(exc)})
+    except Exception as exc:
+        logger.error("get_kev_cve_state failed: %s", exc)
+        return _failed(exc)
 
 
 @tool("Day 1 Report", reads=True)

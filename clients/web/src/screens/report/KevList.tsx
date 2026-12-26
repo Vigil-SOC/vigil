@@ -1,5 +1,11 @@
-import { Link } from "react-router-dom";
+import { useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { vulnerabilitiesApi } from "../../services/api";
 import type { Schema } from "../../services/apiTypes";
+import { useAuth } from "../../contexts/AuthContext";
+import { errorText } from "../../shared/errorText";
+import { RunModal, type RunSeed } from "../workflows/WorkflowsScreen";
+import { subjectRefusal } from "../workflows/subjects";
 import { reportStamp } from "./stamp";
 
 type KevList = Schema<"KevList">;
@@ -8,6 +14,14 @@ type Entry = Schema<"KevEntry">;
 type Ranked = Schema<"KevRankedHost">;
 type Follow = Schema<"KevFollow">;
 type Technique = Schema<"KevTechnique">;
+type VulnRecord = Schema<"VulnerabilityRecord">;
+
+const HUNT_WF = {
+  id: "threat-hunt",
+  name: "Threat hunt",
+  huntLike: true,
+  runKind: "hunt",
+};
 
 function hosts(n: number): string {
   return `${n} ${n === 1 ? "host" : "hosts"}`;
@@ -116,6 +130,136 @@ function FollowThrough({
   );
 }
 
+const fieldText = (v: unknown): string =>
+  Array.isArray(v)
+    ? v.map(fieldText).join("; ")
+    : v !== null && typeof v === "object"
+      ? JSON.stringify(v)
+      : String(v);
+
+/** The record as the hunt's material and the case's attached file: what the read said, nothing added. */
+function recordMarkdown(r: VulnRecord): string {
+  const lines = [`# ${r.cve}`, ""];
+  if (r.record) lines.push(r.record, "");
+  for (const s of r.sources ?? []) {
+    lines.push(`## ${s.label}`, "", `Read at ${s.read_at}`);
+    if (s.unverified) lines.push("", s.unverified);
+    lines.push("");
+    if (s.record) lines.push(s.record);
+    else
+      for (const [k, v] of Object.entries(s.fields ?? {}))
+        lines.push(`- ${k}: ${fieldText(v)}`);
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+/** The hunt's seed: a claim naming the CVE, about the entry's hosts as host keys. */
+function huntSeed(entry: Entry, record: VulnRecord): RunSeed {
+  const hypothesis = `${entry.cve} was exploited on a host that carries it.`;
+  const refused: string[] = [];
+  const keys = entry.hosts
+    .map((h) => `host:${h.host}`)
+    .filter((key) => {
+      const why = subjectRefusal(key);
+      if (why) refused.push(`${key} (${why})`);
+      return !why;
+    });
+  return {
+    hypothesis,
+    subjects: keys.length ? { [hypothesis]: keys } : undefined,
+    document: recordMarkdown(record),
+    documentName: `${entry.cve}.md`,
+    note: refused.length
+      ? `Left out of the subjects, not a valid host key: ${refused.join("; ")}.`
+      : undefined,
+  };
+}
+
+/** What the CVE is, read live when opened (decision 9): never on render, never in the report. */
+function CveRecord({ entry }: { entry: Entry }) {
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const [read, setRead] = useState<{
+    record?: VulnRecord;
+    error?: string;
+  } | null>(null);
+  const [hunt, setHunt] = useState<RunSeed | null>(null);
+  const seq = useRef(0); // a reply from an earlier open is dropped
+  if (!can("get /api/v1/vulnerabilities/{cve}")) return null;
+
+  const onToggle = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
+    if (!e.currentTarget.open) return;
+    const n = ++seq.current;
+    setRead(null);
+    vulnerabilitiesApi.get(entry.cve).then(
+      (r) => n === seq.current && setRead({ record: r.data }),
+      (err) =>
+        n === seq.current &&
+        setRead({ error: errorText(err, "the read failed") }),
+    );
+  };
+  const record = read?.record;
+  return (
+    <>
+      <details className="d1-facts d1-kev-more" onToggle={onToggle}>
+        <summary>What {entry.cve} is</summary>
+        {!read ? (
+          <p className="d1-quiet">Reading…</p>
+        ) : read.error ? (
+          <p className="d1-facts">The record could not be read: {read.error}</p>
+        ) : (
+          record && (
+            <div className="d1-kev-record">
+              {record.record && <p className="d1-facts">{record.record}</p>}
+              {(record.sources ?? []).map((s) => (
+                <div key={s.label}>
+                  <p className="d1-facts">
+                    <span className="d1-kev-src">{s.label}</span>, read{" "}
+                    {reportStamp(s.read_at)}
+                  </p>
+                  {s.unverified && <p className="d1-facts">{s.unverified}</p>}
+                  {s.record ? (
+                    <p className="d1-facts">{s.record}</p>
+                  ) : (
+                    Object.keys(s.fields ?? {}).length > 0 && (
+                      <ul className="d1-kev-hosts">
+                        {Object.entries(s.fields ?? {}).map(([k, v]) => (
+                          <li key={k}>
+                            {k}: {fieldText(v)}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  )}
+                </div>
+              ))}
+              {can("post /api/workflows/{workflow_id}/execute") && (
+                <button
+                  type="button"
+                  className="btn ghost d1-kev-hunt"
+                  onClick={() => setHunt(huntSeed(entry, record))}
+                >
+                  Start a hunt on {entry.cve}
+                </button>
+              )}
+            </div>
+          )
+        )}
+      </details>
+      {hunt && (
+        <RunModal
+          wf={HUNT_WF}
+          seed={hunt}
+          onStarted={() => setHunt(null)}
+          onWatch={(id) => navigate(`/workflows?run=${encodeURIComponent(id)}`)}
+          onClose={() => setHunt(null)}
+        />
+      )}
+    </>
+  );
+}
+
 function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
   const count = entry.hosts.length;
   return (
@@ -125,9 +269,12 @@ function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
     >
       <p>
         <span className="d1-kev-id">{entry.cve}</span>
-        {entry.ransomware
-          ? " · used in ransomware campaigns (Known)"
-          : ""} · {hosts(count)}
+        {entry.listed_by
+          ? ` · listed by ${entry.listed_by}${entry.ransomware_use ? ` · ransomware use: ${entry.ransomware_use}` : ""}`
+          : entry.ransomware
+            ? " · used in ransomware campaigns (Known)"
+            : ""}{" "}
+        · {hosts(count)}
         {entry.state !== "detected" ? ` · ${entry.state}` : ""}
       </p>
       {entry.follow && (
@@ -158,6 +305,7 @@ function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
           ))}
         </ul>
       </details>
+      <CveRecord entry={entry} />
     </div>
   );
 }
@@ -188,14 +336,15 @@ function RankedHost({ host, source }: { host: Ranked; source: Source }) {
             >
               {entry.cve}
             </a>{" "}
-            · ransomware use: {entry.ransomware ? "Known" : "Unknown"} (CISA,
-            release of {source.release?.slice(0, 10)})
+            {entry.listed_by
+              ? `· ransomware use: ${entry.ransomware_use} · listed by ${entry.listed_by}`
+              : `· ransomware use: ${entry.ransomware ? "Known" : "Unknown"} (CISA, release of ${source.release?.slice(0, 10) ?? ""})`}
           </li>
         ))}
         {(host.other ?? []).map((entry) => (
           <li key={`${entry.cve}-${entry.state}`}>
             <span className="d1-kev-id">{entry.cve}</span> · {entry.state}, not
-            ranked
+            ranked{entry.listed_by ? ` · listed by ${entry.listed_by}` : ""}
           </li>
         ))}
       </ul>
@@ -305,7 +454,11 @@ function SourceList({ source }: { source: Source }) {
           {other.length > 0 && (
             <>
               <p className="d1-facts">
-                Not counted as detected, as {source.label} labels them:
+                Not counted as detected, as {source.label} labels them
+                {other.some((e) => e.held)
+                  ? " or as a catalog holds them (not confirmed)"
+                  : ""}
+                :
               </p>
               <div className="d1-rows">
                 {other.map((entry) => (

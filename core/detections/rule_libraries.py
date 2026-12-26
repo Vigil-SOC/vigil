@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from core.detections.detection_rules_service import (
     FORMAT_EXTENSIONS,
@@ -242,14 +242,22 @@ def _adopted(source_id: str, found: Dict[str, dict]) -> None:
         }
         if not rules:
             return
+        # A proposal in shadow follows its saved SIEM copy: its origin names the rule.
         rows = session.execute(
             select(DetectionProposal.rule_id, DetectionProposal.origin).where(
-                DetectionProposal.rule_id.in_(list(rules)),
+                or_(
+                    DetectionProposal.rule_id.in_(list(rules)),
+                    DetectionProposal.origin["rule_id"].astext.in_(
+                        [str(i) for i in rules]
+                    ),
+                ),
                 DetectionProposal.state != ProposalState.REJECTED,
             )
         ).all()
     for rule_id, origin in rows:
-        rule = rules[rule_id]
+        rule = rules.get((origin or {}).get("rule_id")) or rules.get(rule_id)
+        if rule is None:
+            continue
         version = (origin or {}).get("rule_version")
         if isinstance(version, int) and version < rule.latest_version:
             by_key[rule.native_key]["adopted_version"] = version

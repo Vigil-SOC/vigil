@@ -5,8 +5,9 @@ reports what it ran. A tool is an emulator because it is bound as one, never
 because of what it calls itself: a person binds a tool as an emulator on its
 row under **Settings → Limits & autonomy → Outside tools** (the select beside
 its class, set to Emulator), as they bind any tool to a capability. Atomic Red
-Team's `atomic_red_team_execute` ships bound as an emulator
-(`core/integrations/bindings.yaml`); a person may unbind it there too.
+Team's `atomic_red_team_execute` and Caldera's `caldera_execute` ship bound
+as emulators (`core/integrations/bindings.yaml`); a person may unbind either
+there too.
 
 The hosts every emulator may run on are listed under **Settings → Limits &
 autonomy → Emulators**. Vigil refuses a call naming any other host before it
@@ -54,6 +55,7 @@ A call that starts work takes:
 | `technique` | string | An ATT&CK technique id, such as `T1003` or `T1003.001`. Anything else is refused before it leaves. |
 | `hostname` | string | The host to run on, as sensors report it. Must be a listed host. |
 | `target` | string | Optional. The host a step acts toward, for a step that reaches from `hostname` to another host. Must be a listed host; it may equal `hostname`. |
+| `ability` | string | Optional, Caldera only. The `ability_id` of one ability the operator's Caldera holds for `technique`. Refused when it is for another technique. |
 | `test` | string | Optional, Atomic Red Team only. The `auto_generated_guid` of one atomic test the operator's atomics folder holds for `technique`. Refused when `atomics_path` is empty or the technique's file holds no such test. |
 | `allowed_hosts` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed hosts in it, so the tool can check them too. |
 
@@ -84,6 +86,47 @@ exit non-zero, and the step reads unknown. The step it returns echoes
 `<atomics_path>/<T>/<T>.yaml` (number, name, `auto_generated_guid`,
 `supported_platforms`, executor) and runs nothing. It is bound to the
 `emulation_tests` capability, never as an emulator, since it names no host.
+
+## Caldera
+
+Caldera (`core/integrations/caldera/`, Apache 2.0) talks to the operator's own
+Caldera server over its REST API (`<url>/api/v2`, `KEY` header); Vigil ships no
+Caldera code. Settings → Integrations → **Caldera** takes the server URL and a
+red API key, and is off until toggled. Run a sandcat agent on each listed host;
+the agent's `host` must be the host's listed name (compared without case).
+
+`caldera_execute` declares `allowed_hosts` and refuses a host not in it, without
+calling Caldera. With a `hostname` it reads Caldera's agents and abilities, and
+refuses, before writing anything, a host with no alive trusted agent (seen in
+the last minute or within its `sleep_max`), a technique with no ability the
+agent's platform and executors can run, and an `ability` for another technique.
+An ability whose command needs a fact a planner would supply (any `#{…}` the
+agent does not fill itself) is never picked. It then creates one operation with
+no adversary profile and manual approval, adds the one ability for that agent's
+paw as a potential link, and approves that link only. The operation id is the
+`handle`. Each answer, this one and every read by handle, waits up to 60
+seconds for a pending link (a sandcat agent beacons every 30 to 60 seconds by
+default), then says `done: false` if it is still running.
+
+A call with only `handle` reads the operation's links as steps: `id` the link
+id, `technique_id`, `hostname` the agent's host, `started_at` when the agent
+reported starting it (else when it was collected or decided), `ended_at` its
+finish, and `exit` Caldera's link status: 0 for success, non-zero (1, 124, or
+-2 for a discarded link) leaves the step unknown, null while the link is still
+pending (-1, -3, -4, -5). `variation` is the ability id when the call named
+one. The command and its output are evidence. `done` is true when no link is
+pending; Vigil then closes the operation, and Caldera runs the ability's
+cleanup, whose links are not read as steps. A handle to an operation Vigil did
+not start is refused.
+
+`caldera_list_abilities` lists Caldera's abilities for one technique
+(`ability_id`, name, tactic, platforms, executors) and runs nothing; it is bound
+to `emulation_tests` and classed a read. `caldera_execute` has no class, so it
+gates as `irreversible`, as Atomic does.
+
+Test lists Caldera's agents once. While the saved key is Caldera's shipped
+default `ADMIN123`, Test reads failed and says so; that is a reading only, and
+calls are not refused for it.
 
 ## The answer
 
@@ -426,6 +469,94 @@ page of them, what was set aside and why, and what each layer raised in the
 window naming an in-scope entity or a declared attacker address: counts by
 `data_source` and the newest Finding ids, from one bounded read.
 
+## Weakness tests: an outside tool that proves what is weak
+
+A weakness test is an outside tool that tests one application or AI agent and
+reports the weaknesses it found and whether it proved each. Like an emulator, a
+tool is one because a person binds it: on its row under **Settings → Limits &
+autonomy → Outside tools**, set the select to Weakness test (capability
+`weakness_test`, stored on the class row as
+`{"capability": "weakness_test", "server": ...}`). A tool has one binding, so a
+weakness test is never an emulator. When it may run alone is its own class
+row, as for any outside tool.
+
+### Test targets
+
+The targets it may test are a separate list on the same row, `test_targets`,
+under **Settings → Limits & autonomy → Emulators → Test targets** and
+`GET`/`PUT /api/autonomy/emulation` (`{"test_targets": [...]}` replaces the
+list). Agreeing that an emulator may run on a host is not agreeing that an
+application on it may be attacked, so neither list widens the other. Each
+entry is one hostname (an IP address included; not a URL, no port) or an Entity
+Key starting `agent:`; anything else is refused with a 422 naming it. A row
+without the field lists none. Listing a target needs a person's
+`ai_autonomy.write` and is refused while stopped; a service account or API
+token may not list one. Removing one needs `ai_autonomy.stop`. Each change goes
+on the audit trail in `autonomy.emulation_changed` (`targets_added`,
+`targets_removed`).
+
+### The call
+
+| Field | Type | |
+|---|---|---|
+| `target` | string | What to test: a listed target, ignoring case, or a URL whose host is one. |
+| `handle` | string | Instead of `target`: the handle an earlier answer gave, to read the rest. |
+| `allowed_targets` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed targets in it, as a string joined with `, ` when the schema declares a string. |
+
+Vigil refuses a call before it leaves when no target is listed, when it names
+neither a `target` nor a `handle`, or when its `target` is not listed. The
+refusal names the listed targets and where to list one. A `target` that names a
+listed entry exactly is sent in its listed spelling; a URL is sent as asked.
+The same check holds a call made through chat.
+
+### The answer
+
+```json
+{
+  "weaknesses": [
+    {
+      "id": "zap-40012",
+      "target": "shop.example.com",
+      "proven": true,
+      "title": "Reflected XSS on /search",
+      "change": "Encode the q parameter on output",
+      "steps": [
+        {
+          "id": "t-9/1",
+          "technique_id": "T1189",
+          "hostname": "shop.example.com",
+          "started_at": "2026-12-20T10:00:00Z",
+          "exit": 0
+        }
+      ]
+    }
+  ],
+  "handle": "t-9",
+  "done": true
+}
+```
+
+| Field | | |
+|---|---|---|
+| `weaknesses` | list | What the test found so far. |
+| `handle`, `done` | | As for an emulator: where to read the rest, and whether the answer is complete. |
+
+Each weakness:
+
+| Field | | |
+|---|---|---|
+| `id` | string | The tool's own id for the weakness. |
+| `target` | string | The listed target it was found on. |
+| `proven` | boolean | Whether the test proved it. |
+| `title` | string | Optional. |
+| `change` | string | Optional. What would fix it, in plain words; joined to nothing. |
+| `steps` | list | What the test ran, in the step shape above. A step against an AI agent names it in `subject` as an engagement step does. |
+
+The list bounds what Vigil asks, not what the tool reports. A weakness on a
+target that is not listed writes one `weakness.unlisted_target` trail entry
+per answer, naming the tool, the run and those targets; the answer reaches the
+agent unchanged. Nothing is stored from it yet.
+
 ## Changes
 
 This shape changes only by addition: a field is never removed or given a new
@@ -438,3 +569,5 @@ meaning, so a tool that answers in it today keeps working.
   an AI agent's identity or its MCP server, so an ATLAS step against an agent
   with no host is scored rather than set aside. An emulator's answer is not
   read for it.
+- A tool bound to `weakness_test` answers `weaknesses`, each with `id`,
+  `target`, `proven`, `title`, `change` and `steps` (#7380).

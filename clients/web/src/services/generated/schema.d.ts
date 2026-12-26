@@ -2296,7 +2296,9 @@ export interface paths {
          *     ``ai_autonomy.write`` alone. The schedule is held as hosts are, with no
          *     refusal of a service account: turning it on, a shorter interval or more
          *     techniques is ``ai_autonomy.write``, refused while stopped; the reverse is
-         *     ``ai_autonomy.stop``. One trail entry names who changed what.
+         *     ``ai_autonomy.stop``. The test targets a weakness_test tool may test
+         *     (#7380) are held as hosts are, a service account's add refused alike. One
+         *     trail entry names who changed what.
          */
         put: operations["put_api_autonomy_emulation"];
         post?: never;
@@ -5685,6 +5687,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-engineering/proposals/{proposal_id}/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shadow Proposal
+         * @description Save the converted copies to the overlay and put them into rollout's shadow.
+         */
+        post: operations["post_api_detection-engineering_proposals_proposal_id_shadow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-engineering/proposals/{proposal_id}/tune": {
         parameters: {
             query?: never;
@@ -7776,6 +7798,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev/cves/{cve}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cve State
+         * @description One CVE's state: the catalogs listing it, the hosts carrying it per source,
+         *     whether a working rule names it, and its hunt. Host names need findings.read.
+         */
+        get: operations["get_api_kev_cves_cve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kev/download": {
         parameters: {
             query?: never;
@@ -7791,6 +7834,52 @@ export interface paths {
         put: operations["put_api_kev_download"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/site": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Site List
+         * @description This site's entries, current and removed, newest add first: who added each
+         *     (person or run) and why, and who removed it and why.
+         */
+        get: operations["get_api_kev_site"];
+        put?: never;
+        /**
+         * Add To Site
+         * @description Put one CVE on This site's list with a reason and its source. The host read
+         *     starts once it is saved; the answer does not wait for it.
+         */
+        post: operations["post_api_kev_site"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/site/{cve}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove From Site
+         * @description Take one CVE off This site's list, with why. Refused for a run or an agent.
+         */
+        delete: operations["delete_api_kev_site_cve"];
         options?: never;
         head?: never;
         patch?: never;
@@ -13058,6 +13147,23 @@ export interface paths {
          *         Updated finding
          */
         patch: operations["patch_api_v1_findings_finding_id"];
+        trace?: never;
+    };
+    "/api/v1/vulnerabilities/{cve}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Vulnerability */
+        get: operations["get_api_v1_vulnerabilities_cve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/workflows": {
@@ -18512,6 +18618,8 @@ export interface components {
             on?: boolean | null;
             /** Techniques */
             techniques?: number | null;
+            /** Test Targets */
+            test_targets?: string[] | null;
             /** Tools */
             tools?: unknown[] | null;
         };
@@ -18529,6 +18637,8 @@ export interface components {
             on: boolean;
             /** Techniques */
             techniques: number;
+            /** Test Targets */
+            test_targets: string[];
         };
         /**
          * EmulationResponse
@@ -18551,6 +18661,8 @@ export interface components {
             on: boolean;
             /** Techniques */
             techniques: number;
+            /** Test Targets */
+            test_targets: string[];
         };
         /**
          * EndSignInsRequest
@@ -20477,6 +20589,10 @@ export interface components {
             name: string;
             /** Newest */
             newest?: string | null;
+            /** Site */
+            site?: {
+                [key: string]: number;
+            } | null;
             /**
              * Stale
              * @default false
@@ -20536,12 +20652,21 @@ export interface components {
             /** Cve */
             cve: string;
             follow?: components["schemas"]["KevFollow"] | null;
+            /**
+             * Held
+             * @default false
+             */
+            held: boolean;
             /** Hosts */
             hosts: components["schemas"]["KevHost"][];
             /** Hunt */
             hunt?: string | null;
+            /** Listed By */
+            listed_by?: string | null;
             /** Ransomware */
             ransomware: boolean;
+            /** Ransomware Use */
+            ransomware_use?: string | null;
             /** State */
             state: string;
         };
@@ -20661,6 +20786,8 @@ export interface components {
         KevOtherEntry: {
             /** Cve */
             cve: string;
+            /** Listed By */
+            listed_by?: string | null;
             /** State */
             state: string;
         };
@@ -20668,8 +20795,12 @@ export interface components {
         KevRankedEntry: {
             /** Cve */
             cve: string;
+            /** Listed By */
+            listed_by?: string | null;
             /** Ransomware */
             ransomware: boolean;
+            /** Ransomware Use */
+            ransomware_use?: string | null;
         };
         /** KevRankedHost */
         KevRankedHost: {
@@ -22024,6 +22155,28 @@ export interface components {
             /** Value */
             value: string;
         };
+        /**
+         * OpenCTIOutgoing
+         * @description The text as OpenCTI will receive it (#7248).
+         */
+        OpenCTIOutgoing: {
+            /**
+             * Contexts
+             * @default []
+             */
+            contexts: components["schemas"]["OpenCTIOutgoingContext"][];
+            /** Name */
+            name: string;
+            /** Summary */
+            summary: string;
+        };
+        /** OpenCTIOutgoingContext */
+        OpenCTIOutgoingContext: {
+            /** Context */
+            context?: string | null;
+            /** Ioc Id */
+            ioc_id: number;
+        };
         /** OpenCTIReport */
         OpenCTIReport: {
             /** Name */
@@ -22054,6 +22207,16 @@ export interface components {
              */
             default_marking: string;
             /**
+             * Hidden Out
+             * @default 0
+             */
+            hidden_out: number;
+            /**
+             * Identities Hidden
+             * @default false
+             */
+            identities_hidden: boolean;
+            /**
              * Listed
              * @default []
              */
@@ -22074,6 +22237,7 @@ export interface components {
              * @default []
              */
             offered_ioc_ids: number[];
+            outgoing?: components["schemas"]["OpenCTIOutgoing"] | null;
             /** Refused */
             refused?: string | null;
             report?: components["schemas"]["OpenCTIReport"] | null;
@@ -22356,6 +22520,8 @@ export interface components {
             host_count: number;
             /** Hosts */
             hosts: components["schemas"]["PanelHost"][];
+            /** Listed By */
+            listed_by?: string | null;
             /** Place */
             place: number;
         };
@@ -24798,6 +24964,20 @@ export interface components {
             /** Started At */
             started_at: string;
         };
+        /** SiteAdd */
+        SiteAdd: {
+            /** Cve */
+            cve: string;
+            /** Reason */
+            reason: string;
+            /** Source */
+            source: string;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "case" | "finding" | "vulnerability record" | "note";
+        };
         /**
          * SiteAgent
          * @description One agent of the agents read (#5660): declared, sighted, or both.
@@ -25438,6 +25618,11 @@ export interface components {
             source: string;
             /** Value */
             value: string;
+        };
+        /** SiteRemove */
+        SiteRemove: {
+            /** Why */
+            why: string;
         };
         /**
          * SiteRepository
@@ -27370,6 +27555,32 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VulnerabilityRecord */
+        VulnerabilityRecord: {
+            /** Cve */
+            cve: string;
+            /** Record */
+            record?: string | null;
+            /** Set Up */
+            set_up: boolean;
+            /** Sources */
+            sources?: components["schemas"]["VulnerabilitySource"][];
+        };
+        /** VulnerabilitySource */
+        VulnerabilitySource: {
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            } | null;
+            /** Label */
+            label: string;
+            /** Read At */
+            read_at: string;
+            /** Record */
+            record?: string | null;
+            /** Unverified */
+            unverified?: string | null;
         };
         /**
          * WatcherAdd
@@ -37904,6 +38115,39 @@ export interface operations {
             };
         };
     };
+    "post_api_detection-engineering_proposals_proposal_id_shadow": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "post_api_detection-engineering_proposals_proposal_id_tune": {
         parameters: {
             query?: never;
@@ -41571,6 +41815,41 @@ export interface operations {
             };
         };
     };
+    get_api_kev_cves_cve: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                cve: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     put_api_kev_download: {
         parameters: {
             query?: never;
@@ -41593,6 +41872,115 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_kev_site: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_kev_site: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteAdd"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_kev_site_cve: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                cve: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteRemove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -50953,6 +51341,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_vulnerabilities_cve: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                cve: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnerabilityRecord"];
                 };
             };
             /** @description Validation Error */

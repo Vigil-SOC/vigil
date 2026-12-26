@@ -1,10 +1,11 @@
 """Detection engineering: proposals and their steps (#4157).
 
 Every step is a person's or a tool's event on the proposal. A proposal is rejected, never
-deleted. Nothing here writes to a SIEM.
+deleted. Nothing here writes to a SIEM: shadow saves the copies to Vigil's overlay, and
+the rollout sweep runs them.
 
 Ported from 1.x's ``services/api/routers/detection_engineering.py``: its proposal routes
-only. The program view, and shadow and live, are not here yet.
+only. The program view, and live, are not here yet.
 """
 
 from contextlib import contextmanager
@@ -259,6 +260,18 @@ def convert_proposal(
                 pasted={str(siem): text for siem, text in body.pasted.items()},
                 accept_reason=body.accept_reason,
             ),
+        )
+
+
+@router.post("/proposals/{proposal_id}/shadow", dependencies=_WRITE)
+def shadow_proposal(
+    proposal_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Save the converted copies to the overlay and put them into rollout's shadow."""
+    with _answers():
+        return _shown(
+            current_user, proposals.shadow(proposal_id, current_user.username)
         )
 
 

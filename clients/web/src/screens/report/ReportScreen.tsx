@@ -248,7 +248,7 @@ const KEV_TIP = {
   source:
     "The Wazuh indexer's vulnerability state (Wazuh 4.8 or a later 4.x), read daily and on every change of Vigil's KEV copy, matched against that copy",
   calculation:
-    'Fails when a covered host carries an entry CISA marks Known for ransomware use. Passes when the last complete read finds none. Under evaluation in Wazuh is shown and not counted. Devices sharing a name count once.',
+    'Fails when a covered host carries an entry a catalog marks Known for ransomware use. Passes when the last complete read finds none. Under evaluation in Wazuh is shown and not counted. Devices sharing a name count once.',
   limit:
     'Hidden without integrations.read. Totals only: no CVE and no host name. A read that failed, has not run, or is over 7 days old is not checked. Not checked is never a pass.',
 }

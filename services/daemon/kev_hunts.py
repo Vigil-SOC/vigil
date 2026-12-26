@@ -55,7 +55,6 @@ logger = logging.getLogger(__name__)
 # Hosts on one claim; memory keeps 12 subjects per claim (core/memory/distil.py).
 MAX_HOSTS = 12
 DAY = timedelta(days=1)
-_CVE_FIELDS = ("vulnerabilityName", "vendorProject", "product", "shortDescription")
 
 
 class _Stop(Exception):
@@ -63,8 +62,9 @@ class _Stop(Exception):
 
 
 async def run_pass() -> Dict[str, Any]:
-    """The scheduler task. Blocking reads and the insert run in a worker thread."""
-    return await asyncio.to_thread(offer_pass)
+    """The scheduler task. Blocking reads and the insert run in a worker thread;
+    the vulnerability record is read on this loop, where the MCP client lives."""
+    return await asyncio.to_thread(offer_pass, asyncio.get_running_loop())
 
 
 def _refused_hosts(pairs: List[Dict[str, str]]) -> Dict[str, str]:
@@ -76,10 +76,10 @@ def _refused_hosts(pairs: List[Dict[str, str]]) -> Dict[str, str]:
     }
 
 
-def offer_pass() -> Dict[str, Any]:
+def offer_pass(loop: Optional[asyncio.AbstractEventLoop] = None) -> Dict[str, Any]:
     offered, block = 0, None
     try:
-        offered = _offer()
+        offered = _offer(loop)
     except _Stop as stop:
         block = str(stop)
     except Exception as e:  # noqa: BLE001 — a failed pass is named, not retried hot
@@ -95,7 +95,7 @@ def offer_pass() -> Dict[str, Any]:
     return {"offered": offered, "block": block}
 
 
-def _offer() -> int:
+def _offer(loop: Optional[asyncio.AbstractEventLoop]) -> int:
     if off := kev_hosts.follow_off():
         raise _Stop(off)
     limit = per_day()
@@ -139,6 +139,7 @@ def _offer() -> int:
             cve,
             {h: hosts[h] for h in list(hosts)[:MAX_HOSTS]},
             _open_case(rows, due.invs, due.cases, cve),
+            loop,
         )
     if due.covered == due.total:
         raise _Stop("a rule covers every CVE with a served host")
@@ -216,7 +217,12 @@ def _open_case(rows, invs, cases, cve) -> Optional[str]:
     return None
 
 
-def _queue(cve: str, hosts: Dict[str, List[str]], case_id: Optional[str]) -> int:
+def _queue(
+    cve: str,
+    hosts: Dict[str, List[str]],
+    case_id: Optional[str],
+    loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> int:
     # One line: the claim and its subjects are keyed by the same string, and an
     # ask that names a source or a date range reaches the board as the claim's own.
     claim = (
@@ -226,14 +232,17 @@ def _queue(cve: str, hosts: Dict[str, List[str]], case_id: Optional[str]) -> int
     # The claim's subjects and the document name the same hosts.
     hosts = {h: s for h, s in hosts.items() if host_key(h)}
     keys = [host_key(h) for h in hosts]
+    entry = _entry(cve)
     payload: Dict[str, Any] = {
         "workflow_id": SCHEDULED_WORKFLOW,
         "trigger_type": TRIGGER,
         "finding_ids": [],
         "hypothesis": claim,
         "hypothesis_subjects": {claim: keys},
-        "document": _document(cve, hosts),
+        "document": _document(cve, entry, hosts, loop),
         "cve": cve,
+        # The catalogs listing it now, for the per-catalog record (#7364).
+        "catalogs": [c["name"] for c in entry.get("catalogs", [])],
         "enabled_by": enabled_by(),
     }
     if case_id:
@@ -246,17 +255,39 @@ def _queue(cve: str, hosts: Dict[str, List[str]], case_id: Optional[str]) -> int
     return 1
 
 
-def _document(cve: str, hosts: Dict[str, List[str]]) -> str:
-    """The KEV entry and the hosts, as material for the hunt: the brief fences it as data."""
+def _entry(cve: str) -> Dict[str, Any]:
+    """The acting entry for ``cve`` in the merged copy; empty when it is gone."""
     with unit_of_work() as session:
-        entry = next(
+        return next(
             (e for e in kev.effective(session)["vulnerabilities"] if e["cveID"] == cve),
             {},
         )
-    lines = [f"CISA KEV entry {cve}, added {entry.get('dateAdded', 'unknown')}"]
-    lines += [f"{f}: {entry[f]}" for f in _CVE_FIELDS if entry.get(f)]
+
+
+def _document(
+    cve: str,
+    entry: Dict[str, Any],
+    hosts: Dict[str, List[str]],
+    loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> str:
+    """The KEV entry, the hosts and the CVE's vulnerability record, as material
+    for the hunt: the brief fences it as data."""
+    with unit_of_work() as session:
+        site = kev.site_entry(session, cve)
+    listed = kev.listed_by(entry) if entry.get("catalogs") else "no catalog now"
+    lines = [f"Known-exploited entry {cve}, listed by {listed}"]
     if entry.get("knownRansomwareCampaignUse") == "Known":
-        lines.append("Known ransomware campaign use: yes")
+        known = [c["name"] for c in entry["catalogs"] if c.get("ransomware") == "Known"]
+        lines.append(f"Known ransomware campaign use: yes ({', '.join(known)})")
+    if site and not site["removed"]:
+        # The adder's own words: inside the document the brief fences as data.
+        source = site["source"]
+        lines += [
+            f"Listed by {kev.SITE_NAME}: added {site['added_at'][:10]} by "
+            f"{site['added_by']} ({site['added_by_kind']})",
+            f"Reason given: {site['reason']}",
+            f"Source: {source['kind']} {source.get('id') or source.get('text')}",
+        ]
     lines += [
         "",
         "Hosts this vulnerability was detected on, with the source that saw it:",
@@ -265,7 +296,66 @@ def _document(cve: str, hosts: Dict[str, List[str]]) -> str:
         f"- {host} ({', '.join(kev_hosts.SOURCES[s] for s in sources)})"
         for host, sources in hosts.items()
     ]
+    lines += ["", *_record_lines(cve, loop)]
     return "\n".join(lines)
+
+
+# Past the read's own budget, so its per-source "not checked" lines come back first.
+_RECORD_MARGIN_S = 3
+
+
+def _read_record(cve: str, loop: Optional[asyncio.AbstractEventLoop]) -> Dict[str, Any]:
+    """``entity_facts.read_vulnerability`` from this worker thread: on ``loop``
+    when given (the MCP client's), else on a loop of its own. Never waits past
+    the budget; raises TimeoutError there."""
+    from core.integrations import entity_facts
+
+    timeout = entity_facts.read_limits().budget_seconds + _RECORD_MARGIN_S
+    if loop is None:
+        return asyncio.run(
+            asyncio.wait_for(entity_facts.read_vulnerability(cve), timeout)
+        )
+    future = asyncio.run_coroutine_threadsafe(
+        entity_facts.read_vulnerability(cve), loop
+    )
+    try:
+        return future.result(timeout)
+    except TimeoutError:
+        future.cancel()
+        raise
+
+
+def _record_lines(cve: str, loop: Optional[asyncio.AbstractEventLoop]) -> List[str]:
+    """The CVE's vulnerability record as plain lines, one block per source. Vigil's
+    words on a failure, never the exception's or the server's; never raises."""
+    from core.integrations import entity_facts
+
+    try:
+        read = _read_record(cve, loop)
+    except entity_facts.NotACve:
+        return [f"Vulnerability record not read: {cve} is not a CVE ID"]
+    except (TimeoutError, asyncio.TimeoutError):
+        return ["Vulnerability record not read: the read took longer than its budget"]
+    except Exception as e:  # noqa: BLE001 - the offer goes ahead without it
+        logger.warning(
+            "KEV hunt: %s vulnerability record not read: %s", cve, type(e).__name__
+        )
+        return [f"Vulnerability record not read: the read failed ({type(e).__name__})"]
+    if not read.get("set_up"):
+        return ["Vulnerability record: the lookup is not set up"]
+    lines = [f"Vulnerability record of {cve}:"]
+    for src in read.get("sources", []):
+        lines.append(f"{src['label']}, read {src['read_at']}")
+        if src.get("unverified"):
+            lines.append(f"  {src['unverified']}")
+        if "fields" in src:
+            for name, value in src["fields"].items():
+                shown = ", ".join(map(str, value)) if isinstance(value, list) else value
+                # A multi-line value stays indented under its field.
+                lines.append(f"  {name}: {shown}".replace("\n", "\n    "))
+        else:
+            lines.append(f"  {src.get('record', '')}")
+    return lines
 
 
 # Due CVEs the panel lists; the rest are counted.
@@ -300,6 +390,12 @@ def panel(with_pairs: bool) -> Dict[str, Any]:
         else:
             with unit_of_work() as session:
                 context = due_context(session, kev_rows(session))
+                copy = kev.effective(session)
+            listed = (
+                {e["cveID"]: kev.listed_by(e) for e in copy["vulnerabilities"]}
+                if kev.named(copy)
+                else {}
+            )
             due = due_cves(context, ranked, now)
             pairs.update(
                 covered=due.covered,
@@ -309,6 +405,7 @@ def panel(with_pairs: bool) -> Dict[str, Any]:
                     {
                         "place": place,
                         "cve": cve,
+                        "listed_by": listed.get(cve),
                         "host_count": len(hosts),
                         "hosts": [
                             {

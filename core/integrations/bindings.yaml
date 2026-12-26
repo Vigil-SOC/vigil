@@ -189,6 +189,17 @@ crowdstrike:
               last seen: last_seen
   query: telemetry_search
   search: telemetry_search
+# Federated search engines the operator runs and connects as a remote server under
+# these names (docs/federated-search.md). txn2/mcp-trino's query tool runs only
+# SELECT, SHOW and DESCRIBE, so it also lists catalogs, schemas and tables.
+trino:
+  trino_query: telemetry_search
+# Cribl's official cribl/cribl-mcp-server. The dataset list is uncounted by the
+# investigate guard: a list of datasets is context, not a source.
+cribl-search:
+  cribl_runSearchQuery: telemetry_search
+  cribl_getSearchJobResults: telemetry_search
+  cribl_listDatasets: telemetry_search
 
 # Indicators.
 misp:
@@ -204,6 +215,32 @@ opencti:
   opencti_get_indicator: intel_indicator
   opencti_search_entities: intel_entities
   opencti_get_related: intel_relationships
+
+# What a CVE is (#7371), from the operator's Vulnerability-Lookup through their
+# VulnMCP. Data about the flaw only. Never kev.in_kev: VulnMCP answers false when
+# its own KEV read fails, so with_kev is off. id and link are left out: VulnMCP
+# fills both for a CVE the database does not know. Read against the public
+# vulnerability.circl.lu (#7371). create_sighting and every other VulnMCP tool
+# are bound to nothing.
+vulnmcp:
+  get_vulnerability:
+    capability: vulnerability_record
+    facts:
+      label: Vulnerability-Lookup
+      vulnerability:
+        calls:
+          - args: {vulnerability_id: "{value}", with_kev: false}
+            fields:
+              title: title
+              description: description
+              affected products: affected_products
+              CVSS score: {path: cvss, each: score}
+              CVSS severity: {path: cvss, each: severity}
+              CVSS version: {path: cvss, each: version}
+              weaknesses: cwes
+              references: references
+              published: dates.datePublished
+              updated: dates.dateUpdated
 
 # Account reads; aad_disable_user carries disable_user and answers nothing;
 # aad_revoke_grant carries revoke_grant.
@@ -408,6 +445,11 @@ atomic-red-team:
   atomic_red_team_execute: emulation
   # Lists the operator's atomic tests for a technique; runs nothing (#6787).
   atomic_red_team_list_tests: emulation_tests
+caldera:
+  # One Caldera ability on one listed host's agent; read on by handle (#7379).
+  caldera_execute: emulation
+  # Lists Caldera's abilities for a technique; runs nothing.
+  caldera_list_abilities: emulation_tests
 
 # Act carriers (#5313, docs/acts.md): what an approved act of each kind calls
 # on the server, keyed by the act tool. Every tool named is the server's own.
@@ -499,6 +541,17 @@ cloudflare:
     note_arg: reason
     act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
     undo: cf_waf_unblock_ip
+    undo_from: rule_id
+  # Requests to one listed application (#7385): the target is the custom rule's
+  # whole expression, checked against the test targets before it is asked.
+  cf_waf_block_request:
+    act: block_request
+    carrier: Cloudflare WAF
+    takes: [expression]
+    id_arg: expression
+    note_arg: description
+    act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
+    undo: cf_waf_unblock_request
     undo_from: rule_id
   # The domain goes into the rule's expression: only a bare name passes.
   cf_gateway_block_domain:

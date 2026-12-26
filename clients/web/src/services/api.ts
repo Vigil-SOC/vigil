@@ -1223,6 +1223,11 @@ export const kevHuntsApi = {
   setPerDay: (perDay: number) => api.put<Schema<'KevHuntsPerDay'>>('/kev-hunts/per-day', { per_day: perDay }),
 }
 
+// What a CVE is, read live from each tool bound to vulnerability_record (#7371). Nothing is stored.
+export const vulnerabilitiesApi = {
+  get: (cve: string) => api.get<Schema<'VulnerabilityRecord'>>(`/v1/vulnerabilities/${encodeURIComponent(cve)}`),
+}
+
 export interface PlatformDatabaseProxyConfig {
   proxy_type: string
   proxy_host: string
@@ -2138,7 +2143,8 @@ export interface WeakPoint {
   next?: WeakNext | null
   host?: string
   ransomware?: boolean
-  entries?: { cve: string; ransomware: boolean; added: string }[]
+  /** listed_by and ransomware_use only while a catalog beside CISA's is held. */
+  entries?: { cve: string; ransomware: boolean; added: string; listed_by?: string; ransomware_use?: string }[]
   unverified_source?: string
   technique?: string
   state?: PathResult
@@ -2514,7 +2520,7 @@ export interface ProposalGap {
   runs: string[]
   /** Alerts on a paper-only technique, by finding id. */
   alerts: string[]
-  /** The intrusion sets and reports that name an intel gap's technique. */
+  /** The intrusion sets and reports that name an intel gap's technique; a KEV gap's catalogs. */
   sources: string[]
   /** A KEV gap: its CVE, and whether the technique is that CVE's exploitation technique. */
   cve?: string
@@ -4244,17 +4250,78 @@ export const breachedListApi = {
   },
 }
 
-// Vigil's copy of CISA's Known Exploited Vulnerabilities catalog (#5914).
+// Vigil's known-exploited catalogs: CISA's KEV (#5914), those added beside it (#7366) and This site (#7368).
 export type KevStatus = Schema<'KevStatus'>
+export type KevCatalog = Schema<'KevCatalog'>
+// One CVE's add on This site's list, with its removal if any (core.kev._site_view).
+export type KevSiteEntry = {
+  cve: string
+  added_by: string | null
+  added_by_kind: 'person' | 'agent'
+  run_id?: string | null
+  agent_id?: string | null
+  added_at: string
+  reason: string
+  source: { kind: string; id?: string; text?: string }
+  removed: { by: string | null; at: string; why: string } | null
+}
+export type KevSiteSourceKind = Schema<'SiteAdd'>['source_kind']
+// One CVE's state (core.reporting.kev_cve.state); host names only with findings.read.
+export type KevCveSource = {
+  source: string
+  label: string
+  unverified?: string
+  not_checked?: string
+  read_at?: string
+  hosts?: number
+  set_aside?: number
+  host_names?: string[]
+  set_aside_hosts?: { host: string; state: string }[]
+}
+export type KevCveState = {
+  cve: string
+  listed: 'acting' | 'held' | 'not listed'
+  catalogs: { name: string; date?: string | null; status: string }[]
+  this_site: Omit<KevSiteEntry, 'cve'> | null
+  sources: KevCveSource[]
+  no_source: string | null
+  rule: { named: boolean | null; not_checked?: string }
+  hunt: {
+    not_checked?: string
+    by_reason?: Record<string, number>
+    hosts?: { host: string; state: string; result?: { outcome: string; link: string | null } | null }[]
+  }
+  host_names: boolean
+  needs?: string
+}
+const multipart = { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 0 }
+const fileForm = (file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return form
+}
+const catalog = (name: string) => `/kev/catalogs/${encodeURIComponent(name)}`
 export const kevApi = {
   get: () => api.get<KevStatus>('/kev'),
-  upload: (file: File) => {
-    const form = new FormData()
-    form.append('file', file)
-    return api.post<KevStatus>('/kev', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 0 })
-  },
+  upload: (file: File) => api.post<KevStatus>('/kev', fileForm(file), multipart),
   returnToShipped: () => api.delete<KevStatus>('/kev'),
   setDownload: (enabled: boolean) => api.put<KevStatus>('/kev/download', { enabled }),
+  setAddress: (url: string) => api.put<KevStatus>('/kev/address', { url }),
+  resetAddress: () => api.delete<KevStatus>('/kev/address'),
+  addCatalog: (name: string, file: File | null, url: string) => {
+    const form = file ? fileForm(file) : new FormData()
+    form.append('name', name)
+    if (url) form.append('url', url)
+    return api.post<KevStatus>('/kev/catalogs', form, multipart)
+  },
+  replaceCatalog: (name: string, file: File) => api.put<KevStatus>(`${catalog(name)}/file`, fileForm(file), multipart),
+  setCatalogAddress: (name: string, url: string) => api.put<KevStatus>(`${catalog(name)}/address`, { url }),
+  setCatalogDownload: (name: string, enabled: boolean) => api.put<KevStatus>(`${catalog(name)}/download`, { enabled }),
+  removeCatalog: (name: string) => api.delete<KevStatus>(catalog(name)),
+  site: () => api.get<KevSiteEntry[]>('/kev/site'),
+  siteAdd: (body: Schema<'SiteAdd'>) => api.post('/kev/site', body),
+  siteRemove: (cve: string, why: string) => api.delete(`/kev/site/${encodeURIComponent(cve)}`, { data: { why } }),
+  cve: (cve: string) => api.get<KevCveState>(`/kev/cves/${encodeURIComponent(cve)}`),
 }
 
 /** The Deployment Survey Vigil keeps for the Day 1 Report's Deployment Hardening section. */

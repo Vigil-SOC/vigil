@@ -11,6 +11,10 @@ A tool bound to ``emulation`` is an emulator (#5315): stored as
 ``{"emulation": true, "server": ...}``, held to the host list in
 ``core/response/emulation.py``. A tool has one binding: emulation, a capability,
 or a carrier.
+
+A tool bound to ``weakness_test`` (#7380) is an outside test tool: an ordinary
+capability, stored as ``{"capability": "weakness_test", "server": ...}``, never
+an emulator, held to the ``test_targets`` list on the same row.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ STATE_READS_FILE = Path(__file__).with_name("state_reads.yaml")
 # Vigil's own tools sit under this key and bind by bare name.
 VIGIL = "vigil"
 EMULATION = "emulation"
+WEAKNESS_TEST = "weakness_test"
 
 # Every capability a need may name, and a person may bind.
 CAPABILITY_NAMES: Tuple[str, ...] = (
@@ -65,6 +70,10 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     EMULATION,
     # The tests an emulator holds for a technique (#6787): a read, never an emulator.
     "emulation_tests",
+    # What a CVE is, from a vulnerability database (#7371): data about the flaw.
+    "vulnerability_record",
+    # An outside test tool that proves weaknesses on listed targets (#7380).
+    WEAKNESS_TEST,
 )
 BINDABLE: Tuple[str, ...] = CAPABILITY_NAMES
 
@@ -254,6 +263,11 @@ def emulators(*, fresh: bool = False) -> frozenset:
 
 def is_emulator(tool: str, *, fresh: bool = False) -> bool:
     return tool in emulators(fresh=fresh)
+
+
+def is_weakness_test(tool: str, *, fresh: bool = False) -> bool:
+    """Whether ``tool`` is bound to ``weakness_test`` now; ``fresh`` as for emulators."""
+    return any(b.tool == tool for b in tools_for(WEAKNESS_TEST, fresh=fresh))
 
 
 # ---- Act carriers (#5313) ---------------------------------------------------
@@ -734,20 +748,21 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         "at",
         "traffic",
         "controls",
+        "vulnerability",
     }
     if unknown:
         raise InvalidBinding(
             f"the fact read has {sorted(unknown)[0]!r}; "
-            "label, kinds, list, grants, links, at, traffic or controls"
+            "label, kinds, list, grants, links, at, traffic, controls or vulnerability"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
         raise InvalidBinding("the fact read needs a label, how the prompt names it")
     kinds = raw.get("kinds")
-    # A fact read with an at (#6473), traffic (#6516) or controls (#6709) part
-    # needs no kinds.
+    # A fact read with an at (#6473), traffic (#6516), controls (#6709) or
+    # vulnerability (#7371) part needs no kinds.
     if kinds in (None, {}) and any(
-        raw.get(p) is not None for p in ("at", "traffic", "controls")
+        raw.get(p) is not None for p in ("at", "traffic", "controls", "vulnerability")
     ):
         kinds = {}
     elif not isinstance(kinds, dict) or not kinds:
@@ -770,6 +785,8 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         read["traffic"] = _fact_traffic(raw["traffic"])
     if raw.get("controls") is not None:
         read["controls"] = _fact_controls(raw["controls"])
+    if raw.get("vulnerability") is not None:
+        read["vulnerability"] = _fact_vulnerability(raw["vulnerability"])
     grants = raw.get("grants")
     if grants is not None:
         # The fields that are grants (#5806): labels some call already declares.
@@ -1089,6 +1106,29 @@ def _fact_controls(raw: Any) -> Dict[str, Any]:
                 f"{where} names {text!r}, and entity facts never stores {word}"
             )
     return out
+
+
+def _fact_vulnerability(raw: Any) -> Dict[str, Any]:
+    """The vulnerability record part (#7371): what one CVE is. {calls:
+    [fact call], unverified?}; each call is a ``kinds`` call whose {value} is
+    the CVE ID. unverified is the line every answer of the tool carries until a
+    run against a real database passes."""
+    where = "vulnerability"
+    if not isinstance(raw, dict) or set(raw) - {"calls", "unverified"}:
+        raise InvalidBinding(f"{where} is an object: calls, unverified")
+    calls = raw.get("calls")
+    if not isinstance(calls, list) or not calls:
+        raise InvalidBinding(f"{where} needs calls: one or more fact calls")
+    out = [_fact_call(c, f"{where}.calls[{i}]") for i, c in enumerate(calls)]
+    for i, call in enumerate(out):
+        if "{value}" not in json.dumps(call["args"]):
+            raise InvalidBinding(f"{where}.calls[{i}].args must fill {{value}}")
+    unverified = raw.get("unverified")
+    if unverified is not None and (
+        not isinstance(unverified, str) or not unverified.strip()
+    ):
+        raise InvalidBinding(f"{where}.unverified is the line its answers carry")
+    return {"calls": out, "unverified": unverified.strip() if unverified else None}
 
 
 def controls_args(
@@ -1427,6 +1467,7 @@ def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     calls += traffic.get("first", []) + traffic.get("second", [])
     controls = facts.get("controls") or {}
     calls += [controls[c] for c in ("list", "one") if controls.get(c)]
+    calls += (facts.get("vulnerability") or {}).get("calls", [])
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 
@@ -1629,6 +1670,9 @@ def requested_binding(
         body.act or body.emulation or body.capability in (None, EMULATION)
     ):
         raise InvalidBinding("facts, the fact read, goes beside a capability only")
+    # A fact read would call the tool outside its target check (#7380).
+    if body.facts is not None and body.capability == WEAKNESS_TEST:
+        raise InvalidBinding("A weakness test is not read for facts")
     # Sent as null: no fact read, not the shipped one (#5423).
     no_facts = "facts" in body.model_fields_set and body.facts is None
     if body.emulation:

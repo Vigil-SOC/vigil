@@ -163,8 +163,15 @@ def sources() -> List[Source]:
 
     out: Dict[str, Source] = {}
     for b in bindings.merged().values():
-        # A failing-controls tool is read by its own reader (control_sources).
-        if not b.facts or not b.server or b.server in out or b.capability == CONTROLS:
+        # A failing-controls tool is read by its own reader (control_sources),
+        # a vulnerability record tool by read_vulnerability. A weakness test is
+        # never read for facts: its calls are held to test_targets (#7380).
+        if (
+            not b.facts
+            or not b.server
+            or b.server in out
+            or b.capability in (CONTROLS, VULNERABILITY, bindings.WEAKNESS_TEST)
+        ):
             continue
         ship = bindings.shipped().get(b.tool)
         out[b.server] = Source(
@@ -1252,6 +1259,224 @@ async def controls_rows(
 
     rows = await asyncio.gather(*(one(s) for s in found))
     return [f for r in rows for f in r], len(past)
+
+
+# ---- The vulnerability record: every tool bound to vulnerability_record (#7371) ----
+
+VULNERABILITY = "vulnerability_record"
+VULN_NOT_SET_UP = "the vulnerability lookup is not set up"
+NOT_STATED = "not stated"
+# What one answer may carry, so a long reference list cannot flood a prompt.
+VULN_TEXT_CHARS = 1500
+VULN_LIST_SHOWN = 15
+VULN_ITEM_CHARS = 300
+_CVE = re.compile(r"^CVE-\d{4}-\d{4,}$")
+
+
+class NotACve(ValueError):
+    """The value is not a CVE ID; the message says so."""
+
+
+def cve_id(value: Any) -> str:
+    """``value`` as a CVE ID, upper-cased, or NotACve."""
+    cve = str(value or "").strip().upper()
+    if not _CVE.match(cve):
+        raise NotACve(
+            f"{str(value)[:40]!r} is not a CVE ID (CVE-YYYY-NNNN); the "
+            "vulnerability record reads CVE IDs only, not GHSA, EUVD or free text"
+        )
+    return cve
+
+
+def vulnerability_sources() -> List[ControlsSource]:
+    """Every outside tool bound to vulnerability_record with a vulnerability
+    part, in binding order. Blocking (the stored bindings): call off the loop."""
+    from core.integrations import bindings
+
+    out = []
+    for b in bindings.tools_for(VULNERABILITY):
+        part = (b.facts or {}).get("vulnerability")
+        if part and b.server and b.server != bindings.VIGIL:
+            ship = bindings.shipped().get(b.tool)
+            same = ship is not None and ship.facts == b.facts
+            out.append(ControlsSource(b.tool, b.server, b.facts["label"], part, same))
+    return out
+
+
+def _vuln_tool(src: ControlsSource, call: Dict[str, Any]) -> str:
+    from core.integrations.bindings import catalogue_name
+
+    return (
+        src.tool if call["tool"] is None else catalogue_name(src.server, call["tool"])
+    )
+
+
+def _vuln_prep() -> Tuple[List[ControlsSource], FactLimits, Dict[str, Any]]:
+    """The sources, the limits and every call's tool class. Blocking."""
+    from core.response.ceiling import tool_classes
+
+    found = vulnerability_sources()
+    tools = [_vuln_tool(s, c) for s in found for c in s.part["calls"]]
+    return found, read_limits(), tool_classes(tools)
+
+
+def _bounded(value: Any) -> Any:
+    """A field's value cut to size, saying how much was left out."""
+
+    def cut(text: Any, size: int) -> Any:
+        return (
+            text
+            if not isinstance(text, str) or len(text) <= size
+            else f"{text[:size]}… ({len(text) - size} characters not shown)"
+        )
+
+    if isinstance(value, list):
+        shown = [cut(v, VULN_ITEM_CHARS) for v in value[:VULN_LIST_SHOWN]]
+        more = len(value) - VULN_LIST_SHOWN
+        return shown + ([f"and {more} more not shown"] if more > 0 else [])
+    return cut(value, VULN_TEXT_CHARS)
+
+
+async def _read_vulnerability_at(
+    src: ControlsSource,
+    cve: str,
+    limits: FactLimits,
+    classes: Dict[str, Any],
+    deadline: float,
+) -> Optional[Dict[str, Any]]:
+    """One source's entry for ``cve``; None when its integration is not set up
+    or switched on, so it is no source. Never raises; a reason never quotes the
+    server."""
+    from core.agents.mcp_tools import (
+        TIMEOUT,
+        UNAVAILABLE,
+        MCPFailure,
+        execute_mcp_tool,
+        row_error,
+    )
+    from core.integrations import bindings
+
+    words = controls_words(src.label)
+    entry: Dict[str, Any] = {"label": src.label, "read_at": _iso(utcnow())}
+    if src.part["unverified"]:
+        entry["unverified"] = src.part["unverified"]
+
+    def not_checked(why: str) -> Dict[str, Any]:
+        return {**entry, "record": f"not checked: {why}"}
+
+    try:
+        for call in src.part["calls"]:
+            tool = _vuln_tool(src, call)
+            effect = classes.get(tool, "read")
+            if effect in ("reversible", "irreversible"):
+                return not_checked(f"{tool} is classed {effect}")
+            if effect is None and not src.shipped:
+                return not_checked(f"{tool} is not classed")
+        if held := _skipped(src.key):
+            return not_checked(held)
+        registry, reason = await _connect(src.server, deadline)
+        if registry is None:
+            if reason[0] in _NOT_SET_UP:
+                return None
+            # Vigil's words on the skip too: the connect error may quote the server.
+            why = (
+                words["timeout"]
+                if reason[0] == "timeout"
+                else f"could not connect to {src.label}"
+            )
+            _fail(src.key, why, limits)
+            return not_checked(why)
+        offered = set(registry.get_tool_names())
+        fields: Dict[str, Any] = {}
+        found: Optional[bool] = None
+        for call in src.part["calls"]:
+            tool = _vuln_tool(src, call)
+            if (found is True) if call["while_none"] else (found is False):
+                continue
+            if tool not in offered:
+                if call["optional"]:
+                    continue
+                return not_checked(f"{src.label} does not offer {tool}")
+            if not _left(deadline):
+                return not_checked(words["timeout"])
+            if not _take_call(src.key, limits):
+                return not_checked(words["rate"])
+            try:
+                rows, handled = await execute_mcp_tool(
+                    tool, bindings.fact_args(call, cve), _left(deadline), registry
+                )
+                if not handled:
+                    raise MCPFailure(UNAVAILABLE, "")
+                if row_error(rows):
+                    raise MCPFailure("backend_error", "")
+            except MCPFailure as exc:
+                # A failure is never "no record": error text is not a statement.
+                if call["optional"]:
+                    continue
+                why = (
+                    words["timeout"]
+                    if exc.kind == TIMEOUT
+                    else (
+                        f"{tool} answered with an error"
+                        if exc.kind == "backend_error"
+                        else f"{tool} failed ({exc.kind})"
+                    )
+                )
+                _fail(src.key, why, limits)
+                return not_checked(why)
+            records = bindings.fact_records(call, rows or [])
+            if not call["optional"]:
+                found = not bindings.found_none(records)
+            elif call["while_none"] and not bindings.found_none(records):
+                found = True
+            if found is not False:
+                fields.update(bindings.fact_fields(call, records))
+        listed = list(dict.fromkeys(f for c in src.part["calls"] for f in c["fields"]))
+        # Every listed field empty is the source knowing nothing of it, not a
+        # column of "not stated".
+        if found is False or not fields:
+            return {**entry, "record": f"no record of {cve} at {src.label}"}
+        return {
+            **entry,
+            "fields": {
+                f: _bounded(fields[f]) if f in fields else NOT_STATED for f in listed
+            },
+        }
+    except Exception as exc:  # noqa: BLE001 - said as not checked, never as none
+        logger.warning(
+            "%s vulnerability record not read: %s", src.label, type(exc).__name__
+        )
+        return not_checked(f"could not be read: {type(exc).__name__}")
+
+
+async def read_vulnerability(value: Any) -> Dict[str, Any]:
+    """What ``value``, a CVE ID, is according to each tool bound to
+    vulnerability_record: one entry per tool under its own label, never merged,
+    each with when it was read. Nothing bound or set up reads "not set up",
+    one answer and no failure. Inside entity facts' budget, call rate and
+    failed-source skip; nothing is stored. NotACve for any other value."""
+    cve = cve_id(value)
+    found, limits, classes = await asyncio.to_thread(_vuln_prep)
+    deadline = time.monotonic() + limits.budget_seconds
+
+    async def one(src: ControlsSource) -> Optional[Dict[str, Any]]:
+        try:
+            return await asyncio.wait_for(
+                _read_vulnerability_at(src, cve, limits, classes, deadline),
+                _left(deadline) or 0.1,
+            )
+        except asyncio.TimeoutError:
+            why = controls_words(src.label)["timeout"]
+            _fail(src.key, why, limits)
+            out = {"label": src.label, "read_at": _iso(utcnow())}
+            if src.part["unverified"]:
+                out["unverified"] = src.part["unverified"]
+            return {**out, "record": f"not checked: {why}"}
+
+    entries = [e for e in await asyncio.gather(*(one(s) for s in found)) if e]
+    if not entries:
+        return {"cve": cve, "set_up": False, "record": VULN_NOT_SET_UP, "sources": []}
+    return {"cve": cve, "set_up": True, "sources": entries}
 
 
 # ---- Declared rows: the applied site revision (#5211) ----

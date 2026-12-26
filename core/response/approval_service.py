@@ -387,6 +387,8 @@ class ActionType(Enum):
     SLOW_AGENT = "slow_agent"  # slow an agent at agentgateway (#6359)
     BLOCK_TOOL = "block_tool"  # deny one MCP tool or server (#6229)
     REVOKE_GRANT = "revoke_grant"  # remove one grant an app identity holds (#6585)
+    # Block requests to one listed application, as a WAF rule's expression (#7385).
+    BLOCK_REQUEST = "block_request"
     EXECUTE_SPL_QUERY = "execute_spl_query"
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)

@@ -33,8 +33,9 @@ CLOUDFLARE = register_descriptor(
                 required=True,
                 help=(
                     "Create at Cloudflare → My Profile → API Tokens. Required scopes: "
-                    "Zone:Firewall Services:Edit, Account:Zero Trust:Edit, "
-                    "Account:Access:Edit, Account:Account Analytics:Read."
+                    "Zone:Firewall Services:Edit, Zone:WAF:Edit, "
+                    "Account:Zero Trust:Edit, Account:Access:Edit, "
+                    "Account:Account Analytics:Read."
                 ),
             ),
             IntegrationField(

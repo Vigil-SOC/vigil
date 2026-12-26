@@ -2,7 +2,7 @@
 
 An act is a containment Vigil carries out once a person, or the autonomy
 ceiling, approves it: isolate a host, disable an account, block an address or a
-domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds. Which integration carries
+domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds, block requests to one application. Which integration carries
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
@@ -53,7 +53,7 @@ and has no lookup:
 
 | Field | | |
 |---|---|---|
-| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key). Any other target is refused on the row, in a sentence made from the label. |
+| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key), `expression` (a rule expression). Any other target is refused on the row, in a sentence made from the label. |
 
 ### A reading
 
@@ -89,6 +89,7 @@ on it, `failed` when it refused, or the act's own words below.
 | `slow_agent` | `slowed` | `restored` | `restored` | Unblock |
 | `block_tool` | `blocked` | `unblocked` | `unblocked` | Unblock |
 | `revoke_grant` | `revoked` | `restored` | `restored` | Restore |
+| `block_request` | `blocked` | `unblocked` | `unblocked` | Unblock |
 
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
@@ -187,6 +188,48 @@ contract:
 - Its answer carries what the undo needs to put the same grant back
   (`undo_from`): provider ids only, never a token or secret. The undo answers
   `restored`, read by the same `act_state`.
+
+`block_request` (#7385) blocks requests to one application, from any source
+address, so a proven weakness can't be exploited while it is fixed. Its target
+is the WAF custom rule's whole expression in the Cloudflare Rules language, so
+two rules on one host are two acts: each is asked, joined, matched as already
+decided and undone on its own. The expression is refused before it is asked,
+with the reason on the case or in the proposal's answer, unless:
+
+- it is at most 4096 characters (Cloudflare's limit), every quote and bracket
+  is closed, it holds no raw string (`r"..."`, `r#"..."#`), and every word
+  outside a string is a field or function name, a number, an address or
+  network, a `$list` or `*` (so `80or` is refused, not read as `80 or`);
+- after parentheses around the whole of it are dropped, no `or`, `||`, `xor`
+  or `^^` stands outside brackets. Cloudflare reads `not` before `and`, `and`
+  before `xor` and `xor` before `or`, so `http.host eq "a" and x or y` is
+  `(... and x) or y` and matches requests to any host;
+- split on the `and` / `&&` outside brackets, one operand is exactly
+  `http.host eq "<host>"` (or `==`), the host a bare name or address. `in
+  {...}`, `contains`, `matches` and `wildcard` do not count;
+- every such host is listed as a test target under Settings → Limits &
+  autonomy → Emulators (`test_targets` on the `emulation` row,
+  docs/emulators.md), ignoring case. An `agent:` entry does not count, and
+  `hosts` is not read. The reason names the listed targets.
+
+The crown-jewel hold reads the expression's host as well as the expression.
+
+The list is read again when the row is resolved, so a host taken off it since
+the ask leaves the row with nothing to approve. `until` works as for any act
+with an undo; nothing sets one by default.
+
+Cloudflare WAF carries it with `cf_waf_block_request` (`expression`,
+`description`), keyless. It reads the zone's `http_request_firewall_custom`
+phase entrypoint ruleset, adds one rule with action `block` and a `ref` of
+its own, and answers the new rule's `rule_id`. A zone with no custom rules gets
+the entrypoint created holding the rule; Cloudflare refuses a second
+entrypoint for the phase, so a rule added meanwhile is never replaced. Unblock
+is `cf_waf_unblock_request` on that `rule_id`: it reads the entrypoint again
+for the ruleset's id and deletes the rule, or answers done when the rule or the
+whole entrypoint is already gone. Both answer done only on Cloudflare's
+`success` true, and both are classed irreversible. The zone is the
+integration's `zone_id`; without one, each answers an error. The API token
+needs Zone WAF edit (Zone → WAF → Edit) on that zone.
 
 ## When an act ends
 
