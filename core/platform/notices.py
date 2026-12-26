@@ -46,6 +46,19 @@ _LINE_UNCONFIRMED = "email not confirmed"
 # on this process, after the commit, and reads it back from here.
 _mail_bodies: Dict[int, str] = {}
 
+# Hides a notice's mail for a recipient who may not clear identities:
+# (user_id, subject, body, link) -> (subject, body). Registered by
+# core.auth.notice_mail, which this tier may not import; with none registered
+# nothing is mailed.
+MailShield = Callable[[str, str, str, Optional[str]], tuple]
+_mail_shield: Optional[MailShield] = None
+
+
+def register_mail_shield(shield: MailShield) -> None:
+    global _mail_shield
+    _mail_shield = shield
+
+
 # The notice to a person whose oldest sign-in a newer one ended under the sign-in limit.
 SIGN_IN_LIMIT_KIND = "sign_in_limit"
 
@@ -273,10 +286,19 @@ def _send_one(notice_id: int) -> None:
         to = _active_email(session, row.user_id)
         subject = row.title
         body = extra or row.message
+        user_id = row.user_id
+        link = (row.notification_metadata or {}).get("link")
     if not to:
         # The address was there at insert and is gone now: nothing to send,
         # and no line, same as a notice that was never going to be emailed.
         _finish(notice_id, sent=False)
+        return
+    try:
+        if _mail_shield is None:
+            raise RuntimeError("the mail shield is not registered")
+        subject, body = _mail_shield(user_id, subject, body, link)
+    except Exception as exc:  # noqa: BLE001 - send nothing, never the raw text
+        _finish(notice_id, sent=False, error=type(exc).__name__)
         return
     error = send_email(to=to, subject=subject, body=body)
     _finish(notice_id, sent=error is None, error=error)
