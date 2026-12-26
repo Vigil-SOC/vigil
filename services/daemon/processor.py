@@ -280,9 +280,16 @@ def _entity_facts_section(facts: Optional[EntityFactRead]) -> Tuple[str, str]:
         else ""
     )
     # Likewise only with KEV rows.
+    kev_rows = [f for f in facts.facts if f.kev]
+    # A row's catalogs field is set only while a catalog beside CISA's is held.
+    against = (
+        "the known-exploited catalogs it holds, which each row's catalogs field names"
+        if any(f.facts.get("catalogs") for f in kev_rows)
+        else "its copy of CISA's Known Exploited Vulnerabilities catalog"
+    )
     kev = (
-        " KEV rows are Vigil's match of a host's vulnerabilities, as the source reports them, against its copy of CISA's Known Exploited Vulnerabilities catalog; they rank and inform, and settle nothing."
-        if any(f.kev for f in facts.facts)
+        f" KEV rows are Vigil's match of a host's vulnerabilities, as the source reports them, against {against}; they rank and inform, and settle nothing."
+        if kev_rows
         else ""
     )
     # Likewise only with failing-controls rows, naming each tool that gave one.

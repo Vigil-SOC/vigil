@@ -87,7 +87,7 @@ function gapLine(g: ProposalGap): string {
   if (g.kind === 'missed') return `${plural(g.count, 'run', 'runs')} no rule caught${g.confirmed ? `, ${g.confirmed} confirmed` : ''}`
   if (g.kind === 'paper') return `${plural(g.count, 'alert', 'alerts')} on a technique only rules on paper cover`
   if (g.kind === 'intel') return `Named in recent threat intel${g.sources.length ? ` by ${g.sources.join(', ')}` : ''}, with no proven rule`
-  if (g.kind === 'kev') return `${g.cve ?? 'A CVE'} is known exploited (CISA KEV); no working rule covers ${g.exploitation ? 'its exploitation technique' : 'this technique'}`
+  if (g.kind === 'kev') return `${g.cve ?? 'A CVE'} is known exploited (${g.sources.length ? g.sources.join(', ') : 'CISA KEV'}); no working rule covers ${g.exploitation ? 'its exploitation technique' : 'this technique'}`
   return `${plural(g.count, 'rule', 'rules')} starved of data`
 }
 
@@ -425,7 +425,9 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
   const runs = gap?.runs ?? []
   const alerts = gap?.alerts ?? []
   const sources = gap?.sources ?? []
-  const evidence = runs.length + alerts.length + sources.length
+  // A KEV gap's sources are the catalogs that listed its CVE, not evidence.
+  const evidence = runs.length + alerts.length + (gap?.kind === 'kev' ? 0 : sources.length)
+  const listed = sources.length && sources.join(', ') !== 'CISA KEV' ? `${gap?.cve} listed by ${sources.join(', ')}` : `${gap?.cve} in CISA’s KEV catalog`
   const withheld = (gap?.runs_withheld ?? 0) > 0 || !!gap?.alerts_withheld
   return (
     <ul className="de-rollout-cells">
@@ -458,8 +460,8 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
             )
           })}
           {alerts.length > 0 && <>{runs.length > 0 && ' · '}{plural(alerts.length, 'alert', 'alerts')}: <span className="mono">{alerts.join(', ')}</span></>}
-          {sources.length > 0 && <>{runs.length + alerts.length > 0 && ' · '}Named by {sources.join(', ')}</>}
-          {!evidence && !withheld && (gap?.kind === 'kev' ? `${gap.cve} in CISA’s KEV catalog` : 'None recorded')}
+          {sources.length > 0 && gap?.kind !== 'kev' && <>{runs.length + alerts.length > 0 && ' · '}Named by {sources.join(', ')}</>}
+          {!evidence && !withheld && (gap?.kind === 'kev' ? listed : 'None recorded')}
         </span>
         {withheld && (
           <span className="de-rollout-target">
