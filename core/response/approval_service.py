@@ -4044,9 +4044,17 @@ def _vigil_reopens(case_ids: set[str]) -> Dict[str, List[datetime]]:
 
 def _prepared_close(links: List[tuple], mapping: Dict[str, str]) -> Dict[str, Any]:
     """The close Jira's resolutions prepare: filled in only when every issue is
-    resolved and mapped and they agree; else empty, with the reason in ``note``."""
+    resolved and mapped and they agree; else empty, with the reason in ``note``. A
+    ticket moved by a merge counts as resolved if it was resolved before the merge,
+    and not if a person had kept the case open over it."""
+    from core.cases import jira_readback
+
     categories: Dict[str, str] = {}
     for key, cursor in links:
+        if jira_readback.kept_open_before_merge(cursor):
+            return _unprepared(
+                f"{key} was kept open on the case it came from, before the merge"
+            )
         resolution = cursor.get("resolution")
         if not resolution:
             return _unprepared(f"{key} is not resolved")
@@ -4180,7 +4188,8 @@ def _jira_entries(
             ):
                 continue
             standing.append((key, cursor))
-        if not standing:
+        # A moved ticket resolved before the merge adds no entry by itself.
+        if not any(jira_readback.own_resolution(c) for _k, c in standing):
             continue
         # Agents may close: it waits while the look the resolution started is queued
         # (a live run left above). Before the read check, so a case with nothing
@@ -4214,16 +4223,21 @@ def _jira_entries(
         unsettled_ = [
             i["reason"][0].upper() + i["reason"][1:] for i in unsettled(case_id)
         ] + [f"Containment in force: {t}" for t in held_in_force.get(case_id, [])]
-        ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in standing]
+        # The entry names the resolutions of its own, not a moved one's from before.
+        named = [(k, c) for k, c in standing if jira_readback.own_resolution(c)]
+        ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in named]
         started = max((t for t in ticks if t), default=None)
         created = _iso_utc(started) if started else ""
-        key, cursor = standing[0]
+        key, cursor = named[0]
         reason = (
             f"Jira {key} resolved as {cursor['resolution']} by "
             f"{cursor.get('resolver') or 'unknown'}"
-            if len(standing) == 1
-            else f"Jira resolved {len(standing)} issues of this case"
+            if len(named) == 1
+            else f"Jira resolved {len(named)} issues of this case"
         )
+        still_open = [k for k, c in links if not c.get("resolution")]
+        if still_open:
+            reason += f"; still open: {', '.join(still_open)}"
         items.append(
             {
                 "kind": "open_case",

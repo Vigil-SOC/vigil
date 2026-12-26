@@ -16118,11 +16118,15 @@ export interface components {
          *     is null while the issue is unresolved or after a reopen.
          */
         CaseJiraTicket: {
+            /** From Case Id */
+            from_case_id?: string | null;
             kept_open?: components["schemas"]["CaseJiraKeptOpen"] | null;
             /** Key */
             key: string;
             /** Last Read */
             last_read?: string | null;
+            /** Merged At */
+            merged_at?: string | null;
             /** Resolution */
             resolution?: string | null;
             /** Resolved At */
@@ -22304,6 +22308,11 @@ export interface components {
         };
         /** NeedsYouJiraIssue */
         NeedsYouJiraIssue: {
+            /**
+             * From Case Id
+             * @description The case a ticket moved here by a merge was first on.
+             */
+            from_case_id?: string | null;
             /** Kept Open */
             kept_open?: {
                 [key: string]: unknown;
@@ -22312,6 +22321,11 @@ export interface components {
             key: string;
             /** Last Read */
             last_read?: string | null;
+            /**
+             * Merged At
+             * @description When a merge moved the ticket here.
+             */
+            merged_at?: string | null;
             /** Resolution */
             resolution?: string | null;
             /** Resolved At */

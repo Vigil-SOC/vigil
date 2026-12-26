@@ -20,7 +20,7 @@ import json
 import logging
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 from urllib.parse import quote
 
 from sqlalchemy import delete, func, select
@@ -322,19 +322,32 @@ def _add_thread(case_id: str, ref: str) -> None:
 
 def move_threads(session, source_id: str, target_id: str) -> list[str]:
     """In a merge's transaction: the source's Slack threads follow the target.
+    Returns the refs the source had."""
+    return move_links(session, source_id, target_id, SYSTEM)
+
+
+def move_links(
+    session,
+    source_id: str,
+    target_id: str,
+    system: str,
+    cursor_of: Optional[Callable[[Optional[str]], Optional[str]]] = None,
+) -> list[str]:
+    """In a merge's transaction: the source's ``system`` links follow the target.
     Returns the refs the source had. A ref the target already holds is dropped;
-    the others are re-inserted in order, ``cursor`` kept, so they sort after the
-    target's own and ``read_notice`` still picks the target's own thread first."""
+    the others are re-inserted in order, with ``cursor_of(cursor)`` as the cursor
+    when given, so they sort after the target's own and ``read_notice`` still
+    picks the target's own thread first."""
     rows = (
         session.query(CaseExternalLink)
-        .filter_by(case_id=source_id, system=SYSTEM)
+        .filter_by(case_id=source_id, system=system)
         .order_by(CaseExternalLink.link_id)
         .all()
     )
     held = set(
         session.execute(
             select(CaseExternalLink.external_ref).where(
-                CaseExternalLink.case_id == target_id, CaseExternalLink.system == SYSTEM
+                CaseExternalLink.case_id == target_id, CaseExternalLink.system == system
             )
         ).scalars()
     )
@@ -347,9 +360,9 @@ def move_threads(session, source_id: str, target_id: str) -> list[str]:
             session.add(
                 CaseExternalLink(
                     case_id=target_id,
-                    system=SYSTEM,
+                    system=system,
                     external_ref=row.external_ref,
-                    cursor=row.cursor,
+                    cursor=cursor_of(row.cursor) if cursor_of else row.cursor,
                 )
             )
             session.flush()  # one id at a time: the order is kept
