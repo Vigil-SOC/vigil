@@ -4296,7 +4296,8 @@ def _person_settles(
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """``items`` split into what only a person can settle and what Vigil is settling:
     a person's own proposed step, containment the agent can't drop, a failed step,
-    Keep open, a part not checked, and unread alerts once their review is no longer pending."""
+    Keep open, a part not checked, and unread alerts once their review is no longer pending.
+    """
     from core.cases import close_check as cc
 
     steps = [i["action_id"] for i in items if i["kind"] == cc.STEP]
