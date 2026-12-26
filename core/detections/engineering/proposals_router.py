@@ -99,8 +99,11 @@ class EditRequest(BaseModel):
 
 
 class ReplayRequest(BaseModel):
-    # Events a person names as the attack, by SIEM: {"elastic": ["<_id>", ...]}.
-    named: Optional[Dict[Literal["elastic", "wazuh", "splunk"], List[str]]] = None
+    # Events a person names as the attack, by SIEM: {"elastic": ["<_id>", ...]};
+    # Defender's ids are DeviceId:ReportId:Timestamp.
+    named: Optional[
+        Dict[Literal["elastic", "wazuh", "splunk", "microsoft_defender"], List[str]]
+    ] = None
     days: int = Field(default=siem_replay.WINDOW_DAYS, ge=1, le=LONGEST_WINDOW_DAYS)
 
 

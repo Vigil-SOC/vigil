@@ -7,7 +7,11 @@ a SIEM holds what its retention keeps):
 - Elastic: the elastic-siem cluster's event indices (``ELASTIC_INDICES`` unless the
   caller names others);
 - Wazuh: its archive (``wazuh-archives-*``) on the indexer behind elastic-siem;
-- Splunk: the splunk integration (``index=*`` unless the caller names one).
+- Splunk: the splunk integration (``index=*`` unless the caller names one);
+- Microsoft Defender: Advanced Hunting through the microsoft-defender integration,
+  for ``network_connection`` rules only (``DeviceNetworkEvents``, its rows projected
+  onto Sysmon's Sigma names). It keeps 30 days, so a longer window reads 30 days and
+  the row says so; a rule it cannot read is a ``skipped`` row and spends nothing.
 
 Per SIEM, two reads, each one search of that SIEM's budget:
 
@@ -449,6 +453,53 @@ def rule_fields(sigma: str) -> List[str]:
     return found
 
 
+def _detection_keys(sigma: str) -> List[str]:
+    """Every field key of the rule's detection, modifiers kept (``Image|endswith``)."""
+    try:
+        doc = yaml.safe_load(sigma) or {}
+    except yaml.YAMLError:
+        return []
+    detection = doc.get("detection") if isinstance(doc, dict) else None
+    keys: List[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                keys.append(str(key))
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    if isinstance(detection, dict):
+        for name, selection in detection.items():
+            if name not in ("condition", "timeframe"):
+                walk(selection)
+    return keys
+
+
+def rule_logsource(sigma: str) -> Dict[str, str]:
+    """The rule's Sigma ``logsource`` (category, product, service), lowercased."""
+    try:
+        doc = yaml.safe_load(sigma) or {}
+    except yaml.YAMLError:
+        return {}
+    source = doc.get("logsource") if isinstance(doc, dict) else None
+    if not isinstance(source, dict):
+        return {}
+    return {str(k): str(v).strip().lower() for k, v in source.items() if v is not None}
+
+
+def rule_modifiers(sigma: str) -> List[str]:
+    """The modifiers the rule's detection uses, in order."""
+    found: List[str] = []
+    for key in _detection_keys(sigma):
+        for mod in key.split("|")[1:]:
+            if mod not in found:
+                found.append(mod)
+    return found
+
+
 def _variants(name: str) -> List[str]:
     lower_first = name[:1].lower() + name[1:]
     return sorted({name, lower_first, name.lower()})
@@ -485,6 +536,19 @@ class Source:
 
     def spend(self, what: str) -> bool:  # pragma: no cover - each SIEM's own
         raise NotImplementedError
+
+    def refuse(
+        self,
+        logsource: Mapping[str, Any],
+        fields: Sequence[str],
+        modifiers: Sequence[str],
+    ) -> Optional[str]:
+        """Why this SIEM cannot read the rule, before any search; None when it can."""
+        return None
+
+    def window(self, start: datetime, end: datetime) -> Tuple[datetime, datetime]:
+        """The part of the window this SIEM still holds."""
+        return start, end
 
     async def attack(
         self,
@@ -713,6 +777,297 @@ def _claim_terms(claim: Claim) -> str:
     return " OR ".join(terms)
 
 
+# --- Microsoft Defender ------------------------------------------------------------
+
+# Sigma category -> the Advanced Hunting table that holds it. The only Sigma->Defender
+# mapping: convert and shadow do not use it.
+DEFENDER_TABLES = {"network_connection": "DeviceNetworkEvents"}
+# Sigma field (Sysmon's names) -> the DeviceNetworkEvents columns behind it.
+DEFENDER_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "Image": ("InitiatingProcessFolderPath",),
+    "User": ("InitiatingProcessAccountName",),
+    "DestinationHostname": ("RemoteUrl",),
+    "Protocol": ("Protocol",),
+    "Initiated": ("ActionType",),
+    "SourceIp": ("LocalIP", "RemoteIP"),
+    "SourcePort": ("LocalPort", "RemotePort"),
+    "DestinationIp": ("LocalIP", "RemoteIP"),
+    "DestinationPort": ("LocalPort", "RemotePort"),
+}
+_DEFENDER_FIELD_OF = {k.lower(): k for k in DEFENDER_FIELDS}
+# The matcher runs on the projected rows, so the read honours what it honours.
+_DEFENDER_MODIFIERS = frozenset({"contains", "startswith", "endswith", "all", "re"})
+_DEFENDER_RE_FLAGS = frozenset({"i", "m", "s"})
+_DEFENDER_COLUMNS = (
+    "Timestamp, DeviceId, DeviceName, ReportId, ActionType, LocalIP, LocalPort,"
+    " RemoteIP, RemotePort, RemoteUrl, Protocol, InitiatingProcessFolderPath,"
+    " InitiatingProcessAccountName, InitiatingProcessAccountDomain"
+)
+DEFENDER_DAYS = 30  # Advanced Hunting's retention
+# Outbound connection attempts, as tool.py's traffic read counts them opened here.
+_DEFENDER_OPENED = (
+    "ConnectionSuccess",
+    "ConnectionFailed",
+    "ConnectionRequest",
+    "ConnectionAttempt",
+)
+DEFENDER_CALL_S = 60.0
+
+
+def _kql_value(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _kql_list(values: Iterable[str]) -> str:
+    return "(" + ", ".join(_kql_value(v) for v in sorted(values)) + ")"
+
+
+def _iso_z(at: datetime) -> str:
+    return _utc(at).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _kql_time(at: datetime) -> str:
+    return f"datetime({_iso_z(at)})"
+
+
+def _unmapped_ip(value: Any) -> str:
+    """An IPv4-mapped IPv6 address read as IPv4, as tool.py's traffic read does."""
+    text = str(value or "")
+    return text[7:] if text.lower().startswith("::ffff:") else text
+
+
+def defender_id(row: Mapping[str, Any]) -> str:
+    """A row's stable id: DeviceId:ReportId:Timestamp."""
+    return f"{row.get('DeviceId') or ''}:{row.get('ReportId') or ''}:{row.get('Timestamp') or ''}"
+
+
+def defender_doc(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """A DeviceNetworkEvents row under Sysmon's Sigma names. On an accepted inbound
+    connection the remote side is the source, as tool.py's traffic read has it."""
+    action = row.get("ActionType")
+    inbound = action == "InboundConnectionAccepted"
+    local = (_unmapped_ip(row.get("LocalIP")), row.get("LocalPort"))
+    remote = (_unmapped_ip(row.get("RemoteIP")), row.get("RemotePort"))
+    source, dest = (remote, local) if inbound else (local, remote)
+    account = str(row.get("InitiatingProcessAccountName") or "")
+    domain = str(row.get("InitiatingProcessAccountDomain") or "")
+    protocol = str(row.get("Protocol") or "").lower()
+    doc: Dict[str, Any] = {
+        "_id": defender_id(row),
+        "@timestamp": row.get("Timestamp"),
+        # host.name and User are what event_of and Claim.holds match a Case on.
+        "DeviceName": row.get("DeviceName"),
+        "host.name": row.get("DeviceName"),
+        "DeviceId": row.get("DeviceId"),
+        "ActionType": row.get("ActionType"),
+        "Image": row.get("InitiatingProcessFolderPath"),
+        "User": f"{domain}\\{account}" if domain and account else account,
+        # Defender's TcpV4 is Sysmon's tcp.
+        "Protocol": re.sub(r"v[46]$", "", protocol),
+        # Initiated only where the direction is known.
+        "Initiated": (
+            "false" if inbound else "true" if action in _DEFENDER_OPENED else None
+        ),
+        "SourceIp": source[0],
+        "SourcePort": source[1],
+        "DestinationIp": dest[0],
+        "DestinationPort": dest[1],
+        "DestinationHostname": row.get("RemoteUrl") if not inbound else None,
+        "SourceHostname": row.get("RemoteUrl") if inbound else None,
+    }
+    # An empty column is an absent field, so a rule's null finds it.
+    return {k: v for k, v in doc.items() if v not in (None, "")}
+
+
+class DefenderSource(Source):
+    siem = "microsoft_defender"
+
+    def spend(self, what: str) -> bool:
+        from core.detections.inventory import defender_sees
+        from core.integrations._base import search_budget
+
+        # Not defender_sees' defender:table: keys: replay has its own.
+        return search_budget.spend(
+            defender_sees.INTEGRATION,
+            self.per_hour,
+            f"proposal-replay:{self.siem}:{what}",
+        )
+
+    def refuse(
+        self,
+        logsource: Mapping[str, Any],
+        fields: Sequence[str],
+        modifiers: Sequence[str],
+    ) -> Optional[str]:
+        category = logsource.get("category") or ""
+        if category not in DEFENDER_TABLES:
+            known = _plain_list(sorted(DEFENDER_TABLES))
+            return (
+                f"its logsource category {category or '(none)'!r} is not one Defender "
+                f"replay reads (only {known})"
+            )
+        unmapped = [f for f in fields if f.lower() not in _DEFENDER_FIELD_OF]
+        if unmapped:
+            return (
+                f"{_plain_list(unmapped)} {'has' if len(unmapped) == 1 else 'have'} no "
+                f"{DEFENDER_TABLES[category]} column replay maps"
+            )
+        bad = [
+            m
+            for m in modifiers
+            if m not in _DEFENDER_MODIFIERS and m not in _DEFENDER_RE_FLAGS
+        ]
+        if bad:
+            return f"the read cannot honour the modifier {_plain_list(bad)}"
+        return None
+
+    def window(self, start: datetime, end: datetime) -> Tuple[datetime, datetime]:
+        oldest = datetime.now(timezone.utc) - timedelta(days=DEFENDER_DAYS)
+        # A default 30-day window, opened a moment ago, is not cut.
+        if start >= oldest - timedelta(minutes=5):
+            return start, end
+        return min(oldest, end), end
+
+    async def _search(
+        self, where: str, start: datetime, end: datetime, size: int
+    ) -> Read:
+        from core.integrations.microsoft_defender.ingestion import MachineReadError
+
+        if start >= end:  # older than Defender keeps
+            return Read()
+        # Rows that are connections, as tool.py's traffic read keeps them.
+        kql = (
+            f"{self.index}"
+            f" | where Timestamp between ({_kql_time(start)} .. {_kql_time(end)})"
+            ' | where ActionType != "ListeningConnectionCreated"'
+            " and isnotempty(RemoteIP)"
+            f"{where}"
+            f" | project {_DEFENDER_COLUMNS}"
+            f" | order by Timestamp desc | take {size}"
+        )
+        try:
+            rows = await asyncio.to_thread(
+                self.service.hunting_query,
+                kql,
+                DEFENDER_CALL_S,
+                f"{_iso_z(start)}/{_iso_z(end)}",
+            )
+        except MachineReadError as exc:
+            # A 403 or any failure is the row's error, never zero hits.
+            status = exc.status_code
+            if status == 403:
+                why = (
+                    "Graph returned 403 on runHuntingQuery: the app may be missing "
+                    "ThreatHunting.Read.All."
+                )
+            else:
+                why = f"runHuntingQuery failed: {f'HTTP {status}' if status else exc.kind}."
+            raise RuntimeError(why) from exc
+        docs = list({d["_id"]: d for d in map(defender_doc, rows[:size])}.values())
+        # A full page is the sign more remain.
+        total = len(docs) + 1 if len(rows) >= size else len(docs)
+        return Read(total=total, docs=docs)
+
+    @staticmethod
+    def _holding(fields: Sequence[str]) -> str:
+        """Rows where a column behind a rule field is present ("" for no field)."""
+        columns = dict.fromkeys(
+            c
+            for f in fields
+            if f.lower() in _DEFENDER_FIELD_OF
+            for c in DEFENDER_FIELDS[_DEFENDER_FIELD_OF[f.lower()]]
+        )
+        return " or ".join(f"isnotempty({c})" for c in columns)
+
+    async def attack(
+        self,
+        claim: Optional[Claim],
+        ids: Sequence[str],
+        fields: Sequence[str],
+        start: datetime,
+        end: datetime,
+    ) -> Read:
+        if ids:
+            # An id is DeviceId:ReportId:Timestamp, as defender_id writes it, or
+            # DeviceId:ReportId.
+            pairs = [i.split(":", 2)[:2] for i in ids if i.count(":") >= 1]
+            terms = " or ".join(
+                f"(DeviceId == {_kql_value(d)} and ReportId == {int(r)})"
+                for d, r in pairs
+                if r.strip().isdigit()
+            )
+            if not terms:
+                return Read()
+            found = await self._search(f" | where {terms}", start, end, MAX_ATTACK)
+            wanted = set(ids)
+            docs = [
+                d
+                for d in found.docs
+                if d["_id"] in wanted or ":".join(d["_id"].split(":", 2)[:2]) in wanted
+            ]
+            # Cut short only when the read itself was, not when the filter dropped rows.
+            total = len(docs) + 1 if found.cut_short else len(docs)
+            return Read(total=total, docs=docs)
+        if claim is None:
+            return Read()
+        terms = _defender_terms(claim)
+        if not terms:
+            return Read()
+        held = self._holding(fields)
+        return await self._search(
+            f" | where ({terms})" + (f" and ({held})" if held else ""),
+            max(start, claim.start),
+            min(end, claim.end),
+            MAX_ATTACK,
+        )
+
+    async def benign(
+        self, fields: Sequence[str], start: datetime, end: datetime
+    ) -> Read:
+        held = self._holding(fields)
+        return await self._search(
+            f" | where {held}" if held else "", start, end, MAX_BENIGN
+        )
+
+
+def _defender_terms(claim: Claim) -> str:
+    if claim.parts:
+        # Each part's entities inside its own window.
+        return " or ".join(
+            f"(({_defender_terms(p)}) and Timestamp between"
+            f" ({_kql_time(p.start)} .. {_kql_time(p.end)}))"
+            for p in claim.parts
+            if _defender_terms(p)
+        )
+    terms = []
+    if claim.hosts:
+        hosts = _kql_list(claim.hosts)
+        terms.append(
+            f"DeviceName in~ {hosts} or tostring(split(DeviceName, '.')[0]) in~ {hosts}"
+        )
+    if claim.users:
+        terms.append(f"InitiatingProcessAccountName in~ {_kql_list(claim.users)}")
+    if claim.ips:
+        ips = _kql_list(claim.ips | {f"::ffff:{i}" for i in claim.ips})
+        terms.append(f"LocalIP in {ips} or RemoteIP in {ips}")
+    return " or ".join(terms)
+
+
+def _defender_ready() -> bool:
+    """microsoft-defender is enabled and has its credentials, as the sync reads it."""
+    from core.config import load_integrations_config
+    from core.integrations._base.config import missing, resolve
+    from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
+
+    integrations = load_integrations_config()
+    if not integrations["configured"]:
+        return False
+    if MICROSOFT_DEFENDER.id not in integrations["enabled_integrations"]:
+        return False
+    config = resolve(MICROSOFT_DEFENDER)
+    return not missing(config, *(f.name for f in MICROSOFT_DEFENDER.fields))
+
+
 def configured_sources(
     elastic_index: Optional[str] = None,
     splunk_index: Optional[str] = None,
@@ -760,6 +1115,20 @@ def configured_sources(
                 splunk.per_hour_of(splunk_config),
             )
         )
+    if not _defender_ready():
+        skipped.append("Microsoft Defender: not enabled or missing its login")
+    else:
+        from core.integrations.microsoft_defender.ingestion import (
+            MicrosoftDefenderIngestion,
+        )
+
+        sources.append(
+            DefenderSource(
+                MicrosoftDefenderIngestion(),
+                DEFENDER_TABLES["network_connection"],
+                sees.DEFAULT_PER_HOUR,
+            )
+        )
     return sources, skipped
 
 
@@ -768,6 +1137,11 @@ def configured_sources(
 
 def _plain_list(items: Sequence[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def siem_name(siem: str) -> str:
+    """A SIEM's key as a person reads it: ``microsoft_defender`` is Microsoft Defender."""
+    return siem.replace("_", " ").title()
 
 
 async def _replay_one(
@@ -781,10 +1155,21 @@ async def _replay_one(
     end: datetime,
     excepted: Sequence[Mapping[str, Any]] = (),
     keep: Optional[List[Tuple[str, Dict[str, Any]]]] = None,
+    logsource: Optional[Mapping[str, Any]] = None,
+    modifiers: Sequence[str] = (),
 ) -> Dict[str, Any]:
     from core.detections import exceptions as excepts
 
     out: Dict[str, Any] = {"siem": source.siem, "index": source.index}
+    why = source.refuse(logsource or {}, fields, modifiers)
+    if why:
+        # Refused before any search: nothing is spent.
+        out["skipped"] = why
+        return out
+    held = source.window(start, end)
+    if held != (start, end):
+        start, end = held
+        out["read_window"] = {"start": start.isoformat(), "end": end.isoformat()}
     if not source.spend("attack") or not source.spend("benign"):
         out["deferred"] = "its search budget for this hour is spent"
         return out
@@ -875,7 +1260,7 @@ def _absent_everywhere(
 
 def _absent_text(read: Sequence[Dict[str, Any]], absent: Sequence[str]) -> str:
     events = sum(s["events_read"] for s in read)
-    siems = _plain_list([s["siem"].title() for s in read])
+    siems = _plain_list([siem_name(s["siem"]) for s in read])
     newest = any(s["attack_cut_short"] or s["benign_cut_short"] for s in read)
     names = _plain_list(list(absent))
     verb = "is" if len(absent) == 1 else "are"
@@ -885,7 +1270,7 @@ def _absent_text(read: Sequence[Dict[str, Any]], absent: Sequence[str]) -> str:
         f"{' (the newest in the window)' if newest else ''}."
     )
     looks = [
-        f"{s['siem'].title()} has {_plain_list(s['field_lookalikes'][f])} for {f}"
+        f"{siem_name(s['siem'])} has {_plain_list(s['field_lookalikes'][f])} for {f}"
         for s in read
         for f in absent
         if s["field_lookalikes"].get(f)
@@ -903,10 +1288,12 @@ def _unproven_because(
     read = [s for s in per_siem if "hits" in s]
     reasons: List[str] = []
     for s in per_siem:
+        if s.get("skipped"):
+            reasons.append(f"{siem_name(s['siem'])} was not read: {s['skipped']}.")
         if s.get("deferred"):
-            reasons.append(f"{s['siem'].title()} was not read: {s['deferred']}.")
+            reasons.append(f"{siem_name(s['siem'])} was not read: {s['deferred']}.")
         if s.get("error"):
-            reasons.append(f"{s['siem'].title()} could not be read: {s['error']}")
+            reasons.append(f"{siem_name(s['siem'])} could not be read: {s['error']}")
     if not read:
         reasons.append(
             "No SIEM was read." + (f" {' '.join(skipped)}." if skipped else "")
@@ -915,7 +1302,7 @@ def _unproven_because(
     false = sum(s["false_positives"] for s in read)
     if false:
         where = [
-            f"{s['false_positives']} in {s['siem'].title()}"
+            f"{s['false_positives']} in {siem_name(s['siem'])}"
             for s in read
             if s["false_positives"]
         ]
@@ -933,7 +1320,7 @@ def _unproven_because(
             )
         else:
             # A cut-short attack read can only miss hits, so it matters here alone.
-            cut_attack = [s["siem"].title() for s in read if s["attack_cut_short"]]
+            cut_attack = [siem_name(s["siem"]) for s in read if s["attack_cut_short"]]
             reasons.append(
                 "It matched none of the attack events"
                 + (
@@ -950,7 +1337,7 @@ def _unproven_because(
             "shows it stays quiet."
         )
     # A cut-short normal read may have missed a false positive: never proven.
-    cut = [s["siem"].title() for s in read if s["benign_cut_short"]]
+    cut = [siem_name(s["siem"]) for s in read if s["benign_cut_short"]]
     if cut:
         reasons.append(
             f"The read of normal events was cut short in {_plain_list(cut)}: only "
@@ -994,6 +1381,8 @@ async def replay(
     }
     fields = rule_fields(sigma)
     evidence["rule_fields"] = fields
+    logsource = rule_logsource(sigma)
+    modifiers = rule_modifiers(sigma)
     try:
         matcher = _compile_rule(sigma)
     except _Unevaluable as exc:
@@ -1022,6 +1411,8 @@ async def replay(
             end,
             excepted,
             keep,
+            logsource,
+            modifiers,
         )
         for source in sources
     ]
@@ -1031,7 +1422,10 @@ async def replay(
     for row in per_siem:
         row_because = _unproven_because([row], (), fields)
         row.update(proven=row_because is None, unproven_because=row_because)
-    because = _unproven_because(per_siem, skipped, fields)
+    # A SIEM that refused the rule (skipped) leaves the pooled verdict to the others.
+    because = _unproven_because(
+        [s for s in per_siem if not s.get("skipped")] or per_siem, skipped, fields
+    )
     evidence.update(
         fields_absent=_absent_everywhere(read, fields) if read else [],
         # Evaluated only when a SIEM was read: a replay that read nothing judged nothing.
