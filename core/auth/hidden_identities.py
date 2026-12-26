@@ -41,6 +41,9 @@ from core.storage.defang import defang
 from core.storage.entity_context import CONTEXT_LISTS, CONTEXT_SCALARS
 
 PURPOSE = "pseudonym"
+# The install setting "Hide identities in shared channels" (#7122): a system_config
+# row, ``{"enabled": bool}``. No row means on; an upgrade writes an explicit off row.
+SHARED_CHANNELS_KEY = "hidden_identities.shared_channels"
 UNCHECKED = "hidden: couldn't be checked"
 EVIDENCE_HIDDEN = "The raw source event is hidden: your role hides identities."
 NO_DIRECTORY = "account, no directory data"
@@ -425,6 +428,28 @@ def hide(body: Any, known: Iterable[Any] = ()) -> Any:
     hider.link()
     hider.compile()
     return hider.rewrite(body)
+
+
+def hide_in_shared_channels() -> bool:
+    """Whether what Vigil sends to a shared channel hides identities. Read from the
+    database on every call: the API and the daemon are separate processes, so a
+    flip must reach the next send. Raises when the row can't be read."""
+    from core.storage.config_service import get_config_service
+
+    row = get_config_service().read_system_config(SHARED_CHANNELS_KEY) or {}
+    return row.get("enabled") is not False
+
+
+def hide_shared(fields: Any, case_id: Optional[str] = None) -> Any:
+    """``fields`` as a shared channel gets them: hidden over the case's linked
+    values while the setting is on, else as they are. Blocking (it reads the
+    database): call it from a worker thread. Raises on any failure, and the
+    caller sends nothing with values."""
+    if not hide_in_shared_channels():
+        return fields
+    from core.cases.case_brief import linked_values
+
+    return hide(fields, known=linked_values([case_id] if case_id else []))
 
 
 # A ledger call's result as the model read it (services/agent/core/security.ts):

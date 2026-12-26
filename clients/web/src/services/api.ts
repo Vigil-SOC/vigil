@@ -1313,6 +1313,12 @@ export type SharedPart = Schema<'SharedPart'>
 export type StatedDifference = Schema<'StatedDifference'>
 export type ComparisonSchedule = Schema<'ComparisonSchedule'>
 
+// Install-wide: identities hidden in what Vigil sends to Slack, Teams, PagerDuty and Jira (#7122).
+export const hiddenIdentitiesApi = {
+  getSharedChannels: () => api.get<Schema<'SharedChannels'>>('/hidden-identities/shared-channels'),
+  setSharedChannels: (enabled: boolean) => api.put<Schema<'SharedChannels'>>('/hidden-identities/shared-channels', { enabled }),
+}
+
 export const aiConfigApi = {
   getConfig: () => api.get<AIConfigResponse>('/ai/config'),
   setComponent: (
