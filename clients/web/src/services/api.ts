@@ -4253,6 +4253,8 @@ export const breachedListApi = {
 // Vigil's known-exploited catalogs: CISA's KEV (#5914), those added beside it (#7366) and This site (#7368).
 export type KevStatus = Schema<'KevStatus'>
 export type KevCatalog = Schema<'KevCatalog'>
+// What each catalog is worth at this site (#7370): counts only.
+export type KevPerCatalog = Schema<'KevPerCatalog'>
 // One CVE's add on This site's list, with its removal if any (core.kev._site_view).
 export type KevSiteEntry = {
   cve: string
@@ -4322,6 +4324,7 @@ export const kevApi = {
   siteAdd: (body: Schema<'SiteAdd'>) => api.post('/kev/site', body),
   siteRemove: (cve: string, why: string) => api.delete(`/kev/site/${encodeURIComponent(cve)}`, { data: { why } }),
   cve: (cve: string) => api.get<KevCveState>(`/kev/cves/${encodeURIComponent(cve)}`),
+  perCatalog: () => api.get<KevPerCatalog>('/kev/per-catalog'),
 }
 
 /** The Deployment Survey Vigil keeps for the Day 1 Report's Deployment Hardening section. */

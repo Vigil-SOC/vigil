@@ -7839,6 +7839,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev/per-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Per Catalog
+         * @description Per catalog, counted when read: entries and those found on a host, KEV hunts by
+         *     how they ended, KEV rules drafted and live, and This site's adds and removals.
+         *     Counts only: no CVE, host or Case.
+         */
+        get: operations["get_api_kev_per-catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kev/site": {
         parameters: {
             query?: never;
@@ -20613,6 +20635,20 @@ export interface components {
              */
             withdrawn: number;
         };
+        /** KevCatalogWorth */
+        KevCatalogWorth: {
+            /** Current */
+            current: boolean;
+            /** Entries */
+            entries: number;
+            hunts?: components["schemas"]["KevHunts"] | null;
+            /** Name */
+            name: string;
+            /** On Hosts */
+            on_hosts: number;
+            rules?: components["schemas"]["KevRules"] | null;
+            site?: components["schemas"]["KevSiteActs"] | null;
+        };
         /** KevDownload */
         KevDownload: {
             /** Checked At */
@@ -20739,6 +20775,29 @@ export interface components {
             /** Source */
             source: string;
         };
+        /** KevHunts */
+        KevHunts: {
+            /**
+             * Disproven
+             * @default 0
+             */
+            disproven: number;
+            /**
+             * Handed Off
+             * @default 0
+             */
+            handed_off: number;
+            /**
+             * Inconclusive
+             * @default 0
+             */
+            inconclusive: number;
+            /**
+             * Proven
+             * @default 0
+             */
+            proven: number;
+        };
         /**
          * KevHuntsPanel
          * @description The setting and what bears on it. ``pairs`` carries CVE and host names, so it
@@ -20791,6 +20850,15 @@ export interface components {
             /** State */
             state: string;
         };
+        /** KevPerCatalog */
+        KevPerCatalog: {
+            /** Catalogs */
+            catalogs: components["schemas"]["KevCatalogWorth"][];
+            /** Hunts Line */
+            hunts_line?: string | null;
+            /** Rules Line */
+            rules_line?: string | null;
+        };
         /** KevRankedEntry */
         KevRankedEntry: {
             /** Cve */
@@ -20819,6 +20887,37 @@ export interface components {
             score: number;
             /** Short Name */
             short_name: string;
+        };
+        /** KevRules */
+        KevRules: {
+            /**
+             * Drafted
+             * @default 0
+             */
+            drafted: number;
+            /**
+             * Live
+             * @default 0
+             */
+            live: number;
+        };
+        /** KevSiteActs */
+        KevSiteActs: {
+            /**
+             * Adds By Agents
+             * @default 0
+             */
+            adds_by_agents: number;
+            /**
+             * Adds By People
+             * @default 0
+             */
+            adds_by_people: number;
+            /**
+             * Removals
+             * @default 0
+             */
+            removals: number;
         };
         /** KevSourceList */
         KevSourceList: {
@@ -41872,6 +41971,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_kev_per-catalog": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevPerCatalog"];
                 };
             };
             /** @description Validation Error */
