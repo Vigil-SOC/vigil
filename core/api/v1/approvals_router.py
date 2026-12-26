@@ -10,7 +10,7 @@ own ID at once (#5059); Release or Enable on an executed one undoes it (#5060).
 import asyncio
 import logging
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -731,6 +731,57 @@ class NeedsYouItem(BaseModel):
 NeedsYouReadyToClose.model_rebuild()
 
 
+class ContainmentCase(BaseModel):
+    case_id: str
+    title: Optional[str] = None
+    closed: bool = False
+    deleted: bool = Field(default=False, description="The case no longer exists.")
+
+
+class ContainmentRow(BaseModel):
+    action_id: str
+    kind: str
+    target: Optional[str] = None
+    cases: List[ContainmentCase] = Field(
+        description="Empty when the act has no case link."
+    )
+    executed_at: Optional[str] = None
+    permitted_by: Optional[str] = Field(
+        default=None, description="What permitted it; ``not recorded`` where absent."
+    )
+    state: str = Field(description="``standing_of``'s state: in_force, cant_tell, ...")
+    words: str = Field(
+        description="``standing_of``'s words, as the case page shows them."
+    )
+    confirmed_at: Optional[str] = Field(
+        default=None, description="``in_force.at``: when Vigil last confirmed it."
+    )
+    until: Optional[str] = Field(default=None, description="``parameters.until``.")
+    run_by: Optional[str] = Field(
+        default=None,
+        description="``execution_result.run_by``, as a case page shows it.",
+    )
+    by: Literal["alone", "person", "local_account", "unrecorded"] = Field(
+        description="alone: the ceiling or a run's direct call. local_account: dev mode's account (a person)."
+    )
+
+
+class ContainmentListResponse(BaseModel):
+    rows: List[ContainmentRow]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    left_out: int = Field(
+        description="Rows left out because the caller may not read their case."
+    )
+    counts: Dict[str, int] = Field(
+        description="in_force: in_force and cant_tell. alone: alone, person and unrecorded."
+    )
+    since: Optional[datetime] = None
+    until: Optional[datetime] = None
+
+
 class NeedsYouResponse(BaseModel):
     count: int
     items: List[NeedsYouItem] = Field(default_factory=list)
@@ -923,6 +974,77 @@ async def list_needs_you(
         getattr(current_user, "principal_id", None) or current_user.user_id,
     )
     await _know_approvals(request, found["items"] + nested)
+    return found
+
+
+# Versioned, not frozen: the contract snapshot skips x-vigil-beta.
+@router.get(
+    "/approvals/containments",
+    response_model=ContainmentListResponse,
+    openapi_extra={"x-vigil-beta": True},
+)
+@covered(hides=True)
+async def list_containments(
+    request: Request,
+    which: Literal["in_force", "alone"] = Query(
+        default="in_force",
+        alias="list",
+        description=(
+            "in_force: containment in force across cases, closed cases included, "
+            "with no period. alone: containment carried out in the period."
+        ),
+    ),
+    state: Literal["in_force", "cant_tell"] = Query(
+        default="in_force",
+        description="in_force list: those Vigil last confirmed, or those it can't tell.",
+    ),
+    who: Literal["alone", "person", "unrecorded"] = Query(
+        default="alone",
+        description="alone list: Vigil alone (the ceiling or a run's direct call), a person ran it (dev mode's local account included), or the row does not say.",
+    ),
+    period: Optional[Literal["24h", "7d", "30d"]] = Query(
+        default=None, description="alone list: back from now, default 7 days."
+    ),
+    since: Optional[date] = None,
+    until: Optional[date] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    """One row per containment, from the approval rows' own readings (#7184).
+
+    Whether an act holds is ``standing_of``'s answer; nothing is asked of a vendor.
+    The ``alone`` list goes by ``executed_at`` in ``period`` or ``since``..``until``
+    (UTC dates). Restricted cases' rows are left out and counted in ``left_out``.
+    A database failure is an error, never an empty list. No figure by person.
+    """
+    from core.cases.disagreements import period_bounds
+    from core.response.containment_list import listing
+
+    def day(value: Optional[date]) -> Optional[datetime]:
+        return value and datetime(
+            value.year, value.month, value.day, tzinfo=timezone.utc
+        )
+
+    start = end = None
+    if which == "alone":
+        start, end = period_bounds(period, day(since), day(until))
+    found = await asyncio.to_thread(
+        listing,
+        which,
+        state=state,
+        who=who,
+        start=start,
+        end=end,
+        limit=limit,
+        offset=offset,
+    )
+    await _know_approvals(
+        request,
+        [
+            {"parameters": {"case_ids": [c["case_id"] for c in r["cases"]]}}
+            for r in found["rows"]
+        ],
+    )
     return found
 
 
