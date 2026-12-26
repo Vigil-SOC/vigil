@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { casesApi } from '../../services/api'
+import { casesApi, type NeedsYouItem } from '../../services/api'
 import { FALSE_POSITIVE_CAUSES, type FalsePositiveCause } from '../../shared/falsePositiveCause'
 import { Popup, Select } from '../../shared/ui'
+import { FailedStepControls } from '../../shared/FailedStepControls'
 import { inputCls } from './CaseSections'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, type CaseConflict } from './CaseConflicts'
@@ -75,7 +76,7 @@ function DispositionText({ text }: { text: string }) {
   return <div className="closure-dispositions">{parts}</div>
 }
 
-type Unsettled = Schema<'UnsettledItem'> & { run_id?: string; action_id?: string }
+type Unsettled = Schema<'UnsettledItem'> & { run_id?: string; action_id?: string; run_again_id?: string | null; run_again_via?: string | null }
 
 /** What a close now would record and go over, from one read (#7151): the disposition text,
  *  the open work (`close_check.unsettled` on the server) and its fingerprint, which a person's
@@ -86,6 +87,8 @@ const UNREAD: ClosePreview = { text: '', unsettled: [], fingerprint: '', closedO
 
 export function useClosePreview(caseId: string, active: boolean) {
   const [preview, setPreview] = useState<ClosePreview | null>(null)
+  // Bumped to read the list again, without blanking it, after a step is answered.
+  const [again, setAgain] = useState(0)
   useEffect(() => {
     if (!active || !caseId) {
       setPreview(null)
@@ -98,8 +101,8 @@ export function useClosePreview(caseId: string, active: boolean) {
       })
       .catch(() => { if (!cancelled) setPreview(UNREAD) })
     return () => { cancelled = true }
-  }, [caseId, active])
-  return [preview, setPreview] as const
+  }, [caseId, active, again])
+  return [preview, setPreview, () => setAgain((n) => n + 1)] as const
 }
 
 /** The open work as it is now, from a 409 refusing a person's close: a run or step appeared after they looked. */
@@ -113,11 +116,17 @@ export function unsettledMoved(error: unknown): { unsettled: Unsettled[]; finger
 /** The fingerprint a person's close sends, so a run or step started since is caught. */
 export const seenUnsettled = (preview: ClosePreview | null) => (preview?.fingerprint ? { unsettled_fingerprint: preview.fingerprint } : {})
 
+/** A close's failed step as the controls read it: the controls show only to people who may decide (they check). */
+const failedStepItem = (item: Unsettled) => ({
+  kind: 'failed_step', source_id: item.action_id, title: '', reason: item.reason, created_at: '', reversibility: 'reversible',
+  run_again_id: item.run_again_id, run_again_via: item.run_again_via, can_decide: true, closed_case: false,
+}) as NeedsYouItem
+
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** What a close goes over, each item in the server's words, whatever its kind; a run links to where it is
- *  stopped and a step to where it is answered. `moved`: a close was refused because the list changed. */
-export function UnsettledList({ preview, caseId, moved = false }: { preview: ClosePreview | null; caseId: string; moved?: boolean }) {
+ *  stopped, a step to where it is answered, and a failed step is answered here. `moved`: a close was refused because the list changed. */
+export function UnsettledList({ preview, caseId, moved = false, onChanged }: { preview: ClosePreview | null; caseId: string; moved?: boolean; onChanged: () => void }) {
   // Tailwind, not the case page's classes: the close dialog renders outside it.
   const note = 'm-0 text-[12px] leading-[1.45] text-tx-2 [overflow-wrap:anywhere]'
   if (!preview) return <p className={note}>Checking what is still open on the case…</p>
@@ -142,12 +151,17 @@ export function UnsettledList({ preview, caseId, moved = false }: { preview: Clo
           <li key={`${item.kind}-${item.run_id ?? item.action_id ?? i}`} className={note} style={item.kind === 'unchecked' ? { color: 'var(--high)' } : undefined}>
             {item.kind === 'unchecked' ? `Couldn’t check: ${item.reason}` : sentence(item.reason)}
             {item.run_id && <> · <Link className={link} to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>Open run</Link></>}
-            {item.action_id && <> · <Link className={link} to={`/cases?case=${encodeURIComponent(caseId)}`}>Answer on the case</Link></>}
+            {item.kind === 'step' && item.action_id && <> · <Link className={link} to={`/cases?case=${encodeURIComponent(caseId)}`}>Answer on the case</Link></>}
+            {item.kind === 'failed_step' && item.action_id && !item.action_id.startsWith('demo-') && (
+              <div className="mt-1.5 mb-1.5 flex min-w-0 flex-wrap items-start gap-2 empty:hidden [&_form]:flex [&_form]:w-full [&_form]:flex-col [&_form]:items-start [&_form]:gap-1.5 [&_label]:text-[12px] [&_textarea]:w-full">
+                <FailedStepControls item={failedStepItem(item)} variant="case" onChanged={onChanged} />
+              </div>
+            )}
           </li>
         ))}
       </ul>
       <span className="text-[11.5px] leading-[1.45] text-tx-3">
-        Settle them first, or close over them: live runs stop, proposed steps become Not taken by the closer, and the Record lists what the close went over.
+        Settle them first, or close over them: live runs stop, proposed steps become Not taken by the closer, a failed step stays as it is, and the Record lists what the close went over.
       </span>
     </div>
   )
@@ -256,7 +270,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [conflicts, setConflicts] = useState<CaseConflict[]>([])
-  const [preview, setPreview] = useClosePreview(id, open)
+  const [preview, setPreview, reread] = useClosePreview(id, open)
   const [workMoved, setWorkMoved] = useState(false)
 
   useEffect(() => {
@@ -320,7 +334,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
             An agent’s challenge to {categoryLabel(standing) || 'the conclusion'} is open. Closing answers it: Keep if you choose {categoryLabel(standing) || 'the same conclusion'}, Change if you choose another. Say why in the reason.
           </p>
         )}
-        {open && <UnsettledList preview={preview} caseId={id} moved={workMoved} />}
+        {open && <UnsettledList preview={preview} caseId={id} moved={workMoved} onChanged={reread} />}
         {conflicts.length > 0 && (
           <CaseConflicts conflicts={conflicts} lead="This case changed after you looked. Nothing was saved, and what you typed is still here.">
             <button className="btn" onClick={() => void submit(false)} disabled={busy}>Go ahead anyway</button>
@@ -445,7 +459,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
   const was = categoryLabel(challenge.stood_category) || categoryLabel(standing) || 'the conclusion'
   // Every answer that closes, or re-closes a closed case with a new conclusion, stops the case's runs.
   const closes = (mode === 'keep' && !closed) || (mode === 'change' && close)
-  const [preview] = useClosePreview(caseId, closes)
+  const [preview, , reread] = useClosePreview(caseId, closes)
 
   const reset = () => { setMode(null); setReason(''); setCategory(''); setClose(true); setErr('') }
 
@@ -565,7 +579,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
               <label><input type="radio" checked={!close} onChange={() => setClose(false)} disabled={busy} /> {closed ? 'Reopen it, the new conclusion standing' : 'Keep working: it stays open, the new conclusion standing'}</label>
             </fieldset>
           )}
-          {closes && <UnsettledList preview={preview} caseId={caseId} />}
+          {closes && <UnsettledList preview={preview} caseId={caseId} onChanged={reread} />}
           {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
           <div className="case-actions challenge-buttons">
             <button type="button" className="btn ghost" onClick={reset} disabled={busy}>Cancel</button>

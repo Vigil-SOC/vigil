@@ -3475,6 +3475,17 @@
       "CaseJiraTicket": {
         "description": "One Jira issue of the case, as Vigil last read it (#6942). The resolution\nis null while the issue is unresolved or after a reopen.",
         "properties": {
+          "from_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Case Id"
+          },
           "kept_open": {
             "anyOf": [
               {
@@ -3499,6 +3510,17 @@
               }
             ],
             "title": "Last Read"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
           },
           "resolution": {
             "anyOf": [
@@ -8426,6 +8448,18 @@
       },
       "NeedsYouJiraIssue": {
         "properties": {
+          "from_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case a ticket moved here by a merge was first on.",
+            "title": "From Case Id"
+          },
           "kept_open": {
             "anyOf": [
               {
@@ -8452,6 +8486,18 @@
               }
             ],
             "title": "Last Read"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a merge moved the ticket here.",
+            "title": "Merged At"
           },
           "resolution": {
             "anyOf": [
@@ -8680,6 +8726,7 @@
             "enum": [
               "run",
               "step",
+              "failed_step",
               "alerts",
               "keep_open",
               "unchecked"
@@ -8702,6 +8749,28 @@
             "title": "Reason",
             "type": "string"
           },
+          "run_again_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Again Id"
+          },
+          "run_again_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Again Via"
+          },
           "run_id": {
             "anyOf": [
               {
@@ -8723,6 +8792,17 @@
               }
             ],
             "title": "Status"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
           }
         },
         "required": [

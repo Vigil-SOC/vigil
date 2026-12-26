@@ -3,7 +3,8 @@
 One check for every close that asks it: an agent's close waits on what it
 returns, the Jira prepared close lists it. Each item has a ``kind`` and a
 ``reason``; a part that could not be read is an ``unchecked`` item, never
-settled. Containment (#7194) and failed steps (#7190) join as their own kinds.
+settled. Containment (#7194) joins as its own kind; a failed step nobody dealt
+with (#7190) is one already.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 RUN = "run"
 STEP = "step"
+FAILED_STEP = "failed_step"
 ALERTS = "alerts"
 KEEP_OPEN = "keep_open"
 UNCHECKED = "unchecked"
@@ -40,6 +42,7 @@ def unsettled(
     parts: List[tuple[str, Callable[[], List[Dict[str, Any]]]]] = [
         ("live runs", lambda: _runs(case_id, closing_run)),
         ("steps", lambda: _steps(case_id)),
+        ("failed steps", lambda: _failed_steps(case_id)),
         ("unread alerts", lambda: _alerts(case_id, closing_run)),
     ]
     if agent:
@@ -56,7 +59,9 @@ def unsettled(
                     "reason": f"the {part} couldn't be checked",
                 }
             )
-    return items
+    # One item per action: an interrupted act is also an accepted step.
+    failed = {i["action_id"] for i in items if i["kind"] == FAILED_STEP}
+    return [i for i in items if not (i["kind"] == STEP and i["action_id"] in failed)]
 
 
 def said(items: List[Dict[str, Any]]) -> str:
@@ -207,6 +212,52 @@ def _steps(case_id: str) -> List[Dict[str, Any]]:
     return items
 
 
+def _failed_steps(case_id: str) -> List[Dict[str, Any]]:
+    """Steps waiting on a person with no answer standing (``step_trigger``, the
+    rule Needs you uses) on the case. One that another open case also names is
+    left to that case. A closer's close over it does not answer it."""
+    from core.cases.agent_closure import service_session
+    from core.response.approval_service import (
+        _case_ids_for_action,
+        _case_lookups,
+        _step_reason,
+        run_again,
+        waiting_steps,
+    )
+    from core.storage.models import Case
+    from core.time import utcnow
+
+    with service_session() as session:
+        found = waiting_steps(session, utcnow())
+        lookups = _case_lookups([a for a, _ in found], session)[:3]
+        named = {a.action_id: _case_ids_for_action(a, *lookups) for a, _ in found}
+        others = {c for cases in named.values() if case_id in cases for c in cases}
+        open_ = {
+            c
+            for (c,) in session.query(Case.case_id).filter(
+                Case.case_id.in_(others - {case_id}), Case.status != "closed"
+            )
+        }
+    items = []
+    for action, trigger in found:
+        cases = named[action.action_id]
+        if case_id not in cases or any(c in open_ for c in cases if c != case_id):
+            continue
+        again, via = run_again(action, trigger["why"])
+        items.append(
+            {
+                "kind": FAILED_STEP,
+                "action_id": action.action_id,
+                "step": trigger["why"],
+                "run_again_id": again,
+                "run_again_via": via,
+                "reason": f"{action.title}: "
+                + _step_reason(action, trigger["why"], trigger["since"]),
+            }
+        )
+    return items
+
+
 def _alerts(case_id: str, closing_run: Optional[str]) -> List[Dict[str, Any]]:
     from core.cases.agent_closure import service_session
     from core.cases.case_records_service import unread_alerts
@@ -231,8 +282,16 @@ def _alerts_item(ids: List[str]) -> List[Dict[str, Any]]:
 
 def demo_unsettled(case: Dict[str, Any]) -> List[Dict[str, Any]]:
     """A sample case's list: demo data keeps no runs or steps, so no run has
-    read its alerts."""
-    return _alerts_item(list(case.get("finding_ids") or []))
+    read its alerts. The case with a held close also lists a sample failed step."""
+    from core.findings.demo_reads import demo_failed_step, held_case_id, load_demo
+
+    items = _alerts_item(list(case.get("finding_ids") or []))
+    if case.get("status") != "closed" and held_case_id(load_demo()[1]) == case.get(
+        "case_id"
+    ):
+        step = demo_failed_step(case["case_id"])
+        items.insert(0, {**step, "reason": f"{step['title']}: {step['reason']}"})
+    return items
 
 
 def kept_open_at(case_id: str) -> Optional[datetime]:

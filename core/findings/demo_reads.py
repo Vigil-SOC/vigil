@@ -701,6 +701,41 @@ def demo_jira(cases: list[dict]) -> Optional[tuple[str, dict]]:
     }
 
 
+def _open_case_ids(cases: list[dict]) -> list[str]:
+    """The open sample cases' ids, oldest first."""
+    return [
+        c["case_id"]
+        for c in sorted(
+            (
+                c
+                for c in cases
+                if c.get("status") != _CLOSED and isinstance(c.get("case_id"), str)
+            ),
+            key=lambda c: (
+                parse_utc(c.get("created_at")) or datetime.max,
+                c["case_id"],
+            ),
+        )
+    ]
+
+
+def held_case_id(cases: list[dict]) -> Optional[str]:
+    """The sample case whose close is held, with a Ready to close item (#7152)."""
+    ids = _open_case_ids(cases)
+    return ids[2] if len(ids) > 2 else None
+
+
+def demo_failed_step(case_id: str) -> dict:
+    """The sample failed step (#7190): the sample's own, no row behind it."""
+    return {
+        "kind": "failed_step",
+        "step": "failed",
+        "action_id": f"demo-step-{case_id}",
+        "title": "Disable account j.rivera",
+        "reason": "Failed: the identity provider answered 503 and the account is still active",
+    }
+
+
 def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
     """Non-closed demo cases, oldest first. Home opens the case; nothing is approved."""
     wanted = _text(case_id)
@@ -753,20 +788,7 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
             )
     # The next open case, oldest first, is a containment left in force with no end
     # time, due for review (#7015): shown with no answer, as demo mode carries out nothing.
-    open_ids = [
-        c["case_id"]
-        for c in sorted(
-            (
-                c
-                for c in cases
-                if c.get("status") != _CLOSED and isinstance(c.get("case_id"), str)
-            ),
-            key=lambda c: (
-                parse_utc(c.get("created_at")) or datetime.max,
-                c["case_id"],
-            ),
-        )
-    ]
+    open_ids = _open_case_ids(cases)
     for item in items:
         if len(open_ids) > 1 and item["case_id"] == open_ids[1]:
             item.update(
@@ -791,10 +813,11 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
     for item in items:
         if len(open_ids) > 2 and item["case_id"] == open_ids[2]:
             step = "Reset password for j.rivera (person) is proposed"
+            failed = demo_failed_step(item["case_id"])
             item.update(
                 group="ready_to_close",
                 reason="Ready to close: the investigation concluded benign. "
-                f"Waiting on you for: {step}",
+                f"Waiting on you for: {step}; {failed['title']}: {failed['reason']}",
                 ready_to_close={
                     "run_id": f"demo-run-{item['case_id']}",
                     "disposition": "benign",
@@ -802,7 +825,10 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "summary": "The sign-ins came from the user's new laptop on the "
                     "corporate VPN: the device is enrolled and the MFA prompts match.",
                     "held_at": item["created_at"] or None,
-                    "person": [{"kind": "step", "status": "pending", "reason": step}],
+                    "person": [
+                        {"kind": "step", "status": "pending", "reason": step},
+                        {**failed, "reason": f"{failed['title']}: {failed['reason']}"},
+                    ],
                     "vigil": [
                         {
                             "kind": "alerts",
@@ -818,25 +844,28 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "can_keep_open": False,
                 },
             )
-    if items:
+    def failed_item(case: dict) -> dict:
+        step = demo_failed_step(case["case_id"])
+        return {
+            **{k: v for k, v in step.items() if k != "action_id"},
+            "source_id": step["action_id"],
+            "created_at": case["created_at"],
+            "reversibility": "reversible",
+            "case_id": case["case_id"],
+            "case_ids": [case["case_id"]],
+            "case_title": case.get("case_title") or case.get("title"),
+            "run_id": None,
+            "closed_case": False,
+        }
+
+    held = held_case_id(cases)
+    # The held close's failed step is answered inside its Ready to close.
+    for item in items:
+        if item["case_id"] == held and item.get("ready_to_close"):
+            item["ready_to_close"]["steps"] = [failed_item(item)]
+    if items and items[-1]["case_id"] != held:
         # One failed step, on the newest open case: the sample's own, no row behind it.
-        case = items[-1]
-        items.append(
-            {
-                "kind": "failed_step",
-                "step": "failed",
-                "source_id": f"demo-step-{case['case_id']}",
-                "title": "Disable account j.rivera",
-                "reason": "Failed: the identity provider answered 503 and the account is still active",
-                "created_at": case["created_at"],
-                "reversibility": "reversible",
-                "case_id": case["case_id"],
-                "case_ids": [case["case_id"]],
-                "case_title": case.get("case_title") or case.get("title"),
-                "run_id": None,
-                "closed_case": False,
-            }
-        )
+        items.append(failed_item(items[-1]))
     # The closed case in question from a linked case, until answered (#7172).
     pair = demo_question(cases)
     question = pair and demo_challenge(pair[0]["case_id"], cases)
