@@ -65,6 +65,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     EMULATION,
     # The tests an emulator holds for a technique (#6787): a read, never an emulator.
     "emulation_tests",
+    # What a CVE is, from a vulnerability database (#7371): data about the flaw.
+    "vulnerability_record",
 )
 BINDABLE: Tuple[str, ...] = CAPABILITY_NAMES
 
@@ -734,20 +736,21 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         "at",
         "traffic",
         "controls",
+        "vulnerability",
     }
     if unknown:
         raise InvalidBinding(
             f"the fact read has {sorted(unknown)[0]!r}; "
-            "label, kinds, list, grants, links, at, traffic or controls"
+            "label, kinds, list, grants, links, at, traffic, controls or vulnerability"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
         raise InvalidBinding("the fact read needs a label, how the prompt names it")
     kinds = raw.get("kinds")
-    # A fact read with an at (#6473), traffic (#6516) or controls (#6709) part
-    # needs no kinds.
+    # A fact read with an at (#6473), traffic (#6516), controls (#6709) or
+    # vulnerability (#7371) part needs no kinds.
     if kinds in (None, {}) and any(
-        raw.get(p) is not None for p in ("at", "traffic", "controls")
+        raw.get(p) is not None for p in ("at", "traffic", "controls", "vulnerability")
     ):
         kinds = {}
     elif not isinstance(kinds, dict) or not kinds:
@@ -770,6 +773,8 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         read["traffic"] = _fact_traffic(raw["traffic"])
     if raw.get("controls") is not None:
         read["controls"] = _fact_controls(raw["controls"])
+    if raw.get("vulnerability") is not None:
+        read["vulnerability"] = _fact_vulnerability(raw["vulnerability"])
     grants = raw.get("grants")
     if grants is not None:
         # The fields that are grants (#5806): labels some call already declares.
@@ -1089,6 +1094,29 @@ def _fact_controls(raw: Any) -> Dict[str, Any]:
                 f"{where} names {text!r}, and entity facts never stores {word}"
             )
     return out
+
+
+def _fact_vulnerability(raw: Any) -> Dict[str, Any]:
+    """The vulnerability record part (#7371): what one CVE is. {calls:
+    [fact call], unverified?}; each call is a ``kinds`` call whose {value} is
+    the CVE ID. unverified is the line every answer of the tool carries until a
+    run against a real database passes."""
+    where = "vulnerability"
+    if not isinstance(raw, dict) or set(raw) - {"calls", "unverified"}:
+        raise InvalidBinding(f"{where} is an object: calls, unverified")
+    calls = raw.get("calls")
+    if not isinstance(calls, list) or not calls:
+        raise InvalidBinding(f"{where} needs calls: one or more fact calls")
+    out = [_fact_call(c, f"{where}.calls[{i}]") for i, c in enumerate(calls)]
+    for i, call in enumerate(out):
+        if "{value}" not in json.dumps(call["args"]):
+            raise InvalidBinding(f"{where}.calls[{i}].args must fill {{value}}")
+    unverified = raw.get("unverified")
+    if unverified is not None and (
+        not isinstance(unverified, str) or not unverified.strip()
+    ):
+        raise InvalidBinding(f"{where}.unverified is the line its answers carry")
+    return {"calls": out, "unverified": unverified.strip() if unverified else None}
 
 
 def controls_args(
@@ -1427,6 +1455,7 @@ def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     calls += traffic.get("first", []) + traffic.get("second", [])
     controls = facts.get("controls") or {}
     calls += [controls[c] for c in ("list", "one") if controls.get(c)]
+    calls += (facts.get("vulnerability") or {}).get("calls", [])
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 

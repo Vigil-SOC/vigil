@@ -205,6 +205,32 @@ opencti:
   opencti_search_entities: intel_entities
   opencti_get_related: intel_relationships
 
+# What a CVE is (#7371), from the operator's Vulnerability-Lookup through their
+# VulnMCP. Data about the flaw only. Never kev.in_kev: VulnMCP answers false when
+# its own KEV read fails, so with_kev is off. id and link are left out: VulnMCP
+# fills both for a CVE the database does not know. Read against the public
+# vulnerability.circl.lu (#7371). create_sighting and every other VulnMCP tool
+# are bound to nothing.
+vulnmcp:
+  get_vulnerability:
+    capability: vulnerability_record
+    facts:
+      label: Vulnerability-Lookup
+      vulnerability:
+        calls:
+          - args: {vulnerability_id: "{value}", with_kev: false}
+            fields:
+              title: title
+              description: description
+              affected products: affected_products
+              CVSS score: {path: cvss, each: score}
+              CVSS severity: {path: cvss, each: severity}
+              CVSS version: {path: cvss, each: version}
+              weaknesses: cwes
+              references: references
+              published: dates.datePublished
+              updated: dates.dateUpdated
+
 # Account reads; aad_disable_user carries disable_user and answers nothing;
 # aad_revoke_grant carries revoke_grant.
 # A fact read (docs/entity-facts.md) is how entity facts reads a bound tool, and
