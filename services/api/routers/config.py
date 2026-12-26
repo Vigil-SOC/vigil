@@ -102,7 +102,7 @@ from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.integrations.opensearch.descriptor import field_refusal as opensearch_refusal
 from core.integrations.opensearch.descriptor import unread_secrets
-from core.integrations.pagerduty.page import paging_ready
+from core.integrations.pagerduty.ready import paging_ready
 from core.integrations.readiness import evaluate
 from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS

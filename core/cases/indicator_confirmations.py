@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from core.auth.hidden_author import hidden_flag
 from core.cases import case_trail
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.cases.opencti_send import write_as
@@ -132,6 +133,7 @@ def _trail(session, action: str, row: CaseIndicatorConfirmation, by: str) -> Non
             "source": row.source,
             "indicator_type": row.indicator_type,
             "by_kind": row.confirmed_by_kind,
+            **hidden_flag(session),
         },
     )
 

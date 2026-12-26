@@ -13,9 +13,10 @@ import {
 import { useAuth } from '../../contexts/AuthContext'
 import { ENTITIES_CLEAR } from '../../shell/landing'
 import { HIDDEN_IDENTITY_ROUTES, ROUTE_PERMISSIONS } from '../../services/generated/permissions.generated'
-import { directoryPushesApi, signInsApi } from '../../services/api'
+import { directoryPushesApi, hiddenIdentitiesApi, signInsApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { AUDIT_TO_MACHINE, ROLES_LEFT_OUT, useFailText } from './refusals'
+import { SHARED_CHANNELS_OFF } from './HiddenIdentitiesCard'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
 import DirectoryPushesCard from './DirectoryPushesCard'
@@ -869,6 +870,14 @@ function RolesCard({
   const [deleting, setDeleting] = useState(false)
   const { hasPermission, can } = useAuth()
   const failText = useFailText()
+  // false only once read: a caller who may not read the setting sees no line
+  const [sharedHidden, setSharedHidden] = useState<boolean | null>(null)
+  useEffect(() => {
+    hiddenIdentitiesApi
+      .getSharedChannels()
+      .then((res) => setSharedHidden(res.data.enabled))
+      .catch(() => setSharedHidden(null))
+  }, [])
   // Copy opens the create form. A custom role is changed only by someone holding all it grants.
   const canManage = can('post /api/users/roles')
   const custom = (r: Role) => r.kind !== 'builtin' && !r.reserved && covers(r.role_id)
@@ -986,6 +995,12 @@ function RolesCard({
         )
       }
     >
+      {sharedHidden === false && roles.some((r) => !r.permissions[ENTITIES_CLEAR]) && (
+        <div className="settings-banner info items-start mb-3">
+          <Icon name="info" size={14} />
+          <span className="min-w-0">{SHARED_CHANNELS_OFF} Switch on Hide identities in shared channels in Settings › System.</span>
+        </div>
+      )}
       {!canManage && <p className="text-xs text-tx-3 mb-3">Creating or changing roles needs access to manage roles.</p>}
       {meta.nobody_can_manage_roles && (
         <div className="settings-banner err mb-3">

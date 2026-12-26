@@ -1,12 +1,12 @@
 """A role an admin marks as a wall display (#7119).
 
-Chains after ``0217_audit_trail_refused_index``.
+Chains after ``0218_shared_channel_hiding``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0218_role_display"
-down_revision = "0217_audit_trail_refused_index"
+revision = "0219_role_display"
+down_revision = "0218_shared_channel_hiding"
 
 
 def upgrade() -> None:

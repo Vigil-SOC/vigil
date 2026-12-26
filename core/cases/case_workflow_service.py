@@ -368,7 +368,7 @@ def _carry_leftovers(
             target.assignee = new
             # Told as for any assignment, after the commit. No case.assign or
             # assignee update entry: the carried owner took no alarm.
-            note_owner(session, case_id=target_id, previous=None, new=new)
+            note_owner(session, case_id=target_id, previous=None, new=new, audit=False)
             case_alarm.on_owner_change(session, target_id, None, new)
             activity["description"] += f"; {new} took the case from {source_id}"
         elif owner.get("reason"):

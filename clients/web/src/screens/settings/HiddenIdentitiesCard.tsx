@@ -3,9 +3,14 @@ import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, SettingsCard, ToggleRow } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
-import api from '../../services/api'
+import api, { hiddenIdentitiesApi } from '../../services/api'
+import { errorText } from '../../shared/errorText'
 import { stepUpDetailOf } from '../../services/stepUp'
 import type { SectionProps } from './types'
+
+/** Said to admins while the setting is off and a role hides identities (#7122). */
+export const SHARED_CHANNELS_OFF =
+  'Identities are not hidden in what Vigil sends to Slack, Teams, PagerDuty and Jira, so people there see what a role without entities.clear does not.'
 
 interface Reading {
   sampled_findings: number
@@ -24,6 +29,7 @@ interface Reading {
 export default function HiddenIdentitiesCard({ notify }: SectionProps) {
   const { can } = useAuth()
   const canSave = can('put /api/hidden-identities/settings')
+  const canEditShared = can('put /api/hidden-identities/shared-channels')
   const canReadSettings = can('get /api/hidden-identities/settings')
   const canReadAddresses = can('get /api/hidden-identities/address-reading')
   const [changedAt, setChangedAt] = useState<string | null | undefined>(undefined)
@@ -33,6 +39,31 @@ export default function HiddenIdentitiesCard({ notify }: SectionProps) {
   const [reading, setReading] = useState<Reading | null>(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [sharedChannels, setSharedChannels] = useState<boolean | null>(null)
+  const [sharedFailed, setSharedFailed] = useState<string | null>(null)
+  const [sharedBusy, setSharedBusy] = useState(false)
+
+  const loadShared = useCallback(() => {
+    setSharedFailed(null)
+    hiddenIdentitiesApi
+      .getSharedChannels()
+      .then((res) => setSharedChannels(res.data.enabled))
+      .catch((e) => setSharedFailed(errorText(e, 'Could not load the setting.')))
+  }, [])
+  useEffect(loadShared, [loadShared])
+
+  const changeShared = async (on: boolean) => {
+    setSharedBusy(true)
+    try {
+      const res = await hiddenIdentitiesApi.setSharedChannels(on)
+      setSharedChannels(res.data.enabled)
+      notify('ok', `Hide identities in shared channels switched ${on ? 'on' : 'off'}.`)
+    } catch (e) {
+      notify('err', errorText(e, 'The setting was not saved.'))
+    } finally {
+      setSharedBusy(false)
+    }
+  }
 
   const loadPseudonyms = useCallback(() => {
     api
@@ -107,7 +138,26 @@ export default function HiddenIdentitiesCard({ notify }: SectionProps) {
         )
       }
     >
+      {sharedFailed && (
+        <div className="settings-banner err mb-3" role="alert">
+          <Icon name="alert" size={14} />
+          <span>{sharedFailed}</span>
+        </div>
+      )}
+      {sharedChannels === false && (
+        <div className="settings-banner info items-start mb-3">
+          <Icon name="info" size={14} />
+          <span className="min-w-0">{SHARED_CHANNELS_OFF}</span>
+        </div>
+      )}
       <div className="flex flex-col gap-5 max-w-[640px]">
+        <ToggleRow
+          label="Hide identities in shared channels"
+          hint="Case notices to Slack and Teams, Ask Vigil answers in a case thread, PagerDuty pages for proposed containment and Jira exports show pseudonyms in place of real users, hosts, email addresses and internal IP addresses. A message that can’t be checked is not sent; a PagerDuty page then goes out with no case detail. Agent tools that post to Slack or Teams are not changed. On for new installs; an upgraded install keeps it off until an admin switches it on."
+          checked={sharedChannels === true}
+          disabled={sharedBusy || sharedChannels === null || !canEditShared}
+          onChange={changeShared}
+        />
         <p className="text-sm text-tx-2 m-0">
           {changedAt === undefined
             ? 'Loading…'

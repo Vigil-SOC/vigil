@@ -38,6 +38,8 @@ WATCHER_ADD = "case.watcher.add"
 WATCHER_REMOVE = "case.watcher.remove"
 ESCALATE = "case.escalate"
 MOVE = "case.move"
+# A person who cannot read real values handed the case on, or handed it back (#7125).
+ESCALATION = "case.escalation"
 CLAIM = "case.claim"
 # A handed-over case's new owner said they have it; its hander told it is overdue (#6750).
 ACKNOWLEDGE = "case.acknowledge"
