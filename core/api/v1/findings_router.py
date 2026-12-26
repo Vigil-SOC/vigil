@@ -301,14 +301,18 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _demo_filter(page: List[Dict[str, Any]], filters: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _demo_filter(
+    page: List[Dict[str, Any]], filters: Dict[str, Any]
+) -> List[Dict[str, Any]]:
     """The filters and sort the demo data service ignores (it has no excluded IPs)."""
     low, high = filters["timestamp_start"], filters["timestamp_end"]
     terms = (filters["search_query"] or "").replace(",", " ").lower().split()
     severity, source = filters["severity"], filters["data_source"]
 
     def match(f: Dict[str, Any]) -> bool:
-        when = _utc(datetime.fromisoformat(f["timestamp"])) if f.get("timestamp") else None
+        when = (
+            _utc(datetime.fromisoformat(f["timestamp"])) if f.get("timestamp") else None
+        )
         text = f"{f.get('finding_id')} {f.get('description')} {f.get('entity_context')}".lower()
         return (
             (not severity or (f.get("severity") or "").lower() == severity.lower())

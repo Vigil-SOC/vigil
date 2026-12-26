@@ -115,14 +115,22 @@ def _first(entity: dict, key: str) -> str:
 def _text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+    return (
+        str(int(value))
+        if isinstance(value, float) and value.is_integer()
+        else str(value)
+    )
 
 
 def _extras(entity: dict) -> dict[str, str]:
     """The entity fields with no column of their own, each as one cell's text."""
     out: dict[str, str] = {}
     for key, value in entity.items():
-        if key in ("hostnames", "usernames") or value is None or isinstance(value, dict):
+        if (
+            key in ("hostnames", "usernames")
+            or value is None
+            or isinstance(value, dict)
+        ):
             continue
         if isinstance(value, list):
             text = ", ".join(_text(v) for v in value if v not in (None, "", 0, False))
@@ -186,7 +194,14 @@ def findings_csv(findings: list[dict], hidden: bool = False) -> str:
     """``findings`` as API dicts carrying their state (``terminal_state``, ``case_id``).
     ``hidden``: the reply edge will hide this text, so every cell is quoted (a
     pseudonym holds commas) and a too-short host or user is masked here."""
-    extras = [_extras(f["entity_context"]) if isinstance(f.get("entity_context"), dict) else {} for f in findings]
+    extras = [
+        (
+            _extras(f["entity_context"])
+            if isinstance(f.get("entity_context"), dict)
+            else {}
+        )
+        for f in findings
+    ]
     keys = sorted({k for e in extras for k in e})
     rows: list[list] = [[*FIXED_HEADERS, *_extra_headers(keys)]]
     for finding, extra in zip(findings, extras):
@@ -210,7 +225,14 @@ def findings_csv(findings: list[dict], hidden: bool = False) -> str:
                 iso_ms(finding.get("timestamp")),
                 _score(finding.get("anomaly_score")),
                 _status(finding),
-                json.dumps({k: _json_number(v) for k, v in preds.items()}, separators=(",", ":")) if preds else "",
+                (
+                    json.dumps(
+                        {k: _json_number(v) for k, v in preds.items()},
+                        separators=(",", ":"),
+                    )
+                    if preds
+                    else ""
+                ),
                 *[extra.get(k, "") for k in keys],
             ]
         )
