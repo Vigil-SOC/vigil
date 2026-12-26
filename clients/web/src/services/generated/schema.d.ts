@@ -7648,6 +7648,130 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev/address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Address
+         * @description Download CISA's catalog from another ``https://`` address.
+         */
+        put: operations["put_api_kev_address"];
+        post?: never;
+        /**
+         * Reset Address
+         * @description Put back CISA's own feed as its address.
+         */
+        delete: operations["delete_api_kev_address"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/catalogs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Catalog
+         * @description Add a catalog beside CISA's from a file (CISA-shaped or BCP-07), an address, or both.
+         */
+        post: operations["post_api_kev_catalogs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/catalogs/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Catalog
+         * @description Remove an added catalog; its entries leave the merged copy.
+         */
+        delete: operations["delete_api_kev_catalogs_name"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/catalogs/{name}/address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Catalog Address
+         * @description The ``https://`` address a catalog's download reads.
+         */
+        put: operations["put_api_kev_catalogs_name_address"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/catalogs/{name}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Catalog Download
+         * @description Switch a catalog's daily download on or off.
+         */
+        put: operations["put_api_kev_catalogs_name_download"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/catalogs/{name}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace Catalog
+         * @description A new file for a catalog: a BCP-07 set always replaces; a CISA-shaped one only when newer.
+         */
+        put: operations["put_api_kev_catalogs_name_file"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kev/download": {
         parameters: {
             query?: never;
@@ -14556,6 +14680,20 @@ export interface components {
             /** Undo From */
             undo_from?: string | null;
         };
+        /** Body_add_catalog_api_kev_catalogs_post */
+        Body_add_catalog_api_kev_catalogs_post: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** File */
+            file?: string | null;
+            /** Name */
+            name: string;
+            /** Url */
+            url?: string | null;
+        };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
             /** File */
@@ -14604,6 +14742,11 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
+            /** File */
+            file: string;
+        };
+        /** Body_replace_catalog_api_kev_catalogs__name__file_put */
+        Body_replace_catalog_api_kev_catalogs__name__file_put: {
             /** File */
             file: string;
         };
@@ -20281,6 +20424,58 @@ export interface components {
             /** Topics */
             topics?: string[];
         };
+        /** KevAddress */
+        KevAddress: {
+            /** Url */
+            url: string;
+        };
+        /** KevCatalog */
+        KevCatalog: {
+            /**
+             * Acting
+             * @default 0
+             */
+            acting: number;
+            /** Arrived */
+            arrived?: string | null;
+            /** Arrived At */
+            arrived_at?: string | null;
+            /** Arrived By */
+            arrived_by?: string | null;
+            /** Date */
+            date?: string | null;
+            download: components["schemas"]["KevDownload"];
+            /** Format */
+            format?: string | null;
+            /**
+             * Held
+             * @default 0
+             */
+            held: number;
+            /** Name */
+            name: string;
+            /** Newest */
+            newest?: string | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            /** Stale Text */
+            stale_text?: string | null;
+            /**
+             * Unmatchable
+             * @default 0
+             */
+            unmatchable: number;
+            /** Url */
+            url?: string | null;
+            /**
+             * Withdrawn
+             * @default 0
+             */
+            withdrawn: number;
+        };
         /** KevDownload */
         KevDownload: {
             /** Checked At */
@@ -20298,6 +20493,8 @@ export interface components {
             set_at?: string | null;
             /** Set By */
             set_by?: string | null;
+            /** Url */
+            url?: string | null;
         };
         /** KevDownloadSwitch */
         KevDownloadSwitch: {
@@ -20523,6 +20720,11 @@ export interface components {
             arrived_at?: string | null;
             /** Arrived By */
             arrived_by?: string | null;
+            /**
+             * Catalogs
+             * @default []
+             */
+            catalogs: components["schemas"]["KevCatalog"][];
             /** Count */
             count: number;
             /** Date Released */
@@ -41087,6 +41289,251 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevHuntsPerDay"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_kev_address: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KevAddress"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_kev_address: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_kev_catalogs: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_add_catalog_api_kev_catalogs_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_kev_catalogs_name: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_kev_catalogs_name_address: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KevAddress"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_kev_catalogs_name_download: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KevDownloadSwitch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_kev_catalogs_name_file: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_replace_catalog_api_kev_catalogs__name__file_put"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
                 };
             };
             /** @description Validation Error */

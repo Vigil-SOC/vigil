@@ -1,12 +1,17 @@
-"""Vigil's dated copy of CISA's Known Exploited Vulnerabilities catalog (#5914).
+"""Vigil's known-exploited catalogs: CISA's KEV (#5914) and any added beside it (#7366).
 
 The shipped copy is ``data/kev.json``: CISA's feed reduced to ``dateReleased``,
 the source file's SHA-256 and, per entry, ``cveID``, ``dateAdded`` and
 ``knownRansomwareCampaignUse``. A newer copy an administrator uploads, or the
-opt-in daily download fetches, is held in one ``system_config`` row. The copy in
-effect is whichever of the two has the later ``dateReleased``, so a newer file
-shipped with an upgrade is never hidden by an older upload. Every copy, shipped
-or not, goes through ``reduce``: one parser and one set of refusals.
+opt-in daily download fetches, is held in one ``system_config`` row. CISA's
+copy in effect is whichever of the two has the later ``dateReleased``, so a
+newer file shipped with an upgrade is never hidden by an older upload. Every
+CISA-shaped copy, shipped or not, goes through ``reduce``.
+
+An added catalog is one ``system_config`` row ``kev.catalog.<lower-case name>``
+holding a reduced copy (CISA-shaped, or a set of GCVE BCP-07 assertions through
+``reduce_bcp07``), its address, download switch and last download. ``effective``
+is the one place catalogs merge: every consumer reads its ``vulnerabilities``.
 """
 
 from __future__ import annotations
@@ -17,10 +22,11 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import event, text
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import cast, delete, event, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
 from core.auth import trail_events
@@ -32,12 +38,15 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 KEY = "kev.copy"  # the held copy
-SWITCH_KEY = "kev.download"  # the daily download switch and its last check
+SWITCH_KEY = "kev.download"  # the daily download switch, its address and last check
 SHIPPED = Path(__file__).resolve().parent.parent / "data" / "kev.json"
-# Fixed: CISA's own feed, never a mirror, never configurable.
+# CISA's feed: the default address, which an admin can change and reset.
 FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-# CISA's file is about 2 MB; under the default request-body cap.
+# Per uploaded file and per downloaded response; CISA's file is about 2 MB.
 MAX_BYTES = 8 * 1024 * 1024
+MAX_PAGES = 64
+# Distinct CVE IDs, acting plus held, across every catalog.
+MAX_IDS = 10_000
 STALE_DAYS = 30
 FUTURE_SLACK = timedelta(days=1)
 SETTINGS_LINK = "/settings?section=data&tab=kev"
@@ -46,13 +55,29 @@ SETTINGS_LINK = "/settings?section=data&tab=kev"
 COPY_LOCK = 59141
 FIELDS = ("cveID", "dateAdded", "knownRansomwareCampaignUse")
 CHANGED = "kev.copy_changed"
+CATALOG_CHANGED = "kev.catalog_changed"
 SHIPPED_SOURCE, UPLOADED, DOWNLOADED = "shipped", "uploaded", "downloaded"
+CATALOG_PREFIX = "kev.catalog."
+CISA_NAME, SITE_NAME = "CISA KEV", "This site"
+RESERVED = {CISA_NAME.lower(), SITE_NAME.lower()}
+CISA_SHAPE, BCP07 = "cisa", "bcp-07"
+# Exploited true with no reason or ``confirmed`` acts; any other reason is held.
+ACTING = (None, "confirmed")
 
 _CVE = re.compile(r"^CVE-\d{4}-\d{4,}$")
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 
 class Refused(ValueError):
-    """A copy Vigil will not hold; the message is the reason."""
+    """A copy or change Vigil will not take; the message is the reason."""
+
+
+class Missing(Refused):
+    """No catalog by that name."""
+
+
+class Exists(Refused):
+    """A catalog by that name already exists."""
 
 
 def _released(value) -> datetime:
@@ -67,15 +92,22 @@ def _released(value) -> datetime:
     return found.astimezone(timezone.utc)
 
 
-def parse(raw: bytes) -> dict:
-    """CISA's JSON bytes, reduced. The SHA-256 is that of ``raw``."""
+def _iso(when: datetime) -> str:
+    return when.isoformat().replace("+00:00", "Z")
+
+
+def _json(raw: bytes):
     if len(raw) > MAX_BYTES:
         raise Refused(f"The file is over {MAX_BYTES // 2**20} MB")
     try:
-        doc = json.loads(raw)
+        return json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         raise Refused("The file is not JSON") from None
-    return reduce(doc, hashlib.sha256(raw).hexdigest())
+
+
+def parse(raw: bytes) -> dict:
+    """CISA's JSON bytes, reduced. The SHA-256 is that of ``raw``."""
+    return reduce(_json(raw), hashlib.sha256(raw).hexdigest())
 
 
 def reduce(doc, sha256: str) -> dict:
@@ -114,12 +146,139 @@ def reduce(doc, sha256: str) -> dict:
     if not isinstance(count, int) or isinstance(count, bool) or count != len(kept):
         raise Refused(f"count is {count!r} but the catalog has {len(kept)} entries")
     return {
-        "dateReleased": released.isoformat().replace("+00:00", "Z"),
+        "dateReleased": _iso(released),
         "sha256": sha256,
         "count": count,
         "vulnerabilities": kept,
     }
 
+
+# --- GCVE BCP-07 assertions ---------------------------------------------------------
+
+
+def _cve(value) -> Optional[str]:
+    found = value.strip().upper() if isinstance(value, str) else ""
+    return found if _CVE.match(found) else None
+
+
+def _alts(value) -> Iterator:
+    """``altId``: a string, or a list of strings or of objects carrying the id."""
+    for alt in value if isinstance(value, list) else [value]:
+        if isinstance(alt, dict):
+            alt = alt.get("id") or alt.get("altId") or alt.get("value")
+        yield alt
+
+
+def _instant(value) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        found = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (found if found.tzinfo else found.replace(tzinfo=timezone.utc)).astimezone(
+        timezone.utc
+    )
+
+
+def reduce_bcp07(doc, sha256: str) -> dict:
+    """A set of BCP-07 assertions, reduced to per-CVE ``reason`` and ``date``.
+
+    The set is an array, or an object with the array under ``data``; a page of a
+    larger set is refused. Per CVE the newest assertion (``status_updated_at``,
+    else ``asserted_at``) speaks; a withdrawn or exploited-false one is counted,
+    not held. No description, score or evidence is kept."""
+    records = doc
+    if isinstance(doc, dict):
+        records = doc.get("data")
+        meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+        count, page = meta.get("count"), meta.get("page")
+        if isinstance(page, int) and page > 1:
+            raise Refused(
+                f"This is page {page} of a paged set; part of a catalog is never held"
+            )
+        if (
+            isinstance(records, list)
+            and isinstance(count, int)
+            and count > len(records)
+        ):
+            raise Refused(
+                f"This is one page of a paged set ({len(records)} of {count} "
+                "assertions); download it from its address instead"
+            )
+    if not isinstance(records, list):
+        raise Refused("The file is not a set of BCP-07 assertions")
+    if not records:
+        raise Refused("The file holds no assertions")
+    newest: dict[str, tuple] = {}
+    unmatchable: set[str] = set()
+    for n, rec in enumerate(records, 1):
+        vuln = rec.get("vulnerability") if isinstance(rec, dict) else None
+        status = rec.get("status") if isinstance(rec, dict) else None
+        if not (
+            isinstance(vuln, dict)
+            and isinstance(vuln.get("vulnId"), str)
+            and isinstance(status, dict)
+            and isinstance(status.get("exploited"), bool)
+        ):
+            raise Refused(
+                f"Record {n} is not a BCP-07 assertion "
+                "(it needs vulnerability.vulnId and a true or false status.exploited)"
+            )
+        cve = _cve(vuln["vulnId"]) or next(
+            filter(None, map(_cve, _alts(vuln.get("altId")))), None
+        )
+        if cve is None:
+            unmatchable.add(vuln["vulnId"][:80])
+            continue
+        stamps = (
+            rec.get("timestamps") if isinstance(rec.get("timestamps"), dict) else {}
+        )
+        asserted = _instant(stamps.get("asserted_at"))
+        updated = _instant(status.get("status_updated_at"))
+        reason = status.get("status_reason")
+        reason = (
+            (reason.strip().lower()[:40] or None) if isinstance(reason, str) else None
+        )
+        order = updated or asserted or _EPOCH
+        if cve not in newest or order >= newest[cve][0]:
+            newest[cve] = (order, status["exploited"], reason, asserted or updated)
+    entries, withdrawn = [], 0
+    for cve, (_, exploited, reason, when) in sorted(newest.items()):
+        if not exploited or reason == "withdrawn":
+            withdrawn += 1
+        else:
+            entries.append(
+                {"cveID": cve, "reason": reason, "date": when and _iso(when)}
+            )
+    latest = max((o for o, *_ in newest.values()), default=_EPOCH)
+    return {
+        "format": BCP07,
+        "sha256": sha256,
+        "assertions": len(records),
+        "newest": _iso(latest) if latest != _EPOCH else None,
+        "withdrawn": withdrawn,
+        "unmatchable": len(unmatchable),
+        "entries": entries,
+    }
+
+
+def reduce_any(doc, sha256: str) -> dict:
+    """An added catalog's file: CISA's shape through ``reduce``, else BCP-07."""
+    if isinstance(doc, dict) and ("vulnerabilities" in doc or "dateReleased" in doc):
+        return {**reduce(doc, sha256), "format": CISA_SHAPE}
+    if isinstance(doc, list) or (isinstance(doc, dict) and "data" in doc):
+        return reduce_bcp07(doc, sha256)
+    raise Refused(
+        "The file is neither a CISA KEV catalog nor a set of BCP-07 assertions"
+    )
+
+
+def parse_any(raw: bytes) -> dict:
+    return reduce_any(_json(raw), hashlib.sha256(raw).hexdigest())
+
+
+# --- storage and the merged copy ----------------------------------------------------
 
 _shipped: dict = {}
 
@@ -134,8 +293,21 @@ def shipped() -> dict:
 
 
 def _row(session: Session, key: str) -> dict:
-    row = session.get(SystemConfig, key)
-    return dict(row.value or {}) if row else {}
+    # A column select, never the identity map: rows here are written by upsert.
+    value = session.execute(
+        select(SystemConfig.value).where(SystemConfig.key == key)
+    ).scalar()
+    return dict(value or {})
+
+
+def _catalogs(session: Session) -> list[dict]:
+    """Every added catalog's row, by key."""
+    rows = session.execute(
+        select(SystemConfig.value)
+        .where(SystemConfig.key.startswith(CATALOG_PREFIX, autoescape=True))
+        .order_by(SystemConfig.key)
+    ).scalars()
+    return [dict(v) for v in rows if v]
 
 
 def _write(session: Session, key: str, value: dict, description: str) -> None:
@@ -146,8 +318,8 @@ def _write(session: Session, key: str, value: dict, description: str) -> None:
     )
 
 
-def effective(session: Session) -> dict:
-    """The copy in effect: the held row unless the shipped file is as new or newer.
+def _cisa(session: Session) -> dict:
+    """CISA's copy in effect: the held row unless the shipped file is as new or newer.
 
     Carries ``arrived`` (shipped / uploaded / downloaded), ``arrived_at``,
     ``arrived_by`` and ``removed`` besides the copy itself."""
@@ -173,6 +345,83 @@ def effective(session: Session) -> dict:
     }
 
 
+def _items(copy: Optional[dict]) -> Iterator[tuple]:
+    """A copy's (CVE, reason, date, ransomware use) per entry; CISA's shape always acts."""
+    copy = copy or {}
+    if copy.get("format") == BCP07:
+        for e in copy["entries"]:
+            yield e["cveID"], e.get("reason"), e.get("date"), None
+    else:
+        for e in copy.get("vulnerabilities", []):
+            yield e["cveID"], None, e["dateAdded"], e["knownRansomwareCampaignUse"]
+
+
+def _ids(copy: Optional[dict]) -> set[str]:
+    return {cve for cve, *_ in _items(copy)}
+
+
+def _merge(sources: list[tuple[str, dict]]) -> tuple[list, list]:
+    """(acting, held) across ``(name, copy)`` pairs, CISA's first so its dates lead."""
+    acting: dict[str, dict] = {}
+    held: dict[str, dict] = {}
+    for name, copy in sources:
+        for cve, reason, when, ransomware in _items(copy):
+            if reason in ACTING:
+                entry = acting.setdefault(
+                    cve,
+                    {
+                        "cveID": cve,
+                        "dateAdded": (when or "")[:10],
+                        "knownRansomwareCampaignUse": ransomware or "Unknown",
+                        "catalogs": [],
+                    },
+                )
+                if ransomware == "Known":
+                    entry["knownRansomwareCampaignUse"] = "Known"
+                entry["catalogs"].append({"name": name, "date": when})
+            else:
+                held.setdefault(cve, {"cveID": cve, "catalogs": []})["catalogs"].append(
+                    {"name": name, "date": when, "reason": reason}
+                )
+    return list(acting.values()), [h for c, h in held.items() if c not in acting]
+
+
+def _sources(session: Session, cisa: dict, skip: str = "", extra=None) -> list:
+    out = [(CISA_NAME, cisa)]
+    for row in _catalogs(session):
+        if row.get("copy") and row["name"].lower() != skip:
+            out.append((row["name"], row["copy"]))
+    return out + ([extra] if extra else [])
+
+
+def effective(session: Session) -> dict:
+    """The merged copy every consumer reads.
+
+    CISA's ``dateReleased``, ``count``, ``sha256`` and arrival stay at the top.
+    ``vulnerabilities`` holds acting entries only, each with ``catalogs``
+    (``[{name, date}]``); ``held`` the entries only asserted with another
+    reason; ``release`` is a fingerprint over both sets of IDs."""
+    cisa = _cisa(session)
+    acting, held = _merge(_sources(session, cisa))
+    fingerprint = hashlib.sha256(
+        (
+            ",".join(sorted(e["cveID"] for e in acting))
+            + "|"
+            + ",".join(sorted(e["cveID"] for e in held))
+        ).encode()
+    ).hexdigest()[:16]
+    return {**cisa, "vulnerabilities": acting, "held": held, "release": fingerprint}
+
+
+def _ceiling(session: Session, sources: list) -> None:
+    ids = set().union(*(_ids(copy) for _, copy in sources))
+    if len(ids) > MAX_IDS:
+        raise Refused(
+            f"Together the catalogs would hold {len(ids):,} distinct CVE IDs, "
+            f"over the {MAX_IDS:,} Vigil holds"
+        )
+
+
 def is_stale(released: str) -> bool:
     return datetime.now(timezone.utc) - _released(released) > timedelta(days=STALE_DAYS)
 
@@ -184,10 +433,30 @@ def stale_text(released: str) -> str:
     )
 
 
+def _catalog_date(row: dict) -> Optional[str]:
+    """A BCP-07 catalog's date is its last upload or download; a CISA-shaped one's, its release."""
+    copy = row.get("copy") or {}
+    if copy.get("format") == CISA_SHAPE:
+        return copy["dateReleased"]
+    return row.get("arrived_at") if copy else None
+
+
+def _catalog_stale(row: dict) -> Optional[str]:
+    when = _catalog_date(row)
+    if when and is_stale(when):
+        return (
+            f"The {row['name']} catalog was last updated {_released(when):%Y-%m-%d}; "
+            "entries it added since are missing"
+        )
+    return None
+
+
 def staleness(session: Session) -> Optional[str]:
-    """For later callers: the stale text when the copy in effect is stale, else None."""
-    released = effective(session)["dateReleased"]
-    return stale_text(released) if is_stale(released) else None
+    """Each stale catalog's text, CISA's first; None when none is stale."""
+    released = _cisa(session)["dateReleased"]
+    found = [stale_text(released)] if is_stale(released) else []
+    found += filter(None, map(_catalog_stale, _catalogs(session)))
+    return "; ".join(found) or None
 
 
 def _lock(session: Session) -> None:
@@ -195,8 +464,7 @@ def _lock(session: Session) -> None:
 
 
 def _diff(before: dict, after: dict) -> tuple[int, int]:
-    old = {v["cveID"] for v in before["vulnerabilities"]}
-    new = {v["cveID"] for v in after["vulnerabilities"]}
+    old, new = _ids(before), _ids(after)
     return len(new - old), len(old - new)
 
 
@@ -226,12 +494,12 @@ def _record(session: Session, actor: str, copy: dict, added: int, removed: int):
 
 
 def replace(session: Session, copy: dict, arrived: str, actor: str) -> dict:
-    """Hold ``copy`` (from ``reduce``) when it is newer than the copy in effect.
+    """Hold ``copy`` (from ``reduce``) as CISA's when it is newer than the one in effect.
 
     Refused when the same release or older. Records the change on the trail
     with the added and removed counts against the copy it replaces."""
     _lock(session)
-    current = effective(session)
+    current = _cisa(session)
     held, offered = _released(current["dateReleased"]), _released(copy["dateReleased"])
     if offered <= held:
         # Two releases on one day are told apart by their time.
@@ -240,6 +508,7 @@ def replace(session: Session, copy: dict, arrived: str, actor: str) -> dict:
             f"Vigil already holds the release of {held:{shape}}; this file is "
             f"{'the same release' if offered == held else 'older'} ({offered:{shape}})"
         )
+    _ceiling(session, _sources(session, copy))
     added, removed = _diff(current, copy)
     held = {
         **copy,
@@ -258,7 +527,7 @@ def replace(session: Session, copy: dict, arrived: str, actor: str) -> dict:
 def return_to_shipped(session: Session, actor: str) -> dict:
     """Drop the held copy and use the shipped file; refused when it is already in use."""
     _lock(session)
-    current = effective(session)
+    current = _cisa(session)
     if current["arrived"] == SHIPPED_SOURCE:
         raise Refused("Vigil already uses the shipped copy")
     ship = shipped()
@@ -290,12 +559,47 @@ def set_download(session: Session, enabled: bool, actor: str) -> dict:
     return switch(session)
 
 
-def _patch(session: Session, patch: dict) -> None:
-    """Merge ``patch`` into the switch row: a toggle and a pass never undo each other."""
+def check_url(url: Optional[str]) -> str:
+    """An address Vigil will download from: ``https://`` with a host. Refused before saving."""
+    url = (url or "").strip()
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https" or not parts.netloc:
+        raise Refused("The address must start with https://")
+    if len(url) > 2000:
+        raise Refused("The address is over 2,000 characters")
+    return url
+
+
+def set_address(session: Session, url: Optional[str], actor: str) -> dict:
+    """CISA's download address; None puts back ``FEED_URL``."""
+    url = check_url(url) if url is not None else None
+    _patch(session, {"url": url})
+    trail_events.record(
+        session,
+        "kev.address_changed",
+        actor=actor,
+        url=url or FEED_URL,
+        reset=url is None,
+    )
+    return switch(session)
+
+
+def _patch(session: Session, patch: dict, key: str = SWITCH_KEY) -> None:
+    """Merge ``patch`` into a row: a toggle and a pass never undo each other.
+    A catalog row is only updated, so a patch never brings back a removed one."""
+    if key != SWITCH_KEY:
+        session.execute(
+            update(SystemConfig)
+            .where(SystemConfig.key == key)
+            .values(value=SystemConfig.value.op("||")(cast(patch, JSONB)))
+        )
+        return
     stmt = insert(SystemConfig).values(
-        key=SWITCH_KEY,
+        key=key,
         value=patch,
-        description="KEV catalog: download",
+        description=(
+            "KEV catalog: download" if key == SWITCH_KEY else f"KEV catalog: {key}"
+        ),
         config_type="kev",
     )
     session.execute(
@@ -306,9 +610,157 @@ def _patch(session: Session, patch: dict) -> None:
     )
 
 
+# --- added catalogs -----------------------------------------------------------------
+
+
+def _key(name: str) -> str:
+    return CATALOG_PREFIX + name.lower()
+
+
+def clean_name(name: Optional[str]) -> str:
+    """A new catalog's name: unique ignoring case, never changed; two are reserved."""
+    name = " ".join((name or "").split())
+    if not name:
+        raise Refused("A catalog needs a name")
+    if len(name) > 64:
+        raise Refused("A catalog's name is at most 64 characters")
+    if "/" in name:
+        raise Refused("A catalog's name cannot hold a /")
+    if name.lower() in RESERVED:
+        raise Refused(f"{name!r} is a reserved name")
+    return name
+
+
+def _catalog(session: Session, name: str) -> tuple[str, dict]:
+    key = _key(" ".join((name or "").split()))
+    row = _row(session, key)
+    if not row:
+        raise Missing(f"There is no catalog named {name!r}")
+    return key, row
+
+
+def _record_catalog(
+    session: Session, actor: str, name: str, change: str, added=0, removed=0, **more
+) -> None:
+    trail_events.record(
+        session,
+        CATALOG_CHANGED,
+        actor=actor,
+        catalog=name,
+        change=change,
+        added=added,
+        removed=removed,
+        **more,
+    )
+    _refresh_after_commit(session)
+
+
+def add_catalog(
+    session: Session,
+    name: str,
+    actor: str,
+    copy: Optional[dict] = None,
+    url: Optional[str] = None,
+    enabled: bool = False,
+) -> dict:
+    """A new catalog from a file (``parse_any``), an address, or both."""
+    name = clean_name(name)
+    url = check_url(url) if url else None
+    if copy is None and url is None:
+        raise Refused("A catalog needs a file or an address")
+    if enabled and url is None:
+        raise Refused("A download needs an address")
+    _lock(session)
+    key = _key(name)
+    if existing := _row(session, key):
+        raise Exists(f"A catalog named {existing.get('name', name)!r} already exists")
+    now = utcnow().isoformat()
+    value = {"name": name, "created_at": now, "created_by": actor, "url": url}
+    value.update(enabled=enabled, set_by=actor, set_at=now)
+    if copy is not None:
+        _ceiling(session, _sources(session, _cisa(session), extra=(name, copy)))
+        value.update(copy=copy, arrived=UPLOADED, arrived_at=now, arrived_by=actor)
+    _write(session, key, value, f"KEV catalog: {name}")
+    _record_catalog(session, actor, name, "added", len(_ids(copy)), 0, url=url)
+    return value
+
+
+def _take(session: Session, key: str, row: dict, copy: dict, arrived: str, actor: str):
+    """Hold ``copy`` as the catalog's; returns (added, removed). Under ``COPY_LOCK``."""
+    held = row.get("copy")
+    if (
+        copy["format"] == CISA_SHAPE
+        and (held or {}).get("format") == CISA_SHAPE
+        and _released(copy["dateReleased"]) <= _released(held["dateReleased"])
+    ):
+        raise Refused(
+            f"The {row['name']} catalog already holds the release of "
+            f"{held['dateReleased'][:10]}; this file is not newer"
+        )
+    _ceiling(
+        session,
+        _sources(
+            session, _cisa(session), skip=row["name"].lower(), extra=(row["name"], copy)
+        ),
+    )
+    stamp = {"copy": copy, "arrived": arrived, "arrived_at": utcnow().isoformat()}
+    _patch(session, {**stamp, "arrived_by": actor}, key)
+    return _diff(held or {}, copy)
+
+
+def replace_catalog(session: Session, name: str, copy: dict, actor: str) -> dict:
+    """A new file for a catalog. A BCP-07 set always replaces; a CISA-shaped one only when newer."""
+    _lock(session)
+    key, row = _catalog(session, name)
+    added, removed = _take(session, key, row, copy, UPLOADED, actor)
+    _record_catalog(session, actor, row["name"], "replaced", added, removed)
+    return _row(session, key)
+
+
+def set_catalog_address(session: Session, name: str, url: str, actor: str) -> dict:
+    url = check_url(url)
+    _lock(session)
+    key, row = _catalog(session, name)
+    _patch(session, {"url": url}, key)
+    _record_catalog(session, actor, row["name"], "address", url=url)
+    return _row(session, key)
+
+
+def set_catalog_download(
+    session: Session, name: str, enabled: bool, actor: str
+) -> dict:
+    _lock(session)
+    key, row = _catalog(session, name)
+    if enabled and not row.get("url"):
+        raise Refused(f"The {row['name']} catalog has no address to download from")
+    _patch(
+        session,
+        {"enabled": enabled, "set_by": actor, "set_at": utcnow().isoformat()},
+        key,
+    )
+    _record_catalog(session, actor, row["name"], "download", enabled=enabled)
+    return _row(session, key)
+
+
+def remove_catalog(session: Session, name: str, actor: str) -> None:
+    if " ".join((name or "").split()).lower() in RESERVED:
+        raise Refused(f"{name!r} cannot be removed")
+    _lock(session)
+    key, row = _catalog(session, name)
+    session.execute(delete(SystemConfig).where(SystemConfig.key == key))
+    _record_catalog(
+        session, actor, row["name"], "removed", 0, len(_ids(row.get("copy")))
+    )
+
+
+# --- status -------------------------------------------------------------------------
+
+
 def _z(stamp: Optional[str]) -> Optional[str]:
     """A stored naive-UTC stamp, marked as UTC for the console."""
-    return f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp
+    return (
+        f"{stamp}Z" if stamp and not stamp.endswith("Z") and "+" not in stamp else stamp
+    )
 
 
 def _name(session: Session, principal: Optional[str]) -> Optional[str]:
@@ -317,26 +769,86 @@ def _name(session: Session, principal: Optional[str]) -> Optional[str]:
     return user.username if user else principal
 
 
+def _download_state(session: Session, row: dict) -> dict:
+    return {
+        "enabled": bool(row.get("enabled")),
+        "url": row.get("url"),
+        "set_by": _name(session, row.get("set_by")),
+        "set_at": _z(row.get("set_at")),
+        "checked_at": _z(row.get("checked_at")),
+        "outcome": row.get("outcome"),
+        "error": row.get("error"),
+    }
+
+
+def _catalog_status(session: Session, row: dict) -> dict:
+    copy = row.get("copy") or {}
+    acting = held = 0
+    for _, reason, *_ in _items(copy):
+        acting, held = (acting + 1, held) if reason in ACTING else (acting, held + 1)
+    stale = _catalog_stale(row)
+    when = _catalog_date(row)
+    newest = copy.get("newest") if copy.get("format") == BCP07 else None
+    if copy.get("format") == CISA_SHAPE:
+        newest = max((e["dateAdded"] for e in copy["vulnerabilities"]), default=None)
+    return {
+        "name": row["name"],
+        "format": copy.get("format"),
+        "arrived": row.get("arrived"),
+        "arrived_at": _z(row.get("arrived_at")),
+        "arrived_by": _name(session, row.get("arrived_by")),
+        "date": _z(when),
+        "newest": newest,
+        "acting": acting,
+        "held": held,
+        "withdrawn": copy.get("withdrawn", 0),
+        "unmatchable": copy.get("unmatchable", 0),
+        "url": row.get("url"),
+        "download": _download_state(session, row),
+        "stale": stale is not None,
+        "stale_text": stale,
+    }
+
+
 def status(session: Session) -> dict:
-    copy = effective(session)
+    copy = _cisa(session)
     released = copy["dateReleased"]
     state = switch(session)
     for key in ("set_at", "checked_at"):
         state[key] = _z(state.get(key))
     state["set_by"] = _name(session, state.get("set_by"))
+    state["url"] = state.get("url") or FEED_URL
+    cisa = {
+        "name": CISA_NAME,
+        "format": CISA_SHAPE,
+        "arrived": copy["arrived"],
+        "arrived_at": _z(copy.get("arrived_at")),
+        "arrived_by": _name(session, copy.get("arrived_by")),
+        "date": released,
+        "newest": max((e["dateAdded"] for e in copy["vulnerabilities"]), default=None),
+        "acting": copy["count"],
+        "held": 0,
+        "withdrawn": 0,
+        "unmatchable": 0,
+        "url": state["url"],
+        "download": {**state, "enabled": bool(state.get("enabled"))},
+        "stale": is_stale(released),
+        "stale_text": stale_text(released) if is_stale(released) else None,
+    }
     return {
         "date_released": released,
         "count": copy["count"],
         "sha256": copy["sha256"],
         "arrived": copy["arrived"],
-        "arrived_at": _z(copy.get("arrived_at")),
-        "arrived_by": _name(session, copy.get("arrived_by")),
+        "arrived_at": cisa["arrived_at"],
+        "arrived_by": cisa["arrived_by"],
         "removed": copy.get("removed"),
         "age_days": (datetime.now(timezone.utc) - _released(released)).days,
-        "stale": is_stale(released),
-        "stale_text": stale_text(released) if is_stale(released) else None,
+        "stale": cisa["stale"],
+        "stale_text": cisa["stale_text"],
         "shipped_date_released": shipped()["dateReleased"],
         "download": state,
+        "catalogs": [cisa] + [_catalog_status(session, r) for r in _catalogs(session)],
     }
 
 
@@ -355,31 +867,76 @@ def register() -> None:
     notices.CONDITIONS.append(warning)
 
 
-# The daily download, run by services/api/kev.py under its advisory lock.
+# --- the daily download, run by services/api/kev.py under its advisory lock ---------
 
 
-def download_due(session: Session, interval: timedelta) -> bool:
+def _due(state: dict, interval: timedelta) -> bool:
     """Switched on and not checked within ``interval``. Off makes no network call."""
-    state = switch(session)
     if not state.get("enabled"):
         return False
     checked = state.get("checked_at")
     return not checked or utcnow() - datetime.fromisoformat(checked) >= interval
 
 
-def _fetch() -> bytes:
+def download_due(session: Session, interval: timedelta) -> bool:
+    return _due(switch(session), interval)
+
+
+def _fetch(url: str) -> bytes:
     import httpx
 
-    # HTTPS with certificate checks; no redirects, so nothing but CISA's host answers.
+    # HTTPS with certificate checks; no redirects, so only the named host answers.
+    check_url(url)
     with httpx.Client(timeout=60.0, verify=True, follow_redirects=False) as client:
-        with client.stream("GET", FEED_URL) as res:
+        with client.stream("GET", url) as res:
             res.raise_for_status()
             body = bytearray()
             for chunk in res.iter_bytes():
                 body += chunk
                 if len(body) > MAX_BYTES:
-                    raise Refused(f"The feed is over {MAX_BYTES // 2**20} MB")
+                    raise Refused(f"A response is over {MAX_BYTES // 2**20} MB")
             return bytes(body)
+
+
+def _page(url: str, n: int) -> str:
+    """``url`` with ``page=n``, its other query parameters kept."""
+    parts = urlsplit(url)
+    query = [
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "page"
+    ]
+    return urlunsplit(parts._replace(query=urlencode(query + [("page", str(n))])))
+
+
+def _fetch_set(url: str) -> tuple[str, object]:
+    """(SHA-256, document) at ``url``. A paged BCP-07 set is followed by ``page=N``
+    until it holds ``metadata.count`` assertions, at most ``MAX_PAGES`` pages;
+    any page failing refuses the whole set."""
+    raw = _fetch(url)
+    doc, digest = _json(raw), hashlib.sha256(raw)
+    meta = doc.get("metadata") if isinstance(doc, dict) else None
+    data = doc.get("data") if isinstance(doc, dict) else None
+    count = meta.get("count") if isinstance(meta, dict) else None
+    if not (isinstance(data, list) and isinstance(count, int) and count > len(data)):
+        return digest.hexdigest(), doc
+    if isinstance(meta.get("page"), int) and meta["page"] > 1:
+        raise Refused(
+            f"The address names page {meta['page']}; give the set's first page"
+        )
+    records, page = list(data), 1
+    while len(records) < count:
+        page += 1
+        if page > MAX_PAGES:
+            raise Refused(f"The set is over {MAX_PAGES} pages ({count:,} assertions)")
+        raw = _fetch(_page(url, page))
+        more = _json(raw)
+        more = more.get("data") if isinstance(more, dict) else None
+        if not isinstance(more, list) or not more:
+            raise Refused(
+                f"Page {page} held no assertions; {len(records)} of {count} arrived"
+            )
+        records += more
+        digest.update(raw)
+    return digest.hexdigest(), records
 
 
 def download(session: Session) -> Optional[str]:
@@ -390,7 +947,7 @@ def download(session: Session) -> Optional[str]:
     console. Returns the outcome."""
     error = outcome = None
     try:
-        copy = parse(_fetch())
+        copy = parse(_fetch(switch(session).get("url") or FEED_URL))
     except Refused as exc:
         error, outcome = str(exc), "refused"
         trail_events.record(
@@ -401,15 +958,96 @@ def download(session: Session) -> Optional[str]:
         error, outcome = f"{type(exc).__name__}: {exc}"[:300], "failed"
         logger.warning("KEV download failed: %s", error)
     else:
-        if _released(copy["dateReleased"]) <= _released(
-            effective(session)["dateReleased"]
-        ):
+        if _released(copy["dateReleased"]) <= _released(_cisa(session)["dateReleased"]):
             outcome = "current"
         else:
-            replace(session, copy, DOWNLOADED, "system")
-            outcome = "replaced"
+            try:
+                with session.begin_nested():
+                    replace(session, copy, DOWNLOADED, "system")
+                outcome = "replaced"
+            except Refused as exc:
+                error, outcome = str(exc), "refused"
+                logger.warning("KEV download refused: %s", error)
     _patch(
         session,
         {"checked_at": utcnow().isoformat(), "outcome": outcome, "error": error},
     )
     return outcome
+
+
+def fetch_catalogs(session: Session, interval: timedelta) -> list[tuple]:
+    """Each added catalog switched on and due, fetched and reduced before any lock is
+    taken, so no upload waits on a fetch. Returns (row, copy or (outcome, error))."""
+    out = []
+    for row in _catalogs(session):
+        if not row.get("url") or not _due(row, interval):
+            continue
+        try:
+            out.append((row, reduce_any(*reversed(_fetch_set(row["url"])))))
+        except Refused as exc:
+            out.append((row, ("refused", str(exc))))
+        except Exception as exc:  # noqa: BLE001 - the next pass tries again
+            out.append((row, ("failed", f"{type(exc).__name__}: {exc}"[:300])))
+    return out
+
+
+def _take_download(
+    session: Session, fetched: dict, copy
+) -> tuple[Optional[str], Optional[str]]:
+    if isinstance(copy, tuple):
+        return copy
+    _lock(session)
+    key = _key(fetched["name"])
+    row = _row(session, key)
+    # Removed, switched off or re-addressed during the fetch: not this copy.
+    if not row or not row.get("enabled") or row.get("url") != fetched["url"]:
+        return None, None
+    held = row.get("copy") or {}
+    if (
+        copy["format"] == CISA_SHAPE
+        and held.get("format") == CISA_SHAPE
+        and _released(copy["dateReleased"]) <= _released(held["dateReleased"])
+    ):
+        return "current", None
+    added, removed = _take(session, key, row, copy, DOWNLOADED, "system")
+    _record_catalog(session, "system", row["name"], "downloaded", added, removed)
+    return "replaced", None
+
+
+def take_catalogs(session: Session, fetched: list[tuple]) -> dict[str, str]:
+    """Hold what ``fetch_catalogs`` brought, each on its own savepoint: one failing is
+    logged and kept as its outcome, and the pass moves on."""
+    out = {}
+    for row, copy in fetched:
+        name = row["name"]
+        try:
+            with session.begin_nested():
+                outcome, error = _take_download(session, row, copy)
+        except Refused as exc:  # e.g. the ceiling
+            outcome, error = "refused", str(exc)
+        except Exception as exc:  # noqa: BLE001 - the others still run
+            outcome, error = "failed", f"{type(exc).__name__}: {exc}"[:300]
+        if outcome is None:
+            continue
+        if outcome in ("refused", "failed"):
+            logger.warning("KEV download of %s %s: %s", name, outcome, error)
+        try:
+            with session.begin_nested():
+                if outcome == "refused":
+                    trail_events.record(
+                        session,
+                        "kev.download_refused",
+                        actor="system",
+                        catalog=name,
+                        reason=error,
+                    )
+                patch = {
+                    "checked_at": utcnow().isoformat(),
+                    "outcome": outcome,
+                    "error": error,
+                }
+                _patch(session, patch, _key(name))
+        except Exception:  # noqa: BLE001 - the others still run
+            logger.exception("KEV download outcome of %s not stored", name)
+        out[name] = outcome
+    return out

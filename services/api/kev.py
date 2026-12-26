@@ -1,4 +1,4 @@
-"""The KEV catalog's background pass: the opt-in daily download (#5914), then
+"""The KEV catalogs' background pass: the opt-in daily downloads (#5914, #7366), then
 the KEV results refresh (#5915), then the identity counts refresh (#6168).
 
 Runs on every replica; a transaction advisory lock held for the whole pass, and
@@ -45,8 +45,13 @@ def tick() -> None:
     with unit_of_work() as session:
         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK})
         # 0.9: a pass that ran a little early still counts for this interval.
-        if kev.download_due(session, timedelta(seconds=INTERVAL_SECONDS * 0.9)):
+        interval = timedelta(seconds=INTERVAL_SECONDS * 0.9)
+        # Every fetch before any copy lock is taken; each added catalog then on its own savepoint (#7366).
+        fetched = kev.fetch_catalogs(session, interval)
+        if kev.download_due(session, interval):
             logger.info("KEV download: %s", kev.download(session))
+        for name, outcome in kev.take_catalogs(session, fetched).items():
+            logger.info("KEV download of %s: %s", name, outcome)
     kev_hosts.refresh(timedelta(seconds=INTERVAL_SECONDS))
     # The identity pass can run an hour: its own thread, so this task never waits on it.
     identity_counts.start(timedelta(seconds=INTERVAL_SECONDS))
