@@ -10751,6 +10751,94 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "VulnerabilityRecord": {
+        "properties": {
+          "cve": {
+            "title": "Cve",
+            "type": "string"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record"
+          },
+          "set_up": {
+            "title": "Set Up",
+            "type": "boolean"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/VulnerabilitySource"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cve",
+          "set_up"
+        ],
+        "title": "VulnerabilityRecord",
+        "type": "object"
+      },
+      "VulnerabilitySource": {
+        "properties": {
+          "fields": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record"
+          },
+          "unverified": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unverified"
+          }
+        },
+        "required": [
+          "label",
+          "read_at"
+        ],
+        "title": "VulnerabilitySource",
+        "type": "object"
+      },
       "WorkflowDetailResponse": {
         "properties": {
           "agent": {
@@ -16465,6 +16553,64 @@
         "summary": "Update Finding",
         "tags": [
           "findings"
+        ]
+      }
+    },
+    "/api/v1/vulnerabilities/{cve}": {
+      "get": {
+        "operationId": "get_api_v1_vulnerabilities_cve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cve",
+            "required": true,
+            "schema": {
+              "title": "Cve",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnerabilityRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Vulnerability",
+        "tags": [
+          "vulnerabilities"
         ]
       }
     },

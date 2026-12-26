@@ -336,6 +336,37 @@ unverified: "unverified: …"       # optional, under controls: carried by every
 - **AWS Security Hub** reads `arn:` keys. Its tool reads one page of up to 100 findings that are failed and active, in workflow NEW or NOTIFIED, with the integration's own credential, and says so beside the count. Its single-control call includes suppressed findings. Each row carries the Security Hub alert's ID, so the weak points list can link the alert's case, and no Security Hub alert counts as another source naming the resource. Its rows say "unverified: not yet run against a real AWS account".
 - **Google Security Command Center** reads `gcp_resource:` keys through scc-mcp's `search_findings`: active findings of class MISCONFIGURATION on the resource, one page of up to 50, each finding's `category` as the control ID. Reads are scoped by the card's Organization ID; left blank, SCC refuses the call and the key reads not checked. Its rows carry no alert ID. Its rows say "unverified: not yet run against a real Google Cloud organization". `set_finding_mute` is never bound.
 
+### The `vulnerability` part
+
+A tool bound to `vulnerability_record` answers what one CVE is: data about the flaw from a vulnerability database. It never says which hosts carry the flaw, and nothing branches on it. Its fact read carries a `vulnerability` part, with or without `kinds`. Each call has the shape of one `kinds.<kind>` call, and `{value}` is the CVE ID, which every call must fill.
+
+```yaml
+label: Vulnerability-Lookup       # how the answer names the tool
+vulnerability:
+  calls:
+    - args: {vulnerability_id: "{value}", with_kev: false}
+      fields:                     # label to path; plain paths and each, as for kinds
+        title: title
+        description: description
+        CVSS score: {path: cvss, each: score}
+        references: references
+        published: dates.datePublished
+  unverified: "unverified: …"    # optional: carried by every answer of the tool
+```
+
+Vigil's tool `read_vulnerability_record(cve)` reads it on chat and `/mcp`, and `GET /api/v1/vulnerabilities/{cve}` answers the same over HTTP. All three need `findings.read`. The tool is bound to no capability, so a run holds it only by name.
+
+- **A CVE ID only.** The value must look like `CVE-YYYY-NNNN`, in any case. A GHSA or EUVD ID, or free text, is refused with a message saying so (HTTP 422).
+- **One entry per tool, never merged.** Each tool bound to `vulnerability_record` answers under its own label, with `read_at`, the fields its binding lists, and its `unverified` line when it has one. A listed field the answer leaves empty reads "not stated". When every listed field is empty, or the answer says `found: false`, the entry reads "no record of <CVE> at <label>".
+- **Not set up.** When no tool is bound, or every bound tool's integration is not set up or switched off, the answer is one line: "the vulnerability lookup is not set up" (`set_up: false`). It is an answer, not a failure.
+- **Not checked.** A timeout, a call limit, a refusal, a failed connection, an error answer, or a tool classed reversible or irreversible (or not classed, under a fact read a person wrote) reads "not checked: <Vigil's reason>". The reason never quotes the server's text, and a failed call is never read as "no record": a database must say it knows nothing of a CVE with an answer, not an error. The read uses the entity facts limits: the budget, the call rate and the failed-source skip.
+- **Size.** Each text field is cut at 1,500 characters and each list at 15 items of up to 300 characters, and each cut says how much was left out.
+- **Nothing is kept.** The answer is not stored, and no trail entry is added: a chat or run call is already journaled.
+
+**VulnMCP** ships one binding: its `get_vulnerability`, under the label Vulnerability-Lookup, behind the **VulnMCP (Vulnerability-Lookup)** card in Threat Intelligence. You run Vulnerability-Lookup and VulnMCP yourself, and the card takes the server's address (`http://` or `https://`) and an optional bearer token. The binding lists the title, description, affected products, CVSS scores, severities and versions, weaknesses (CWE IDs), references, and published and updated dates. It does not list `kev.in_kev`, because VulnMCP answers `false` when its own KEV read fails, so the call passes `with_kev: false`. It does not list `id` or `link` either: VulnMCP fills both for a CVE the database does not know. `create_sighting` is classed irreversible and bound to nothing: chat offers only outside tools classed as reads, so it refuses the call, and no run holds the tool. The other VulnMCP tools are classed `read_unverified`, and none of them is bound.
+
+**Binding another database.** To read a second database beside it, connect that server, then on its lookup tool's row under **Settings › Limits & autonomy** bind it to `vulnerability_record` and write a fact read with a `vulnerability` part like the one above. Name the tool's own argument for the CVE ID, and read the field paths against a real answer from it. Class the tool `read` on the same row, because a fact read a person wrote is never called through a tool nobody has classed. Its answers then show as a second entry under its own label.
+
 ## KEV results beside host facts
 
 Each `host:` key also carries its KEV result from Vigil's own store (`core/reporting/kev_hosts.py`): which entries of Vigil's copy of CISA's Known Exploited Vulnerabilities catalog each set-up source last reported on that host. These rows come from no tool binding. They are never written to `entity_facts`, never counted against a limit, and they rank and inform and settle nothing. Only Vigil's copy decides what is KEV; a vendor's own KEV flag is not read.

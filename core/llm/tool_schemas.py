@@ -1324,6 +1324,30 @@ THREAT_INTEL_TOOLS = [
             },
         },
     },
+    # What a CVE is (#7371): core/integrations/entity_facts.py, read_vulnerability.
+    {
+        "name": "read_vulnerability_record",
+        "description": (
+            "What a CVE is, from each vulnerability database bound to "
+            "vulnerability_record, one entry per database under its label with "
+            "when it was read: the fields its binding lists, such as title, "
+            "description, affected products, severity, weaknesses, references "
+            "and dates. Data about the flaw only: it does not say which hosts "
+            "carry it, and it never decides a verdict. One CVE ID "
+            "(CVE-YYYY-NNNN); any other form is refused. 'not set up' and "
+            "'not checked' are not 'no record'."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "cve": {
+                    "type": "string",
+                    "description": "One CVE ID, e.g. CVE-2021-44228",
+                },
+            },
+            "required": ["cve"],
+        },
+    },
 ]
 
 # Episodic memory (#732). Reading it is a backend tool rather than an MCP server

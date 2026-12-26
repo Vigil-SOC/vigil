@@ -2871,6 +2871,24 @@ async def read_failing_controls(value: str, control: Optional[str] = None) -> st
     )
 
 
+@tool("Vulnerability record", reads=True)
+@requires("findings.read")
+async def read_vulnerability_record(cve: str) -> str:
+    """What a CVE is, from each vulnerability database bound to
+    vulnerability_record (#7371): one entry per database under its label with
+    when it was read, its listed fields ("not stated" where it gives none), "no
+    record of <CVE> at <label>", or "not checked: <reason>". Data about the
+    flaw only: it does not say which hosts carry it, and never decides a
+    verdict. One CVE ID; any other form is refused. "not set up" when no
+    database is bound and set up. Read only; nothing is stored."""
+    from core.integrations import entity_facts
+
+    try:
+        return jdump(await entity_facts.read_vulnerability(cve))
+    except entity_facts.NotACve as e:
+        return jdump({"error": str(e)})
+
+
 @tool("Audit trail", reads=True)
 @requires("audit.read")
 def list_audit_entries(
