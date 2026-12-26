@@ -520,35 +520,34 @@ a.ov-out-l:focus-visible span {
   height: 18px;
 }
 
-/* the other closers' node: each exact closer kind, two to a line, each opening its cases */
-.ov-out-ks {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 8px;
-}
-
-.ov-out-k {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--tx2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-a.ov-out-k {
-  text-decoration: none;
-}
-
-a.ov-out-k:hover,
-a.ov-out-k:focus-visible {
-  color: var(--tx0);
-  text-decoration: underline;
-}
-
 /* automatic resolution: the alert count and case line, then the fleet's 30-day false-close rate */
 .ov-out-rated {
   height: 84px;
+}
+
+/* the other closes: the alert count and case line, then each closer kind's cases, each a link */
+.ov-out-kinds {
+  height: 56px;
+}
+
+.ov-out-k {
+  display: block;
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--tx2);
+  white-space: normal;
+}
+
+.ov-out-k a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+
+.ov-out-k a:hover,
+.ov-out-k a:focus-visible {
+  color: var(--tx0);
 }
 
 .ov-out-fc {
@@ -1062,7 +1061,12 @@ a.ov-out-k:focus-visible {
 .ov-pill.ac { background: var(--ac-bg); color: var(--ac); }
 .ov-pill.fair { background: var(--fair-bg); color: var(--fair); }
 
-button.ov-pill:hover {
+a.ov-pill {
+  text-decoration: none;
+}
+
+button.ov-pill:hover,
+a.ov-pill:hover {
   text-decoration: underline;
 }
 

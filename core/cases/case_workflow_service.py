@@ -48,6 +48,7 @@ from core.cases.closure import (
     ChallengeRefused,
     ClosureCategory,
     ConclusionStands,
+    MergedConclusionStands,
     MergeHeld,
     api_category,
     closed_by_person,
@@ -63,7 +64,12 @@ from core.cases.closure import (
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
-from core.exceptions import ChallengeAnswerRefused, NotFoundError, SOCError
+from core.exceptions import (
+    ChallengeAnswerRefused,
+    ConclusionChoiceNeeded,
+    NotFoundError,
+    SOCError,
+)
 from core.findings import dismissal_samples
 from core.storage.models import Case, CaseTask, User, case_findings
 from core.storage.service import (
@@ -74,6 +80,7 @@ from core.storage.service import (
     case_for_write,
     closed_refusal,
     merged_home,
+    readable_home,
 )
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
@@ -186,6 +193,29 @@ def _conclusion(session: Session, closure) -> Optional[dict]:
         "closed_at": closure.closed_at.isoformat() + "Z" if closure.closed_at else None,
         "reason": closure.standing_reason,
         "person_concluded": person_concluded(session, closure),
+    }
+
+
+def _concluded_category(closure) -> Optional[str]:
+    """The conclusion standing on a closure row; unspecified is none."""
+    if closure is None or closure.closure_category == ClosureCategory.UNSPECIFIED.value:
+        return None
+    return closure.closure_category
+
+
+def _open_challenge_view(challenge: Optional[dict]) -> Optional[dict]:
+    """An open challenge as a merge's refusal shows it (#7168)."""
+    if not challenge:
+        return None
+    return {
+        "conclusion": challenge.get("conclusion"),
+        "raised_at": challenge.get("raised_at"),
+        "stood_category": (challenge.get("stood") or {}).get("category"),
+        "evidence": [
+            piece.get("text")
+            for piece in challenge.get("evidence") or []
+            if isinstance(piece, dict) and piece.get("text")
+        ][:3],
     }
 
 
@@ -338,7 +368,7 @@ def _carry_leftovers(
             target.assignee = new
             # Told as for any assignment, after the commit. No case.assign or
             # assignee update entry: the carried owner took no alarm.
-            note_owner(session, case_id=target_id, previous=None, new=new)
+            note_owner(session, case_id=target_id, previous=None, new=new, audit=False)
             case_alarm.on_owner_change(session, target_id, None, new)
             activity["description"] += f"; {new} took the case from {source_id}"
         elif owner.get("reason"):
@@ -383,7 +413,8 @@ def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
 
 
 def _stored_close(session: Session, closure) -> dict:
-    """A stored close for a trail entry: category, channel, run, time, and the closer
+    """A stored close for a trail entry: category, channel, the run that closed it
+    (so a reader can tell a run from an unrecorded closer, #7154), time, and the closer
     only as a principal id. A stored closer that is text may be a name, which
     the hash must never hold, so it is marked unresolved instead."""
     from core.storage.models import Principal
@@ -394,7 +425,6 @@ def _stored_close(session: Session, closure) -> dict:
     return {
         "category": closure.closure_category,
         "channel": closure.close_channel,
-        # Tells a run from "closer not recorded" on the agent channel (#7154).
         "closed_by_run_id": closure.closed_by_run_id,
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
         **(
@@ -402,6 +432,18 @@ def _stored_close(session: Session, closure) -> dict:
             if resolved
             else {"closed_by_unresolved": True}
         ),
+    }
+
+
+def _merged_stood(session: Session, came: dict) -> dict:
+    """A merged-in person's conclusion an outside caller's close contradicted, for
+    its entry (#7168): the closer as a principal only, as ``_stored_close``."""
+    principal = principal_of(session, came.get("closed_by") or "")
+    return {
+        "category": came.get("category"),
+        "closed_at": came.get("closed_at"),
+        "from_case": came["case_id"],
+        **({"closed_by": principal} if principal else {"closed_by_unresolved": True}),
     }
 
 
@@ -835,6 +877,24 @@ class CaseWorkflowService:
         )
         if overridden and own_agent(run_id):
             raise ConclusionStands(closure.closure_category, conclusion_author(closure))
+        # A person's conclusion that came with a merge, while no person has chosen
+        # what stands here (#7168): held from Vigil's own agent; an outside
+        # caller's lands and its entry notes what it contradicted.
+        came = (
+            merge_refusal.merged_conclusion(session, case_id, closure, category.value)
+            if on_trail
+            and channel != CHANNEL_JIRA
+            and not closer_is_person()
+            and not person_concluded(session, closure)
+            else None
+        )
+        if came and own_agent(run_id):
+            raise MergedConclusionStands(
+                came.get("category"),
+                came.get("closed_by") or "a person",
+                came["case_id"],
+                category.value,
+            )
         # No agent closes while a challenge waits on a person (#7005), whatever it
         # concludes. A merge's close (off the trail) and outside callers are not
         # refused. An authorized correction of an agent's conclusion answers it (#7170).
@@ -863,11 +923,12 @@ class CaseWorkflowService:
             and (why := merge_refusal.refusal(session, case_id, closer_run))
         ):
             raise MergeHeld(why)
-        if (
+        answers_challenge = (
             on_trail
             and closer_is_person()
             and (answers is not None or open_challenge(closure))
-        ):
+        )
+        if answers_challenge:
             current = _challenge_to_answer(closure, answers)
             said = _said(
                 reason,
@@ -921,7 +982,11 @@ class CaseWorkflowService:
             )
         )
         # The person's conclusion that stood over this close's, for its entry.
-        stood = _stored_close(session, closure) if overridden else None
+        stood = (
+            _stored_close(session, closure)
+            if overridden
+            else _merged_stood(session, came) if came else None
+        )
         # The determination this close overwrites, as stored. The closer only as
         # a principal id: a stored closer that is text may be a name, which the
         # hash must never hold, so it is marked unresolved instead.
@@ -932,6 +997,29 @@ class CaseWorkflowService:
             and closure.closure_category != ClosureCategory.UNSPECIFIED.value
             else None
         )
+        # The closure text this close overwrites or clears, for its entry.
+        stated_text = {
+            "root_cause": root_cause,
+            "lessons_learned": lessons_learned,
+            "recommendations": recommendations,
+            "executive_summary": executive_summary,
+            "false_positive_reason": false_positive_reason,
+        }
+        if determining:
+            if category not in CAUSE_CATEGORIES:
+                stated_text["false_positive_cause"] = None
+            elif stated_cause is not _CAUSE_OMITTED:
+                stated_text["false_positive_cause"] = stated_cause
+        replaced_text = {
+            field: old
+            for field, value in stated_text.items()
+            if closure is not None
+            and (value is not None or field == "false_positive_cause")
+            and not (overridden and field != "false_positive_cause")
+            and (old := getattr(closure, field)) is not None
+            and old.strip()
+            and old != value
+        }
         # Whether this close agrees with the one that stands: the same category
         # and no reopen between (a reopen clears the state).
         agrees = (
@@ -1001,6 +1089,19 @@ class CaseWorkflowService:
             closure.evidence_opened = (
                 evidence_opened if closed_by_person(channel) else None
             )
+            # A console person's attack or no-attack conclusion answers the case's
+            # draw, once. A duplicate, an undecided close, Jira's, and the close
+            # that answers a challenge do not (#7057).
+            if (
+                closure.sampled_at is not None
+                and closure.sample_answer is None
+                and channel == CHANNEL_COOKIE
+                and not answers_challenge
+                and closure_says_real(category.value) is not None
+            ):
+                closure.sample_answer = category.value
+                closure.sample_answered_by = stored_by
+                closure.sample_answered_at = utcnow()
             # A console person's attack or no-attack conclusion answers the
             # case's drawn dismissals; a close that takes neither side, none.
             if channel == CHANNEL_COOKIE and (
@@ -1023,11 +1124,15 @@ class CaseWorkflowService:
             elif stated_cause is not _CAUSE_OMITTED:
                 closure.false_positive_cause = stated_cause
 
-        # A kept conclusion keeps its close time too: the row is still the
-        # person's close, and readers date their judgment by it (#7004).
-        # A correction leaves the case closed when it was (#7170).
-        if not kept and from_case is None:
-            closure.closed_at = utcnow()
+        # The close time moves only when the case goes from open to closed; the
+        # conclusion's own time moves on every close that determines, an Agree
+        # included (#7079). A correction leaves the case closed when it was (#7170), and
+        # still concludes.
+        now = utcnow()
+        if moved and from_case is None:
+            closure.closed_at = now
+        if determining:
+            closure.concluded_at = now
         # Stated fields only. None means this call had nothing to say about the
         # field, which is not the same as saying it is empty. A conclusion that
         # did not stand writes none of its own: its reason is on its entry.
@@ -1077,6 +1182,7 @@ class CaseWorkflowService:
                 authority=authority if by_model else None,
                 closed_over=closed_over,
                 from_case=from_case,
+                replaced_text=replaced_text,
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
@@ -1165,13 +1271,13 @@ class CaseWorkflowService:
         lessons learned and the executive summary are work, not a verdict, and
         deleting them is a data loss nobody asked for.
 
-        What must not survive is the category, or the sample drawn from it.
+        What must not survive is the category.
         Left standing, the next status edit -- which states no category of its
         own -- would close the Case back into the determination the reopen
         retracted, and episodic memory would re-derive the Verdict the analyst
-        reopened the Case to overturn. ``sampled_at`` is cleared so a later
-        agent dismissal can be drawn again. The cause is cleared with the
-        category. ``evidence_opened`` stays.
+        reopened the Case to overturn. The cause is cleared with the
+        category. ``evidence_opened`` stays, and so do the draw and its answer:
+        a run's error is not forgiven by a later run that gets it right (#7057).
 
         **A person's conclusion is kept** (#7004): its category, closer and
         standing reason stay on the open case unless a person reopening says
@@ -1219,17 +1325,25 @@ class CaseWorkflowService:
         # person's (#7172); a person's keeps its question.
         elif not stands and not challenge and (current := open_challenge(closure)):
             _end(session, case_id, closure, current, ENDED_REOPENED)
+        # What the reopen clears of the closure's text, for its entry.
+        cleared = (
+            {"false_positive_cause": closure.false_positive_cause}
+            if closure is not None
+            and not kept
+            and (closure.false_positive_cause or "").strip()
+            else None
+        )
         if closure is not None and not kept:
             # The reason went with the determination it explained.
             closure.standing_reason = None
             closure.standing_reason_by = None
             closure.standing_reason_state = None
             closure.closure_category = ClosureCategory.UNSPECIFIED.value
-            # The draw does not outlive the determination it was taken from.
-            closure.sampled_at = None
             closure.false_positive_cause = None
         # One entry, with the reason beside the hash and any archived-team move.
-        record_reopen(session, case_id, reason, kept=kept if stands else None)
+        record_reopen(
+            session, case_id, reason, kept=kept if stands else None, cleared=cleared
+        )
         from core.response.approval_service import reopen_settled
 
         # What the close settled is asked again (#5107).
@@ -1518,6 +1632,104 @@ class CaseWorkflowService:
                 )
         return answered
 
+    def _choose(
+        self,
+        session: Session,
+        target_case_id: str,
+        source_case_id: str,
+        choice: str,
+        reason: str,
+        source_closure,
+        target_closure,
+    ) -> None:
+        """Apply a merging person's choice of which conclusion stands on the target
+        (#7168), before the source is closed: the challenges it settles answered
+        through ``_answer``, the target's row, and one entry of the person's own."""
+        from core.storage.models import CaseClosureInfo
+
+        came = source_closure.closure_category
+        had = _concluded_category(target_closure)
+        # The source's challenge: kept when its conclusion is chosen, else changed
+        # to the target's, or no longer holding when none differs to change to.
+        if (current := open_challenge(source_closure)) is not None:
+            if choice == "source" or (
+                choice == "target" and had and same_conclusion(had, came)
+            ):
+                answer, category = ANSWER_KEEP, None
+            elif choice == "target" and had:
+                answer, category = ANSWER_CHANGE, had
+            else:
+                answer, category = ANSWER_NO_LONGER_HOLDS, None
+            self._answer(
+                session,
+                source_case_id,
+                source_closure,
+                current,
+                answer=answer,
+                reason=reason,
+                category=category,
+            )
+        # The target's, only where the choice replaces the conclusion it questions.
+        if (current := open_challenge(target_closure)) is not None and (
+            choice == "neither"
+            or (choice == "source" and not same_conclusion(came, had))
+        ):
+            self._answer(
+                session,
+                target_case_id,
+                target_closure,
+                current,
+                answer=ANSWER_CHANGE if choice == "source" else ANSWER_NO_LONGER_HOLDS,
+                reason=reason,
+                category=came if choice == "source" else None,
+            )
+        replaces = (
+            _stored_close(session, target_closure)
+            if had and choice != "target"
+            else None
+        )
+        if choice == "source":
+            if target_closure is None:
+                target_closure = CaseClosureInfo(
+                    case_id=target_case_id, closure_category=came
+                )
+                session.add(target_closure)
+            # The source's author, time and reason, so it reads as their
+            # conclusion and stands as one (#7004).
+            for field in (
+                "closure_category",
+                "closed_by",
+                "closed_by_text",
+                "close_channel",
+                "closed_by_run_id",
+                "closed_at",
+                "standing_reason",
+                "standing_reason_by",
+                "standing_reason_state",
+                "false_positive_cause",
+            ):
+                setattr(target_closure, field, getattr(source_closure, field))
+        elif choice == "neither" and had:
+            target_closure.closure_category = ClosureCategory.UNSPECIFIED.value
+            target_closure.standing_reason = None
+            target_closure.standing_reason_by = None
+            target_closure.standing_reason_state = REASON_NONE
+            target_closure.false_positive_cause = None
+        session.flush()
+        # The merging person's act, not the source author's.
+        case_trail.append_case(
+            session,
+            case_trail.CONCLUSION_CHOSEN,
+            target_case_id,
+            operator_text=reason,
+            source_case_id=source_case_id,
+            choice=choice,
+            category=(
+                came if choice == "source" else had if choice == "target" else None
+            ),
+            replaces=replaces,
+        )
+
     def merge_cases(
         self,
         target_case_id: str,
@@ -1525,6 +1737,9 @@ class CaseWorkflowService:
         merged_by: str = "system",
         merger: Optional[User] = None,
         reopen_reason: Optional[str] = None,
+        conclusion_choice: Optional[str] = None,
+        conclusion_reason: Optional[str] = None,
+        source_threads: Optional[list] = None,
     ) -> Optional[int]:
         """Absorb ``source_case_id`` into ``target_case_id``.
 
@@ -1545,6 +1760,16 @@ class CaseWorkflowService:
         status edit's reopen does (#7104); ignored for an open one. A closed
         target merged away itself is refused (``CaseClosed`` naming where it
         went), reason or not: it is never reopened by a merge.
+
+        ``conclusion_choice`` (``source``, ``target`` or ``neither``) with
+        ``conclusion_reason`` is which conclusion stands on the target (#7168).
+        A person in the console must send one when the source is open, a
+        person's conclusion stands on it, and the target's differs or the source
+        is challenged (``ConclusionChoiceNeeded``, a 422); any other merge's is
+        ignored, and the target keeps its own.
+
+        The source's Slack threads move to the target; ``source_threads``, when
+        given, is filled with the refs it had, for the notice after the commit.
 
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
@@ -1586,7 +1811,7 @@ class CaseWorkflowService:
                 raise closed_refusal(
                     target_case_id,
                     case_trail.standing_close(session, target_case_id),
-                    home,
+                    readable_home(session, home),
                 )
             # The gate loads no findings; the merge moves them.
             session.expire(target, ["findings"])
@@ -1603,15 +1828,46 @@ class CaseWorkflowService:
 
             # Both conclusions as they stand, read before anything changes. The
             # target's stands; choosing between the two is the person's (#7006).
+            source_closure = session.get(CaseClosureInfo, source_case_id)
+            target_closure = session.get(CaseClosureInfo, target_case_id)
             conclusions = {
-                "source": _conclusion(
-                    session, session.get(CaseClosureInfo, source_case_id)
-                ),
-                "target": _conclusion(
-                    session, session.get(CaseClosureInfo, target_case_id)
-                ),
+                "source": _conclusion(session, source_closure),
+                "target": _conclusion(session, target_closure),
                 "standing": "target",
             }
+            # Which stands is a console person's to choose when the source's is a
+            # person's and the target's differs, or the source is challenged (#7168).
+            challenged = open_challenge(source_closure)
+            # The reopen below clears a target's conclusion that is not a person's,
+            # so the question is about what the target holds once it is open.
+            cleared = (
+                reopen_reason is not None
+                and target.status == CLOSED
+                and not person_concluded(session, target_closure)
+            )
+            asks = (
+                source.status != CLOSED
+                and closer_is_person()
+                and person_concluded(session, source_closure)
+                and (
+                    challenged is not None
+                    or not same_conclusion(
+                        None if cleared else _concluded_category(target_closure),
+                        source_closure.closure_category,
+                    )
+                )
+            )
+            choice = conclusion_choice if asks else None
+            conclusion_reason = (conclusion_reason or "").strip()
+            if asks and (choice is None or not conclusion_reason):
+                raise ConclusionChoiceNeeded(
+                    {
+                        "source": conclusions["source"],
+                        "target": None if cleared else conclusions["target"],
+                    },
+                    _open_challenge_view(challenged),
+                    reason_only=choice is not None,
+                )
             # The reopen a status edit makes, Record entry and all, after the
             # conclusions are read; the merge below then lands on an open case,
             # or with it nothing does.
@@ -1625,6 +1881,17 @@ class CaseWorkflowService:
                     closed_by=merged_by,
                     reason=reopen_reason,
                 )
+            if choice:
+                self._choose(
+                    session,
+                    target_case_id,
+                    source_case_id,
+                    choice,
+                    conclusion_reason,
+                    source_closure,
+                    target_closure,
+                )
+                conclusions.update(standing=choice, chosen_by=merged_by)
             source_open = source.status != "closed"
             owner = _carried_owner(session, source, target)
 
@@ -1706,6 +1973,10 @@ class CaseWorkflowService:
             with _moving("indicator confirmations"):
                 move_confirmations(session, source_case_id, target_case_id)
                 session.flush()
+            # Its Slack threads follow, whoever holds the case; Jira stays (#6942).
+            from core.cases import slack_thread
+
+            threads = slack_thread.move_threads(session, source_case_id, target_case_id)
 
             _carry_leftovers(session, source, target, owner, merged_activity)
 
@@ -1746,6 +2017,13 @@ class CaseWorkflowService:
                     on_trail=False,
                     write=OPEN,
                 )
+
+            # The source's queued requests follow to an open target (#7080). A
+            # closed target (an API merge) leaves them: the daemon drops them.
+            if target.status != "closed":
+                from core.storage.intake_queue import move_queued_requests
+
+                move_queued_requests(session, source_case_id, target_case_id)
 
             if alerts_move and source_finding_ids:
                 elastic_alert_sync.queue(
@@ -1792,4 +2070,6 @@ class CaseWorkflowService:
             )
         # After the commit, so a run told of the merge finds it made (#7105).
         _tell_moved_runs(source_case_id, target_case_id, merged_by)
+        if source_threads is not None:
+            source_threads.extend(threads)
         return moved_findings

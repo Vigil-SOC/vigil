@@ -65,7 +65,8 @@ class ProcessHealth:
     def __init__(self, client: Optional[httpx.AsyncClient] = None):
         # No proxy from the environment: both addresses are this install's own,
         # and a proxy answering for a missing process would read as unhealthy.
-        # Idle connections expire before agent-serve's 5 s keep-alive closes them.
+        # Idle connections expire before agent-serve's own 5 s keep-alive closes
+        # them; reusing one it is closing would read as unhealthy.
         self._client = client or httpx.AsyncClient(
             timeout=READ_TIMEOUT_S,
             trust_env=False,

@@ -94,9 +94,7 @@ _TRIAGE_POOL = (
 )
 _CASE_POOL = (
     "Alerts on a Case Vigil closed alone",
-    "Vigil's close is the Case's close, when one of Vigil's own workflow runs made it."
-    " A close by a person, Jira, chat, an API token, an outside MCP client or the local"
-    " account is not Vigil's alone, nor is one whose closer was not recorded.",
+    "Vigil's close is the Case's close, when one of Vigil's own runs closed it. A close from chat, with an API token, by an outside MCP client, from Jira, by the local account, or with its closer not recorded is not Vigil's alone.",
 )
 _RATIO_DEF = (
     " The analysts' close is a ticket close with a known time, never an approximate one."
@@ -804,8 +802,8 @@ def _vigil_closes(
             .where(case_findings.c.finding_id.in_(chunk), Case.status == "closed")
         ):
             cases[fid].append((when, closer_kind(channel, run_id) != KIND_RUN))
-    # Only a Case one of Vigil's own runs closed is Vigil's alone (#7154): a
-    # person's, Jira's, chat's or a token's close means someone else did it.
+    # Only a Vigil run's close is Vigil's alone (#7154): a person, Jira, chat, a
+    # token, an outside client, the local account or an unrecorded closer is not.
     alone = {
         fid: min(w for w, _ in held)
         for fid, held in cases.items()

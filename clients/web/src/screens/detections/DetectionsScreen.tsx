@@ -8,6 +8,7 @@ import { detectionRulesApi } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
 import { Empty, Failure } from '../shared/x1'
 import { TabStrip } from '../../shared/TabStrip'
+import { Icon } from '../../shared/icons'
 import RuleExceptions, { KEEP_DAYS } from './RuleExceptions'
 import RuleFindings from './RuleFindings'
 import RuleStages from './RuleStages'
@@ -48,7 +49,7 @@ const SORTS: { key: Sort; label: string }[] = [
   { key: 'fewest_fires', label: 'Fewest fires' },
   { key: 'name', label: 'Name A–Z' },
 ]
-type Siem = 'elastic' | 'splunk' | 'wazuh'
+type Siem = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender'
 type EvidenceState = 'unable_to_fire' | 'has_evidence' | 'not_tested' | 'unknown' | 'no_evidence'
 /** Another rule cited on the same emulated steps: this rule's steps sit inside its, its sit inside this rule's, or they are the same. */
 interface Overlap {
@@ -242,7 +243,9 @@ const RELATION: Record<Overlap['relation'], string> = {
   contains: 'every step it caught, this rule caught too',
   same: 'they caught the same steps',
 }
-const SIEMS: Siem[] = ['elastic', 'splunk', 'wazuh']
+const SIEMS: Siem[] = ['elastic', 'splunk', 'wazuh', 'azure_sentinel', 'microsoft_defender']
+// Read-only provider inventories: listed and filtered, but Vigil runs no check against them.
+const PROVIDERS: Siem[] = ['azure_sentinel', 'microsoft_defender']
 const SIEM_NAME: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh', repo: 'Repo', overlay: 'Vigil', azure_sentinel: 'Sentinel', microsoft_defender: 'Defender' }
 
 const n = (v: number) => v.toLocaleString()
@@ -325,12 +328,24 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
   // Import rules reads a repo, then imports it: both routes must be allowed.
   const { can } = useAuth()
   const canImport = can('post /api/detection-rules/libraries/read') && can('post /api/detection-rules/libraries/import')
+  // Why the server refuses an import on this deployment (a per-pod State Directory), said before a click.
+  const [importRefused, setImportRefused] = useState<string | null>(null)
+  useEffect(() => {
+    if (!canImport) return
+    let live = true
+    detectionRulesApi.listSources().then(
+      (r) => live && setImportRefused(r.data?.writes_refused || null),
+      () => {}, // an import refused after all says why itself
+    )
+    return () => { live = false }
+  }, [canImport])
   return (
     <div className="x1 de">
       <div className="de-top de-top-tabs">
         <TabStrip label="Detections sections" tabs={SECTIONS} active={section} onChange={setSection} />
-        {canImport && <button type="button" className="btn primary" onClick={() => setImporting(true)}>Import rules</button>}
+        {canImport && <button type="button" className="btn primary" disabled={!!importRefused} title={importRefused || undefined} onClick={() => setImporting(true)}>Import rules</button>}
       </div>
+      {canImport && importRefused && <div className="settings-banner warn" role="status"><Icon name="alert" size={14} /><span>{importRefused}</span></div>}
       {importing && (
         <RuleImportDialog
           onClose={() => setImporting(false)}
@@ -340,7 +355,7 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
           }}
         />
       )}
-      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
+      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} importRefused={importRefused} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
     </div>
   )
 }
@@ -405,7 +420,7 @@ function ReadsImpact({ report, field, siem }: { report: RulesReport; field: stri
 }
 
 /** Rule health across every SIEM: the KPI strip, health by SIEM, blind spots and the inventory. */
-function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void }) {
+function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void; importRefused?: string | null }) {
   const [view, setView] = useState<View>('attention')
   const [siem, setSiem] = useState<Siem | 'all'>('all')
   const [typed, setTyped] = useState('')
@@ -561,13 +576,14 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   if (report.total === 0) {
     return (
       <Empty title="The inventory is empty">
-        {onImport ? <button type="button" className="x1-link" onClick={onImport}>Import rules</button> : 'Someone with access to import rule libraries can import rules'} from a repository, or enable the Elastic, Splunk or Wazuh integration. Vigil reads rules from those and tags them from what they declare.
+        {onImport ? <button type="button" className="x1-link" disabled={!!importRefused} title={importRefused || undefined} onClick={onImport}>Import rules</button> : 'Someone with access to import rule libraries can import rules'} from a repository, or enable the Elastic, Splunk or Wazuh integration. Vigil reads rules from those and tags them from what they declare.
       </Empty>
     )
   }
 
   const days = report.fires_window_days
-  const siems = SIEMS.filter((s) => report.by_siem[s])
+  const listed = SIEMS.filter((s) => report.by_siem[s])
+  const siems = listed.filter((s) => !PROVIDERS.includes(s))
   const cantFire = siems.reduce((a, s) => a + (report.by_siem[s]?.cant_fire ?? 0), 0)
   const of = viewCount(report, view)
   const viewName = stage ? STAGE[stage].label : evidence ? EVIDENCE[evidence].label : overlapping ? 'Overlaps another rule' : excepted ? 'Has exceptions' : flag ? FLAG[flag].label : view === 'attention' ? 'Needs attention' : view === 'all' ? 'All rules' : HEALTH[view].label
@@ -661,8 +677,16 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
               <span><i className="good" />Can fire</span>
             </div>
           </div>
-          {siems.map((s) => {
+          {listed.map((s) => {
             const t = report.by_siem[s] as SiemTally
+            if (PROVIDERS.includes(s)) {
+              return (
+                <div key={s} className="de-siem">
+                  <div className="de-siem-head"><b>{SIEM_NAME[s]} <span>· {plural(t.rules, 'rule', 'rules')}</span></b></div>
+                  <div className="de-siem-note">Vigil reads {SIEM_NAME[s]} rules as an inventory and runs no Runs or Sees check against them.</div>
+                </div>
+              )
+            }
             const checked = t.cant_fire + t.can_fire
             const pct = (v: number) => `${(100 * v) / Math.max(t.rules, 1)}%`
             return (
@@ -732,7 +756,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
           </div>
           <div className="de-inv-tools">
             <div className="de-seg" role="group" aria-label="SIEM">
-              {(['all', ...siems] as const).map((s) => (
+              {(['all', ...listed] as const).map((s) => (
                 <button key={s} type="button" aria-pressed={siem === s} className={siem === s ? 'on' : ''} onClick={() => setSiem(s)}>
                   {s === 'all' ? 'All' : SIEM_NAME[s]}
                 </button>

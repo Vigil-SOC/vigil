@@ -431,6 +431,18 @@ def _close_held(p: Mapping[str, Any]) -> str:
     return "Waiting to close" + (f": held by {said}" if said else "")
 
 
+def _close_refused(p: Mapping[str, Any]) -> str:
+    """A run's close refused by a person's conclusion (#7115)."""
+    stood = p.get("stood") if isinstance(p.get("stood"), Mapping) else {}
+    was = _word(stood.get("category")) or "conclusion"
+    over = (
+        f"a challenge to a person's {was} is open"
+        if p.get("challenge")
+        else f"a person's {was} stood"
+    )
+    return f"Wanted to close as {_word(p.get('wanted')) or 'another'}, but {over}"
+
+
 def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
@@ -533,6 +545,18 @@ def _merge(p: Mapping[str, Any]) -> str:
         f"Merged {p.get('source_case_id') or 'a case'} into "
         f"{p.get('case_id') or 'this case'}" + (count if moved is not None else "")
     )
+
+
+def _conclusion_chosen(p: Mapping[str, Any]) -> str:
+    """A merging person's choice of what stands on the surviving case (#7168)."""
+    source = p.get("source_case_id") or "the merged case"
+    said = {
+        "source": f"{source}'s, {_word(p.get('category')) or 'its conclusion'}",
+        "target": "this case's own"
+        + (f", {_word(p.get('category'))}" if p.get("category") else ""),
+        "neither": "neither: this case's conclusion is cleared",
+    }.get(p.get("choice"), "a conclusion")
+    return f"Chose which conclusion stands after merging {source}: {said}"
 
 
 def _sla_assign(p: Mapping[str, Any]) -> str:
@@ -1005,6 +1029,11 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.assign": _assign,
     "case.move": _move,
     "case.claim": "Claimed the case",
+    "case.escalation": lambda p: (
+        "Handed the case back, as a person with identities hidden"
+        if p.get("unassigned")
+        else "Handed the case to another person, as a person with identities hidden"
+    ),
     "case.acknowledge": lambda p: "Acknowledged the case"
     + (", after it was overdue" if p.get("overdue") else ""),
     "case.handoff.overdue": lambda p: "Noted a handoff not acknowledged in time"
@@ -1018,6 +1047,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.reopen": _reopen_team,
     "case.challenge": _challenge,
     "case.close.held": _close_held,
+    "case.close.refused": _close_refused,
     # A person's answer to a waiting close (#7152).
     "case.close.keep_open": "Kept the case open: an agent's close now waits for a "
     "person until a new alert arrives",
@@ -1057,6 +1087,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.task.update": _task_update,
     "case.link": _link,
     "case.merge": _merge,
+    "case.conclusion.chosen": _conclusion_chosen,
     "case.sla.assign": _sla_assign,
     "case.sla.pause": "Paused the SLA",
     "case.sla.resume": "Resumed the SLA",

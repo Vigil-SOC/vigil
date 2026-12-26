@@ -25,6 +25,9 @@ const MIN_W = 640
 // The automatic-resolution node adds the fleet's 30-day false-close line under its case count.
 const RATE_H = 84
 const RATE_SLOT = 92
+// The other closes' node adds a line of its closer kinds, each opening its own cases.
+const KINDS_H = 56
+const KINDS_SLOT = 62
 const SRC_DOT_X = 206
 const SRC_NODE_W = 196
 const SLOT_W = 236
@@ -34,12 +37,6 @@ const ENGINE_MAX = 1.6 // the engine grows with the diagram's height, up to this
 
 // The nodes that open Cases: Overview counts alerts there, Cases lists cases, so the sub-line says how many.
 const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'resolved_jira', 'resolved_other', 'working', 'case_idle', 'needs_you'])
-// The other closers' node lists each exact kind under its case line, two to a line; the title says it in full.
-const CLOSER_H = 15
-const CLOSER_WORD: Record<string, string> = { chat: 'chat', api_token: 'API token', mcp: 'MCP client', local: 'local account', unrecorded: 'not recorded' }
-const closersOf = (o: OverviewOutcome) => (o.state === 'resolved_other' ? o.closers ?? [] : [])
-const closerLines = (o: OverviewOutcome) => Math.ceil(closersOf(o).length / 2)
-const closerHref = (kind: string) => `/cases?state=closed&closed_by=${kind}`
 const cases = (n: number) => `in ${n.toLocaleString('en-US')} case${n === 1 ? '' : 's'}`
 const OUTCOME_COLOR: Record<string, string> = {
   resolved_auto: 'var(--good)',
@@ -67,6 +64,15 @@ const OUTCOME_LINK: Record<string, [string, string]> = {
   excluded: ['/triage?state=excluded', 'Opens the Triage queue at alerts naming an excluded IP'],
   scoring: ['/triage?state=queued&kind=detection', 'Opens the Triage queue at alerts waiting for triage'],
   waiting: ['/triage?state=not_picked_up', 'Opens the Triage queue at alerts no one picked up'],
+}
+// resolved_other has no one filter: each of its closer kinds opens Cases on its own closed_by value.
+const kindHref = (kind: string) => `/cases?state=closed&closed_by=${kind}`
+const KIND_MADE: Record<string, string> = {
+  chat: 'closed from chat',
+  api_token: 'closed with an API token',
+  mcp: 'closed by an outside MCP client',
+  local: 'closed by the local account',
+  unrecorded: 'closed with the closer not recorded',
 }
 const SLOTS: { label: string; sub: string; icon: IconName }[] = [
   { label: 'Connect a SIEM', sub: 'Splunk, Sentinel or Elastic', icon: 'search' },
@@ -187,9 +193,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   // The diagram fills the height Overview leaves it, never below the floor; the engine scales with it.
   // 490 leaves the taller automatic-resolution row its slot when the canvas is at its shortest.
   // The engine still treats 400 as scale 1, as it did before that row grew.
-  // The other closers' lines add to it the same way.
-  const extra = CLOSER_H * Math.max(0, ...data.outcomes.map(closerLines))
-  const floor = (wall ? 600 : empty ? 400 : 490) + (empty ? 0 : extra)
+  const floor = wall ? 600 : empty ? 400 : 490
   const H = Math.max(floor, measuredH)
   const s = Math.min(ENGINE_MAX, H / (wall ? 600 : 400))
   const cx = W / 2
@@ -251,7 +255,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   const lay = layoutOutcomes(
     measured.map((o) => o.count),
     H,
-    measured.map((o) => (o.state === 'resolved_auto' ? RATE_SLOT : 44 + CLOSER_H * closerLines(o))),
+    measured.map((o) => (o.state === 'resolved_auto' ? RATE_SLOT : o.kinds?.length ? KINDS_SLOT : 44)),
   )
   let top = cy - lay.th.reduce((n, t) => n + t, 0) / 2
   const bands = measured.map((o, j) => {
@@ -487,15 +491,12 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                   </div>
                 ))
             : bands.map((b) => {
-                const closers = closersOf(b.o)
-                const lines = closerLines(b.o)
-                // Cases filters one closer kind at a time: the node opens it when it holds only one.
-                const outcome =
-                  b.o.state === 'resolved_other'
-                    ? closers.length === 1
-                      ? ([closerHref(closers[0].kind), 'Opens these cases'] as [string, string])
-                      : undefined
-                    : OUTCOME_LINK[b.o.state]
+                const kinds = (b.o.kinds ?? []).filter((k) => opens(kindHref(k.kind)))
+                // one kind present: the count opens it; several: each kind's own count does
+                const only = b.o.kinds?.length === 1 && kinds.length === 1 ? kinds[0] : undefined
+                const outcome: [string, string] | undefined = only
+                  ? [kindHref(only.kind), `Opens the cases ${KIND_MADE[only.kind] ?? 'closed'}`]
+                  : OUTCOME_LINK[b.o.state]
                 const link = (b.o.count > 0 || (b.o.case_count ?? 0) > 0) && outcome && opens(outcome[0]) ? outcome : undefined
                 const rated = b.o.state === 'resolved_auto'
                 const close = rated && fleetClose !== undefined ? falseCloseText(fleetClose) : null
@@ -514,17 +515,12 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                 return (
                   <div
                     key={b.o.state}
-                    className={`ov-out${rated ? ' ov-out-rated' : ''}`}
+                    className={`ov-out${rated ? ' ov-out-rated' : b.o.kinds?.length ? ' ov-out-kinds' : ''}`}
                     role="group"
                     // a linked count takes the focus itself
                     tabIndex={link ? undefined : 0}
                     aria-label={b.o.label}
-                    style={{
-                      left: x2 + 14,
-                      top: b.y - (rated ? RATE_H / 2 : 19 + (CLOSER_H * lines) / 2),
-                      height: rated ? undefined : 38 + CLOSER_H * lines,
-                      opacity: outDim(b.o.state),
-                    }}
+                    style={{ left: x2 + 14, top: b.y - (rated ? RATE_H / 2 : b.o.kinds?.length ? KINDS_H / 2 : 19), opacity: outDim(b.o.state) }}
                     onMouseEnter={() => setHover({ kind: 'out', key: b.o.state })}
                     onMouseLeave={leave}
                     onFocus={() => setHover({ kind: 'out', key: b.o.state })}
@@ -543,18 +539,22 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                         {b.o.info && <InfoTip label={b.o.info} text={b.o.info} />}
                       </span>
                     )}
-                    {lines > 0 && (
-                      <span className="ov-out-ks">
-                        {closers.map((c) => {
-                          const words = `${fmt(c.count)} ${CLOSER_WORD[c.kind] ?? c.kind}`
-                          const href = closerHref(c.kind)
-                          const title = `${alerts(c.count)}, ${c.label}, ${cases(c.case_count)}.`
-                          return opens(href) ? (
-                            <Link key={c.kind} to={linkTo(href)} className="ov-out-k" title={`${title} Opens these cases`}>
-                              {words}
-                            </Link>
-                          ) : (
-                            <span key={c.kind} className="ov-out-k" title={title}>{words}</span>
+                    {!!b.o.kinds?.length && (
+                      <span className="ov-out-k">
+                        {b.o.kinds.map((k, i) => {
+                          const text = `${k.label} ${fmt(k.case_count)}`
+                          const title = `${alerts(k.count)} ${when}, ${cases(k.case_count)}, ${KIND_MADE[k.kind] ?? 'closed'}.`
+                          return (
+                            <span key={k.kind}>
+                              {i > 0 && ' · '}
+                              {kinds.includes(k) ? (
+                                <Link to={linkTo(kindHref(k.kind))} title={`${title} ${linkTitle(kindHref(k.kind), `Opens the cases ${KIND_MADE[k.kind] ?? 'closed'}`)}`}>
+                                  {text}
+                                </Link>
+                              ) : (
+                                <span title={title}>{text}</span>
+                              )}
+                            </span>
                           )
                         })}
                       </span>

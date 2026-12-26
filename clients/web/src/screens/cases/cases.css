@@ -804,6 +804,8 @@
   cursor: pointer;
 }
 .case-page .case-closed-late:hover { text-decoration: underline; }
+.case-page a.case-closed-late { text-decoration: none; }
+.case-page a.case-closed-late:hover { text-decoration: underline; }
 
 /* An agent's headline, or an analyst's note kept whole with its line breaks. */
 .case-page .case-closed .case-closed-verdict {
@@ -894,6 +896,8 @@
 .case-page .challenge-choice label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; cursor: pointer; }
 .case-page .challenge-choice input { margin-top: 2px; flex: none; }
 .case-page .challenge-buttons { justify-content: flex-end; }
+/* The merged-in conclusion that stands on this case (#7168). */
+.case-page .merged-stands { font-size: 12px; font-weight: 650; color: var(--good); white-space: nowrap; }
 
 .case-page .case-assess > span:first-child { margin-right: 4px; }
 .case-page .case-assess .case-assess-done { color: var(--tx1); }
@@ -1440,6 +1444,9 @@
   overflow: hidden;
 }
 .case-page .rec-run { margin-right: 8px; font-size: 12px; color: var(--tx2); white-space: nowrap; }
+/* What a merge moved, on its own line under the row's words (the row's two-line clamp lifted). */
+.case-page .rec-text:has(.rec-moved) { display: block; }
+.case-page .rec-moved { display: block; margin-top: 2px; font-size: 12px; color: var(--tx2); }
 .case-page .rec-chained { margin-left: 8px; font-size: 11.5px; color: var(--tx3); }
 /* A record entry or comment added while the case stood closed (#6965). */
 .after-close {
@@ -1456,6 +1463,12 @@
 }
 /* A late run that contradicts a person's conclusion: the chip above in the Poor tint. */
 .after-close.disagrees { background: var(--poor-bg); color: var(--poor); }
+
+/* The text a close or reopen replaced, opened under its row. */
+.case-page .rec-replaced { grid-column: 3 / -1; font-size: 12.5px; color: var(--tx2); }
+.case-page .rec-replaced > summary { cursor: pointer; font-weight: 600; }
+.case-page .rec-replaced b { display: block; margin-top: 6px; color: var(--tx1); }
+.case-page .rec-replaced p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .case-page .rec-why {
   height: 24px;
@@ -1798,6 +1811,14 @@
 
 .cg-th-info { display: flex; align-items: center; gap: 4px; }
 .cg-hide-note { margin-top: 2px; font-weight: 400; color: var(--tx3); }
+
+/* a figure's list swaps Owner and Time left for the close and what permitted it (the same 200px+ the two took), ahead of Comments */
+.cases-grid.has-close { --cg-tracks: 942px; }
+.has-close .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 80px 72px 132px 120px 200px 32px; }
+.cg-close { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.cg-close-at, .cg-close-by { color: var(--tx2); font-size: 11px; }
+.cg-close-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--ac); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.cg-close-link:hover { text-decoration: underline; }
 
 /* Kind, Owner and Time left (304px + 3 gaps) step aside while Ask Vigil is docked: a hidden grid cell
    would still take a track, so the cells leave the grid and the tracks are redefined without them */
@@ -2328,6 +2349,7 @@
   .case-page .rec-row { grid-template-columns: auto auto minmax(0, 1fr) auto; }
   .case-page .rec-text { grid-column: 1 / -1; grid-row: 2; }
   .case-page .rec-why { grid-column: 4; grid-row: 1; }
+  .case-page .rec-replaced { grid-column: 1 / -1; }
 }
 
 /* Task rows: the assignee picker, compact, beside the due date. */
@@ -2389,6 +2411,8 @@
 }
 .reader-pick-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; color: var(--tx0); cursor: pointer; min-width: 0; }
 .reader-pick-row.synced { align-items: flex-start; flex-wrap: wrap; }
+.reader-pick-row.off { cursor: not-allowed; }
+.reader-pick-row.off .reader-pick-name { color: var(--tx2); }
 .reader-pick-row + .reader-pick-row { border-top: 1px solid var(--ln0); }
 .reader-pick-row:hover { background: var(--bg3); }
 .reader-pick-name { min-width: 0; overflow-wrap: anywhere; }

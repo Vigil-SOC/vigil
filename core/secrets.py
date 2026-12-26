@@ -2,21 +2,25 @@ from typing import Optional
 
 from core import secrets_manager as _secrets_manager
 from core.secrets_manager import (
+    OVERLAY_WRITE_REFUSED_DETAIL,
+    RULE_SOURCE_WRITE_REFUSED_DETAIL,
     SECRET_WRITE_REFUSED_DETAIL,
     SecretsManager,
     get_secrets_manager,
     secret_write_failure_detail,
-    secret_writes_refused,
+    state_dir_ephemeral,
 )
 
 __all__ = [
+    "OVERLAY_WRITE_REFUSED_DETAIL",
+    "RULE_SOURCE_WRITE_REFUSED_DETAIL",
     "SECRET_WRITE_REFUSED_DETAIL",
     "SecretsManager",
     "delete_secret",
     "get_secret",
     "get_secrets_manager",
     "secret_write_failure_detail",
-    "secret_writes_refused",
+    "state_dir_ephemeral",
     "set_secret",
 ]
 

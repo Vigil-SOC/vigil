@@ -546,9 +546,9 @@ async def start(
     )
     from mcp.shared.auth import OAuthClientInformationFull
 
-    from core.secrets import SECRET_WRITE_REFUSED_DETAIL, secret_writes_refused
+    from core.secrets import SECRET_WRITE_REFUSED_DETAIL, state_dir_ephemeral
 
-    if secret_writes_refused():
+    if state_dir_ephemeral():
         raise SignInRefused(409, SECRET_WRITE_REFUSED_DETAIL)
     redirect = redirect_uri(name)
     grant = await asyncio.to_thread(load_grant, name)

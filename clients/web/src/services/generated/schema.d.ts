@@ -2651,7 +2651,16 @@ export interface paths {
          *     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
          *     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
          *     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
-         *     before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+         *     before kinds. ``draw`` is the ``not_checked_yet`` figure's list.
+         *     ``figure`` opens the cases a figure about agents counted (#7058), open or closed:
+         *     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
+         *     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
+         *     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
+         *     ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
+         *     is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
+         *     model's no-attack closes 7 days either side of it unless a window is given, ones
+         *     no person has checked first. Its rows carry ``permitted_by`` and the close.
+         *     Figure lists skip the ``team`` and ``workflow`` filters.
          *     And ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
          *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
@@ -2721,10 +2730,13 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Two kinds: a person reopened a Vigil run's close, and a person closed a case on
-         *     the other side of what an agent concluded. Each is one row at its latest stage.
+         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     the other side of what an agent concluded, a run delivered after a person
+         *     closed the case the other way, and a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts). Each is
+         *     one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -3735,6 +3747,10 @@ export interface paths {
          *     A closed target is reopened first, in the same save, when
          *     ``reopen_reason`` is given; a target that was itself merged away is
          *     refused, naming the case it went into.
+         *
+         *     A person in the console who must choose which conclusion stands and sent
+         *     no ``conclusion_choice`` or reason gets a 422 ``conclusion_choice_required``
+         *     carrying both conclusions and the source's open challenge (#7168).
          */
         post: operations["post_api_cases_case_id_merge"];
         delete?: never;
@@ -7079,6 +7095,111 @@ export interface paths {
          */
         get: operations["get_api_health_ready"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/address-reading": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Address Reading
+         * @description How addresses in recent findings read: real values, for ``entities.clear`` only.
+         */
+        get: operations["get_api_hidden-identities_address-reading"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/pseudonyms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pseudonyms Changed
+         * @description When the current pseudonym key was made: the last time continuity broke.
+         */
+        get: operations["get_api_hidden-identities_pseudonyms"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/pseudonyms/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Every Pseudonym
+         * @description Change every pseudonym now. Nobody's earlier pseudonym matches the new one.
+         */
+        post: operations["post_api_hidden-identities_pseudonyms_rotate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Settings
+         * @description Whether hidden-identity people also see no external address.
+         */
+        get: operations["get_api_hidden-identities_settings"];
+        /**
+         * Put Settings
+         * @description Replace the setting. It applies at the next request.
+         */
+        put: operations["put_api_hidden-identities_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hidden-identities/shared-channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Shared Channels */
+        get: operations["get_api_hidden-identities_shared-channels"];
+        /**
+         * Set Shared Channels
+         * @description Install-wide: identities out of case notices, pages and exports Vigil sends.
+         */
+        put: operations["put_api_hidden-identities_shared-channels"];
         post?: never;
         delete?: never;
         options?: never;
@@ -11747,7 +11868,16 @@ export interface paths {
          *     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
          *     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
          *     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
-         *     before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+         *     before kinds. ``draw`` is the ``not_checked_yet`` figure's list.
+         *     ``figure`` opens the cases a figure about agents counted (#7058), open or closed:
+         *     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
+         *     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
+         *     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
+         *     ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
+         *     is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
+         *     model's no-attack closes 7 days either side of it unless a window is given, ones
+         *     no person has checked first. Its rows carry ``permitted_by`` and the close.
+         *     Figure lists skip the ``team`` and ``workflow`` filters.
          *     And ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
          *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
@@ -11795,10 +11925,13 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Two kinds: a person reopened a Vigil run's close, and a person closed a case on
-         *     the other side of what an agent concluded. Each is one row at its latest stage.
+         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     the other side of what an agent concluded, a run delivered after a person
+         *     closed the case the other way, and a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts). Each is
+         *     one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -12578,6 +12711,10 @@ export interface paths {
          *     A closed target is reopened first, in the same save, when
          *     ``reopen_reason`` is given; a target that was itself merged away is
          *     refused, naming the case it went into.
+         *
+         *     A person in the console who must choose which conclusion stands and sent
+         *     no ``conclusion_choice`` or reason gets a 422 ``conclusion_choice_required``
+         *     carrying both conclusions and the source's open challenge (#7168).
          */
         post: operations["post_api_v1_cases_case_id_merge"];
         delete?: never;
@@ -13936,6 +14073,26 @@ export interface components {
             /** Url */
             url?: string | null;
         };
+        /** AddressCount */
+        AddressCount: {
+            /** Address */
+            address: string;
+            /** Findings */
+            findings: number;
+        };
+        /** AddressReading */
+        AddressReading: {
+            /** External */
+            external: number;
+            /** Internal Builtin */
+            internal_builtin: number;
+            /** Internal Declared */
+            internal_declared: number;
+            /** Sampled Findings */
+            sampled_findings: number;
+            /** Top External */
+            top_external: components["schemas"]["AddressCount"][];
+        };
         /** AgentEnabledRequest */
         AgentEnabledRequest: {
             /** Enabled */
@@ -14824,7 +14981,7 @@ export interface components {
             /** Closed By Kind */
             closed_by_kind?: string | null;
             /** Closer Kind */
-            closer_kind?: string | null;
+            closer_kind?: ("person" | "run" | "chat" | "api_token" | "mcp" | "jira" | "local" | "unrecorded") | null;
             /**
              * Code
              * @constant
@@ -14877,6 +15034,12 @@ export interface components {
             recurrence_prevention?: string | null;
             /** Root Cause */
             root_cause?: string | null;
+            /** Sample Answer */
+            sample_answer?: string | null;
+            /** Sample Answered At */
+            sample_answered_at?: string | null;
+            /** Sample Answered By */
+            sample_answered_by?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
             /** Standing Reason */
@@ -14901,9 +15064,11 @@ export interface components {
             /** Closed By Kind */
             closed_by_kind: string;
             /** Closer Kind */
-            closer_kind?: string | null;
+            closer_kind?: ("person" | "run" | "chat" | "api_token" | "mcp" | "jira" | "local" | "unrecorded") | null;
             /** Closure Category */
             closure_category: string;
+            /** Concluded At */
+            concluded_at?: string | null;
             /** False Positive Cause */
             false_positive_cause?: string | null;
             /** Outcome */
@@ -15081,6 +15246,11 @@ export interface components {
              */
             linked_findings: components["schemas"]["CaseLinkedFinding"][];
             /**
+             * Merged Conclusions
+             * @default []
+             */
+            merged_conclusions: components["schemas"]["MergedConclusion"][];
+            /**
              * Mitre Techniques
              * @default []
              */
@@ -15235,14 +15405,19 @@ export interface components {
          *     refuse every edit made during a run.
          *
          *     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
-         *     case read). It is compared as a time with the standing close, so a second
-         *     close of a closed case, or a reopen, is caught where the status alone is not.
+         *     case read). It is compared as a time with the standing close, so a reopen is
+         *     caught where the status alone is not. ``concluded_at`` names the conclusion
+         *     the caller saw (``closure.concluded_at``): it moves on every close that
+         *     determines, so a second close of a closed case and an Agree are caught too
+         *     (#7079).
          */
         CaseExpected: {
             /** Assignee */
             assignee?: string | null;
             /** Closed At */
             closed_at?: string | null;
+            /** Concluded At */
+            concluded_at?: string | null;
             /** Description */
             description?: string | null;
             /** Priority */
@@ -15256,8 +15431,9 @@ export interface components {
          * CaseFieldConflict
          * @description One field whose stored value is not what the caller last saw.
          *
-         *     ``closed_at`` is the close the caller saw: ``current`` is the standing
-         *     close's time, or ``reopened`` when the case is no longer closed.
+         *     ``closed_at`` is the close the caller saw and ``concluded_at`` the conclusion
+         *     (#7079): ``current`` is the standing one's time, or ``reopened`` when the
+         *     case is no longer closed.
          *     ``standing_close`` is who decided what and when, on a closure conflict and
          *     on a status conflict over a case that is closed now. ``unsettled`` is the
          *     fingerprint of the open work a person's close saw (#7151): the response
@@ -15272,8 +15448,25 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at" | "unsettled";
+            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at" | "concluded_at" | "unsettled";
             standing_close?: components["schemas"]["CaseClosureView"] | null;
+        };
+        /**
+         * CaseFigureInfo
+         * @description What a figure's list was read for: its window, and the workflow and model it
+         *     was matched to (for what else went the same way, the close's own).
+         */
+        CaseFigureInfo: {
+            /** Figure */
+            figure: string;
+            /** Model */
+            model?: string | null;
+            /** Since */
+            since?: string | null;
+            /** Until */
+            until?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
         };
         /**
          * CaseHandoffView
@@ -15546,6 +15739,7 @@ export interface components {
         CaseListResponse: {
             /** Cases */
             cases: components["schemas"]["CaseQueueItem"][];
+            figure?: components["schemas"]["CaseFigureInfo"] | null;
             /** Has More */
             has_more: boolean;
             /** Limit */
@@ -15694,6 +15888,12 @@ export interface components {
             budget_health?: string | null;
             /** Case Id */
             case_id: string;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By Run */
+            closed_by_run?: boolean | null;
+            /** Closure Category */
+            closure_category?: string | null;
             /** Combined State */
             combined_state: string;
             /**
@@ -15728,12 +15928,16 @@ export interface components {
             needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
             /** Needs You Reason */
             needs_you_reason?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /** Owner Cannot Read */
             owner_cannot_read?: boolean | null;
             /** Owner On Team */
             owner_on_team?: boolean | null;
             /** Owner State */
             owner_state: ("current" | "not_current") | null;
+            /** Permitted By */
+            permitted_by?: string | null;
             /**
              * Practice
              * @default false
@@ -15853,10 +16057,20 @@ export interface components {
             disagrees?: {
                 [key: string]: unknown;
             } | null;
+            /** From Case Id */
+            from_case_id?: string | null;
             /** Id */
             id: string;
             /** Kind */
             kind: string;
+            /** Merged */
+            merged?: {
+                [key: string]: unknown;
+            } | null;
+            /** Replaced Text */
+            replaced_text?: {
+                [key: string]: string | null;
+            }[] | null;
             /** Run Id */
             run_id?: string | null;
             /** Source */
@@ -17104,6 +17318,24 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * ConclusionChoiceResponse
+         * @description A person's merge that must choose which conclusion stands (#7168). Nothing
+         *     was written; send ``conclusion_choice`` and ``conclusion_reason``.
+         */
+        ConclusionChoiceResponse: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "conclusion_choice_required";
+            conclusions: components["schemas"]["MergeConclusions"];
+            /** Detail */
+            detail: string;
+            open_challenge?: components["schemas"]["MergeOpenChallenge"] | null;
+            /** Trace Id */
+            trace_id?: string | null;
+        };
         /** ConfirmIn */
         ConfirmIn: {
             /**
@@ -17928,7 +18160,9 @@ export interface components {
         };
         /**
          * DisagreementAgent
-         * @description What the agent concluded: a run's close, or an investigation's verdict where no run closed.
+         * @description What the agent concluded: a run's close, an investigation's verdict where no run
+         *     closed, a run that delivered after a person closed the case (``late_run``), or a run
+         *     whose close a person's standing conclusion refused (``refused``).
          */
         DisagreementAgent: {
             /**
@@ -17937,14 +18171,16 @@ export interface components {
              */
             at: string;
             /** Authority */
-            authority: string;
+            authority?: string | null;
             /** Closure Category */
             closure_category?: string | null;
+            /** Disposition */
+            disposition?: string | null;
             /**
              * Kind
              * @enum {string}
              */
-            kind: "close" | "verdict";
+            kind: "close" | "verdict" | "late_run" | "refused";
             /** Outcome */
             outcome?: string | null;
             /** Run Id */
@@ -18768,6 +19004,14 @@ export interface components {
             title: string;
             /** Unanswered At */
             unanswered_at?: string | null;
+        };
+        /** HiddenSettings */
+        HiddenSettings: {
+            /**
+             * Hide External Ips
+             * @default false
+             */
+            hide_external_ips: boolean;
         };
         /** HistoryBand */
         HistoryBand: {
@@ -20753,10 +20997,55 @@ export interface components {
             version: number;
         };
         /**
+         * MergeConclusion
+         * @description A case's standing conclusion as a merge recorded it (#7075).
+         */
+        MergeConclusion: {
+            /** Category */
+            category?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By */
+            closed_by?: string | null;
+            /**
+             * Person Concluded
+             * @default false
+             */
+            person_concluded: boolean;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** MergeConclusions */
+        MergeConclusions: {
+            source?: components["schemas"]["MergeConclusion"] | null;
+            target?: components["schemas"]["MergeConclusion"] | null;
+        };
+        /**
+         * MergeOpenChallenge
+         * @description The merged-away case's open challenge, as the merge's refusal shows it.
+         */
+        MergeOpenChallenge: {
+            /** Conclusion */
+            conclusion?: string | null;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: string[];
+            /** Raised At */
+            raised_at?: string | null;
+            /** Stood Category */
+            stood_category?: string | null;
+        };
+        /**
          * MergeRequest
          * @description Merge another case into this one.
          */
         MergeRequest: {
+            /** Conclusion Choice */
+            conclusion_choice?: ("source" | "target" | "neither") | null;
+            /** Conclusion Reason */
+            conclusion_reason?: string | null;
             /**
              * Merged By
              * @default system
@@ -20766,6 +21055,45 @@ export interface components {
             reopen_reason?: string | null;
             /** Source Case Id */
             source_case_id: string;
+        };
+        /**
+         * MergedConclusion
+         * @description A conclusion a merge brought to this case (#7168), and whether it is the
+         *     one that stands here. Restricted: the reader can't read its case, so
+         *     nothing else is said.
+         */
+        MergedConclusion: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Choice */
+            choice?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By */
+            closed_by?: string | null;
+            /** Merged At */
+            merged_at?: string | null;
+            /**
+             * Person Concluded
+             * @default false
+             */
+            person_concluded: boolean;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Restricted
+             * @default false
+             */
+            restricted: boolean;
+            /**
+             * Stands
+             * @default false
+             */
+            stands: boolean;
+            /** Title */
+            title?: string | null;
         };
         /** MfaMethod */
         MfaMethod: {
@@ -22554,6 +22882,11 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** PseudonymsChanged */
+        PseudonymsChanged: {
+            /** Changed At */
+            changed_at?: string | null;
+        };
         /** PullTry */
         PullTry: {
             /** Failure */
@@ -24153,6 +24486,11 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /** SharedChannels */
+        SharedChannels: {
+            /** Enabled */
+            enabled: boolean;
         };
         /** SharedFigures */
         SharedFigures: {
@@ -31742,6 +32080,12 @@ export interface operations {
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 zone?: string | null;
+                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "unattributed" | "same_way") | null;
+                model?: string | null;
+                like?: string | null;
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -33580,13 +33924,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Choose which conclusion stands (`conclusion_choice_required`). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ConclusionChoiceResponse"];
                 };
             };
         };
@@ -38161,7 +38505,7 @@ export interface operations {
         parameters: {
             query?: {
                 health?: ("attention" | "fails_to_run" | "data_silent" | "missing_field" | "never_fired" | "fires" | "disabled" | "no_fire_data") | null;
-                tool?: ("elastic" | "splunk" | "wazuh") | null;
+                tool?: ("elastic" | "splunk" | "wazuh" | "azure_sentinel" | "microsoft_defender") | null;
                 q?: string | null;
                 offset?: number;
                 sort?: "worst" | "most_fires" | "fewest_fires" | "name";
@@ -39702,6 +40046,231 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_address-reading": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddressReading"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_pseudonyms": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PseudonymsChanged"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_hidden-identities_pseudonyms_rotate": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PseudonymsChanged"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_settings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_hidden-identities_settings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HiddenSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_hidden-identities_shared-channels": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedChannels"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_hidden-identities_shared-channels": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SharedChannels"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedChannels"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -48206,6 +48775,12 @@ export interface operations {
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 zone?: string | null;
+                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "unattributed" | "same_way") | null;
+                model?: string | null;
+                like?: string | null;
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -49548,13 +50123,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Choose which conclusion stands (`conclusion_choice_required`). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ConclusionChoiceResponse"];
                 };
             };
         };

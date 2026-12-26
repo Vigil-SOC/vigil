@@ -38,6 +38,8 @@ WATCHER_ADD = "case.watcher.add"
 WATCHER_REMOVE = "case.watcher.remove"
 ESCALATE = "case.escalate"
 MOVE = "case.move"
+# A person who cannot read real values handed the case on, or handed it back (#7125).
+ESCALATION = "case.escalation"
 CLAIM = "case.claim"
 # A handed-over case's new owner said they have it; its hander told it is overdue (#6750).
 ACKNOWLEDGE = "case.acknowledge"
@@ -49,6 +51,8 @@ NEED = "case.need"
 REOPEN = "case.reopen"
 # An agent's challenge to a person's conclusion: raised, or evidence added (#7005).
 CHALLENGE = "case.challenge"
+# A merging person chose which conclusion stands on the surviving case (#7168).
+CONCLUSION_CHOSEN = "case.conclusion.chosen"
 # A person kept the case open against a Jira resolution (#6942).
 JIRA_KEEP_OPEN = "case.jira.keep_open"
 # A person sent the closed case to OpenCTI as a report (#6959).
@@ -93,6 +97,9 @@ UNRESTRICT = "case.unrestrict"
 # A record added to a case (#6965): added to a closed one, its entry carries
 # ``after_close``, the time of the close it followed.
 ADDED = {COMMENT, EVIDENCE, CUSTODY, IOC, IOC_BULK, WATCHER_ADD, TASK, LINK}
+
+# The journal activity a run leaves when it delivers to a closed case (#6966).
+LATE_RUN_NOTE = "agent_run_after_close"
 
 # What a write of one field alone is. More than one field is an EDIT.
 _ALONE = {
@@ -151,8 +158,16 @@ def _payload(action: str, principal: Optional[str], **fields: Any) -> dict[str, 
     return payload
 
 
-def _beside(actor_text: Optional[str], operator_text: Optional[str]) -> dict:
-    beside = {"actor_text": actor_text, "operator_text": operator_text}
+def _beside(
+    actor_text: Optional[str],
+    operator_text: Optional[str],
+    personal: Optional[dict] = None,
+) -> dict:
+    beside = {
+        "actor_text": actor_text,
+        "operator_text": operator_text,
+        "personal": personal,
+    }
     return {k: v for k, v in beside.items() if v is not None}
 
 
@@ -196,6 +211,7 @@ def append_or_legacy(
     case_id: Optional[str],
     legacy: Any = None,
     operator_text: Optional[str] = None,
+    personal: Optional[dict] = None,
     ids: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> None:
     """Append, or insert ``legacy`` when the trail is not in use.
@@ -222,7 +238,7 @@ def append_or_legacy(
             trail.append(
                 session,
                 _payload(action, principal, **fields),
-                **_beside(actor_text, operator_text),
+                **_beside(actor_text, operator_text, personal),
             )
     except trail.Paused:
         raise  # a restore's pause answers 503 with its retry time, not 500
@@ -238,6 +254,7 @@ def append_case(
     case_id: Optional[str],
     *,
     operator_text: Optional[str] = None,
+    personal: Optional[dict] = None,
     holders: Optional[Callable[[], dict[str, Any]]] = None,
     **fields: Any,
 ) -> None:
@@ -252,6 +269,7 @@ def append_case(
         signed_in=None,
         case_id=case_id,
         operator_text=operator_text,
+        personal=personal,
         ids=lambda: {
             **{k: v() if callable(v) else v for k, v in fields.items()},
             **(holders() if holders else {}),
@@ -358,6 +376,13 @@ def append_update(
             item = new[-1] if isinstance(new[-1], Mapping) else {}
             if action == JOURNAL:
                 fields["activity"] = len(old)
+                # A late run's note names its run and what it concluded, so the
+                # disagreements list reads it from the trail (#7074). Written only
+                # when the note is appended: a repeated delivery appends nothing.
+                if item.get("activity_type") == LATE_RUN_NOTE:
+                    details = item.get("details") or {}
+                    fields["late_run"] = details.get("run_id")
+                    fields["disposition"] = details.get("disposition")
             texts.append(str(item.get("description") or ""))
         else:
             action = EDIT

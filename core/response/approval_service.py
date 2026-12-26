@@ -2219,9 +2219,12 @@ def _case_ids_for_action(
     runs: Dict[str, Any],
     investigations: Dict[str, Optional[str]],
     evidence_cases: Optional[Dict[str, str]] = None,
+    edges: Optional[merges.Edges] = None,
 ) -> List[str]:
     """The action's cases, first the one that asked, in the order #1301 settled.
-    Later sources fill a gap only, and name one case."""
+    Later sources fill a gap only, and name one case. With ``edges`` (``needs_you``),
+    a run's case is the one its wait now belongs to after any merge (#7080);
+    other readers keep the case the run named."""
     params = action.parameters if isinstance(action.parameters, dict) else {}
     direct = proposal_case_ids(params)
     if direct:
@@ -2230,6 +2233,8 @@ def _case_ids_for_action(
         ctx = runs.get(action.workflow_run_id) or {}
         from_run = _text_id(ctx.get("case_id")) if isinstance(ctx, dict) else None
         if from_run:
+            if edges and ctx.get("_started_at"):
+                return [merges.follow(edges, from_run, ctx["_started_at"])[1]]
             return [from_run]
     investigation_id = _text_id(params.get("investigation_id"))
     if investigation_id:
@@ -2317,7 +2322,11 @@ def _case_lookups(
             rows = session.query(WorkflowRun).filter(WorkflowRun.run_id.in_(run_ids))
             for row in rows:
                 ctx = row.trigger_context
-                runs[row.run_id] = ctx if isinstance(ctx, dict) else {}
+                # Its start, for where a merge sends it (``merges.follow``).
+                runs[row.run_id] = {
+                    **(ctx if isinstance(ctx, dict) else {}),
+                    "_started_at": _naive(row.started_at) or datetime.min,
+                }
                 from_run = _text_id(runs[row.run_id].get("case_id"))
                 if from_run:
                     case_ids.add(from_run)
@@ -2585,14 +2594,26 @@ _REFUSAL = r"failed: denied -- ([^\n]*)"
 _STOP_ON = "Stop is on, so Vigil is taking no action until it is lifted"
 
 
-def _blocked_runs(pending_runs: set[str]) -> Dict[str, Dict[str, Any]]:
+def _home_case(
+    edges: merges.Edges, case_id: Optional[str], started: Optional[datetime]
+) -> Optional[str]:
+    """The case a run's wait belongs to: the one it ran on, or where merges sent it."""
+    if not case_id:
+        return None
+    return merges.follow(edges, case_id, _naive(started) or datetime.min)[1]
+
+
+def _blocked_runs(
+    pending_runs: set[str], edges: merges.Edges
+) -> Dict[str, Dict[str, Any]]:
     """Live runs whose last recorded call was refused, by run id.
 
     Read off the ledger, not the row: a run that gets past the block stops being
     listed at its next call that is not refused, whatever its row still says. One
     refused again on a recheck is the same run, so it is listed once. Nothing
     records when it was first blocked at this step, so no wait is shown. A run on
-    a closed case, or with a pending approval, is not listed.
+    a closed or deleted case, or with a pending approval, is not listed. A run
+    whose case was merged is listed under the case it ended up on (#7080).
     """
     stmt = text(
         "SELECT r.run_id, r.trigger_context->>'case_id', r.trigger_context->>'run_kind',"
@@ -2616,12 +2637,17 @@ def _blocked_runs(pending_runs: set[str]) -> Dict[str, Dict[str, Any]]:
         rows = session.execute(
             stmt, {"live": list(LIVE_RUN_STATUSES), "refusal": _REFUSAL}
         ).all()
-        cases = {_text_id(row[1]) for row in rows} - {None}
-        closed = (
+        homes = {
+            run_id: _home_case(edges, _text_id(raw_case), started)
+            for run_id, raw_case, _kind, started, *_rest in rows
+        }
+        cases = set(homes.values()) - {None}
+        # Only a case that is there and open takes a run.
+        open_cases = (
             {
                 case_id
                 for (case_id,) in session.query(Case.case_id).filter(
-                    Case.case_id.in_(sorted(cases)), Case.status == CLOSED
+                    Case.case_id.in_(sorted(cases)), Case.status != CLOSED
                 )
             }
             if cases
@@ -2629,8 +2655,8 @@ def _blocked_runs(pending_runs: set[str]) -> Dict[str, Dict[str, Any]]:
         )
     found: Dict[str, Dict[str, Any]] = {}
     for run_id, raw_case, _kind, started, tool, detail in rows:
-        case_id = _text_id(raw_case)
-        if run_id in pending_runs or case_id in closed:
+        case_id = homes[run_id]
+        if run_id in pending_runs or (case_id and case_id not in open_cases):
             continue
         found[run_id] = {
             "run_id": run_id,
@@ -2674,7 +2700,7 @@ def _blocked_item(one: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _parked_runs(
-    pending_runs: set[str], blocked: Dict[str, Dict[str, Any]]
+    pending_runs: set[str], blocked: Dict[str, Dict[str, Any]], edges: merges.Edges
 ) -> List[Dict[str, Any]]:
     """Hunts stopped at a limit -- turns, time or budget -- and waiting on a person,
     and every blocked run.
@@ -2682,7 +2708,8 @@ def _parked_runs(
     Nothing else asks for them: there is no approval row behind a parked hunt, so
     the case read "Needs you 0" while it sat there. A run with a pending approval
     is that approval's, and a run waiting on a checkpoint is not at a limit. A
-    blocked hunt is shown as blocked: Keep going cannot lift a refusal.
+    blocked hunt is shown as blocked: Keep going cannot lift a refusal. A hunt on
+    a merged case is listed under the case it ended up on (#7080).
     """
     db = get_db_manager()
     with db.session_scope() as session:
@@ -2703,7 +2730,7 @@ def _parked_runs(
                 continue
             if reason.lower().startswith(_CHECKPOINT_WAITS):
                 continue
-            case_id = _text_id(ctx.get("case_id"))
+            case_id = _home_case(edges, _text_id(ctx.get("case_id")), row.started_at)
             found.append(
                 {
                     "kind": "parked",
@@ -2766,7 +2793,16 @@ _KNOWN_ASKED = frozenset(
 )
 _ALARM_CALLS = frozenset({"malicious", "suspicious"})
 _DISMISSAL_CALLS = frozenset({"benign", "false_positive", "blocked_attempt"})
-_HELD_CHECKS = frozenset({"held", "held_by_cap", "held_by_bar", "held_by_merge"})
+_HELD_CHECKS = frozenset(
+    {
+        "held",
+        "held_by_cap",
+        "held_by_bar",
+        "held_by_merge",
+        # A person's conclusion a merge brought, unchosen (#7168).
+        "held_by_merged_conclusion",
+    }
+)
 # Group 2, every declared outcome except a run that completed.
 _NOT_SETTLED = frozenset(outcome for outcome in RUN_OUTCOMES if outcome != "completed")
 # sign_in_runs stops a run as this actor. It is not a person, even if a username matches.
@@ -3162,6 +3198,9 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
         # that was left for a person; no check at all is a dismissal still open.
         if check == "closed":
             return None
+        if check == "held_by_merged_conclusion" and stored:
+            # Names both conclusions (#7168).
+            return pack("held_close", "held_dismissal", "Held", stored)
         if check in _HELD_CHECKS:
             return pack(
                 "held_close", "held_dismissal", "Close held", stored or run.reason
@@ -3337,7 +3376,9 @@ class _GroupedRun:
     merged_at: Optional[datetime] = None
 
 
-def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
+def _case_runs(
+    wanted: Optional[str], edges: Optional[merges.Edges] = None
+) -> List[_GroupedRun]:
     """Finished and live runs on open cases, one query, each filed under the
     open case its wait now belongs to.
 
@@ -3349,8 +3390,9 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
     Null delivery was written before that column and is already delivered.
     ``idx_workflow_runs_case_id`` is the case lookup.
     """
-    with get_db_manager().session_scope() as session:
-        edges = merges.edges(session)
+    if edges is None:
+        with get_db_manager().session_scope() as session:
+            edges = merges.edges(session)
     case_key = WorkflowRun.trigger_context["case_id"].astext
     kind_key = WorkflowRun.trigger_context["run_kind"].astext
     stmt = (
@@ -5175,9 +5217,11 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     wanted = _text_id(case_id)
     actions, tracked = _waiting_rows()
     runs, investigations, evidence_cases, stored = _case_lookups(tracked)[:4]
+    with get_db_manager().session_scope() as session:
+        edges = merges.edges(session)
     by_action = {
         action.action_id: _case_ids_for_action(
-            action, runs, investigations, evidence_cases
+            action, runs, investigations, evidence_cases, edges
         )
         for action in tracked
     }
@@ -5237,8 +5281,8 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         item["_ord"] = (_ASK_RANK, action.created_at or "\uffff", action.action_id)
         items.append(item)
     pending_runs = {action.workflow_run_id for action in actions}
-    blocked = _blocked_runs({run for run in pending_runs if run})
-    parked_runs = _parked_runs({run for run in pending_runs if run}, blocked)
+    blocked = _blocked_runs({run for run in pending_runs if run}, edges)
+    parked_runs = _parked_runs({run for run in pending_runs if run}, blocked, edges)
     hidden, _readers = _restricted_cases(
         {p["case_id"] for p in parked_runs if p["case_id"]}
     )
@@ -5255,7 +5299,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         rank = parked.pop("_rank", _ASK_RANK)
         parked["_ord"] = (rank, started or "\uffff", parked["source_id"])
         items.append(parked)
-    every = _case_runs(wanted)
+    every = _case_runs(wanted, edges)
     entries, hidden_entries = _group_entries(outstanding, wanted, blocked, every)
     items.extend(entries)
     # A resolved Jira issue on an open case, a close prepared for a person (#6942).

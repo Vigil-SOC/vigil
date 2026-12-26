@@ -7,9 +7,10 @@ import { closureLabel, storedCategory, type CaseClosureView } from './useCases'
 export type CaseConflict = Schema<'CaseFieldConflict'>
 type ConflictField = CaseConflict['field']
 type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & {
-  closed_at?: string | null
-  outcome?: string | null
   closer_kind?: string | null
+  closed_at?: string | null
+  concluded_at?: string | null
+  outcome?: string | null
 }
 
 // The console offers Open and Closed only (#7153); a stored new or investigating case reads as Open.
@@ -29,44 +30,39 @@ export const CASE_PRIO_OPTIONS: { value: CaseRow['prio']; label: string }[] = [
   { value: 'unknown', label: 'Unknown' },
 ]
 
-/** "Closed <time> by <who>"; a missing or unparseable time is dropped. A Jira close is "Closed from Jira" by the resolver stored as `jira:<name>`.
- *  A close neither a person nor a run made says how it came in (#7154). */
+/** "Closed <time> by <who>", naming how when it was not a person or a run (#7154); a missing or
+ *  unparseable time is dropped. A Jira close is "Closed from Jira" by the resolver stored as `jira:<name>`. */
 function closedBy(closure: ShownClose | null): string {
   if (!closure) return ''
-  const at = utcDayClock(closure.closed_at)
+  const at = utcDayClock(closure.concluded_at ?? closure.closed_at) // the closer's own conclusion
   const time = at ? ` ${at}` : ''
+  const on = time ? ` on${time}` : ''
+  const name = closure.closed_by
   if (closure.closed_by_kind === 'jira') {
-    const name = closure.closed_by.replace(/^jira:/, '')
-    return `Closed from Jira${time ? ` on${time}` : ''}${name ? ` by ${name}` : ''}`
+    const resolver = name.replace(/^jira:/, '')
+    return `Closed from Jira${on}${resolver ? ` by ${resolver}` : ''}`
   }
-  const who = closure.closed_by ? ` by ${closure.closed_by}` : ''
+  const who = name ? ` by ${name}` : ''
   switch (closure.closer_kind) {
     case 'chat':
-      return `Closed${time} from chat${who}`
+      return `Closed from chat${on}${who}`
     case 'api_token':
-      return `Closed${time}${who} with an API token`
+      return `Closed${time} with an API token${who}`
     case 'mcp':
-      return `Closed${time} by an outside MCP client${closure.closed_by ? ` (${closure.closed_by})` : ''}`
+      return `Closed${time} by an outside MCP client${name ? ` as ${name}` : ''}`
     case 'local':
       return `Closed${time} by the local account`
   }
   return time || who ? `Closed${time}${who}` : ''
 }
 
-/** The closer kind's word after the category: only a run's close awaits review. */
-function kindWord(closure: ShownClose | null): string {
-  if (!closure) return ''
-  // An older read with no closer_kind keeps the agent wording it had.
-  const kind = closure.closer_kind || (closure.closed_by_kind === 'agent' ? 'run' : closure.closed_by_kind)
-  if (kind === 'run') return 'agent · awaiting your review'
-  if (kind === 'unrecorded') return 'closer not recorded'
-  if (kind === 'person') return 'analyst'
-  return kind === 'analyst' ? kind : ''
-}
+// What follows the category: only a Vigil run's close awaits an agent review.
+const KIND_TAIL: Record<string, string> = { run: 'agent · awaiting your review', person: 'analyst', unrecorded: 'closer not recorded' }
 
 /** The whole Closed line, shared by the case page and a refused close: time, closer, category, closer kind. */
 export function closedLine(closure: ShownClose | null): string {
-  return [closedBy(closure), closureLabel(storedCategory(closure)), kindWord(closure)]
+  const kind = closure?.closer_kind ? KIND_TAIL[closure.closer_kind] : closure?.closed_by_kind === 'jira' ? '' : closure?.closed_by_kind
+  return [closedBy(closure), closureLabel(storedCategory(closure)), kind]
     .filter(Boolean)
     .join(' · ')
 }
@@ -78,6 +74,7 @@ const CONFLICT_NAME: Record<ConflictField, string> = {
   priority: 'The priority',
   assignee: 'The assignee',
   closed_at: 'The close',
+  concluded_at: 'The conclusion',
   unsettled: 'The open work',
 }
 
@@ -89,13 +86,12 @@ export function conflictValue(field: ConflictField, value: string): string {
 }
 
 function changeText(conflict: CaseConflict): string {
-  if (conflict.field !== 'closed_at') {
+  if (conflict.field !== 'closed_at' && conflict.field !== 'concluded_at') {
     return `${CONFLICT_NAME[conflict.field]} changed from ${conflictValue(conflict.field, conflict.expected ?? '')} to ${conflictValue(conflict.field, conflict.current ?? '')}.`
   }
   // Not its time: two closes often fall in the same minute, and the line below names the standing one.
-  return conflict.current === 'reopened'
-    ? 'The close you were looking at was undone: the case was reopened.'
-    : 'The close you were looking at has been replaced.'
+  if (conflict.current === 'reopened') return 'The close you were looking at was undone: the case was reopened.'
+  return conflict.field === 'concluded_at' ? 'The conclusion you were looking at has been replaced.' : 'The close you were looking at has been replaced.'
 }
 
 /** A refused write: what moved, who decided what and when, and the caller's way on.
@@ -110,7 +106,7 @@ export function CaseConflicts({ conflicts, lead, yours, actions, children }: {
   /** Buttons for the whole write. */
   children?: ReactNode
 }) {
-  const shown = conflicts.some((c) => c.field === 'status') ? conflicts.filter((c) => c.field !== 'closed_at') : conflicts
+  const shown = conflicts.some((c) => c.field === 'status') ? conflicts.filter((c) => c.field !== 'closed_at' && c.field !== 'concluded_at') : conflicts
   return (
     <div role="alert" className="case-edit-conflicts">
       <p>{lead}</p>

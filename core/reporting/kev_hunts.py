@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from sqlalchemy import select, text
 
-from core.detections.inventory.catalog import cve_covered
+from core.detections.inventory.catalog import covered_cves
 from core.memory.entity_keys import entity_key
 from core.memory.hunt_coverage import RETRY, due_at
 from core.storage.config_service import get_config_service
@@ -187,7 +187,7 @@ def host_key(host: str) -> str:
     return "" if host_refusal(host) else entity_key("host", host)
 
 
-def _context(session, rows: List[Row]):
+def due_context(session, rows: List[Row]):
     """What ``hold`` reads: the launched hunts and their Cases, the hunts' coverage
     entries, and the newest KEV row naming each (CVE, host key)."""
     invs, cases = _hunts(session, rows)
@@ -198,17 +198,20 @@ def _context(session, rows: List[Row]):
     return invs, cases, _coverage(session, rows), newest
 
 
-def due_cves(session, pairs: List[Dict[str, str]], rows: List[Row], now) -> Due:
-    """Read-only: the one place due-ness is decided, for the pass and the console panel."""
-    invs, cases, coverage, newest = _context(session, rows)
+def due_cves(context, pairs: List[Dict[str, str]], now) -> Due:
+    """Read-only: the one place due-ness is decided, for the pass and the console panel.
+    ``context`` is ``due_context``'s read, taken in a transaction the caller has
+    already closed: the coverage read here is its own, and nothing waits on it."""
+    invs, cases, coverage, newest = context
     by_cve: Dict[str, List[dict]] = {}
     for pair in pairs:
         by_cve.setdefault(pair["cve"], []).append(pair)
 
+    named = covered_cves(by_cve)
     out: List[Tuple[str, Dict[str, List[str]]]] = []
     covered = 0
     for cve, group in by_cve.items():
-        if cve_covered(cve):
+        if cve in named:
             covered += 1
             continue
         due: Dict[str, List[str]] = {}
@@ -229,14 +232,16 @@ def hunt_states(
     session,
     pairs: List[Tuple[str, str]],
     now,
-    named=cve_covered,
+    named: Optional[Callable[[str], bool]] = None,
     reader: Optional[str] = None,
 ) -> Tuple[Dict[Tuple[str, str], Optional[str]], Dict[Tuple[str, str], dict]]:
     """Read-only, for the Day 1 Report's list: each (CVE, host)'s hold in the pass's
     own words (``hold``); None is due, a pair the pass would offer. A CVE a rule
     names (``named``) is not hunted at all. With ``reader`` (a principal id), also the
     result of the newest hunt launched on a pair, from the same read (``results``)."""
-    invs, cases, coverage, newest = _context(session, kev_rows(session))
+    if named is None:
+        named = covered_cves({cve for cve, _ in pairs}).__contains__
+    invs, cases, coverage, newest = due_context(session, kev_rows(session))
     out: Dict[Tuple[str, str], Optional[str]] = {}
     for cve, host in pairs:
         key = host_key(host)

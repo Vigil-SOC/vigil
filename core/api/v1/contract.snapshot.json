@@ -1589,6 +1589,16 @@
           "closer_kind": {
             "anyOf": [
               {
+                "enum": [
+                  "person",
+                  "run",
+                  "chat",
+                  "api_token",
+                  "mcp",
+                  "jira",
+                  "local",
+                  "unrecorded"
+                ],
                 "type": "string"
               },
               {
@@ -1806,6 +1816,39 @@
             ],
             "title": "Root Cause"
           },
+          "sample_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answer"
+          },
+          "sample_answered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answered At"
+          },
+          "sample_answered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answered By"
+          },
           "sampled_at": {
             "anyOf": [
               {
@@ -1889,6 +1932,16 @@
           "closer_kind": {
             "anyOf": [
               {
+                "enum": [
+                  "person",
+                  "run",
+                  "chat",
+                  "api_token",
+                  "mcp",
+                  "jira",
+                  "local",
+                  "unrecorded"
+                ],
                 "type": "string"
               },
               {
@@ -1900,6 +1953,17 @@
           "closure_category": {
             "title": "Closure Category",
             "type": "string"
+          },
+          "concluded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concluded At"
           },
           "false_positive_cause": {
             "anyOf": [
@@ -2243,6 +2307,14 @@
               "$ref": "#/components/schemas/CaseLinkedFinding"
             },
             "title": "Linked Findings",
+            "type": "array"
+          },
+          "merged_conclusions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MergedConclusion"
+            },
+            "title": "Merged Conclusions",
             "type": "array"
           },
           "mitre_techniques": {
@@ -2646,7 +2718,7 @@
       },
       "CaseExpected": {
         "additionalProperties": false,
-        "description": "The values a caller last saw, for the fields it means to change.\n\nA field left out is not compared. Per field, not ``updated_at``: agents and\nruns touch a case throughout an investigation, so a whole-row version would\nrefuse every edit made during a run.\n\n``closed_at`` names the close the caller saw (``closure.closed_at`` on the\ncase read). It is compared as a time with the standing close, so a second\nclose of a closed case, or a reopen, is caught where the status alone is not.",
+        "description": "The values a caller last saw, for the fields it means to change.\n\nA field left out is not compared. Per field, not ``updated_at``: agents and\nruns touch a case throughout an investigation, so a whole-row version would\nrefuse every edit made during a run.\n\n``closed_at`` names the close the caller saw (``closure.closed_at`` on the\ncase read). It is compared as a time with the standing close, so a reopen is\ncaught where the status alone is not. ``concluded_at`` names the conclusion\nthe caller saw (``closure.concluded_at``): it moves on every close that\ndetermines, so a second close of a closed case and an Agree are caught too\n(#7079).",
         "properties": {
           "assignee": {
             "anyOf": [
@@ -2670,6 +2742,18 @@
               }
             ],
             "title": "Closed At"
+          },
+          "concluded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concluded At"
           },
           "description": {
             "anyOf": [
@@ -2720,7 +2804,7 @@
         "type": "object"
       },
       "CaseFieldConflict": {
-        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now. ``unsettled`` is the\nfingerprint of the open work a person's close saw (#7151): the response\ncarries the list as it is now.",
+        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw and ``concluded_at`` the conclusion\n(#7079): ``current`` is the standing one's time, or ``reopened`` when the\ncase is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now. ``unsettled`` is the\nfingerprint of the open work a person's close saw (#7151): the response\ncarries the list as it is now.",
         "properties": {
           "current": {
             "anyOf": [
@@ -2752,6 +2836,7 @@
               "priority",
               "assignee",
               "closed_at",
+              "concluded_at",
               "unsettled"
             ],
             "title": "Field",
@@ -2772,6 +2857,64 @@
           "field"
         ],
         "title": "CaseFieldConflict",
+        "type": "object"
+      },
+      "CaseFigureInfo": {
+        "description": "What a figure's list was read for: its window, and the workflow and model it\nwas matched to (for what else went the same way, the close's own).",
+        "properties": {
+          "figure": {
+            "title": "Figure",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "required": [
+          "figure"
+        ],
+        "title": "CaseFigureInfo",
         "type": "object"
       },
       "CaseHandoffView": {
@@ -3511,6 +3654,16 @@
             "title": "Cases",
             "type": "array"
           },
+          "figure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseFigureInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "has_more": {
             "title": "Has More",
             "type": "boolean"
@@ -3769,6 +3922,39 @@
             "title": "Case Id",
             "type": "string"
           },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by_run": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By Run"
+          },
+          "closure_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closure Category"
+          },
           "combined_state": {
             "title": "Combined State",
             "type": "string"
@@ -3893,6 +4079,17 @@
             ],
             "title": "Needs You Reason"
           },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
           "owner_cannot_read": {
             "anyOf": [
               {
@@ -3929,6 +4126,17 @@
               }
             ],
             "title": "Owner State"
+          },
+          "permitted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permitted By"
           },
           "practice": {
             "default": false,
@@ -5786,6 +5994,51 @@
         "title": "ClosureInfo",
         "type": "object"
       },
+      "ConclusionChoiceResponse": {
+        "description": "A person's merge that must choose which conclusion stands (#7168). Nothing\nwas written; send ``conclusion_choice`` and ``conclusion_reason``.",
+        "properties": {
+          "code": {
+            "const": "conclusion_choice_required",
+            "title": "Code",
+            "type": "string"
+          },
+          "conclusions": {
+            "$ref": "#/components/schemas/MergeConclusions"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "open_challenge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeOpenChallenge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          }
+        },
+        "required": [
+          "detail",
+          "code",
+          "conclusions"
+        ],
+        "title": "ConclusionChoiceResponse",
+        "type": "object"
+      },
       "DealtWithRequest": {
         "properties": {
           "why": {
@@ -6953,9 +7206,166 @@
         "title": "InterruptedResponse",
         "type": "object"
       },
+      "MergeConclusion": {
+        "description": "A case's standing conclusion as a merge recorded it (#7075).",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By"
+          },
+          "person_concluded": {
+            "default": false,
+            "title": "Person Concluded",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "MergeConclusion",
+        "type": "object"
+      },
+      "MergeConclusions": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "MergeConclusions",
+        "type": "object"
+      },
+      "MergeOpenChallenge": {
+        "description": "The merged-away case's open challenge, as the merge's refusal shows it.",
+        "properties": {
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "raised_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raised At"
+          },
+          "stood_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stood Category"
+          }
+        },
+        "title": "MergeOpenChallenge",
+        "type": "object"
+      },
       "MergeRequest": {
         "description": "Merge another case into this one.",
         "properties": {
+          "conclusion_choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "target",
+                  "neither"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion Choice"
+          },
+          "conclusion_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion Reason"
+          },
           "merged_by": {
             "default": "system",
             "title": "Merged By",
@@ -6981,6 +7391,116 @@
           "source_case_id"
         ],
         "title": "MergeRequest",
+        "type": "object"
+      },
+      "MergedConclusion": {
+        "description": "A conclusion a merge brought to this case (#7168), and whether it is the\none that stands here. Restricted: the reader can't read its case, so\nnothing else is said.",
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
+          },
+          "person_concluded": {
+            "default": false,
+            "title": "Person Concluded",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "restricted": {
+            "default": false,
+            "title": "Restricted",
+            "type": "boolean"
+          },
+          "stands": {
+            "default": false,
+            "title": "Stands",
+            "type": "boolean"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "MergedConclusion",
         "type": "object"
       },
       "MttdResponse": {
@@ -13178,6 +13698,123 @@
           },
           {
             "in": "query",
+            "name": "figure",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "closed_by_agent_alone",
+                    "scored",
+                    "agreed",
+                    "disagreed",
+                    "agreed_unchecked",
+                    "agreed_unknown",
+                    "draws",
+                    "answered",
+                    "not_checked_yet",
+                    "false_closes",
+                    "unattributed",
+                    "same_way"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Figure"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model"
+            }
+          },
+          {
+            "in": "query",
+            "name": "like",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Like"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "24h",
+                    "7d",
+                    "30d"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -15253,11 +15890,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ConclusionChoiceResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Choose which conclusion stands (`conclusion_choice_required`)."
           }
         },
         "summary": "Merge Cases",

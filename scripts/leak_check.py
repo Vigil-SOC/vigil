@@ -27,6 +27,19 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
      that table. Red unless 403 with ``detail`` == HIDDEN_ROUTE.
 3. An agent: a person-origin run token for the same person on ``/internal/tools/invoke``
    ``list_findings`` must get a seeded real value back.
+4. Second pass (#7117): Hide external IPs too is turned on through the backend's own
+   code, and the covered routes are walked again for both. The external seed (EXTERNAL,
+   in no declared zone, readable in pass 1) and the zone-covered 203.0.113.50 must be
+   gone, every address a ``internal · IP-`` or ``external · IP-`` pseudonym with no zone
+   or role word, and at least one of each seen: a pass that shows nothing is red. The
+   setting is put back as it was. An image that predates the setting (the nightly Compose
+   leg runs the latest beta's backend) has no pass 2: that is a ``::warning::`` and the
+   run says so on its last line, never a silent pass.
+5. What they write (#7124): pseudonyms they read, written back in a comment, a title
+   and a description, over REST and the plugin's tools, are stored as the case's own
+   values, read back as the same pseudonyms, and a save left unchanged changes nothing.
+   A token naming nothing on the case, a restricted case's host included, is stored
+   as typed and labelled; an alert titled with one is stored as is.
 """
 
 from __future__ import annotations
@@ -116,7 +129,33 @@ REAL = {
     "entra": ["jordan smithers", "priya ramanathan", "principal payroll architect"],
 }
 SEEDED = [v for vs in REAL.values() for v in vs]
+# Public, in no declared zone: readable until the setting hides it, so not in SEEDED.
+# Not a documentation range (198.51.100.0/24): Python counts those as private.
+EXTERNAL = "8.8.4.4"
+# An address pseudonym; ``internal · IP-…`` or ``external · IP-…`` once all IPs are hidden.
+IP_PSEUDONYM = re.compile(r"\bIP-[A-Z2-7]{8}\b")
 SEARCH_FOR = "jsmith"
+
+
+def has_setting() -> bool:
+    """Whether this backend's image has Hide external IPs too (it may predate it)."""
+    try:
+        from core.auth import hidden_settings  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def set_hide_external(on: bool) -> None:
+    """Turn Hide external IPs too on or off through the backend's own code."""
+    from core.auth import hidden_settings
+    from core.storage.config_service import get_config_service
+
+    ok = get_config_service("leak-check").set_system_config(
+        hidden_settings.KEY, {"hide_external_ips": on}, "leak check", config_type="auth"
+    )
+    if not ok or hidden_settings.hide_external_ips() != on:
+        sys.exit(f"::error::could not set hide_external_ips to {on}")
 
 
 def seed(tag: str) -> dict:
@@ -147,6 +186,16 @@ def seed(tag: str) -> dict:
     config = get_config_service("leak-check")
     # The seed must be what the API serves, not generated samples.
     config.set_system_config(DEMO_MODE_KEY, {"enabled": False}, "leak check")
+    # The plugin's tools are walked too (#7124): /mcp answers only when it is on.
+    from core.integrations.mcp import surface
+
+    surface.set_enabled(True, "leak check")
+    original = False
+    if has_setting():
+        from core.auth import hidden_settings
+
+        original = hidden_settings.hide_external_ips()
+        set_hide_external(False)  # pass 1 reads external addresses
 
     # A site: a zone over a public range (internal only by the zone), roles.
     files = [
@@ -288,11 +337,11 @@ def seed(tag: str) -> dict:
             },
         ),
         "loose": dict(
-            title="Beacon from 192.168.77.12 to 203.0.113.50",
+            title=f"Beacon from 192.168.77.12 to 203.0.113.50 via {EXTERNAL}",
             description="Shared space 100.64.5.6; FD12:3456::42; CORP\\JSMITH.",
             entity_context={
                 "source_ips": ["192.168.77.12", "100.64.5.6"],
-                "ips": ["203.0.113.50", "FD12:3456::42"],
+                "ips": ["203.0.113.50", "FD12:3456::42", EXTERNAL],
                 "users": ["CORP\\jsmith"],
                 "source_evidence": raw_event,
             },
@@ -361,12 +410,14 @@ def seed(tag: str) -> dict:
     )
     return {
         "username": username,
+        "owner": owner_name,
         "password": password,
         "api_token": token.token,
         "run_token": run,
         "internal": get_secret("AGENT_INTERNAL_TOKEN") or "",
         "findings": ids,
         "cases": cases,
+        "hide_external_was": original,  # put back after pass 2
     }
 
 
@@ -421,11 +472,11 @@ def readable(text: str) -> str:
     return text
 
 
-def leaked(text: str) -> list:
+def leaked(text: str, values=SEEDED) -> list:
     seen = readable(text)
     return [
         v
-        for v in SEEDED
+        for v in values
         if re.search(rf"(?<![a-z0-9]){re.escape(v)}(?![a-z0-9])", seen)
     ]
 
@@ -465,6 +516,288 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
             for v in pool.get(name, [PLACEHOLDER])
         ]
     return out
+
+
+def written(seeded: dict, session: str, errors: list) -> None:
+    """The hidden person writes the pseudonyms they read (#7124): what is stored,
+    and what they read back. Stored text is read through the backend's own code."""
+    from core.auth.hidden_identities import UNRESOLVED, token
+    from core.cases.case_collaboration_service import CaseCollaborationService
+    from core.memory.entity_keys import entity_key
+    from core.storage.service import DatabaseService
+    from core.storage.unit_of_work import unit_of_work
+    from core.time import utcnow
+
+    case_id = seeded["cases"]["open"]
+    api = seeded["api_token"]
+    data = DatabaseService()
+
+    def stored_case(field: str) -> str:
+        return getattr(data.get_case(case_id), field, None) or ""
+
+    def stored_comment(comment_id) -> str:
+        with unit_of_work() as s:
+            rows = CaseCollaborationService().get_case_comments(case_id, session=s)
+            return next(c.content for c in rows if c.comment_id == comment_id)
+
+    def check(ok: bool, what: str) -> None:
+        if not ok:
+            errors.append(f"written: {what}")
+
+    # The display forms of the open case's own host and address, as they read them.
+    code, text = call("GET", f"/api/findings/{seeded['findings']['open']}", session)
+    title = json.loads(text).get("title", "") if code == 200 else ""
+    host = re.search(r"HOST-[A-Z2-7]{8} \([^)]*\)", title)
+    addr = re.search(r"internal(?: \u00b7 [^\u00b7]*)? \u00b7 IP-[A-Z2-7]{8}", title)
+    if not (host and addr):
+        errors.append(
+            f"written: the open finding's title shows no pseudonyms: {title!r}"
+        )
+        return
+    host, addr = host.group(0), addr.group(0)
+    bare = host.split(" ")[0]
+    # Another case's host, and one nobody has: both are "off the case".
+    off = f"HOST-{token(entity_key('host', 'rhost-secret-01'))}"
+    made = "HOST-AAAAAAAA"
+    prose = f"Pivot on {host} from {addr}; also {bare}"
+    ghosts = f"{off} and {made}"
+
+    # ---- REST ----------------------------------------------------------
+    code, text = call(
+        "POST",
+        f"/api/cases/{case_id}/comments",
+        session,
+        body={"content": f"{prose}. {ghosts}"},
+    )
+    cid = json.loads(text).get("comment_id") if code == 200 else None
+    check(cid is not None, f"REST comment refused: HTTP {code} {text[:200]}")
+    if cid is None:
+        return
+    keep = stored_comment(cid)
+    check("WKS-0042" in keep and "10.20.3.4" in keep, f"REST comment kept {keep!r}")
+    check(
+        not leaked(f"{off} {made}")
+        and keep.count(f"{off} (") == 1
+        and keep.count(f"{made} (") == 1
+        and keep.count(UNRESOLVED) == 2,
+        f"REST comment's off-case tokens read {keep!r}",
+    )
+    check(
+        "rhost-secret-01" not in keep.lower(),
+        "REST comment resolved another case's host",
+    )
+    code, text = call("GET", f"/api/cases/{case_id}/comments", session)
+    read = next(
+        (c["content"] for c in json.loads(text)["comments"] if c["comment_id"] == cid),
+        "",
+    )
+    check(
+        host in read and addr in read and not leaked(read), f"REST reader sees {read!r}"
+    )
+    code, _ = call(
+        "PUT", f"/api/cases/{case_id}/comments/{cid}", session, body={"content": read}
+    )
+    check(
+        code == 200 and stored_comment(cid) == keep,
+        "REST comment edit unchanged changed the text",
+    )
+    # A holder reads the real values.
+    code, text = call("GET", f"/api/cases/{case_id}/comments", seeded["holder"])
+    check(
+        "WKS-0042" in text and host not in text,
+        "a holder of entities.clear reads a pseudonym",
+    )
+
+    # Title and description: saved unchanged after reading them pseudonymised.
+    code, _ = call(
+        "PATCH",
+        f"/api/v1/cases/{case_id}",
+        session,
+        body={"title": f"Pivot on {host}", "description": f"{prose}. {made}"},
+    )
+    check(code == 200, f"REST title edit refused: HTTP {code}")
+    title0, desc0 = stored_case("title"), stored_case("description")
+    check(title0 == "Pivot on WKS-0042", f"REST title stored {title0!r}")
+    code, text = call("GET", f"/api/v1/cases/{case_id}", session)
+    shown = json.loads(text) if code == 200 else {}
+    check(
+        host in shown.get("title", "") and not leaked(text),
+        "REST case read shows real values",
+    )
+    code, text = call(
+        "PATCH",
+        f"/api/v1/cases/{case_id}",
+        session,
+        body={
+            "title": shown.get("title"),
+            "description": shown.get("description"),
+            "expected": {
+                "title": shown.get("title"),
+                "description": shown.get("description"),
+            },
+        },
+    )
+    check(code == 200, f"REST unchanged save with expected: HTTP {code} {text[:200]}")
+    check(
+        (stored_case("title"), stored_case("description")) == (title0, desc0),
+        "REST unchanged save changed the title or description",
+    )
+
+    # ---- the plugin's tools ----------------------------------------------
+    def tool(name: str, args: dict, token_: str):
+        ok, out = mcp_call(token_, name, args)
+        return json.loads(out) if ok and out.startswith(("{", "[")) else {"raw": out}
+
+    out = tool(
+        "add_case_comment", {"case_id": case_id, "content": f"{prose}. {made}"}, api
+    )
+    pid = out.get("comment_id")
+    check(pid is not None, f"plugin comment refused: {out}")
+    if pid is not None:
+        pkeep = stored_comment(pid)
+        check(
+            "WKS-0042" in pkeep and "10.20.3.4" in pkeep,
+            f"plugin comment kept {pkeep!r}",
+        )
+        check(
+            f"{made} ({UNRESOLVED})" in pkeep, f"plugin off-case token read {pkeep!r}"
+        )
+        check(not leaked(json.dumps(out)), "plugin comment reply shows a real value")
+    out = tool(
+        "update_case",
+        {"case_id": case_id, "title": f"Plugin: {host}", "add_note": prose},
+        api,
+    )
+    check(
+        out.get("success") is not False and "error" not in out,
+        f"plugin update_case: {out}",
+    )
+    check(
+        stored_case("title") == "Plugin: WKS-0042",
+        f"plugin title stored {stored_case('title')!r}",
+    )
+    out = tool("update_case", {"case_id": case_id, "status": "closed"}, api)
+    check("error" in out, f"a hidden caller closed the case without cases.close: {out}")
+
+    # ---- an alert is not theirs: its text is stored as is ---------------
+    odd = f"{made} beacon to {host}"
+    fid = f"f-leak-{case_id[-8:]}-odd"
+    data.create_finding(
+        fid,
+        {},
+        0.5,
+        utcnow(),
+        "leak-check",
+        severity="low",
+        title=odd,
+        description=odd,
+        entity_context={},
+    )
+    check(
+        data.get_finding(fid).title == odd,
+        "an alert's pseudonym-shaped title was resolved",
+    )
+
+
+def mcp_call(token_: str, name: str, args: dict):
+    """(ok, text) of one plugin tool over /mcp, as a client with an API token."""
+    headers = {
+        "Authorization": f"Bearer {token_}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    def rpc(body: dict, extra: dict = {}):
+        req = urllib.request.Request(
+            API + "/mcp", data=json.dumps(body).encode(), headers={**headers, **extra}
+        )
+        with urllib.request.build_opener().open(req, timeout=120) as r:
+            return r.headers, r.read().decode()
+
+    def answer(raw: str) -> dict:
+        line = next((ln[5:] for ln in raw.splitlines() if ln.startswith("data:")), raw)
+        return json.loads(line)
+
+    hdr, raw = rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "leak-check", "version": "1"},
+            },
+        }
+    )
+    sid = {"mcp-session-id": hdr["mcp-session-id"]} if hdr.get("mcp-session-id") else {}
+    try:
+        rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+    except urllib.error.HTTPError:
+        pass
+    _, raw = rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        },
+        sid,
+    )
+    result = answer(raw).get("result") or {}
+    return not result.get("isError"), "".join(
+        c.get("text", "") for c in result.get("content", [])
+    )
+
+
+def all_ips_pass(covered: list, seeded: dict, session: str) -> list:
+    """Pass 2 (#7117): with Hide external IPs too on, the covered routes for the
+    person's session and token show no address, in any form. The setting is put
+    back as it was."""
+    errors: list = []
+    set_hide_external(True)
+    try:
+        for who, token in (("session", session), ("API token", seeded["api_token"])):
+            kinds = {"internal": 0, "external": 0}
+            for route in covered:
+                for path in fill(route, seeded, True):
+                    code, text = call("GET", path, token)
+                    if code >= 500:
+                        errors.append(f"all IPs, {who}: GET {path} answered HTTP {code}")
+                    for value in leaked(text, [*SEEDED, EXTERNAL]):
+                        errors.append(
+                            f"all IPs, {who}: GET {path} (HTTP {code}) shows {value!r}"
+                        )
+                    try:
+                        said = "\n".join(strings(json.loads(text)))
+                    except ValueError:
+                        said = text
+                    for m in IP_PSEUDONYM.finditer(said):
+                        before = said[max(0, m.start() - 11) : m.start()]
+                        kind = before[:8]
+                        # `internal · IP-…`: no zone or role word between them
+                        if before[8:] == " · " and kind in kinds:
+                            kinds[kind] += 1
+                        else:
+                            errors.append(
+                                f"all IPs, {who}: GET {path} has an address reading "
+                                f"{(before + m.group(0))!r}, not `internal · IP-…` "
+                                "or `external · IP-…`"
+                            )
+            for kind, count in kinds.items():
+                if not count:
+                    errors.append(
+                        f"all IPs, {who}: no covered reply held a `{kind} · IP-` "
+                        "pseudonym: the pass showed nothing"
+                    )
+            print(
+                f"all IPs, {who}: covered walk done; internal pseudonyms "
+                f"{kinds['internal']}, external {kinds['external']}",
+                flush=True,
+            )
+    finally:
+        set_hide_external(seeded["hide_external_was"])
+    return errors
 
 
 def inside(routes: list) -> int:
@@ -511,6 +844,7 @@ def inside(routes: list) -> int:
 
     for who, token in (("session", session), ("API token", seeded["api_token"])):
         saw_findings, saw_evidence, refused, hiding = set(), 0, 0, 0
+        saw_external = False
         for route in covered:
             for path in fill(route, seeded, True):
                 code, text = call("GET", path, token)
@@ -530,6 +864,8 @@ def inside(routes: list) -> int:
                         errors.append(
                             f"{who}: GET {path} shows a raw event not marked hidden"
                         )
+                if code == 200 and leaked(text, [EXTERNAL]):
+                    saw_external = True
                 if code == 200:
                     saw_findings |= {
                         f for f in seeded["findings"].values() if f in text
@@ -558,6 +894,11 @@ def inside(routes: list) -> int:
         if not saw_evidence:
             errors.append(
                 f"{who}: no covered reply held a raw event: it proves nothing"
+            )
+        if not saw_external:
+            errors.append(
+                f"{who}: no covered reply showed {EXTERNAL}: with the setting off it "
+                "stays readable, so the second pass would prove nothing"
             )
         if not hiding:
             errors.append(
@@ -608,10 +949,28 @@ def inside(routes: list) -> int:
         flush=True,
     )
 
+    code, body = call(
+        "POST",
+        "/api/auth/login",
+        body={"username_or_email": seeded["owner"], "password": seeded["password"]},
+    )
+    seeded["holder"] = json.loads(body).get("access_token", "") if code == 200 else ""
+    before = len(errors)
+    written(seeded, session, errors)
+    print(f"written: {len(errors) - before} problems", flush=True)
+
+    skipped = ""
+    if not has_setting():
+        skipped = "; second pass SKIPPED: this image predates Hide external IPs too"
+        print(f"::warning::{skipped[2:]}", flush=True)
+    else:
+        errors += all_ips_pass(covered, seeded, session)
+
     for e in errors:
         print(f"::error::{e}")
     print(
         f"leak check: {'FAILED, ' + str(len(errors)) + ' problems' if errors else 'passed'}"
+        f"{skipped}"
     )
     return 1 if errors else 0
 

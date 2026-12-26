@@ -829,7 +829,9 @@ def _process_handoff(
         # A person closed it: the handoff is noted there and nothing starts.
         ok = _record_handoff(origin, run_id, handoff, write=OPEN)
         if start_rca and not _rca_exists(run_id, handoff, run_service):
-            _record_root_cause_not_started(origin, run_id, handoff, CASE_CLOSED)
+            _record_root_cause_not_started(
+                origin, run_id, handoff, {"reason": CASE_CLOSED}
+            )
         return ok
     if closer:
         # Any other close: the handoff opens a case linked to the closed one, as an
@@ -853,9 +855,9 @@ def _process_handoff(
         case_id = opened or handoff.case_id
     if not start_rca or _rca_exists(run_id, handoff, run_service):
         return ok
-    unbound = _root_cause_unserved(registry)
-    if unbound:
-        _record_root_cause_not_started(case_id, run_id, handoff, unbound)
+    unserved = _root_cause_unserved(registry)
+    if unserved:
+        _record_root_cause_not_started(case_id, run_id, handoff, unserved)
         return ok
     _start_root_cause(run_id, handoff, case_id)
     return ok
@@ -908,15 +910,38 @@ def _link_handoff_case(
         return False
 
 
-# What a root-cause run needs that this deployment does not bind, read the way a
-# hunt's preflight reads its own and against the same catalogue resolve_root_cause
-# grants from. An integration that cannot be reached binds nothing there either, so
-# the run it would have started could not have searched.
-def _root_cause_unserved(registry: Optional[MCPRegistry]) -> List[str]:
-    from core.workflows.hunt_preflight import capabilities
-    from core.workflows.playbook_resolver import ROOT_CAUSE_CAPABILITIES
+# Why this deployment cannot serve a root-cause run, as the not-started entry's
+# details, or None when it can. Asked as the plugin asks it: is a telemetry tool bound
+# that root cause reads? Against the same catalogue resolve_root_cause grants from. An
+# integration that cannot be reached binds nothing there either, so the run it would
+# have started could not have searched. Unread: None, and the run starts as before.
+def _root_cause_unserved(registry: Optional[MCPRegistry]) -> Optional[Dict[str, Any]]:
+    from core.integrations.integration_bridge_service import instances
+    from core.workflows.playbook_resolver import (
+        ROOT_CAUSE_CAPABILITIES,
+        _server_title,
+        root_cause_reads,
+        root_cause_tools,
+    )
 
-    return list(capabilities(registry, ROOT_CAUSE_CAPABILITIES)["unbound"])
+    try:
+        readable, other = root_cause_tools(registry)
+        if readable:
+            return None
+        if not other:
+            return {"unbound": list(ROOT_CAUSE_CAPABILITIES)}
+        named = instances()
+        # Titled as Integrations titles them, each once.
+        sources = [_server_title(t.get("server") or t["id"], named) for t in other]
+        reads = [_server_title(s, named) for s in root_cause_reads().values()]
+        return {
+            "reason": SOURCE_UNREADABLE,
+            "sources": list(dict.fromkeys(sources)),
+            "reads": list(dict.fromkeys(reads)),
+        }
+    except Exception:  # noqa: BLE001 - a missed check is a run that fails, as before
+        logger.exception("could not read which telemetry root cause can search")
+        return None
 
 
 # The case the run belongs to at this moment: the one it started on, or the one
@@ -1637,6 +1662,7 @@ def _closure(case_id: str, run_id: Optional[str] = None) -> Optional[Any]:
                 CaseClosureInfo.closure_category,
                 CaseClosureInfo.close_channel,
                 CaseClosureInfo.closed_at,
+                CaseClosureInfo.concluded_at,
             )
             .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
             .where(Case.case_id == case_id)
@@ -1651,9 +1677,12 @@ def _closed(case_id: str, run_id: Optional[str] = None) -> bool:
 
 
 # What a person's conclusion says, as the closure vocabulary reads it: None when
-# the close was not made in the console or determined neither real nor not.
+# the close was not a person's or determined neither real nor not.
 def _person_says_real(closure: Any) -> Optional[bool]:
-    if closure.close_channel != CHANNEL_COOKIE:
+    # The list's own test of a person (the dev-mode account counts), not a second one.
+    from core.cases.disagreements import PERSON_CHANNELS
+
+    if closure.close_channel not in PERSON_CHANNELS:
         return None
     return closure_says_real(closure.closure_category)
 
@@ -1740,6 +1769,8 @@ def _note_after_close(
             "closed_by": closure.closed_by,
             "channel": closure.close_channel,
             "closed_at": _iso_utc(closure.closed_at),
+            # When the person made the conclusion; an Agree moves it, not closed_at.
+            "concluded_at": _iso_utc(closure.concluded_at),
             "answered": False,
         }
     # Each line a sentence: the Record shows the note on one line.
@@ -2045,6 +2076,10 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     if why := _merge_held(case_id, run_id):
         _left_open_by_merge(case_id, run_id, disposition, why)
         return
+    # A person's conclusion a merge brought, nobody having chosen since (#7168).
+    if why := _merged_conclusion_held(case_id, category):
+        _left_open_by_merged_conclusion(case_id, run_id, disposition, why)
+        return
     # Another run's waiting close stands: this run's ending agrees with it or drops
     # it (settle_case, after this), and the case closes on that stored conclusion.
     if any(other != run_id for _c, other in _waiting_runs(case_id)):
@@ -2237,8 +2272,13 @@ def _left_open_by_conclusion(
         else f"a person's conclusion stands: {standing}, by {stands['closed_by']}. "
         f"An agent disputes it only with {CHALLENGE_TOOL}"
     )
-    _add_activity(
-        case_id,
+    from core.cases import case_trail
+    from core.cases.agent_closure import service_session
+    from core.cases.case_workflow_service import _stored_close
+    from core.storage.models import Case, CaseClosureInfo
+    from core.storage.service import EDIT, case_for_write
+
+    activity = (
         "agent_run_left_open",
         f"Left open for a person: {_concluded(disposition)}, and {said}",
         {
@@ -2252,6 +2292,34 @@ def _left_open_by_conclusion(
             "step_score": quoted,
         },
     )
+    # One transaction under the case lock: the activity and the trail entry land
+    # together, once per run, whatever delivery or retry got here first.
+    with service_session() as session:
+        case = case_for_write(session, case_id, write=EDIT)
+        if not isinstance(case, Case):
+            # Demo's case dict, or a case this caller may not write: no trail entry.
+            _add_activity(case_id, *activity)
+            return
+        if any(
+            a.get("activity_type") == "agent_run_left_open"
+            and (a.get("details") or {}).get("run_id") == run_id
+            for a in case.activities or []
+        ):
+            return
+        _add_activity(case_id, *activity, session=session)
+        # The refusal on the trail for the disagreements list (#7115): what the run
+        # wanted and the stored conclusion it ran into, the closer as an id only.
+        closure = session.get(CaseClosureInfo, case_id)
+        case_trail.append_case(
+            session,
+            REFUSED_AUDIT,
+            case_id,
+            run_id=run_id,
+            disposition=disposition,
+            wanted=_category(disposition).value,
+            challenge=True if challenged else None,
+            stood=_stored_close(session, closure) if closure else None,
+        )
 
 
 def _merge_held(case_id: str, run_id: str) -> Optional[str]:
@@ -2265,6 +2333,50 @@ def _merge_held(case_id: str, run_id: str) -> Optional[str]:
     except Exception:  # noqa: BLE001
         logger.exception("could not read the merges of case %s", case_id)
         return None
+
+
+def _merged_conclusion_held(
+    case_id: str, category: Optional[ClosureCategory]
+) -> Optional[str]:
+    """Why a person's conclusion that came with a merge holds this close for a
+    person (#7168); None when it may, or unread: the close checks again under
+    the lock."""
+    from core.cases.agent_closure import service_session
+    from core.cases.closure import person_concluded
+    from core.storage.models import CaseClosureInfo
+
+    if category is None:
+        return None
+    try:
+        with service_session() as session:
+            closure = session.get(CaseClosureInfo, case_id)
+            if person_concluded(session, closure):
+                return None
+            came = merge_refusal.merged_conclusion(
+                session, case_id, closure, category.value
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception("could not read the merged conclusions of case %s", case_id)
+        return None
+    return merge_refusal.held_reason(category.value, came) if came else None
+
+
+def _left_open_by_merged_conclusion(
+    case_id: str, run_id: str, disposition: Optional[str], why: str
+) -> None:
+    """Stored as a held close Needs you lists at once, and said on the case."""
+    _store_step_score(run_id, None, {"check": HELD_BY_MERGED_CONCLUSION, "reason": why})
+    _add_activity(
+        case_id,
+        "agent_run_left_open",
+        f"Left open for a person: {_concluded(disposition)}, but {why}",
+        {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": _category(disposition).value,
+            "reason": why,
+        },
+    )
 
 
 def _left_open_by_merge(
@@ -2325,7 +2437,12 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
-    from core.cases.closure import ChallengeOpen, ConclusionStands, MergeHeld
+    from core.cases.closure import (
+        ChallengeOpen,
+        ConclusionStands,
+        MergedConclusionStands,
+        MergeHeld,
+    )
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
@@ -2335,6 +2452,7 @@ def _close_by_run(
     )
     stood: Optional[Dict[str, Any]] = None
     merged: Optional[str] = None
+    came: Optional[str] = None
     with service_session() as session:
         # A closed case is left as it stands, below: not refused, not retried.
         case = case_for_write(session, case_id, write=OPEN)
@@ -2357,6 +2475,16 @@ def _close_by_run(
                     step_score=quoted,
                     reason=reason,
                     **({"false_positive_cause": cause.value} if cause else {}),
+                )
+            except MergedConclusionStands as exc:
+                # A person's conclusion a merge brought, unchosen (#7168).
+                came = merge_refusal.held_reason(
+                    category.value,
+                    {
+                        "category": exc.category,
+                        "closed_by": exc.author,
+                        "case_id": exc.from_case,
+                    },
                 )
             except ConclusionStands as exc:
                 # A person's differing conclusion stands (#7004), or a challenge
@@ -2389,6 +2517,9 @@ def _close_by_run(
     if merged:
         _left_open_by_merge(case_id, run_id, disposition, merged)
         return False
+    if came:
+        _left_open_by_merged_conclusion(case_id, run_id, disposition, came)
+        return False
     if held:
         _left_open_by_person(case_id, run_id, disposition, held["status"], quoted)
         return False
@@ -2403,11 +2534,15 @@ WAITING_CLOSE = "close"
 AWAITING = "response"
 # A close a merge keeps off the case (#7078), held for a person like a cap's.
 HELD_BY_MERGE = "held_by_merge"
+# A close a person's conclusion that came with a merge holds (#7168): listed at once.
+HELD_BY_MERGED_CONCLUSION = "held_by_merged_conclusion"
 WAITING_ACTIVITY = "agent_run_waiting_to_close"
 DROPPED_ACTIVITY = "agent_run_close_dropped"
 # Why a waiting close a person kept open was dropped: their answer, asked no more.
 KEPT_OPEN = "a person chose Keep open"
 HELD_AUDIT = "case.close.held"
+# A run's close a person's standing conclusion refused (#7115).
+REFUSED_AUDIT = "case.close.refused"
 RESPONSE_CLOSED = (
     "Closed as resolved: the investigation verified a blocked attempt, and its "
     "precautionary response was carried out"
@@ -2692,6 +2827,12 @@ def settle_waiting(case_id: str, run_id: str) -> bool:
     # A merge since the close was stored keeps it off the case (#7078).
     if why := _merge_held(case_id, run_id):
         _end_hold(case_id, run_id, disposition, why, HELD_BY_MERGE)
+        return False
+    # As does a person's conclusion one brought, unchosen (#7168).
+    if why := _merged_conclusion_held(
+        case_id, _category(disposition) if disposition else None
+    ):
+        _end_hold(case_id, run_id, disposition, why, HELD_BY_MERGED_CONCLUSION)
         return False
     items = unsettled(case_id, closing_run=run_id, agent=True)
     _queue_review(case_id, run_id, score, items)
@@ -2989,6 +3130,12 @@ def _start_root_cause(
             source_run_id,
         )
         return
+    # Turned off under Workflows: refused before any run row, so the case says why.
+    if result.get("disabled"):
+        _record_root_cause_not_started(
+            case_id, source_run_id, handoff, {"reason": WORKFLOW_DISABLED}
+        )
+        return
     # Read rather than assumed: execute_workflow refuses by returning, not by
     # raising, so nothing above catches a queue outage or a refused definition. The
     # row it left behind is finalised as failed, which _rca_exists does not count,
@@ -3115,31 +3262,61 @@ ROOT_CAUSE_NOT_STARTED = (
     "Root cause was not started: it needs a SIEM to search, and none is connected. "
     "Connect one, then run Root cause analysis on this case from Workflows."
 )
-# The reason in place of the unbound capabilities: a person closed the case.
+# The reasons in place of the unbound capabilities. A person closed the case:
 CASE_CLOSED = "case_closed"
 ROOT_CAUSE_NOT_STARTED_CLOSED = (
     "Root cause was not started: a person closed this case before the hunt's "
     "handoff arrived. Reopen the case, then run Root cause analysis on it from "
     "Workflows."
 )
+# A SIEM is connected, but not one root cause can read (#7315):
+SOURCE_UNREADABLE = "source_unreadable"
+ROOT_CAUSE_NOT_STARTED_UNREADABLE = (
+    "Root cause was not started: it can't read {sources} yet. Root cause reads "
+    "only {reads} so far. Once a supported SIEM is connected, run Root cause "
+    "analysis on this case from Workflows."
+)
+# Root cause analysis is turned off on Workflows:
+WORKFLOW_DISABLED = "workflow_disabled"
+ROOT_CAUSE_NOT_STARTED_DISABLED = (
+    "Root cause was not started: Root cause analysis is turned off under "
+    "Workflows. Turn it on there, then run it on this case."
+)
+
+
+def _not_started_text(why: Dict[str, Any]) -> str:
+    reason = why.get("reason")
+    if reason == CASE_CLOSED:
+        return ROOT_CAUSE_NOT_STARTED_CLOSED
+    if reason == WORKFLOW_DISABLED:
+        return ROOT_CAUSE_NOT_STARTED_DISABLED
+    if reason == SOURCE_UNREADABLE:
+        return ROOT_CAUSE_NOT_STARTED_UNREADABLE.format(
+            sources=_joined(why["sources"]), reads=_joined(why["reads"])
+        )
+    return ROOT_CAUSE_NOT_STARTED
+
+
+def _joined(names: List[str]) -> str:
+    return names[0] if len(names) < 2 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
 # Once per handoff, like the handoff itself: the terminal re-carries it, finds no
 # root-cause run (none was started) and asks again.
 def _record_root_cause_not_started(
-    case_id: Optional[str], run_id: str, handoff: TerminalHandoff, unbound: Any
+    case_id: Optional[str], run_id: str, handoff: TerminalHandoff, why: Dict[str, Any]
 ) -> None:
     from core.storage.service import OPEN
 
-    # ``unbound``: the capabilities this deployment lacks, or CASE_CLOSED.
-    closed = unbound == CASE_CLOSED
+    # ``why``: {"unbound": the capabilities this deployment lacks}, or a "reason"
+    # with what it names. Carried into the entry's details as is.
     if not case_id:
         logger.warning(
-            "root-cause run for handoff %s of %s not started (unbound: %s), and "
-            "there is no case to say so on",
+            "root-cause run for handoff %s of %s not started (%s), and there is no "
+            "case to say so on",
             handoff.case_id,
             run_id,
-            unbound if isinstance(unbound, str) else ", ".join(unbound),
+            why,
         )
         return
     try:
@@ -3148,16 +3325,8 @@ def _record_root_cause_not_started(
         _add_activity(
             case_id,
             "agent_run_root_cause_not_started",
-            ROOT_CAUSE_NOT_STARTED_CLOSED if closed else ROOT_CAUSE_NOT_STARTED,
-            (
-                {"run_id": run_id, "handoff_id": handoff.case_id, "reason": CASE_CLOSED}
-                if closed
-                else {
-                    "run_id": run_id,
-                    "handoff_id": handoff.case_id,
-                    "unbound": unbound,
-                }
-            ),
+            _not_started_text(why),
+            {"run_id": run_id, "handoff_id": handoff.case_id, **why},
             # Vigil's note about ending the work: never sealed (#6967).
             write=OPEN,
         )

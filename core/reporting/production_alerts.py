@@ -73,14 +73,14 @@ _GROUPS = (
     (
         "resolved_auto",
         "Resolved automatically",
-        "On a case one of Vigil's own workflow runs closed.",
+        "On a case one of Vigil's runs closed.",
     ),
     ("resolved_jira", "Closed from Jira", "On a case closed from Jira."),
     (
         "resolved_other",
-        "Closed by another caller",
-        "On a case closed from chat, with an API token, by an outside MCP client,"
-        " by the local account, or with the closer not recorded.",
+        "Closed by chat, token, other",
+        "On a case closed from chat, with an API token, by an outside MCP client, "
+        "by the local account, or by an agent whose closer was not recorded.",
     ),
     ("case_idle", "Idle", "On an open case no agent is working."),
     ("working", "Working", "On a case an agent is working."),

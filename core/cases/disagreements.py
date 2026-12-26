@@ -1,9 +1,10 @@
 """Where a person overruled an agent, read from the case trail (#7060).
 
 No table of its own: each row is worked out from a case's ``case.close`` and
-``case.reopen`` entries in seq order, and from an investigation's verdict where
-the run never closed. A kind is one source function, so a later kind (#7074,
-#7115, #7140) is one more entry in ``SOURCES``, not a rewrite.
+``case.reopen`` entries in seq order, from an investigation's verdict where
+the run never closed, from a late run's note (#7074) and from a run's refused
+close (#7115). A kind is one source function, so a later kind (#7140) is one more
+entry in ``SOURCES``, not a rewrite.
 
 Who closed is read only through ``closer_kind``, and a side only through
 ``closure_says_real``. Nothing is guessed: an entry that cannot say who closed
@@ -25,6 +26,7 @@ from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_LOCAL,
+    KIND_PERSON,
     KIND_RUN,
     api_category,
     closer_kind,
@@ -34,6 +36,11 @@ from core.cases.closure import (
 
 CLOSE = "case.close"
 REOPEN = "case.reopen"
+# A late run's note: the journal entry that names its run (``late_run``) and what
+# it concluded (``disposition``), written with the note (case_trail.append_update).
+LATE = "case.journal"
+# A run's close a person's standing conclusion refused (run_bridge_router.REFUSED_AUDIT).
+REFUSED = "case.close.refused"
 # The channels whose close or reopen is a person's here (dev mode's local account
 # is labelled as such on the row).
 PERSON_CHANNELS = (CHANNEL_COOKIE, CHANNEL_LOCAL)
@@ -49,6 +56,7 @@ CONCLUDED = "concluded"  # a person closed on the other side
 AGREED = "agreed"  # reopened, then a person closed on the same side
 NO_SIDE = "no_side"  # reopened, then closed with a conclusion that takes no side
 CLOSED_AGAIN = "closed_again"  # reopened, then someone else closed it again
+STANDS = "stands"  # a run disagrees, and the person's close stands
 
 _UUID = (
     "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'"
@@ -81,6 +89,14 @@ class Entry:
     @property
     def side(self) -> Optional[bool]:
         return closure_says_real(self.payload.get("category"))
+
+    @property
+    def run_side(self) -> Optional[bool]:
+        """The side a late run's disposition takes, as the agreement figure reads it."""
+        from core.reporting.analytics_service import _NOT_REAL, _REAL
+
+        said = self.payload.get("disposition")
+        return True if said in _REAL else False if said in _NOT_REAL else None
 
 
 @dataclass
@@ -125,7 +141,7 @@ def _reason(entry: Entry) -> Dict[str, Any]:
     return {"reason": None, "reason_state": "erased"}
 
 
-def _authority(payload: Mapping[str, Any]) -> str:
+def authority(payload: Mapping[str, Any]) -> str:
     """What permitted a model's close; "not recorded" when none is stored."""
     from core.cases.case_record import authority_text
 
@@ -140,8 +156,25 @@ def _run_side(entry: Entry, workflows: Mapping[str, str]) -> Dict[str, Any]:
         "at": entry.at,
         "run_id": entry.run_id,
         "workflow_id": workflows.get(entry.run_id or ""),
-        "authority": _authority(entry.payload),
+        "authority": authority(entry.payload),
         **_conclusion(entry.payload.get("category")),
+    }
+
+
+def _late_side(entry: Entry, workflows: Mapping[str, str]) -> Dict[str, Any]:
+    """The agent's conclusion when a run delivered to a closed case."""
+    run_id = entry.payload["late_run"]
+    side = entry.run_side
+    return {
+        "kind": "late_run",
+        "at": entry.at,
+        "run_id": run_id,
+        "workflow_id": workflows.get(run_id),
+        "authority": None,
+        "disposition": entry.payload.get("disposition"),
+        "closure_category": None,
+        "outcome": None,
+        "side": "attack" if side else "no_attack",
     }
 
 
@@ -229,6 +262,8 @@ def concluded_over_agent(walk: Walk) -> Iterable[Row]:
     standing: Optional[Entry] = None
     after_reopen = False
     for e in walk.entries:
+        if e.action == LATE:
+            continue  # a late run's note is late_run_over_person's
         if e.action == REOPEN:
             after_reopen = after_reopen or (
                 e.by_person and standing is not None and standing.kind == KIND_RUN
@@ -268,20 +303,173 @@ def concluded_over_agent(walk: Walk) -> Iterable[Row]:
         standing, after_reopen = e, False
 
 
+def late_run_over_person(walk: Walk) -> Iterable[Row]:
+    """A run delivered after a person closed the case on the other side.
+
+    The standing close is the last ``case.close`` before the run's note that no
+    reopen followed; it must be a person's and say a side, and the run's
+    disposition the opposite one. The case stays closed until a person acts, so
+    the row stands, then follows what happens to the case next.
+    """
+    standing: Optional[Entry] = None
+    rows: List[Row] = []
+    for e in walk.entries:
+        if e.action == LATE:
+            if (
+                e.payload.get("late_run")
+                and standing is not None
+                and standing.by_person
+                and standing.side is not None
+                and e.run_side == (not standing.side)
+            ):
+                rows.append(
+                    Row(
+                        source="late_run",
+                        case_id=walk.case_id,
+                        stage=STANDS,
+                        agent=_late_side(e, walk.workflows),
+                        person=_person_side(standing),
+                        disagreed_at=e.at,
+                        latest_at=e.at,
+                        extra={
+                            "closed": _conclusion(standing.payload.get("category")),
+                            "run_side": e.run_side,
+                        },
+                    )
+                )
+        elif e.action == REOPEN:
+            for row in rows:
+                if row.stage == STANDS and e.by_person:
+                    row.stage, row.reopened_at, row.latest_at = REOPENED, e.at, e.at
+            standing = None
+        elif e.action == CLOSE:
+            # A close after the run's note, a reopen first or not, ends the row.
+            for row in rows:
+                if row.stage not in (STANDS, REOPENED):
+                    continue
+                if e.by_person:
+                    row.stage = (
+                        NO_SIDE
+                        if e.side is None
+                        else AGREED if e.side == row.extra["run_side"] else CONCLUDED
+                    )
+                else:
+                    row.stage, row.ended_by = CLOSED_AGAIN, e.kind
+                # ``closed`` stays the person's standing conclusion.
+                row.latest_at = e.at
+            standing = e
+    return rows
+
+
+def _stood_at(stood: Mapping[str, Any], fallback: datetime) -> datetime:
+    """When the conclusion that stood was made, from the refusal's own copy."""
+    try:
+        return datetime.fromisoformat(stood["closed_at"]).replace(tzinfo=timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return fallback
+
+
+def refused_by_conclusion(walk: Walk) -> Iterable[Row]:
+    """A run's close was refused: a person's conclusion stood over it.
+
+    One row per refusal entry, read with the conclusion it ran into (copied onto the
+    entry, since a reopen does not end it). A standing closer that is not a person
+    (the dev-mode local account, an outside caller) makes no row. The case is open,
+    so the row stands until a person closes it again.
+    """
+    standing: Optional[Entry] = None
+    rows: List[Row] = []
+    for e in walk.entries:
+        if e.action == REFUSED:
+            stood = e.payload.get("stood") or {}
+            kind = closer_kind(stood.get("channel"), stood.get("closed_by_run_id"))
+            wanted = e.payload.get("wanted")
+            if kind != KIND_PERSON or not wanted:
+                continue
+            by = standing if standing is not None and standing.by_person else None
+            rows.append(
+                Row(
+                    source="refused",
+                    case_id=walk.case_id,
+                    stage=STANDS,
+                    agent={
+                        "kind": "refused",
+                        "at": e.at,
+                        "run_id": e.payload.get("run_id"),
+                        "workflow_id": walk.workflows.get(
+                            e.payload.get("run_id") or ""
+                        ),
+                        "authority": None,
+                        "disposition": e.payload.get("disposition"),
+                        **_conclusion(wanted),
+                    },
+                    person=(
+                        _person_side(by)
+                        if by
+                        else {
+                            "name": None,
+                            "at": _stood_at(stood, e.at),
+                            "local_account": False,
+                            "reason": None,
+                            "reason_state": "not_recorded",
+                        }
+                    ),
+                    disagreed_at=e.at,
+                    latest_at=e.at,
+                    extra={
+                        "closed": _conclusion(stood.get("category")),
+                        "run_side": closure_says_real(wanted),
+                    },
+                )
+            )
+        elif e.action == CLOSE:
+            # A close after the refusal ends the row; ``closed`` stays what stood.
+            for row in rows:
+                if row.stage != STANDS:
+                    continue
+                if e.by_person:
+                    run_side = row.extra["run_side"]
+                    row.stage = (
+                        NO_SIDE
+                        if e.side is None or run_side is None
+                        else AGREED if e.side == run_side else CONCLUDED
+                    )
+                else:
+                    row.stage, row.ended_by = CLOSED_AGAIN, e.kind
+                row.latest_at = e.at
+            standing = e
+    return rows
+
+
 # Each kind of disagreement is one source.
-SOURCES: tuple[Source, ...] = (reopened_agent_close, concluded_over_agent)
+SOURCES: tuple[Source, ...] = (
+    reopened_agent_close,
+    concluded_over_agent,
+    late_run_over_person,
+    refused_by_conclusion,
+)
 
 
 def _candidates(session, since: datetime, until: datetime) -> List[str]:
-    """Cases with a person's close or reopen in the period, from the partial time index."""
+    """Cases with a person's close or reopen, a late run's note or a refused close,
+    in the period, from the partial time indexes."""
     return [
         r[0]
         for r in session.execute(
             text(
-                "SELECT DISTINCT payload->>'case_id' FROM audit_trail"
+                "SELECT payload->>'case_id' FROM audit_trail"
                 " WHERE occurred_at >= :since AND occurred_at < :until"
                 " AND payload->>'action' IN ('case.close', 'case.reopen')"
                 " AND payload->>'channel' = ANY(:channels)"
+                " AND payload->>'case_id' IS NOT NULL"
+                " UNION SELECT payload->>'case_id' FROM audit_trail"
+                " WHERE occurred_at >= :since AND occurred_at < :until"
+                " AND payload->>'action' = 'case.journal'"
+                " AND payload->>'late_run' IS NOT NULL"
+                " AND payload->>'case_id' IS NOT NULL"
+                " UNION SELECT payload->>'case_id' FROM audit_trail"
+                " WHERE occurred_at >= :since AND occurred_at < :until"
+                " AND payload->>'action' = 'case.close.refused'"
                 " AND payload->>'case_id' IS NOT NULL"
             ),
             {"since": since, "until": until, "channels": list(PERSON_CHANNELS)},
@@ -290,13 +478,16 @@ def _candidates(session, since: datetime, until: datetime) -> List[str]:
 
 
 def _entries(session, case_ids: List[str]) -> Dict[str, List[Entry]]:
-    """Each case's closes and reopens in seq order, from the case index."""
+    """Each case's closes, reopens, late-run notes and refused closes in seq order,
+    from the case index."""
     out: Dict[str, List[Entry]] = {c: [] for c in case_ids}
     for r in session.execute(
         text(
             "SELECT payload->>'case_id', seq, occurred_at, payload, actor_text, operator_text"
             " FROM audit_trail WHERE payload->>'case_id' = ANY(:ids)"
-            " AND payload->>'action' IN ('case.close', 'case.reopen') ORDER BY seq"
+            " AND (payload->>'action' IN ('case.close', 'case.reopen', 'case.close.refused')"
+            " OR (payload->>'action' = 'case.journal' AND payload->>'late_run' IS NOT NULL))"
+            " ORDER BY seq"
         ),
         {"ids": case_ids},
     ):
@@ -309,9 +500,18 @@ def _establish(session, walks: Dict[str, List[Entry]]) -> Dict[str, str]:
 
     A close from before #7203 stored chat, token and MCP closes on the agent
     channel, and could carry a run id (chat's claims have one). Only a run that
-    exists is a Vigil run, which is the test migration 0212 used. Returns
-    ``{run_id: workflow_id}``.
+    exists is a Vigil run, which is the test migration 0212 used. A late run's
+    note and a refusal name their run from Vigil's own delivery, so only the
+    workflow is read.
+    Returns ``{run_id: workflow_id}``.
     """
+    late_runs = {
+        e.payload["late_run"] if e.action == LATE else e.payload["run_id"]
+        for entries in walks.values()
+        for e in entries
+        if (e.action == LATE and e.payload.get("late_run"))
+        or (e.action == REFUSED and e.payload.get("run_id"))
+    }
     close_runs = {
         e.payload.get("run_id")
         for entries in walks.values()
@@ -320,14 +520,14 @@ def _establish(session, walks: Dict[str, List[Entry]]) -> Dict[str, str]:
         and e.payload.get("channel") == CHANNEL_AGENT
         and e.payload.get("run_id")
     }
-    if not close_runs:
+    if not close_runs and not late_runs:
         return {}
     found = dict(
         session.execute(
             text(
                 "SELECT run_id, workflow_id FROM workflow_runs WHERE run_id = ANY(:ids)"
             ),
-            {"ids": sorted(close_runs)},
+            {"ids": sorted(close_runs | late_runs)},
         ).all()
     )
     for entries in walks.values():

@@ -130,6 +130,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const [declaredKey, setDeclaredKey] = useState(0)
   // remote MCP sources waiting on a person (#5304): their card is under Advanced, so the count shows on both tabs
   const [pendingSources, setPendingSources] = useState(0)
+  // why Fetch rules (update-all) is refused on this deployment, said before a click
+  const [rulesRefused, setRulesRefused] = useState<string | null>(null)
+  useEffect(() => {
+    if (!may.fetchRules) return
+    let live = true
+    detectionRulesApi.listSources().then(
+      (r) => live && setRulesRefused(r.data?.writes_refused || null),
+      () => {}, // a fetch refused after all says why itself
+    )
+    return () => {
+      live = false
+    }
+  }, [may.fetchRules])
   useEffect(() => {
     let live = true
     configApi.getDeclaredIntegrations().then(
@@ -430,7 +443,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   // the row's one inline action: a setup it waits on, or the fix it needs
   const inlineAction = (r: ServerRow) =>
     r.setupAction === FETCH_RULES ? (
-      may.fetchRules && <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
+      may.fetchRules && <button className="btn primary int-act" disabled={busy === r.name || !!rulesRefused} title={rulesRefused || undefined} onClick={() => void onFetchRules(r.name)}>
         {busy === r.name ? 'Fetching…' : 'Fetch rules'}
       </button>
     ) : needsAttention(r) && configurable(r) ? (
@@ -604,6 +617,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 <td>
                   {r.level ? <LevelBadge level={r.level} variant="pill" /> : <span className="int-neutral"><Clamp text={phrase || r.word || '—'} /></span>}
                   {fix && <span className="int-sub int-note poor"><Clamp text={attentionNote(r)} /></span>}
+                  {r.setupAction === FETCH_RULES && may.fetchRules && rulesRefused && <span className="int-sub int-note"><Clamp text={rulesRefused} /></span>}
                 </td>
                 <td className="col-low">
                   {healthy ? (
@@ -705,6 +719,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           })()}
           loglm={detailsRow.loglm && <LoglmLines row={detailsRow} />}
           toggle={toggleFor(detailsRow)}
+          notice={detailsRow.setupAction === FETCH_RULES && may.fetchRules ? rulesRefused : null}
           signIn={detailsRow.signsIn && (
             <OAuthSignIn
               server={detailsRow.name}
@@ -725,7 +740,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 </button>
               )}
               {detailsRow.setupAction === FETCH_RULES ? (
-                may.fetchRules && <button type="button" className="vg-side-btn primary" disabled={busy === detailsRow.name} onClick={() => void onFetchRules(detailsRow.name)}>
+                may.fetchRules && <button type="button" className="vg-side-btn primary" disabled={busy === detailsRow.name || !!rulesRefused} title={rulesRefused || undefined} onClick={() => void onFetchRules(detailsRow.name)}>
                   {busy === detailsRow.name ? 'Fetching…' : 'Fetch rules'}
                 </button>
               ) : configurable(detailsRow) ? (

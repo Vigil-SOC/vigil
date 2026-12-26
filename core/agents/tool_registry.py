@@ -913,6 +913,33 @@ def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional
     )
 
 
+def merged_conclusion_refusal(case_id: str, category: str) -> Optional[Args]:
+    """Vigil's own agent's close refused where a person's conclusion came with a
+    merge and nobody has chosen what stands since (#7168). Read before anything
+    is written; ``close_case`` checks again under the lock."""
+    if current_claims() is None or not _data().is_using_database():
+        return None
+    from core.cases import merge_refusal as rule
+    from core.cases.closure import MergedConclusionStands, person_concluded
+    from core.storage.models import CaseClosureInfo
+
+    with service_session() as session:
+        closure = session.get(CaseClosureInfo, case_id)
+        if person_concluded(session, closure):
+            return None  # the case's own conclusion: conclusion_refusal's
+        came = rule.merged_conclusion(session, case_id, closure, category)
+    if not came:
+        return None
+    return conclusion_stands(
+        MergedConclusionStands(
+            came.get("category"),
+            came.get("closed_by") or "a person",
+            came["case_id"],
+            category,
+        )
+    )
+
+
 # Vigil's own agent's close refused while a challenge is open (#7005). Read
 # before anything is written; close_case checks again under the lock.
 def challenge_refusal(case_id: str) -> Optional[Args]:
@@ -951,6 +978,8 @@ def conclusion_stands(exc: ConclusionStands) -> Args:
             "closure_category": api_category(exc.category),
             "outcome": exact_outcome(exc.category),
             "closed_by": exc.author,
+            # Came with a case merged into this one (#7168).
+            **({"from_case": exc.from_case} if getattr(exc, "from_case", None) else {}),
         },
     }
 
@@ -1862,9 +1891,12 @@ async def _read_case_shell(args: Args) -> Args:
             f"the case shell answered {response.status_code}: {answer.get('error') or response.text[:300]}",
         )
     if answer.get("timed_out"):
+        # The shell answered: too slow, not unreachable. Its own limit, not the tool's bound.
+        limit = answer.get("timeout_ms")
         raise MCPFailure(
-            "unavailable",
-            f"the command passed its {answer.get('timeout_ms')} ms limit and was killed",
+            "timeout",
+            f"the command passed its {limit} ms limit and was killed",
+            timeout_ms=limit if isinstance(limit, int) else None,
         )
     return {
         "case_id": case_id,

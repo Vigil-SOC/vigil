@@ -11,7 +11,8 @@ import { ScrubField } from '../../shared/ScrubField'
 import { ConfirmDialog, Field, NumberInput, Select, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { utcDayClock, utcWhen } from '../../shared/utc'
-import { agreementText, dropWhy, falseCloseText, modelsInOrder, workflowTier, type WorkflowTier } from '../../shared/autonomy'
+import { agreementText, dropWhy, falseCloseText, modelsInOrder, notCheckedText, sampleParts, uncheckedParts, workflowTier, type WorkflowTier } from '../../shared/autonomy'
+import { FigureLink } from '../../shared/FigureLink'
 import {
   matchesProfile,
   useCeiling,
@@ -1638,6 +1639,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
     const choices = WORKFLOW_CHOICES.filter((c) => c.to === current || (raises(c.to) ? canRaise : canLower))
     const shown = agreementText(w.agreement)
     const close = falseCloseText(w.agreement)
+    const notChecked = notCheckedText(w.agreement)
+    const evidenceLine = uncheckedParts(w.agreement)
+    const sample = sampleParts(w.agreement)
     const change = lastChange(entry)
     const unattributed = w.agreement?.unattributed ?? 0
     const replayed = replayLine(replay, w.id)
@@ -1647,10 +1651,27 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
         <span className="lim-row-title">
           {w.name}
           <span>
-            {shown ? shown.text : <NotMeasured />}
+            {/* each figure opens the cases it counted */}
+            {shown ? <FigureLink figure="scored" workflow={w.id}>{shown.text}</FigureLink> : <NotMeasured />}
             {' · '}
-            {close ?? <NotMeasured label="False close" />}
+            {close ? <FigureLink figure="false_closes" workflow={w.id}>{close}</FigureLink> : <NotMeasured label="False close" />}
+            {notChecked && <>{' · '}<FigureLink figure="not_checked_yet" workflow={w.id}>{notChecked}</FigureLink></>}
           </span>
+          {sample && (
+            <span className="lim-wf-model">
+              Sample: <FigureLink figure="false_closes" workflow={w.id}>{sample.errors}</FigureLink>
+              {' · '}
+              <FigureLink figure="answered" workflow={w.id}>{sample.answered}</FigureLink>
+              {' of '}
+              <FigureLink figure="draws" workflow={w.id}>{sample.drawn}</FigureLink>
+            </span>
+          )}
+          {evidenceLine && (
+            <span className="lim-wf-model">
+              <FigureLink figure="agreed_unchecked" workflow={w.id}>{evidenceLine.share}</FigureLink>
+              {evidenceLine.unknown && <>{' · '}<FigureLink figure="agreed_unknown" workflow={w.id}>{evidenceLine.unknown}</FigureLink></>}
+            </span>
+          )}
           {/* each model's own record, the tier's model first; the blended line above is the workflow's */}
           {entry?.model && !w.agreement?.by_model.some((m) => m.model === entry.model) && (
             <span className="lim-wf-model">
@@ -1661,14 +1682,24 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
             <span className="lim-wf-model" key={m.model}>
               <b>{m.model}</b>
               {' · '}
-              {agreementText(m)?.text ?? 'agreement not measured'}
+              {agreementText(m) ? <FigureLink figure="scored" workflow={w.id} model={m.model}>{agreementText(m)!.text}</FigureLink> : 'agreement not measured'}
               {' · '}
-              {falseCloseText(m)?.replace(/^30 days · /, '') ?? 'false close not measured'}
+              {falseCloseText(m) ? <FigureLink figure="false_closes" workflow={w.id} model={m.model}>{falseCloseText(m)!.replace(/^30 days · /, '')}</FigureLink> : 'false close not measured'}
+              {notCheckedText(m) && <>{' · '}<FigureLink figure="not_checked_yet" workflow={w.id} model={m.model}>{notCheckedText(m)}</FigureLink></>}
+              {uncheckedParts(m) && (
+                <>
+                  {' · '}
+                  <FigureLink figure="agreed_unchecked" workflow={w.id} model={m.model}>{uncheckedParts(m)!.share}</FigureLink>
+                  {uncheckedParts(m)!.unknown && <>{' · '}<FigureLink figure="agreed_unknown" workflow={w.id} model={m.model}>{uncheckedParts(m)!.unknown}</FigureLink></>}
+                </>
+              )}
             </span>
           ))}
           {unattributed > 0 && (
             <span className="lim-wf-model">
-              {unattributed} {unattributed === 1 ? 'close' : 'closes'} not attributed to one model
+              <FigureLink figure="unattributed" workflow={w.id}>
+                {unattributed} {unattributed === 1 ? 'close' : 'closes'} not attributed to one model
+              </FigureLink>
             </span>
           )}
           {replayed && <span className="lim-wf-model">{replayed}</span>}

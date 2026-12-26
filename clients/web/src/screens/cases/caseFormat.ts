@@ -5,6 +5,7 @@ import type { Schema } from '../../services/apiTypes'
 import { refusalOf } from '../../shared/decisionOffer'
 import { responseStatus } from '../../shared/errorText'
 import type { CaseInvestigationRef } from './useCases'
+import type { CaseRecordRow } from '../../services/api'
 
 export function when(value?: string | null): string {
   if (!value) return '—'
@@ -80,13 +81,23 @@ export function closedByLine(refusal: CaseClosed): string {
     case 'chat':
       return `Closed from chat${who}${when}`
     case 'api_token':
-      return `Closed${who} with an API token${when}`
+      return `Closed${when} with an API token${who}`
     case 'mcp':
-      return `Closed by an outside MCP client${refusal.closed_by ? ` (${refusal.closed_by})` : ''}${when}`
+      return `Closed${when} by an outside MCP client${refusal.closed_by ? ` as ${refusal.closed_by}` : ''}`
     case 'local':
-      return `Closed by the local account${when}`
+      return `Closed${when} by the local account`
     case 'unrecorded':
       return `Closed${who}${when}, closer not recorded`
+    case 'person':
+    case 'run':
+    case 'jira':
+    case undefined:
+    case null:
+      break
+    default: {
+      const _exhaustive: never = refusal.closer_kind
+      return _exhaustive
+    }
   }
   if (refusal.closed_by) return `Closed${who}${when}`
   return at ? `Closed at ${at}` : 'This case is closed'
@@ -97,3 +108,21 @@ export const STALE_OWNER_NOTE = NOT_CURRENT
 
 /** A restricted case whose owner isn't a reader: worked out at read (#4357). */
 export const OWNER_CANNOT_READ_NOTE = "owner can't see this case"
+
+const IDS_SHOWN = 3
+
+/** What a merge row names as moved: "3 alerts (F-1, F-2, F-3)", "2 tasks (…)", "4 notes". Nothing for what an older merge did not record. */
+export function movedParts(merged: NonNullable<CaseRecordRow['merged']>): string[] {
+  const kinds: [string[] | undefined, string, string][] = [
+    [merged.finding_ids, 'alert', 'alerts'],
+    [merged.ioc_ids, 'indicator', 'indicators'],
+    [merged.evidence_ids, 'evidence item', 'evidence items'],
+    [merged.task_ids, 'task', 'tasks'],
+    [merged.comment_ids, 'comment', 'comments'],
+  ]
+  const parts = kinds.flatMap(([ids, one, many]) =>
+    ids?.length ? [`${ids.length} ${ids.length === 1 ? one : many} (${ids.slice(0, IDS_SHOWN).join(', ')}${ids.length > IDS_SHOWN ? `, +${ids.length - IDS_SHOWN}` : ''})`] : [],
+  )
+  if (merged.notes_moved) parts.push(`${merged.notes_moved} ${merged.notes_moved === 1 ? 'note' : 'notes'}`)
+  return parts
+}

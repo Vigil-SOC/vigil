@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { EmptyState } from '../../shared/ui'
 import { InfoTip } from '../../shared/InfoTip'
 import { utcDay, utcDayClock } from '../../shared/utc'
@@ -8,8 +9,8 @@ type Row = Schema<'DisagreementRow'>
 type Conclusion = Schema<'DisagreementConclusion'>
 
 const TIP = {
-  source: 'The case trail: each case’s close and reopen entries, in order. No table of its own.',
-  calculation: 'A person reopened a Vigil run’s close, or closed a case on the other side of what an agent concluded (attack against no attack). One row per disagreement at its latest stage. The period goes by when the person disagreed.',
+  source: 'The case trail: each case’s close and reopen entries, a late run’s note, and a run’s refused close, in order. No table of its own.',
+  calculation: 'A person reopened a Vigil run’s close, closed a case on the other side of what an agent concluded, or closed a case and a run then finished on the other side (attack against no attack). A run whose close a person’s standing conclusion refused is a row too, and stands until a person acts. One row per disagreement at its latest stage. The period goes by when the person disagreed, when the late run finished, or when the close was refused. A late or refused run is not counted in the agreement figure or the false-close rate, and never lowers a workflow’s autonomy.',
   limit: 'Only what the trail can establish: an entry that does not say who acted makes no row. A close by chat, an API token or an outside client is not an agent’s here. A case you can’t read is left out and counted.',
 }
 
@@ -27,6 +28,8 @@ function said(c: Conclusion): string {
 }
 
 function agentLine(a: Row['agent']): string {
+  if (a.kind === 'late_run') return `Run concluded ${a.disposition ? a.disposition.replace(/_/g, ' ') : 'nothing'}${a.side ? ` (${SIDE[a.side]})` : ''}, after the case closed`
+  if (a.kind === 'refused') return `Wanted to close as ${said(a)}, refused`
   if (a.kind === 'verdict') return `Investigation said ${SIDE[a.side ?? ''] ?? 'nothing'}, no close`
   return `Closed as ${said(a)}`
 }
@@ -40,6 +43,17 @@ function reasonLine(p: Row['person']): string {
 
 function ended(r: Row): string {
   const closed = r.closed ? said(r.closed) : ''
+  if (r.source === 'late_run' || r.source === 'refused') {
+    // `closed` is the person's standing conclusion; the close stands until they act.
+    switch (r.stage) {
+      case 'stands': return `Closed as ${closed} stands until a person acts`
+      case 'reopened': return 'Reopened after the late run, not concluded yet'
+      case 'concluded': return 'Closed again on the person’s side'
+      case 'agreed': return 'Closed again on the run’s side'
+      case 'no_side': return 'Closed again with a conclusion that takes no side'
+      default: return `Closed again by ${CLOSER[r.ended_by ?? ''] ?? 'someone else'}`
+    }
+  }
   switch (r.stage) {
     case 'reopened': return 'Reopened, not concluded yet'
     case 'concluded': return `Person concluded ${closed}, the other side`
@@ -74,7 +88,7 @@ export function Disagreements({ filters, onFilters, onSelect }: {
         <span className="dg-note"> · {start ? `History starts ${utcDayClock(start)}, so nothing earlier can be established` : 'The trail holds no history yet'}</span>
       </p>
       {rows.length === 0 ? (
-        <EmptyState icon="filter" title="No disagreements in this period" body="Nobody reopened an agent’s close or closed over an agent’s conclusion in it. Try a longer period." />
+        <EmptyState icon="filter" title="No disagreements in this period" body="Nobody reopened an agent’s close, closed over an agent’s conclusion, or had a late run disagree with their close, or a run’s close refused by their conclusion, in it. Try a longer period." />
       ) : (
         <ul className="dg-rows" aria-label="Disagreements">
           {rows.map((r) => <DisagreementItem key={`${r.case_id}-${r.source}-${r.disagreed_at}`} r={r} onSelect={onSelect} />)}
@@ -112,14 +126,14 @@ function DisagreementItem({ r, onSelect }: { r: Row; onSelect: (id: string) => v
       <div className="dg-cell">
         <span className="dg-label">The agent</span>
         <span>{agentLine(a)}</span>
-        <span className="dg-muted">{utcDayClock(a.at)}{a.run_id && <> · run <span className="mono">{a.run_id}</span></>}{a.workflow_id && <> · {a.workflow_id}</>}</span>
-        <span className="dg-muted">Permitted by: {a.authority}</span>
+        <span className="dg-muted">{a.kind === 'late_run' && 'Finished '}{a.kind === 'refused' && 'Refused '}{utcDayClock(a.at)}{a.run_id && <> · run {a.kind === 'late_run' || a.kind === 'refused' ? <Link className="mono" to={`/workflows?run=${encodeURIComponent(a.run_id)}`}>{a.run_id}</Link> : <span className="mono">{a.run_id}</span>}</>}{a.workflow_id && <> · {a.workflow_id}</>}</span>
+        {a.authority && <span className="dg-muted">Permitted by: {a.authority}</span>}
       </div>
       <div className="dg-cell">
         <span className="dg-label">The person</span>
-        <span>{who}{p.local_account && p.name && ' (dev-mode local account)'} {r.stage === 'reopened' || r.stage === 'closed_again' ? 'reopened it' : r.source === 'reopened' ? 'reopened it, then closed it' : 'closed it'}</span>
+        <span>{who}{p.local_account && p.name && ' (dev-mode local account)'} {r.source === 'late_run' || r.source === 'refused' ? `closed it as ${r.closed ? said(r.closed) : 'unspecified'}` : r.stage === 'reopened' || r.stage === 'closed_again' ? 'reopened it' : r.source === 'reopened' ? 'reopened it, then closed it' : 'closed it'}</span>
         <span className="dg-muted">
-          {r.reopened_at ? <>Disagreed {utcDayClock(r.reopened_at)}{r.stage === 'closed_again' ? <> · closed again {utcDayClock(r.latest_at)}</> : r.stage !== 'reopened' && <> · concluded {utcDayClock(p.at)}</>}</> : <>Disagreed {utcDayClock(p.at)}</>}
+          {r.source === 'late_run' || r.source === 'refused' ? <>Closed {utcDayClock(p.at)}{r.reopened_at && <> · reopened {utcDayClock(r.reopened_at)}</>}</> : r.reopened_at ? <>Disagreed {utcDayClock(r.reopened_at)}{r.stage === 'closed_again' ? <> · closed again {utcDayClock(r.latest_at)}</> : r.stage !== 'reopened' && <> · concluded {utcDayClock(p.at)}</>}</> : <>Disagreed {utcDayClock(p.at)}</>}
         </span>
         <span className="dg-reason">Reason: {reasonLine(p)}</span>
         {p.reopen_reason && <span className="dg-muted">On reopening: {p.reopen_reason}</span>}

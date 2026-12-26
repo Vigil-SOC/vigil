@@ -51,7 +51,11 @@ class CaseClosedResponse(BaseModel):
     # person, agent, jira, ... as the closure banner names it.
     closed_by_kind: Optional[str] = None
     # The closer in full, as ``CaseClosureView.closer_kind`` (#7154).
-    closer_kind: Optional[str] = None
+    closer_kind: Optional[
+        Literal[
+            "person", "run", "chat", "api_token", "mcp", "jira", "local", "unrecorded"
+        ]
+    ] = None
     closed_at: Optional[str] = None
     # The case it was merged into, where additions go instead (#7104).
     merged_into: Optional[str] = None
@@ -66,6 +70,60 @@ CLOSED_RESPONSE: dict = {
         "description": "The case is closed (`CASE_CLOSED`): reopen it to change it.",
     }
 }
+
+
+class MergeConclusion(BaseModel):
+    """A case's standing conclusion as a merge recorded it (#7075)."""
+
+    category: Optional[str] = None
+    closed_by: Optional[str] = None
+    closed_at: Optional[str] = None
+    reason: Optional[str] = None
+    person_concluded: bool = False
+
+
+class MergeConclusions(BaseModel):
+    source: Optional[MergeConclusion] = None
+    target: Optional[MergeConclusion] = None
+
+
+class MergeOpenChallenge(BaseModel):
+    """The merged-away case's open challenge, as the merge's refusal shows it."""
+
+    conclusion: Optional[str] = None
+    raised_at: Optional[str] = None
+    stood_category: Optional[str] = None
+    evidence: List[str] = []
+
+
+class ConclusionChoiceResponse(BaseModel):
+    """A person's merge that must choose which conclusion stands (#7168). Nothing
+    was written; send ``conclusion_choice`` and ``conclusion_reason``."""
+
+    detail: str
+    code: Literal["conclusion_choice_required"]
+    conclusions: MergeConclusions
+    open_challenge: Optional[MergeOpenChallenge] = None
+    trace_id: Optional[str] = None
+
+
+class MergedConclusion(BaseModel):
+    """A conclusion a merge brought to this case (#7168), and whether it is the
+    one that stands here. Restricted: the reader can't read its case, so
+    nothing else is said."""
+
+    restricted: bool = False
+    stands: bool = False
+    merged_at: Optional[str] = None
+    case_id: Optional[str] = None
+    title: Optional[str] = None
+    category: Optional[str] = None
+    closed_by: Optional[str] = None
+    closed_at: Optional[str] = None
+    reason: Optional[str] = None
+    person_concluded: bool = False
+    # source, target or neither, when the merging person chose.
+    choice: Optional[str] = None
 
 
 class StandingConclusion(BaseModel):
@@ -196,12 +254,20 @@ class CaseClosureView(BaseModel):
     outcome: Optional[str] = None
     false_positive_cause: Optional[str] = None
     closed_by: str
-    # analyst, agent or jira, as before; ``closer_kind`` says who in full (#7154).
+    # analyst, agent or jira: the old word, kept for API consumers.
     closed_by_kind: str
-    # person, run, chat, api_token, mcp, jira, local or unrecorded: only ``run``
-    # is one of Vigil's own workflow runs.
-    closer_kind: Optional[str] = None
+    # Who closed it, in full: person, run (a Vigil workflow run), chat,
+    # api_token, mcp (an outside client), jira, local (dev mode's account) or
+    # unrecorded (the agent channel with no run on the row) (#7154).
+    closer_kind: Optional[
+        Literal[
+            "person", "run", "chat", "api_token", "mcp", "jira", "local", "unrecorded"
+        ]
+    ] = None
     closed_at: Optional[str] = None
+    # When the standing conclusion was made: moves on an Agree, which closed_at
+    # does not (#7079).
+    concluded_at: Optional[str] = None
     verdict: str = ""
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
     verdict_by: str = ""
@@ -216,8 +282,9 @@ class CaseClosureView(BaseModel):
 class CaseFieldConflict(BaseModel):
     """One field whose stored value is not what the caller last saw.
 
-    ``closed_at`` is the close the caller saw: ``current`` is the standing
-    close's time, or ``reopened`` when the case is no longer closed.
+    ``closed_at`` is the close the caller saw and ``concluded_at`` the conclusion
+    (#7079): ``current`` is the standing one's time, or ``reopened`` when the
+    case is no longer closed.
     ``standing_close`` is who decided what and when, on a closure conflict and
     on a status conflict over a case that is closed now. ``unsettled`` is the
     fingerprint of the open work a person's close saw (#7151): the response
@@ -231,6 +298,7 @@ class CaseFieldConflict(BaseModel):
         "priority",
         "assignee",
         "closed_at",
+        "concluded_at",
         "unsettled",
     ]
     expected: Optional[str] = None
@@ -340,6 +408,14 @@ class CaseQueueItem(BaseModel):
     reader_teams: list[str] = []
     # Every alert on it is practice data: Vigil learns nothing from it (#7196).
     practice: bool = False
+    # Only on a figure's list (#7058): the standing close, as the API words it, and
+    # what permitted it ("not recorded" when none is stored).
+    closed_at: OptDateTime = None
+    closure_category: Optional[str] = None
+    outcome: Optional[str] = None
+    permitted_by: Optional[str] = None
+    # Closed by one of Vigil's runs, so what else went the same way can start from it.
+    closed_by_run: Optional[bool] = None
 
 
 class CaseQueueStrip(BaseModel):
@@ -356,8 +432,22 @@ class CaseQueueStrip(BaseModel):
     idle: int = 0
 
 
+class CaseFigureInfo(BaseModel):
+    """What a figure's list was read for: its window, and the workflow and model it
+    was matched to (for what else went the same way, the close's own)."""
+
+    figure: str
+    # None in demo mode, whose sample cases are not windowed.
+    since: OptDateTime = None
+    until: OptDateTime = None
+    workflow_id: Optional[str] = None
+    model: Optional[str] = None
+
+
 class CaseListResponse(BaseModel):
     cases: list[CaseQueueItem]
+    # Set when the list is a figure's (``figure=`` or ``closed_by=draw``).
+    figure: Optional[CaseFigureInfo] = None
     total: int
     limit: int
     offset: int
@@ -380,14 +470,18 @@ class DisagreementConclusion(BaseModel):
 
 
 class DisagreementAgent(DisagreementConclusion):
-    """What the agent concluded: a run's close, or an investigation's verdict where no run closed."""
+    """What the agent concluded: a run's close, an investigation's verdict where no run
+    closed, a run that delivered after a person closed the case (``late_run``), or a run
+    whose close a person's standing conclusion refused (``refused``)."""
 
-    kind: Literal["close", "verdict"]
+    kind: Literal["close", "verdict", "late_run", "refused"]
     at: datetime
     run_id: Optional[str] = None
     workflow_id: Optional[str] = None
-    # What permitted the close; "not recorded" when none is stored.
-    authority: str
+    # What permitted the close; "not recorded" when none is stored, None for a late or refused run.
+    authority: Optional[str] = None
+    # What a late or refused run concluded, as it delivered it (``malicious``, ``benign``, ...).
+    disposition: Optional[str] = None
 
 
 class DisagreementPerson(BaseModel):
@@ -410,7 +504,8 @@ class DisagreementRow(BaseModel):
     # The case was deleted: no link.
     deleted: bool = False
     source: str
-    # reopened, concluded, agreed, no_side or closed_again.
+    # reopened, concluded, agreed, no_side or closed_again; stands for a late or
+    # refused run whose person's conclusion nobody has acted on since.
     stage: str
     # For closed_again: who closed it (run, chat, api_token, ...).
     ended_by: Optional[str] = None
@@ -587,6 +682,8 @@ class CaseDetailResponse(CaseSchema):
     alarm: Optional[CaseAlarmView] = None
     # Open challenges on cases merged into this one, each answered there (#7006).
     carried_challenges: List[CarriedChallenge] = []
+    # The conclusions merges brought to this case, newest first (#7168).
+    merged_conclusions: List[MergedConclusion] = []
     # The case's Jira issues; empty when it has none.
     jira: list[CaseJiraTicket] = []
     opencti: CaseOpenCTI = CaseOpenCTI()
@@ -654,6 +751,14 @@ class CaseRecordRow(BaseModel):
     # A late run's note that contradicts a person's conclusion (``answered`` false
     # until a person answers it).
     disagrees: Optional[dict[str, Any]] = None
+    # The case a merge copied this entry from (``from_case_id``).
+    from_case_id: Optional[str] = None
+    # A merge row's moved item ids: ``source_case_id``, ``finding_ids``, ``ioc_ids``,
+    # ``evidence_ids``, ``task_ids``, ``comment_ids`` and ``notes_moved``.
+    merged: Optional[dict[str, Any]] = None
+    # The closure text a close or reopen replaced, per field; ``text`` is null
+    # once erased. Absent on an entry that names no replaced fields.
+    replaced_text: Optional[list[dict[str, Optional[str]]]] = None
 
 
 class CaseRecordResponse(BaseModel):

@@ -13,21 +13,18 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from core.auth import principals
+from core.auth.hidden_author import AUTHOR_HIDDEN_WORD
 from core.call_view_frozen import rows_in
 from core.cases.closure import (
     AGENT_KINDS,
     CHANNEL_AGENT,
     CHANNEL_JIRA,
-    KIND_API_TOKEN,
-    KIND_CHAT,
     KIND_JIRA,
-    KIND_LOCAL,
-    KIND_MCP,
     KIND_PERSON,
     KIND_RUN,
     KIND_UNRECORDED,
@@ -618,7 +615,14 @@ def _disagrees(activity: Mapping[str, Any]) -> Dict[str, Any]:
     return {"disagrees": dict(found)} if isinstance(found, Mapping) else {}
 
 
-_CLOSING = ("case.close", "case.reopen")
+_CLOSING = ("case.close", "case.reopen", "case.conclusion.chosen")
+# Marks and confirmations: determinations too, whose payload may say its author was hidden.
+_DETERMINATIONS = (
+    "case.ioc.false_positive",
+    "case.ioc.false_positive.clear",
+    "case.indicator.confirm",
+    "case.indicator.withdraw",
+)
 
 
 def _authority(payload: Mapping[str, Any]) -> Optional[str]:
@@ -643,46 +647,97 @@ def authority_text(said: Mapping[str, Any]) -> str:
     return f"Allowed by the fleet's setting to act on reversible steps{run}"
 
 
-# A replaced close's closer (#7154): beside a name, and as the whole subject.
-# ``agent`` is an older entry's agent channel, which recorded no run: it may
-# well have been one, so it is not called unrecorded.
-_LEGACY_AGENT = "agent"
-_REPLACED_TAG = {
-    KIND_PERSON: "analyst",
-    KIND_RUN: "run",
-    KIND_CHAT: "chat",
-    KIND_API_TOKEN: "API token",
-    KIND_MCP: "outside MCP client",
-    KIND_JIRA: "jira",
-    KIND_LOCAL: "local account",
-    KIND_UNRECORDED: "closer not recorded",
-    _LEGACY_AGENT: "agent",
-}
-_REPLACED_WHO = {
-    KIND_PERSON: "Replaced a person's {}",
-    KIND_RUN: "Replaced a run's {}",
-    KIND_CHAT: "Replaced the {} made from chat",
-    KIND_API_TOKEN: "Replaced the {} made with an API token",
-    KIND_MCP: "Replaced the {} made by an outside MCP client",
-    KIND_JIRA: "Replaced Jira's {}",
-    KIND_LOCAL: "Replaced the {} made by the local account",
-    KIND_UNRECORDED: "Replaced the {} (closer not recorded)",
-    _LEGACY_AGENT: "Replaced an agent's {}",
-}
-# How a close itself came in, when its actor alone does not say.
-_CLOSED_HOW = {
-    KIND_CHAT: "From chat",
-    KIND_API_TOKEN: "With an API token",
-    KIND_MCP: "By an outside MCP client",
-    KIND_LOCAL: "By the local account",
+# How a replaced close was made, by its closer kind (#7154).
+_MADE = {
+    KIND_PERSON: "by a person",
+    KIND_RUN: "by a run",
+    "chat": "from chat",
+    "api_token": "with an API token",
+    "mcp": "by an outside MCP client",
+    KIND_JIRA: "from Jira",
+    "local": "by the local account",
 }
 
 
-def _replaced_kind(was: Mapping[str, Any]) -> str:
+def _replaced(was: Mapping[str, Any], name: Optional[str]) -> str:
+    """ "Replaced …" naming the replaced close's closer kind.
+
+    An entry from before the run id was stored has none to read, so an
+    agent-channel close there keeps the generic "an agent": many were runs.
+    """
+    category = str(was.get("category") or "close").replace("_", " ")
     channel = was.get("channel")
-    if channel == CHANNEL_AGENT and "closed_by_run_id" not in was:
-        return _LEGACY_AGENT
-    return closer_kind(channel, was.get("closed_by_run_id"))
+    legacy = channel == CHANNEL_AGENT and "closed_by_run_id" not in was
+    kind = None if legacy else closer_kind(channel, was.get("closed_by_run_id"))
+    if name:
+        if kind is None:
+            return f"Replaced {name}'s {category} (agent)"
+        if kind == KIND_UNRECORDED:
+            return f"Replaced {name}'s {category}, closer not recorded"
+        return f"Replaced {name}'s {category}, made {_MADE[kind]}"
+    whose = {
+        None: "an agent's",
+        KIND_UNRECORDED: "an agent's",
+        KIND_PERSON: "a person's",
+        KIND_JIRA: "Jira's",
+        KIND_RUN: "a run's",
+    }
+    if kind in whose:
+        tail = ", closer not recorded" if kind == KIND_UNRECORDED else ""
+        return f"Replaced {whose[kind]} {category}{tail}"
+    return f"Replaced the {category} made {_MADE[kind]}"
+
+
+_REPLACED_WORDS = {
+    "root_cause": "root cause",
+    "lessons_learned": "lessons learned",
+    "recommendations": "recommendations",
+    "executive_summary": "executive summary",
+    "false_positive_reason": "false-positive reason",
+    "false_positive_cause": "false-positive cause",
+}
+
+
+def _replaced_text(entry: Mapping[str, Any]) -> Optional[list[dict]]:
+    """The text a close or reopen replaced, from beside the hash: ``{field, text}``
+    per field the payload names, text None where erasure blanked it. None when
+    the entry names no fields (an older entry makes no claim)."""
+    payload = entry.get("payload") or {}
+    named = payload.get("replaced_fields")
+    if (
+        payload.get("action") not in _CLOSING
+        or not isinstance(named, list)
+        or not named
+    ):
+        return None
+    personal = entry.get("personal")
+    kept = personal.get("replaced") if isinstance(personal, Mapping) else None
+    kept = kept if isinstance(kept, Mapping) else {}
+    return [
+        {
+            "field": _REPLACED_WORDS.get(str(f), str(f).replace("_", " ")),
+            "text": kept.get(f) if isinstance(kept.get(f), str) else None,
+        }
+        for f in named
+    ]
+
+
+def _replaced_summary(replaced: Optional[list[dict]]) -> Optional[str]:
+    if not replaced:
+        return None
+    names = ", ".join(r["field"] for r in replaced)
+    if all(r["text"] is None for r in replaced):
+        return f"Replaced text erased ({names})"
+    return f"Replaced {names}"
+
+
+# A determination its author made with identities hidden says so, in fixed words (#7125).
+def _author_note(payload: Mapping[str, Any]) -> Optional[str]:
+    return (
+        f"Author had {AUTHOR_HIDDEN_WORD}"
+        if payload.get("author_hidden") is True
+        else None
+    )
 
 
 def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
@@ -702,28 +757,37 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
         reason = _short(entry.get("operator_text")) or None
     replaced = None
     was = payload.get("replaces")
-    if payload.get("action") == "case.close" and isinstance(was, Mapping):
-        category = str(was.get("category") or "close").replace("_", " ")
-        name = entry.get("replaced_label")
-        kind = _replaced_kind(was)
-        if name:
-            replaced = f"Replaced {name}'s {category} ({_REPLACED_TAG[kind]})"
-        else:
-            replaced = _REPLACED_WHO[kind].format(category)
+    if payload.get("action") == "case.conclusion.chosen":
+        beside = _short(entry.get("operator_text"))
+        reason = f"Reason: {beside}" if beside else "Reason erased"
+    if payload.get("action") in (
+        "case.close",
+        "case.conclusion.chosen",
+    ) and isinstance(was, Mapping):
+        replaced = _replaced(was, entry.get("replaced_label"))
     # #7004: a person's conclusion kept through a close or a reopen.
     stood = payload.get("stood")
     if isinstance(stood, Mapping):
         category = str(stood.get("category") or "conclusion").replace("_", " ")
         replaced = f"Did not stand: a person's {category} stands"
+        if stood.get("from_case"):
+            # An outside caller's close over a merged-in conclusion (#7168).
+            replaced = (
+                f"Contradicts a person's {category} on {stood['from_case']}, "
+                "merged here"
+            )
     if payload.get("conclusion_kept") is True:
         replaced = "A person's conclusion was kept"
     elif payload.get("conclusion_kept") is False:
         replaced = "A person's conclusion no longer holds"
-    how = None
-    # The sentence already says "(local account)" when the payload marks it.
-    if payload.get("action") == "case.close" and not payload.get("local_account"):
-        how = _CLOSED_HOW.get(closer_kind(payload.get("channel") or CHANNEL_AGENT))
-    return _join(text, how, reason, _authority(payload), replaced)
+    return _join(
+        text,
+        reason,
+        _authority(payload),
+        replaced,
+        _replaced_summary(_replaced_text(entry)),
+        _author_note(payload),
+    )
 
 
 def _detail(entry: Mapping[str, Any], text: str) -> str:
@@ -731,6 +795,8 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
     action = (entry.get("payload") or {}).get("action")
     if action in _CLOSING:
         return _closing_detail(entry, text)
+    if action in _DETERMINATIONS:
+        return _join(text, _author_note(entry.get("payload") or {}))
     beside = _short(entry.get("operator_text"))
     if action == "case.challenge" and (entry.get("payload") or {}).get("event") in (
         "answered",
@@ -789,6 +855,32 @@ def _noted_key(kind: Any, fields: Any) -> Optional[tuple]:
         if activity_type == kind:
             return (kind, *(str(fields.get(i)) for i in ids))
     return None
+
+
+# What a ``case_merged`` activity names, passed to the console: the ids of what moved.
+# ``conclusions`` stay out (#7168 owns showing them).
+_MERGED_KEYS = (
+    "source_case_id",
+    "finding_ids",
+    "ioc_ids",
+    "evidence_ids",
+    "task_ids",
+    "comment_ids",
+    "notes_moved",
+)
+
+
+def _merged(details: Any) -> dict[str, Any]:
+    """The ``merged`` field of a merge row, or nothing."""
+    if not isinstance(details, Mapping):
+        return {}
+    return {"merged": {k: details[k] for k in _MERGED_KEYS if k in details}}
+
+
+def _origin(activity: Mapping[str, Any]) -> dict[str, Any]:
+    """The case a copied entry came from, when the merge labelled it."""
+    source = activity.get("from_case_id")
+    return {"from_case_id": source} if isinstance(source, str) and source else {}
 
 
 def unread_row(run_id: str, at: Any, reason: str) -> dict:
@@ -873,6 +965,8 @@ def merge_record(
     # A journal append is its trail entry's row, with the activity's words.
     journaled: set[int] = set()
     noted: Counter = Counter()
+    # A merge's trail row stands for its activity, so the activity's ids go on the row.
+    merge_rows: Dict[tuple, list[dict]] = defaultdict(list)
     for entry in trail:
         payload = entry.get("payload") or {}
         if payload.get("action") in _NOTED:
@@ -892,10 +986,9 @@ def merge_record(
         kind = (principal or {}).get("kind") or (
             principals.PERSON if legacy is not None or outside else "agent"
         )
-        # A close or reopen reads who by its stored channel, as the case page does.
-        # A Jira close keeps the kind above: a person outside Vigil, not an agent.
-        # Chat, a token, an outside client and the local account keep their
-        # principal's kind: none of them is an agent's run (#7154).
+        # A close or reopen reads who by its closer kind, as the case page does.
+        # Only the agent channel is an agent's; Jira, chat, a token, an outside
+        # client and the local account keep the principal's kind above (#7154).
         if payload.get("action") in _CLOSING and payload.get("channel"):
             closer = closer_kind(payload["channel"], payload.get("run_id"))
             if closer == KIND_PERSON:
@@ -916,19 +1009,23 @@ def merge_record(
             text = _join(_trail_text(entry), _plain(words))
             mark = mark or activities[index].get("after_close")
             disagrees = _disagrees(activities[index])
-        rows.append(
-            {
-                "id": f"trail:{entry['seq']}",
-                "at": str(entry.get("occurred_at") or ""),
-                "kind": _TRAIL_KIND.get(kind, "agent"),
-                "source": "audit_trail",
-                "chained": False,
-                "text": text,
-                "after_close": mark,
-                **disagrees,
-                "_seq": 0,
-            }
-        )
+        row = {
+            "id": f"trail:{entry['seq']}",
+            "at": str(entry.get("occurred_at") or ""),
+            "kind": _TRAIL_KIND.get(kind, "agent"),
+            "source": "audit_trail",
+            "chained": False,
+            "text": text,
+            "after_close": mark,
+            **disagrees,
+            **(
+                {"replaced_text": r} if (r := _replaced_text(entry)) is not None else {}
+            ),
+            "_seq": 0,
+        }
+        if payload.get("action") == "case.merge":
+            merge_rows[_noted_key("case_merged", payload)].append(row)
+        rows.append(row)
     for audit in audits:
         if str(audit.audit_id) in copied:
             continue
@@ -954,6 +1051,8 @@ def merge_record(
         key = _noted_key(kind, activity.get("details"))
         if noted[key] > 0:
             noted[key] -= 1
+            if merge_rows[key]:
+                merge_rows[key].pop(0).update(_merged(activity.get("details")))
             continue
         rows.append(
             {
@@ -966,6 +1065,8 @@ def merge_record(
                 or kind,
                 "after_close": activity.get("after_close"),
                 **_disagrees(activity),
+                **_origin(activity),
+                **(_merged(activity.get("details")) if kind == "case_merged" else {}),
                 "_seq": 0,
             }
         )

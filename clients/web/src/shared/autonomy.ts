@@ -20,6 +20,11 @@ export interface WorkflowTier {
     answered: number
     wilson_low: number | null
     wilson_high: number | null
+    /** Absent on an entry stored before these were kept. */
+    agreed_unchecked?: number
+    agreed_unknown?: number
+    draws?: number
+    not_checked_yet?: number
   } | null
   /** a principal id, or "system" when Vigil lowered it */
   by: string
@@ -75,13 +80,59 @@ export function falseCloseText(
   return `30 days · ${asPct(row.false_close_rate)}% false close · ${row.answered} answered${range}`
 }
 
-/** Agreements given without opening the evidence, over those plus the ones that did. Null when neither was counted. */
-export function uncheckedText(row: Pick<WorkflowAgreement, 'agreed' | 'agreed_unchecked'> | null | undefined): string | null {
-  const agreed = row?.agreed ?? 0
+/** The two figures of `uncheckedText`, each the words its list opens. Null when none. */
+export function uncheckedParts(
+  row: Pick<WorkflowAgreement, 'agreed' | 'agreed_unchecked' | 'agreed_unknown'> | null | undefined,
+): { share: string; unknown: string | null } | null {
   const unchecked = row?.agreed_unchecked ?? 0
-  const total = agreed + unchecked
+  const unknown = row?.agreed_unknown ?? 0
+  const total = (row?.agreed ?? 0) + unchecked + unknown
   if (!row || total === 0) return null
-  return `${asPct(unchecked / total)}% agreed without the evidence`
+  return {
+    share: `${asPct(unchecked / total)}% agreed without the evidence`,
+    unknown: unknown ? `${unknown} not known whether it was opened` : null,
+  }
+}
+
+/** Agreements given without opening the evidence, over all agreements counted; Vigil's don't-know number beside it. Null when none. */
+export function uncheckedText(row: Parameters<typeof uncheckedParts>[0]): string | null {
+  const parts = uncheckedParts(row)
+  return parts && (parts.unknown ? `${parts.share} · ${parts.unknown}` : parts.share)
+}
+
+/** Draws no person has answered yet, on an open case or a closed one. Null when none. It is not a wait for a decision. */
+export function notCheckedText(row: Pick<AgreementTally, 'not_checked_yet'> | null | undefined): string | null {
+  const n = row?.not_checked_yet ?? 0
+  return n ? `${n} not checked yet` : null
+}
+
+/** The three figures of `sampleText`, each the words its list opens. Null with no draws. */
+export function sampleParts(row: Pick<AgreementTally, 'draws' | 'answered' | 'false_closes'> | null | undefined): { errors: string; answered: string; drawn: string } | null {
+  if (!row || !row.draws) return null
+  return {
+    errors: `${row.false_closes} ${row.false_closes === 1 ? 'error' : 'errors'} found`,
+    answered: `${row.answered} answered`,
+    drawn: `${row.draws} drawn`,
+  }
+}
+
+/** The dates a week either side of a close, for what else went the same way. */
+export function weekEitherSide(closedAt: string): { since: string; until: string } {
+  const day = (offset: number) => new Date(Date.parse(closedAt) + offset * 86_400_000).toISOString().slice(0, 10)
+  return { since: day(-7), until: day(7) }
+}
+
+/** An agent close's Cases list of the closes that went the same way: its workflow and model, a week either side. */
+export function sameWayHref(caseId: string, closedAt: string): string {
+  return `/cases?${new URLSearchParams({ figure: 'same_way', like: caseId, period: 'dates', ...weekEitherSide(closedAt) })}`
+}
+
+/** The cases a figure counted: Cases, on that figure's list over the panel's 30 days, scoped to a workflow and model. */
+export function figureHref(figure: string, scope: { workflow?: string; model?: string } = {}): string {
+  const query = new URLSearchParams({ figure, period: '30d' })
+  if (scope.workflow) query.set('workflow', scope.workflow)
+  if (scope.model) query.set('model', scope.model)
+  return `/cases?${query}`
 }
 
 /** A workflow's per-model tallies, the model its tier is on first, then by most scored closes. */

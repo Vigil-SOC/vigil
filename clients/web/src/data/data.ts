@@ -116,6 +116,8 @@ export interface CaseRow {
   alarm?: Schema<'CaseAlarmView'> | null
   /** Open challenges on cases merged into this one, each answered there (#7006); case page only. */
   carriedChallenges?: Schema<'CarriedChallenge'>[]
+  /** The conclusions merges brought to this case, the one standing here marked (#7168); case page only. */
+  mergedConclusions?: Schema<'MergedConclusion'>[]
   /** True when the case is restricted and its owner isn't a reader. */
   ownerCannotRead?: boolean | null
   /** Restricted: only ``readers`` (principal ids) and members of ``readerTeams`` (team ids) open it. */
@@ -149,6 +151,12 @@ export interface CaseRow {
   needsReason?: string
   /** That item's group, when it is a run ending. Absent on an ask and in demo mode. */
   needsGroup?: 'alarm' | 'not_settled' | 'held_dismissal' | 'challenge' | 'jira_resolution' | 'ready_to_close'
+  /** On a figure's list only (#7058): when it closed, as what, and what permitted it ("not recorded" when none is stored). */
+  closedAt?: string | null
+  closedAs?: string | null
+  permittedBy?: string | null
+  /** Closed by one of Vigil's runs: what else went the same way can start from it. */
+  closedByRun?: boolean
 }
 
 /** A case read, not a queue row. `stored` is unformatted, so a display default is never taken for someone's change. */

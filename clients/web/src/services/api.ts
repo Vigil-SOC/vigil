@@ -343,6 +343,20 @@ export interface CaseRecordRow {
   after_close?: string | null
   /** A late run's note that contradicts a person's conclusion, and has not been answered. */
   disagrees?: { category: string; closed_by: string; channel: string; closed_at: string; answered: boolean } | null
+  /** The case a merge copied this entry from. */
+  from_case_id?: string | null
+  /** A merge row: the ids of what moved. An older merge names only alerts, or less. */
+  merged?: {
+    source_case_id?: string
+    finding_ids?: string[]
+    ioc_ids?: string[]
+    evidence_ids?: string[]
+    task_ids?: string[]
+    comment_ids?: string[]
+    notes_moved?: number
+  } | null
+  /** The closure text a close or reopen replaced, per field; text is null once erased. */
+  replaced_text?: { field: string; text: string | null }[] | null
 }
 
 export interface CaseRecordResponse {
@@ -424,6 +438,14 @@ export const casesApi = {
     kind?: string
     /** A declared site zone; an undeclared one answers 422. */
     zone?: string
+    /** The cases a figure about agents counted (core/cases/figure_lists.py); `model` and `workflow` scope it, `like` is the close what-else-went-the-same-way matches. */
+    figure?: string
+    model?: string
+    like?: string
+    /** The figure's window: a named period, or two UTC dates; all time with neither. */
+    period?: '24h' | '7d' | '30d'
+    since?: string
+    until?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
     limit?: number
@@ -564,10 +586,18 @@ export const casesApi = {
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),
 
-  merge: (targetCaseId: string, sourceCaseId: string) =>
+  /** A reopen reason reopens a closed target in the same save; `choice` is which conclusion stands on the target, when the server asks (#7168). */
+  merge: (
+    targetCaseId: string,
+    sourceCaseId: string,
+    reopenReason?: string,
+    choice?: { conclusion_choice: 'source' | 'target' | 'neither'; conclusion_reason: string },
+  ) =>
     api.post<Schema<'CaseMergeResponse'>>(`/cases/${targetCaseId}/merge`, {
       source_case_id: sourceCaseId,
       merged_by: 'user',
+      ...(reopenReason ? { reopen_reason: reopenReason } : {}),
+      ...(choice ?? {}),
     }),
 
   /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */
@@ -1289,6 +1319,12 @@ export type SharedPart = Schema<'SharedPart'>
 export type StatedDifference = Schema<'StatedDifference'>
 export type ComparisonSchedule = Schema<'ComparisonSchedule'>
 
+// Install-wide: identities hidden in what Vigil sends to Slack, Teams, PagerDuty and Jira (#7122).
+export const hiddenIdentitiesApi = {
+  getSharedChannels: () => api.get<Schema<'SharedChannels'>>('/hidden-identities/shared-channels'),
+  setSharedChannels: (enabled: boolean) => api.put<Schema<'SharedChannels'>>('/hidden-identities/shared-channels', { enabled }),
+}
+
 export const aiConfigApi = {
   getConfig: () => api.get<AIConfigResponse>('/ai/config'),
   setComponent: (
@@ -1442,7 +1478,13 @@ export interface AgreementTally {
   closed_by_mcp: number
   closed_by_unrecorded: number
   agreed_unchecked: number
+  /** Agreed where Vigil does not know whether the person opened the evidence; out of the rate. */
+  agreed_unknown: number
+  /** Drawn into the sample in the window, open cases included. */
+  draws: number
   answered: number
+  /** Draws no person has answered yet. */
+  not_checked_yet: number
   false_closes: number
   false_close_rate: number | null
   wilson_low: number | null
@@ -1710,7 +1752,7 @@ export interface CoverageSiem {
 }
 
 export type CoverageState = 'proven' | 'unproven' | 'no_rule'
-export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh'
+export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender'
 
 /** One ATT&CK technique on the coverage heat map. */
 export interface CoverageCell {
@@ -3663,8 +3705,8 @@ export interface OverviewOutcome {
   expired_count: number | null
   info: string | null
   unmeasured_text: string | null
-  // resolved_other by exact closer kind, each a Cases closed_by value; null on the other nodes
-  closers?: { kind: string; label: string; count: number; case_count: number }[] | null
+  /** resolved_other only: its alerts and cases by closer kind, each a Cases `closed_by` value; null for the other nodes */
+  kinds?: { kind: string; label: string; count: number; case_count: number }[] | null
 }
 
 export interface OverviewAgent {
@@ -3697,8 +3739,8 @@ export interface OverviewFeedItem {
   /** in a restricted case the reader can't see: case_id is withheld */
   case_restricted?: boolean
   noise_marked: boolean
-  /** resolved_other's exact closer kind (chat, api_token, mcp, local, unrecorded); null otherwise */
-  closer?: string | null
+  /** resolved_other only: chat, api_token, mcp, local or unrecorded */
+  closer_kind?: string | null
 }
 
 /** The span Overview and Triage count over: the last 24 hours, the UTC day, or every row. */

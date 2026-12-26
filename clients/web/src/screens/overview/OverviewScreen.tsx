@@ -15,7 +15,7 @@ import { CauseSelect } from '../../shared/falsePositiveCause'
 import { EmptyState, Popup } from '../../shared/ui'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { rangeWhen, useCountRange, withRange } from '../../shared/countRange'
-import { stateWord } from '../../shared/findingState'
+import { OTHER_CLOSER_WORD, stateWord } from '../../shared/findingState'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
@@ -179,6 +179,8 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
     (shown.current?.finding_id === alertId ? shown.current : null) ??
     null
   if (open) shown.current = open
+  const openKind = open && !marked && open.terminal_state === 'resolved_other' ? open.closer_kind ?? null : null
+  const openStatus = (openKind && OTHER_CLOSER_WORD[openKind]?.[0]) || (open ? stateWord(marked ? 'dismissed' : open.terminal_state, open.case_id, open.case_restricted) : '')
   const openId = useRef<string | null>(null)
   openId.current = open?.finding_id ?? null
   const hasOpen = open !== null
@@ -468,7 +470,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
           <>
             <dl className="ov-facts">
               <div><dt>Source</dt><dd>{sourceLabel}</dd></div>
-              <div><dt>Status</dt><dd>{stateWord(marked ? 'dismissed' : open.terminal_state, open.case_id, open.case_restricted, open.closer)}</dd></div>
+              <div><dt>Status</dt><dd>{openStatus}</dd></div>
               <div>
                 <dt>Case</dt>
                 <dd>

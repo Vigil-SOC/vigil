@@ -19,13 +19,14 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.auth.current_user import get_current_user
+from core.auth.hidden_identities import resolver
 from core.auth.permissions import (
     HIDE_SCOPE_KEY,
     KNOWN_SCOPE_KEY,
@@ -43,6 +44,7 @@ from core.cases import (
     case_trail,
     elastic_alert_sync,
     jira_readback,
+    merge_refusal,
     opencti_send,
 )
 from core.cases.agent_closure import title_edited_activity
@@ -95,6 +97,13 @@ from core.cases.closure import (
 )
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
+from core.cases.figure_lists import (
+    Figure,
+    FigureError,
+    bounds,
+    close_details,
+    figure_list,
+)
 from core.cases.linked_entities import finding_entities
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
@@ -143,6 +152,7 @@ from core.storage.schemas.case_api import (
     CaseUpdateResponse,
     ChallengeAnswerResponse,
     ClosureDispositionsResponse,
+    ConclusionChoiceResponse,
     DisagreementListResponse,
 )
 from core.storage.service import (
@@ -230,8 +240,11 @@ class CaseExpected(BaseModel):
     refuse every edit made during a run.
 
     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
-    case read). It is compared as a time with the standing close, so a second
-    close of a closed case, or a reopen, is caught where the status alone is not.
+    case read). It is compared as a time with the standing close, so a reopen is
+    caught where the status alone is not. ``concluded_at`` names the conclusion
+    the caller saw (``closure.concluded_at``): it moves on every close that
+    determines, so a second close of a closed case and an Agree are caught too
+    (#7079).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -242,6 +255,7 @@ class CaseExpected(BaseModel):
     priority: Optional[str] = None
     assignee: Optional[str] = None
     closed_at: Optional[datetime] = None
+    concluded_at: Optional[datetime] = None
 
 
 class CaseMove(BaseModel):
@@ -409,6 +423,12 @@ class MergeRequest(BaseModel):
     # Reopens a closed target in the same save, with this reason (#7104);
     # ignored when the target is open. Without one a closed target is sealed.
     reopen_reason: Optional[str] = None
+    # Which conclusion stands on this case (#7168): the merged case's, this
+    # case's own, or neither, with a reason. A person in the console must choose
+    # when a person's conclusion stands on an open source and this case's
+    # differs or the source is challenged; otherwise it is ignored.
+    conclusion_choice: Optional[Literal["source", "target", "neither"]] = None
+    conclusion_reason: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
@@ -548,6 +568,12 @@ def get_cases(
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
     zone: Optional[str] = None,
+    figure: Optional[Figure] = None,
+    model: Optional[str] = None,
+    like: Optional[str] = None,
+    period: Optional[Literal["24h", "7d", "30d"]] = None,
+    since: Optional[date] = None,
+    until: Optional[date] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     workflows: WorkflowsService = Depends(provide_workflows),
@@ -572,7 +598,16 @@ def get_cases(
     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
-    before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+    before kinds. ``draw`` is the ``not_checked_yet`` figure's list.
+    ``figure`` opens the cases a figure about agents counted (#7058), open or closed:
+    the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
+    and ``model`` (``(unknown)`` for runs under no single model) scope it as the
+    panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
+    ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
+    is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
+    model's no-attack closes 7 days either side of it unless a window is given, ones
+    no person has checked first. Its rows carry ``permitted_by`` and the close.
+    Figure lists skip the ``team`` and ``workflow`` filters.
     And ``alerts_from=today|24h|all`` keeps cases holding an
     alert created that UTC day, in the last 24 hours, or ever.
     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
@@ -591,6 +626,8 @@ def get_cases(
     whatever the filters, so a filter can't probe what they hold.
     """
     team_ids = _team_ids(team)
+    if closed_by == "draw":  # one definition of "sampled, not checked yet"
+        figure, closed_by = figure or "not_checked_yet", None
     # Demo cases live in memory. The database being down is a different empty.
     if data_service.is_demo_mode():
         from core.findings.demo_reads import case_queue, load_demo
@@ -620,9 +657,15 @@ def get_cases(
             data_source=_blank(data_source),
             teams=team_ids,
             finding_ids=zone_ids,
+            figure=figure,
         )
     if not data_service.is_using_database():
         _zone_finding_ids(_blank(zone), [])  # an unknown zone still answers 422
+        if figure:  # an unreadable list is not an empty one
+            raise HTTPException(
+                status_code=503,
+                detail="The database is not open, so this list cannot be read.",
+            )
         return _empty_queue(limit, offset)
     zone_ids = _zone_finding_ids(_blank(zone))
 
@@ -646,6 +689,19 @@ def get_cases(
     )
     with unit_of_work() as session:
         repo = CaseRepository(session)
+        listed = None
+        if figure:
+            try:
+                listed = figure_list(
+                    session,
+                    figure,
+                    workflow=_blank(workflow),
+                    model=_blank(model),
+                    like=_blank(like),
+                    window=bounds(period, since, until, now),
+                )
+            except FigureError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.message)
         rows, total, hidden = repo.queue(
             limit=limit,
             offset=offset,
@@ -653,7 +709,7 @@ def get_cases(
             priority=_blank(priority),
             assignee=_owner(assignee),
             unassigned=unassigned,
-            workflow=_blank(workflow),
+            workflow=None if listed else _blank(workflow),
             data_source=_blank(data_source),
             sla_at_risk=sla_at_risk,
             state=_blank(state),
@@ -668,8 +724,9 @@ def get_cases(
             closed_by=closed_by_clause(closed_by) if closed_by else None,
             alerts_span=alerts_span,
             counted_span=counted_span,
-            team_ids=team_ids,
+            team_ids=None if listed else team_ids,
             finding_ids=zone_ids,
+            listed_ids=listed.ids if listed else None,
             practice_sql=practice_case_sql("cases.case_id"),
         )
         strip = repo.strip(
@@ -697,8 +754,20 @@ def get_cases(
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
         with_handoff(session, cases, now)
+        if listed:
+            found = close_details(session, [c["case_id"] for c in cases])
+            for c in cases:
+                c.update(found.get(c["case_id"], {}))
     _know_cases(request, [c["case_id"] for c in cases])
     return {
+        "figure": listed
+        and {
+            "figure": figure,
+            "since": listed.start.replace(tzinfo=timezone.utc),
+            "until": listed.end.replace(tzinfo=timezone.utc),
+            "workflow_id": listed.workflow_id,
+            "model": listed.model,
+        },
         "cases": cases,
         "total": total,
         "limit": limit,
@@ -725,10 +794,13 @@ def get_disagreements(
 ):
     """Where a person overruled an agent, newest first, read from the case trail (#7060).
 
-    Two kinds: a person reopened a Vigil run's close, and a person closed a case on
-    the other side of what an agent concluded. Each is one row at its latest stage.
+    Four kinds: a person reopened a Vigil run's close, a person closed a case on
+    the other side of what an agent concluded, a run delivered after a person
+    closed the case the other way, and a run's close was refused by a person's
+    standing conclusion (the conclusion stands until a person acts). Each is
+    one row at its latest stage.
     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-    goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+    goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
     Restricted cases the caller may not read are left out of the rows and the total;
     ``left_out`` says how many. There is no figure by person.
@@ -910,6 +982,9 @@ def get_case(
             session, case_id
         )
         case["carried_challenges"] = carried_challenges(session, case_id)
+        case["merged_conclusions"] = merge_refusal.recorded_conclusions(
+            session, case_id, session.get(CaseClosureInfo, case_id)
+        )
     # Past the read check above: a case the caller can't read never gets here.
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if session is not None and (row := session.get(Case, case_id)) is not None:
@@ -1128,6 +1203,7 @@ def _stale_fields(
     """
     seen = expected.model_dump(exclude_unset=True)
     seen_close = seen.pop("closed_at", None)
+    seen_conclusion = seen.pop("concluded_at", None)
     closed = case.get("status") == "closed"
     closure = (
         session.get(CaseClosureInfo, case["case_id"])
@@ -1147,18 +1223,19 @@ def _stale_fields(
         for field, value in seen.items()
         if (case.get(field) or "") != (value or "")
     ]
-    if seen_close is not None and (
-        not closed
-        or (closure and _naive_utc(seen_close) != _naive_utc(closure.closed_at))
-    ):
-        conflicts.append(
-            CaseFieldConflict(
-                field="closed_at",
-                expected=seen_close.isoformat(),
-                current=standing["closed_at"] if standing else "reopened",
-                standing_close=standing,
+    for field, saw in (("closed_at", seen_close), ("concluded_at", seen_conclusion)):
+        if saw is not None and (
+            not closed
+            or (closure and _naive_utc(saw) != _naive_utc(getattr(closure, field)))
+        ):
+            conflicts.append(
+                CaseFieldConflict(
+                    field=field,
+                    expected=saw.isoformat(),
+                    current=standing[field] if standing else "reopened",
+                    standing_close=standing,
+                )
             )
-        )
     return conflicts
 
 
@@ -1226,6 +1303,9 @@ def _close_check(
     return items, None
 
 
+# What a person writes into a case here, in their own words.
+_WRITTEN = ("title", "description", "notes")
+
 _STALE_RESPONSE = {
     409: {
         "model": Union[CaseConflictResponse, CaseClosedResponse, CaseUnsettledResponse],
@@ -1247,6 +1327,7 @@ _STALE_RESPONSE = {
 def update_case(
     case_id: str,
     case_data: CaseUpdate,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
@@ -1271,6 +1352,22 @@ def update_case(
             detail="A reason goes with a close or a reopen: send the status it "
             "explains, or leave the reason out",
         )
+    if request.scope.get(HIDE_SCOPE_KEY):
+        # A hidden person's pseudonyms are stored as the values they stand for, and
+        # `expected` holds the pseudonymised text they read: resolved alike (#7124).
+        # Before the case's lock: the case's values are read on another connection.
+        resolve = resolver(case_id).text
+        update: dict = {n: resolve(getattr(case_data, n)) for n in _WRITTEN}
+        if case_data.expected:
+            seen = case_data.expected
+            update["expected"] = seen.model_copy(
+                update={
+                    n: resolve(getattr(seen, n))
+                    for n in ("title", "description")
+                    if n in seen.model_fields_set
+                }
+            )
+        case_data = case_data.model_copy(update=update)
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
     # lock has other edits of the case queued up holding theirs. On a closed
@@ -1431,6 +1528,7 @@ def update_case(
 def move_case(
     case_id: str,
     body: CaseMove,
+    request: Request,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
@@ -1444,7 +1542,9 @@ def move_case(
         case_id,
         source_team_id=body.source_team_id,
         destination_team_id=body.destination_team_id,
-        reason=body.reason,
+        reason=resolver(case_id, hidden=bool(request.scope.get(HIDE_SCOPE_KEY))).text(
+            body.reason
+        ),
         owner=body.owner,
         username=current_user.username,
         user_id=current_user.user_id,
@@ -2137,11 +2237,18 @@ def keep_close_open(
     "/{case_id}/merge",
     dependencies=_CASES_CLOSE,
     response_model=CaseMergeResponse,
-    responses=CLOSED_RESPONSE,
+    responses={
+        **CLOSED_RESPONSE,
+        422: {
+            "model": ConclusionChoiceResponse,
+            "description": "Choose which conclusion stands (`conclusion_choice_required`).",
+        },
+    },
 )
 def merge_cases(
     case_id: str,
     data: MergeRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
     """Merge source case into target case.
@@ -2153,6 +2260,10 @@ def merge_cases(
     A closed target is reopened first, in the same save, when
     ``reopen_reason`` is given; a target that was itself merged away is
     refused, naming the case it went into.
+
+    A person in the console who must choose which conclusion stands and sent
+    no ``conclusion_choice`` or reason gets a 422 ``conclusion_choice_required``
+    carrying both conclusions and the source's open challenge (#7168).
     """
     if case_id == data.source_case_id:
         raise HTTPException(status_code=400, detail="Cannot merge a case into itself")
@@ -2161,13 +2272,21 @@ def merge_cases(
 
     # A missing case surfaces as NotFoundError, which the shared handler
     # renders as a 404 naming which of the two it was.
+    threads: List[str] = []
     moved_findings = CaseWorkflowService().merge_cases(
         case_id,
         data.source_case_id,
         current_user.username,
         current_user,
         reopen_reason=data.reopen_reason,
+        conclusion_choice=data.conclusion_choice,
+        conclusion_reason=data.conclusion_reason,
+        source_threads=threads,
     )
+    # After the commit, on the app's loop; a failure never reaches the merge.
+    from core.cases import slack_thread
+
+    background_tasks.add_task(slack_thread.announce_merge, threads, case_id)
 
     result_case = _for(current_user, data_service.get_case(case_id))
     return {

@@ -1,9 +1,11 @@
-"""Accurate: the share of each Kibana, Wazuh and Splunk rule's alerts judged real.
+"""Accurate: the share of each Kibana, Wazuh, Splunk, Sentinel and Defender rule's
+alerts judged real.
 
-Each elastic or splunk finding is resolved to its rule version with
-``rule_for_finding``'s own mapping (``catalog.resolve_findings``). Only findings
-of the latest version of an active rule of a ``catalog.RESOLVES`` source
-count, with no time cap.
+Each elastic, splunk, azure_sentinel or microsoft_defender finding is resolved to
+its rule version with ``rule_for_finding``'s own mapping
+(``catalog.resolve_findings``): a Defender alert only when it is a custom
+detection whose title exactly one rule publishes. Only findings of the latest
+version of an active rule of a GRADED source count, with no time cap.
 
 A finding's determinations are its noise mark (not real) and each closed Case
 it is in whose closure category CLOSURE_OUTCOMES maps to proven (real) or
@@ -62,6 +64,11 @@ FAIL_BELOW = 0.10
 # The finding data_sources that resolve: "elastic" carries Kibana and Wazuh
 # alerts, "splunk" Splunk notables.
 FINDING_SOURCES = ("elastic", "splunk")
+# What Accurate alone grades: the resolving tools plus the provider inventories
+# (Sentinel, Defender). Kept apart from catalog.RESOLVES and FINDING_SOURCES,
+# which Caught, coverage's by_layer and verdicts() also read.
+GRADED = (*catalog.RESOLVES, *catalog.PROVIDER_SOURCES)
+GRADED_FINDINGS = (*FINDING_SOURCES, *catalog.PROVIDER_SOURCES)
 # Judged-false causes. not_given is a count, not a stored cause. The five add
 # up to judged minus real, as do false_person and false_agent.
 FALSE_CAUSES = ("expected", "too_broad", "data", "other", "not_given")
@@ -175,15 +182,17 @@ def _findings(
 ) -> Dict[str, Dict[str, Any]]:
     """Findings matching ``where``, as much as resolving and a noise mark need.
 
-    ``entity_context`` is only ``source_evidence``, the same slice ``judge`` resolves.
-    A named overlay rule is not in it.
+    ``entity_context`` is only ``source_evidence`` and ``detectionSource``, the slice
+    ``judge`` resolves (with ``title`` for Defender). A named overlay rule is not in it.
     """
     rows = session.execute(
         select(
             Finding.finding_id,
             Finding.data_source,
             Finding.timestamp,
+            Finding.title,
             Finding.entity_context["source_evidence"],
+            Finding.entity_context["detectionSource"],
             Finding.noise_marked_at,
             Finding.noise_marked_by_kind,
             Finding.noise_reason,
@@ -194,10 +203,14 @@ def _findings(
         fid: {
             "data_source": source,
             "timestamp": ts,
-            "entity_context": {"source_evidence": evidence},
+            "title": title,
+            "entity_context": {
+                "source_evidence": evidence,
+                "detectionSource": detected,
+            },
             "noise": (marked, kind, reason, cause),
         }
-        for fid, source, ts, evidence, marked, kind, reason, cause in rows
+        for fid, source, ts, title, evidence, detected, marked, kind, reason, cause in rows
     }
 
 
@@ -221,7 +234,7 @@ def _closes(
             case_findings.c.finding_id,
             CaseClosureInfo.closure_category,
             CaseClosureInfo.close_channel,
-            CaseClosureInfo.closed_at,
+            CaseClosureInfo.concluded_at,  # when the determination was made (#7079)
             CaseClosureInfo.standing_reason,
             CaseClosureInfo.false_positive_cause,
         )
@@ -308,20 +321,20 @@ def verdicts(session: Any, *where: Any) -> Dict[str, Optional[Tuple[bool, bool]]
 
 
 def judge(session: Any) -> Tuple[Dict[Tuple[int, int], Dict[str, int]], int]:
-    """Per (rule id, latest version) of an active Kibana, Wazuh or Splunk rule, its counts;
+    """Per (rule id, latest version) of an active rule of a GRADED source, its counts;
     and how many findings resolved to one."""
     latest = {
         (rid, ver): dict.fromkeys(COUNTS, 0)
         for rid, ver in session.execute(
             select(DetectionRule.id, DetectionRule.latest_version).where(
-                DetectionRule.source.in_(catalog.RESOLVES),
+                DetectionRule.source.in_(GRADED),
                 DetectionRule.status == "active",
             )
         )
     }
-    findings = _findings(session, _NOT_EMULATED)
+    findings = _findings(session, _NOT_EMULATED, sources=GRADED_FINDINGS)
     resolved = catalog.resolve_findings(session, findings, full=False)
-    closes = _closes(session)
+    closes = _closes(session, sources=GRADED_FINDINGS)
     counted = 0
     for fid, rule in resolved.items():
         key = (rule.get("rule_id"), rule.get("version"))
@@ -356,14 +369,14 @@ def _entry(finding_id: str, won: Determination) -> Dict[str, Any]:
 def _false_of(session: Any, rule: Any) -> List[Dict[str, Any]]:
     """One rule's judged-false determinations, newest first.
 
-    A Kibana, Wazuh or Splunk rule uses the same resolution as ``judge``: latest
-    version, ``catalog.RESOLVES``. An overlay copy takes findings that name it,
+    A rule of a GRADED source uses the same resolution as ``judge``: latest
+    version. An overlay copy takes findings that name it,
     any version, including a Wazuh copy's ``wazuh`` findings. A repo rule has none.
     """
-    if rule.source in catalog.RESOLVES:
-        findings = _findings(session, _NOT_EMULATED)
+    if rule.source in GRADED:
+        findings = _findings(session, _NOT_EMULATED, sources=GRADED_FINDINGS)
         resolved = catalog.resolve_findings(session, findings, full=False)
-        closes = _closes(session)
+        closes = _closes(session, sources=GRADED_FINDINGS)
         picked = []
         for fid, mapped in resolved.items():
             if (
@@ -412,7 +425,7 @@ def judged_false_page(rule_id: int, offset: int, limit: int) -> Dict[str, Any]:
 
 
 def sweep() -> AccurateReport:
-    """Judge every active Kibana, Wazuh and Splunk rule's latest version and write what changed."""
+    """Judge every active GRADED rule's latest version and write what changed."""
     from core.detections.inventory.sync import _change, _last_results, _record_changes
 
     report = AccurateReport()
@@ -424,7 +437,7 @@ def sweep() -> AccurateReport:
             report.rules = len(counts)
             report.judged = sum(c["judged"] for c in counts.values())
             last: Dict[tuple, tuple] = {}
-            for source in catalog.RESOLVES:
+            for source in GRADED:
                 last.update(_last_results(session, source))
             rows = session.execute(
                 select(

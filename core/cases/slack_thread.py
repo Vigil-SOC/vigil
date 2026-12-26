@@ -27,6 +27,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
+from core.auth.hidden_identities import UNCHECKED, hide_shared
 from core.auth.permissions import builtin_reader, case_restricted
 from core.config import get_settings, is_integration_enabled
 from core.storage.models import Case, CaseExternalLink, SystemConfig
@@ -319,6 +320,85 @@ def _add_thread(case_id: str, ref: str) -> None:
         pass
 
 
+def move_threads(session, source_id: str, target_id: str) -> list[str]:
+    """In a merge's transaction: the source's Slack threads follow the target.
+    Returns the refs the source had. A ref the target already holds is dropped;
+    the others are re-inserted in order, ``cursor`` kept, so they sort after the
+    target's own and ``read_notice`` still picks the target's own thread first."""
+    rows = (
+        session.query(CaseExternalLink)
+        .filter_by(case_id=source_id, system=SYSTEM)
+        .order_by(CaseExternalLink.link_id)
+        .all()
+    )
+    held = set(
+        session.execute(
+            select(CaseExternalLink.external_ref).where(
+                CaseExternalLink.case_id == target_id, CaseExternalLink.system == SYSTEM
+            )
+        ).scalars()
+    )
+    for row in rows:
+        session.delete(row)
+    session.flush()
+    for row in rows:
+        if row.external_ref not in held:
+            held.add(row.external_ref)
+            session.add(
+                CaseExternalLink(
+                    case_id=target_id,
+                    system=SYSTEM,
+                    external_ref=row.external_ref,
+                    cursor=row.cursor,
+                )
+            )
+            session.flush()  # one id at a time: the order is kept
+    return [row.external_ref for row in rows]
+
+
+def _restricted(case_id: str) -> bool:
+    with builtin_reader(), unit_of_work() as session:
+        case = session.get(Case, case_id)
+        return case is None or case_restricted(case)
+
+
+async def announce_merge(refs: list[str], target_id: str) -> None:
+    """After a merge commits: one message in each thread the merged-away case
+    had, saying it was merged and where. Nothing for a restricted target. A
+    failed post is only kept for the bell; it never reaches the merge."""
+    try:
+        if (
+            not refs
+            or get_settings().daemon_slack_enabled is not True
+            or not is_integration_enabled("slack")
+            or await asyncio.to_thread(_restricted, target_id)
+        ):
+            return
+        link = case_link(target_id)
+        text = f"This case was merged into {target_id}." + (
+            f" Open in Vigil: {link}" if link else ""
+        )
+        async with _posting:
+            for ref in refs:
+                channel, _, thread_ts = ref.partition(":")
+                data = await _call(
+                    SLACK,
+                    "slack_send_alert",
+                    {
+                        "channel": channel,
+                        "thread_ts": thread_ts,
+                        "message": text,
+                        "title": "Case merged",
+                        "severity": "low",
+                    },
+                )
+                if data.get("error"):
+                    logger.warning("Slack merge notice not sent: %s", data["error"])
+                await _note(SLACK, data, "a reply in the merged case's thread")
+    except Exception:  # noqa: BLE001 - the merge stands
+        logger.warning("Slack merge notice for %s failed", target_id, exc_info=True)
+
+
 async def send(
     inv_id: Optional[str],
     title: str,
@@ -340,6 +420,26 @@ async def send(
     return list(await asyncio.gather(*sends))
 
 
+async def _shared(chat: str, title: str, notice: Notice) -> Optional[tuple[str, str]]:
+    """``(title, text)`` as the chat gets them, identities hidden while the setting
+    is on; None when that can't be checked. The link stays out of the hiding: a
+    private-IP frontend URL would be rewritten."""
+    tail = f"\nOpen in Vigil: {notice.link}" if notice.link else ""
+    body = notice.text.removesuffix(tail)
+    try:
+        out = await asyncio.to_thread(
+            hide_shared, {"title": title, "message": body}, notice.case_id
+        )
+    except Exception:  # noqa: BLE001 - no values in the log
+        logger.warning("%s notice not sent: hiding failed", CHATS[chat])
+        return None
+    return out["title"], out["message"] + tail
+
+
+# What a notice that can't be checked reads as: `_note` records it for the bell.
+UNSENT = {"error": UNCHECKED, "delivery": "failed"}
+
+
 async def _send_slack(
     inv_id: Optional[str],
     title: str,
@@ -352,7 +452,11 @@ async def _send_slack(
         notice = await asyncio.to_thread(
             read_notice, inv_id, message, case_id, run_id, with_title
         )
-        args: dict[str, Any] = {"message": notice.text, "title": title}
+        shared = await _shared(SLACK, title, notice)
+        if shared is None:
+            return await _note(SLACK, UNSENT)
+        title, text = shared
+        args: dict[str, Any] = {"message": text, "title": title}
         if notice.thread:
             args["channel"], args["thread_ts"] = notice.thread.split(":", 1)
         destination = (
@@ -382,7 +486,10 @@ async def _send_teams(
     notice = await asyncio.to_thread(
         read_notice, inv_id, message, case_id, run_id, with_title
     )
-    args = {"title": title, "message": notice.text, "severity": "high"}
+    shared = await _shared(TEAMS, title, notice)
+    if shared is None:
+        return await _note(TEAMS, UNSENT)
+    args = {"title": shared[0], "message": shared[1], "severity": "high"}
     if notice.link:
         args["link"] = notice.link
     data = await _call(TEAMS, "teams_send_alert", args)
@@ -560,13 +667,27 @@ def _apply(
         # The comment's gate takes the Postgres case whatever the demo toggle.
         in_database(session)
         last = _ts(link.cursor)
+        # A case with several threads (after a merge) names the one a reply is in.
+        many = (
+            session.scalar(
+                select(func.count()).where(
+                    CaseExternalLink.case_id == link.case_id,
+                    CaseExternalLink.system == SYSTEM,
+                )
+            )
+            > 1
+        )
         for reply in sorted(replies, key=lambda r: _ts(r.get("ts"))):
             if _ts(reply.get("ts")) <= last or not (reply.get("text") or "").strip():
                 continue
             comment = CaseCollaborationService().add_comment(
                 case_id=link.case_id,
                 author=_author(session, reply),
-                content=reply["text"],
+                content=(
+                    f"[Slack thread {link.external_ref}] {reply['text']}"
+                    if many
+                    else reply["text"]
+                ),
                 session=session,
                 notice_ids=notices,
                 source=SYSTEM,

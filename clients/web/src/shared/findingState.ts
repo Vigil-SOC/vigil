@@ -15,17 +15,8 @@ export type TerminalState =
   | 'dismissed'
   | 'excluded'
 
-// resolved_other's exact closer (#7154), when the read carries it.
-const OTHER_CLOSER: Record<string, string> = {
-  chat: 'Closed from chat',
-  api_token: 'Closed by API token',
-  mcp: 'Closed by MCP client',
-  local: 'Closed by local account',
-  unrecorded: 'Closer not recorded',
-}
-
 /** The board's word; a live case reads as its id, or "a restricted case" when the reader can't see it. */
-export function stateWord(state: string | null | undefined, caseId?: string | null, restricted?: boolean, closer?: string | null): string {
+export function stateWord(state: string | null | undefined, caseId?: string | null, restricted?: boolean): string {
   switch (state) {
     case 'waiting':
       return 'New'
@@ -37,11 +28,10 @@ export function stateWord(state: string | null | undefined, caseId?: string | nu
       return caseId ? caseLabel(caseId) : restricted ? 'In a restricted case' : 'In a case'
     case 'resolved_auto':
     case 'resolved_person':
+    case 'resolved_other':
       return 'Resolved'
     case 'resolved_jira':
       return 'Closed from Jira'
-    case 'resolved_other':
-      return (closer && OTHER_CLOSER[closer]) || 'Resolved'
     case 'dismissed':
       return 'Dropped'
     case 'excluded':
@@ -49,6 +39,15 @@ export function stateWord(state: string | null | undefined, caseId?: string | nu
     default:
       return '—'
   }
+}
+
+/** A `resolved_other` alert's closer kind (core/cases/closure.py closer_kind): the pill's short word, then its title. */
+export const OTHER_CLOSER_WORD: Record<string, [string, string]> = {
+  chat: ['Closed from chat', 'Closed from chat'],
+  api_token: ['API token close', 'Closed with an API token'],
+  mcp: ['Outside MCP close', 'Closed by an outside MCP client'],
+  local: ['Local account close', 'Closed by the local account'],
+  unrecorded: ['Closer not recorded', 'Closed on the agent channel, closer not recorded'],
 }
 
 /** Board order, for sorting: New first, Dropped last. */
