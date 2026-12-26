@@ -544,7 +544,7 @@ function threatLevel(i: CaseIOC) {
 // What intake does with an indicator; the backend decides, this only words it.
 const INTAKE_LABEL: Record<string, string> = {
   attach: 'Joins alerts',
-  same_title: 'Joins alerts of the same feed and title',
+  same_title: 'Joins alerts of the same feed and title (or GuardDuty type)',
   link: 'Links related Cases',
   none: 'Not used for joining',
 }

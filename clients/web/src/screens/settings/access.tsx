@@ -6,6 +6,7 @@ import { errorText } from '../../shared/errorText'
 // What access changes a card, in words: no permission key, no role name.
 export const CHANGES_PLATFORM = 'Changing these takes access to change platform settings.'
 export const CHANGES_INTEGRATIONS = 'Changing these takes access to change integrations.'
+export const CHANGES_CASES = 'Changing SLA policies takes access to change cases.'
 export const CHANGES_RULES = 'Changing rule sources takes access to change detection rules.'
 
 /** The one line per card saying what access changes what it shows. */

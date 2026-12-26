@@ -1170,6 +1170,8 @@ def _link_note(match: CaseMatch) -> str:
     kind, _, value = match.key.partition(":")
     if kind == STORM_TRIGGER:
         return f"the same detection past the storm threshold for {value}"
+    if match.finding_type:
+        return f"same GuardDuty finding type {match.finding_type} on {value}"
     if match.same_alert:
         return f"same alert on {value}"
     if kind == "src_ip":
@@ -1241,6 +1243,7 @@ def _record_merge_activity(
             "finding_id": finding.get("finding_id"),
             "matched_key": match.key,
             "same_alert": match.same_alert,
+            **({"finding_type": match.finding_type} if match.finding_type else {}),
             **({"review_queued": review} if review else {}),
         },
     )

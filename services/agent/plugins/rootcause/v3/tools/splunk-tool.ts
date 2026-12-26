@@ -109,7 +109,9 @@ export function splunkTool(backend: SearchBackend, index: string): EvidenceTool<
           return { ok: false, kind: "refused", error: `refused: ${n.toLocaleString("en-US")} events match, over the ${PREFLIGHT_MAX} limit for raw events. Aggregate (| stats count ... by <field>) or add field filters. Top values of its fields:\n${top}\n${head}` };
         }
       }
-      const { text, count } = await backend.search(q, ctx.timeoutMs);
+      const { text, count, failure } = await backend.search(q, ctx.timeoutMs);
+      // A search that did not run is a failed call of its own kind, never an empty result.
+      if (failure) return { ok: false, kind: failure.kind, error: `${text}\n${head}` };
       const wild = [...scoped.spl.split("|")[0]!.matchAll(/\b([\w.{}@-]+)\s*=\s*"?\*([^\s"*)]+)\*?"?/g)].map((m) => m[2]!);
       const hint = wild.length ? `\nNOTE: leading-wildcard field filters (${wild.slice(0, 3).map((w) => `*${w}*`).join(", ")}) make Splunk parse every event in the window. A plain keyword ("${wild[0]}") uses the index and is much faster.` : "";
       if (text.startsWith("ERROR:") || text.startsWith("refused:")) return { ok: false, ...(text.startsWith("refused:") ? { kind: "refused" as const } : {}), error: `${text.replace(/^ERROR:\s*/, "")}\n${head}` };

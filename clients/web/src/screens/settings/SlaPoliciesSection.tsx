@@ -13,6 +13,8 @@ import {
   TextInput,
   ToggleRow,
 } from '../../shared/ui'
+import { useAuth } from '../../contexts/AuthContext'
+import { AccessNote, CHANGES_CASES, useWriteFailure } from './access'
 import { useSlaPolicies, type SlaPolicy } from './useSlaPolicies'
 import type { SectionProps } from './types'
 
@@ -77,7 +79,12 @@ const warnAt = (p: SlaPolicy) =>
 const WARN_TIP = 'Stored, not acted on yet: nothing warns at these points today.'
 
 export default function SlaPoliciesSection({ notify }: SectionProps) {
-  const { policies: fetched, usage, phase, error, reload, create, update, remove } = useSlaPolicies()
+  const { policies: fetched, usage, phase, error, refused, reload, create, update, remove } = useSlaPolicies()
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canCreate = can('post /api/sla-policies/')
+  const canEdit = can('put /api/sla-policies/{policy_id}')
+  const canDelete = can('delete /api/sla-policies/{policy_id}')
   // most severe first, as on the board; the API orders by last edit
   const policies = [...fetched].sort((a, b) => severityRank(a) - severityRank(b) || a.name.localeCompare(b.name))
 
@@ -98,6 +105,8 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
     return <div className="text-sm text-tx-3 py-16 text-center">Loading SLA policies…</div>
   }
   if (phase === 'error') {
+    // a refusal is the role's, not a fault: no retry
+    if (refused) return <div className="py-16 text-center text-sm text-tx-3">{error}</div>
     return (
       <div className="py-16 text-center flex flex-col items-center gap-2.5">
         <span className="text-sm text-tx-3">Couldn’t load SLA policies: {error}</span>
@@ -158,7 +167,8 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
       }
       setEditing(null)
     } catch (e) {
-      setFormError(errText(e, 'Failed to save policy'))
+      // a refusal drops the save button; what was typed stays in the open form
+      setFormError(writeFailure(e, 'Your role can no longer change SLA policies. Nothing was saved.', () => errText(e, 'Failed to save policy')).text)
     } finally {
       setSaving(false)
     }
@@ -173,7 +183,9 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
       if (editing && editing !== 'new' && editing.policy_id === confirmDelete.policy_id) setEditing(null)
       setConfirmDelete(null)
     } catch (e) {
-      notify('err', errText(e, 'Failed to delete policy'))
+      const f = writeFailure(e, 'Your role can no longer delete SLA policies. Nothing was deleted.', () => errText(e, 'Failed to delete policy'))
+      notify('err', f.text)
+      if (f.refused) setConfirmDelete(null)
     } finally {
       setDeleting(false)
     }
@@ -200,7 +212,7 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
         actions={
           <>
             <button className="btn ghost" onClick={reload}><Icon name="refresh" /> Refresh</button>
-            <button className="btn primary" onClick={openCreate}><Icon name="plus" /> New policy</button>
+            {canCreate && <button className="btn primary" onClick={openCreate}><Icon name="plus" /> New policy</button>}
           </>
         }
       />
@@ -255,7 +267,7 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
                     <td className="muted col-low">{warnAt(p)}</td>
                     <td>{met(p)}</td>
                     <td className="col-act" style={{ textAlign: 'right' }}>
-                      <button className="btn ghost" aria-label={`Edit ${p.name}`} onClick={() => openEdit(p)}>Edit</button>
+                      {canEdit && <button className="btn ghost" aria-label={`Edit ${p.name}`} onClick={() => openEdit(p)}>Edit</button>}
                     </td>
                   </tr>
                 )
@@ -263,6 +275,7 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
             </tbody>
           </table>
           {hidden > 0 && <div className="sla-cases sla-hidden">{hidden.toLocaleString()} restricted not counted</div>}
+          {!(canCreate && canEdit && canDelete) && <AccessNote>{CHANGES_CASES}</AccessNote>}
         </div>
       </section>
 
@@ -318,19 +331,21 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
               <div className="sla-escalation" aria-disabled="true">No steps. Escalation is not available yet.</div>
             </div>
             <div className="sla-actions">
-              {!isNew && (
+              {!isNew && canDelete && (
                 <button className="btn danger" onClick={() => setConfirmDelete(editing)} disabled={saving}><Icon name="trash" size={14} /> Delete</button>
               )}
               <span className="grow" />
               <button className="btn ghost" onClick={() => setEditing(null)} disabled={saving}>Cancel</button>
-              <button className="btn primary" onClick={handleSave} disabled={saving}>{saving ? 'Saving…' : isNew ? 'Create' : 'Save'}</button>
+              {(isNew ? canCreate : canEdit) && (
+                <button className="btn primary" onClick={handleSave} disabled={saving}>{saving ? 'Saving…' : isNew ? 'Create' : 'Save'}</button>
+              )}
             </div>
           </div>
         </section>
       )}
 
       <ConfirmDialog
-        open={!!confirmDelete}
+        open={!!confirmDelete && canDelete}
         title="Delete SLA policy?"
         body={
           <div className="flex flex-col gap-3">

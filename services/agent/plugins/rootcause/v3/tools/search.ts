@@ -1,12 +1,14 @@
 // What the one evidence tool runs: an SPL search, rendered as text for the model (ported from v1's
 // splunk_query: match counts, Splunk errors/warnings verbatim, capped rows, rare values, unknown-field hints).
+import type { ToolFailure } from "../../../../contracts/tool.js";
 import type { JobRunner, Row } from "./job.js";
 
 export interface QueryInput { spl: string; earliest?: string; latest?: string }
 
 export interface SearchBackend {
   // text is what the model reads; count is the search's results, stated here so no one re-reads it from the text.
-  search(input: QueryInput, timeoutMs?: number): Promise<{ text: string; count?: number }>;
+  // failure: the search did not run to an answer; text is then its reason, with no count.
+  search(input: QueryInput, timeoutMs?: number): Promise<{ text: string; count?: number; failure?: ToolFailure }>;
   count(input: QueryInput, timeoutMs?: number): Promise<number>; // events the search matches; -1 if unknown
 }
 
@@ -82,6 +84,9 @@ function rare(rows: Row[], shown: number): string {
     (more.length ? `\nrare rows beyond the ${shown} shown:\n${more.join("\n")}` : "");
 }
 
+// A failed call's reason as a model reads it: a timeout states its limit, the rest their detail.
+export const failureText = (f: ToolFailure) => (f.kind === "timeout" ? `timed out after ${Math.round(f.timeoutMs / 1000)}s` : f.detail);
+
 const quote = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 export class LiveSearch implements SearchBackend {
@@ -125,7 +130,7 @@ export class LiveSearch implements SearchBackend {
     const e = Date.parse(earliest ?? this.range[0]), l = Date.parse(latest ?? this.range[1]);
     try {
       const job = await this.client.runJob(`${spl} | stats count`, { earliest: e / 1000, latest: l / 1000, limit: 1, timeoutMs });
-      return job.errors.length ? -1 : Number(job.rows[0]?.count ?? 0);
+      return job.failure ? -1 : Number(job.rows[0]?.count ?? 0);
     } catch {
       return -1;
     }
@@ -142,24 +147,24 @@ export class LiveSearch implements SearchBackend {
     const prefix = pipes.slice(0, i).join("|");
     const job = await this.client.runJob(`${prefix} | stats count as total ${fields.map((f, k) => `count("${f}") as f${k}`).join(" ")}`, { earliest, latest, limit: 1, timeoutMs });
     const row = job.rows[0];
-    if (!row || job.errors.length) return null;
+    if (!row || job.failure) return null;
     const total = Number(row.total ?? 0);
     return fields.map((field, k) => ({ field, missing: total - Number(row[`f${k}`] ?? 0), total })).filter((d) => d.missing > 0 && d.missing >= d.total * 0.1);
   }
 
-  async search({ spl, earliest, latest }: QueryInput, timeoutMs?: number): Promise<{ text: string; count?: number }> {
+  async search({ spl, earliest, latest }: QueryInput, timeoutMs?: number): Promise<{ text: string; count?: number; failure?: ToolFailure }> {
     if (writes(spl)) return { text: "refused: read-only, write commands are blocked" };
     const e = Date.parse(earliest ?? this.range[0]), l = Date.parse(latest ?? this.range[1]);
     if (Number.isNaN(e) || Number.isNaN(l)) return { text: "refused: earliest and latest must be ISO 8601 times" };
     try {
       const job = await this.client.runJob(spl, { earliest: e / 1000, latest: l / 1000, limit: FETCH, timeoutMs });
+      if (job.failure) return { text: failureText(job.failure), failure: job.failure };
       const shown = job.rows.slice(0, REPORTING.test(spl) ? ROWS : RAW_ROWS);
       // The count line below is for the model: the count itself is returned beside the text.
-      const lines = [`${job.events.toLocaleString("en-US")} events matched, ${job.results.toLocaleString("en-US")} results (showing ${shown.length} of ${job.results.toLocaleString("en-US")})${job.finalized ? " — timed out, counts partial" : ""}`];
-      for (const m of job.errors) lines.push(`ERROR: ${m}`);
+      const lines = [`${job.events.toLocaleString("en-US")} events matched, ${job.results.toLocaleString("en-US")} results (showing ${shown.length} of ${job.results.toLocaleString("en-US")})`];
       for (const m of job.warnings) lines.push(`WARNING: ${m}`);
-      const slow = job.finalized || job.seconds > 20; // no extra passes over a source that is already slow
-      if (job.events > 0 && !job.errors.length && !slow) {
+      const slow = job.seconds > 20; // no extra passes over a source that is already slow
+      if (job.events > 0 && !slow) {
         const drop = await this.droppedByFields(spl, e / 1000, l / 1000, timeoutMs).catch(() => null);
         if (drop?.length) lines.push(`NOTE: stats leaves out events where a by-field is missing. ${drop.map((d) => `"${d.field}" is missing on ${d.missing.toLocaleString("en-US")} of ${d.total.toLocaleString("en-US")} matched events`).join("; ")}. Those events are not in the table. Use fillnull value=- ${drop.map((d) => d.field).join(" ")}, group by fewer fields, or look at them without stats.`);
         else if (!drop && job.results === 0 && /\|\s*(stats|chart|timechart|top|rare)\b.*\bby\b/i.test(spl))
@@ -167,7 +172,6 @@ export class LiveSearch implements SearchBackend {
       }
       for (const r of shown) lines.push(show(r));
       if (!slow) lines.push(...(await this.missingFields(spl, job.rows, job.events).catch(() => [])));
-      if (job.finalized) lines.push("NOTE: the search hit the time limit and returned what it had: counts are partial. Narrow it with plain keywords or a shorter window.");
       const r = rare(job.rows, shown.length);
       if (r) lines.push(r);
       const text = lines.join("\n");

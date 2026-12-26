@@ -163,8 +163,11 @@ class CaseMatch(NamedTuple):
     """A Case a finding belongs with, and the key that says so."""
 
     case_id: str
-    key: str  # ``src_ip:…``, ``dst_ip:…``, ``ip:…``, ``hash:…`` or ``hostname:…``
-    same_alert: bool = False  # a hostname match, backed by the same data_source + title
+    key: str  # ``src_ip:…``, ``dst_ip:…``, ``ip:…``, ``hash:…``, ``hostname:…`` or ``arn:…``
+    # A hostname or ARN match, backed by the same data_source + title, or the
+    # same GuardDuty finding type when ``finding_type`` is set.
+    same_alert: bool = False
+    finding_type: Optional[str] = None
 
     @property
     def attaches(self) -> bool:
@@ -173,11 +176,11 @@ class CaseMatch(NamedTuple):
 
 # Listed in the order a match is preferred when one Case matches several ways:
 # the ways that attach first, so a Case matching both ways attaches.
-_KEY_RANK = {"src_ip": 0, "hash": 1, "hostname": 2, "dst_ip": 3, "ip": 4}
+_KEY_RANK = {"src_ip": 0, "hash": 1, "hostname": 2, "arn": 2, "dst_ip": 3, "ip": 4}
 
 
 def finding_match_keys(finding: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
-    """The keys a finding can join a Case on: ``(ip and hash keys, hostname keys)``.
+    """The keys a finding can join a Case on: ``(ip and hash keys, hostname and ARN keys)``.
 
     An attacker is the source, so only source IPs are looked up, under every type
     an IP is stored as: ``src_ip`` attaches, ``dst_ip`` and role-less ``ip`` link.
@@ -191,6 +194,8 @@ def finding_match_keys(finding: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
             entity.add(make_key(ioc_type, value))
         elif ioc_type == "host":
             hosts.add(make_key("hostname", value))
+        elif ioc_type == "arn":
+            hosts.add(make_key("arn", value))
     return entity - {None}, hosts - {None}
 
 
@@ -271,13 +276,17 @@ class SharedIOCRepository:
 
         A Case matches on a source IP or file hash it holds (an IP that was only a
         destination, or whose role was never recorded, matches too but doesn't
-        ``attach``), or on a hostname it holds while the Case has a finding with
-        the same ``data_source`` and trimmed, case-insensitive ``title``.
+        ``attach``), or on a hostname or resource ARN it holds while the Case has
+        a finding with the same ``data_source`` and trimmed, case-insensitive
+        ``title`` (or, for GuardDuty, the same finding type).
         Raises on a failed read: the caller decides what that means.
         """
         entity_keys, host_keys = finding_match_keys(finding)
         title = (finding.get("title") or "").strip().lower()
         source = finding.get("data_source")
+        context = finding.get("entity_context")
+        gd_type = context.get("guardduty_type") if isinstance(context, dict) else None
+        gd_type = gd_type if isinstance(gd_type, str) and gd_type else None
         clauses = self._key_clauses(entity_keys)
         host_clauses = (
             self._key_clauses(host_keys)
@@ -294,22 +303,34 @@ class SharedIOCRepository:
             .join(SharedIOC, SharedIOC.case_id == Case.case_id)
             .where(status)
         )
-        rows: List[Tuple[str, str, str, Any, bool]] = []
+        rows: List[Tuple[str, str, str, Any, bool, Optional[str]]] = []
         if clauses:
             rows += [
-                (*r, False) for r in self.session.execute(base.where(or_(*clauses)))
+                (*r, False, None)
+                for r in self.session.execute(base.where(or_(*clauses)))
             ]
         if host_clauses:
-            same_title = (
-                base.join(case_findings, case_findings.c.case_id == Case.case_id)
+            same_title = func.lower(func.btrim(Finding.title, " \t\r\n")) == title
+            same_type = (
+                Finding.entity_context["guardduty_type"].astext == gd_type
+                if gd_type
+                else None
+            )
+            same_alert = (
+                base.add_columns(same_title)
+                .join(case_findings, case_findings.c.case_id == Case.case_id)
                 .join(Finding, Finding.finding_id == case_findings.c.finding_id)
                 .where(
                     or_(*host_clauses),
                     Finding.data_source == source,
-                    func.lower(func.btrim(Finding.title, " \t\r\n")) == title,
+                    or_(same_title, same_type) if gd_type else same_title,
                 )
             )
-            rows += [(*r, True) for r in self.session.execute(same_title)]
+            # A title match words itself as today; only a type-only match names the type.
+            rows += [
+                (*r[:4], True, None if r[4] else gd_type)
+                for r in self.session.execute(same_alert)
+            ]
 
         # A key marked false positive on a Case no longer matches it; its other
         # keys still do. Read here, not at index write, so it holds at once.
@@ -318,13 +339,17 @@ class SharedIOCRepository:
             r for r in rows if fold_key(f"{r[1]}:{r[2]}") not in marked.get(r[0], ())
         ]
 
-        rows.sort(key=lambda r: (-r[3].timestamp(), _KEY_RANK.get(r[1], 9)))
+        rows.sort(
+            key=lambda r: (-r[3].timestamp(), _KEY_RANK.get(r[1], 9), r[5] is not None)
+        )
         seen: Set[str] = set()
         matches: List[CaseMatch] = []
-        for case_id, ioc_type, value, _, same_alert in rows:
+        for case_id, ioc_type, value, _, same_alert, gd in rows:
             if case_id not in seen:
                 seen.add(case_id)
-                matches.append(CaseMatch(case_id, f"{ioc_type}:{value}", same_alert))
+                matches.append(
+                    CaseMatch(case_id, f"{ioc_type}:{value}", same_alert, gd)
+                )
         return matches
 
     # ---- internals -----------------------------------------------------
