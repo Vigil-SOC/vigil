@@ -3,8 +3,8 @@
 No table of its own: each row is worked out from a case's ``case.close`` and
 ``case.reopen`` entries in seq order, from an investigation's verdict where
 the run never closed, from a late run's note (#7074) and from a run's refused
-close (#7115). A kind is one source function, so a later kind (#7140) is one more
-entry in ``SOURCES``, not a rewrite.
+close (#7115), and from an agent's challenge to a person's conclusion (#7140). A kind
+is one source function: one more entry in ``SOURCES``, not a rewrite.
 
 Who closed is read only through ``closer_kind``, and a side only through
 ``closure_says_real``. Nothing is guessed: an entry that cannot say who closed
@@ -23,6 +23,9 @@ from sqlalchemy import text
 from core.agents.run_record import FIRST_TERMINAL
 from core.cases.agent_closure import CALLER_UNAUTHENTICATED
 from core.cases.closure import (
+    ANSWER_CHANGE,
+    ANSWER_KEEP,
+    ANSWER_NO_LONGER_HOLDS,
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_LOCAL,
@@ -41,6 +44,9 @@ REOPEN = "case.reopen"
 LATE = "case.journal"
 # A run's close a person's standing conclusion refused (run_bridge_router.REFUSED_AUDIT).
 REFUSED = "case.close.refused"
+# An agent's challenge to a person's conclusion (case_trail.CHALLENGE): raised, more
+# evidence, then answered by a person or ended with no answer.
+CHALLENGE = "case.challenge"
 # The channels whose close or reopen is a person's here (dev mode's local account
 # is labelled as such on the row).
 PERSON_CHANNELS = (CHANNEL_COOKIE, CHANNEL_LOCAL)
@@ -57,6 +63,12 @@ AGREED = "agreed"  # reopened, then a person closed on the same side
 NO_SIDE = "no_side"  # reopened, then closed with a conclusion that takes no side
 CLOSED_AGAIN = "closed_again"  # reopened, then someone else closed it again
 STANDS = "stands"  # a run disagrees, and the person's close stands
+# A challenge's stages: open until a person answers it or it ends unanswered.
+CHALLENGE_OPEN = "open"
+KEPT = ANSWER_KEEP
+CHANGED = ANSWER_CHANGE
+NO_LONGER_HOLDS = ANSWER_NO_LONGER_HOLDS
+ENDED = "ended"
 
 _UUID = (
     "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'"
@@ -198,6 +210,8 @@ class Walk:
     workflows: Mapping[str, str]
     # Newest investigation verdicts, oldest first: (time, run, workflow, side).
     verdicts: List[tuple]
+    # Principal id -> the name read now (None once erased).
+    names: Mapping[str, Optional[str]] = field(default_factory=dict)
 
 
 # A source reads one case's walk and yields rows; see SOURCES.
@@ -441,18 +455,133 @@ def refused_by_conclusion(walk: Walk) -> Iterable[Row]:
     return rows
 
 
+def _challenge_row(walk: Walk, e: Entry, standing: Optional[Entry]) -> Optional[Row]:
+    """The row a ``raised`` challenge starts, or None where the conclusion it
+    challenged was not a person's console close (a run's, chat's, a token's, Jira's,
+    the dev-mode account's: ``closer_kind`` says person only for the cookie)."""
+    stood = e.payload.get("stood") or {}
+    if closer_kind(
+        stood.get("channel"), stood.get("closed_by_run_id")
+    ) != KIND_PERSON or not e.payload.get("conclusion"):
+        return None
+    by = standing if standing is not None and standing.by_person else None
+    person = (
+        _person_side(by)
+        if by
+        else {
+            "name": None,
+            "at": _stood_at(stood, e.at),
+            "local_account": False,
+            "reason": None,
+            "reason_state": "not_recorded",
+        }
+    )
+    # The closer's name as the principal has it now, so an erasure reaches it.
+    person["name"] = walk.names.get(stood.get("closed_by") or "")
+    return Row(
+        source="challenge",
+        case_id=walk.case_id,
+        stage=CHALLENGE_OPEN,
+        agent={
+            "kind": "challenge",
+            "at": e.at,
+            "run_id": e.payload.get("run_id"),
+            "workflow_id": walk.workflows.get(e.payload.get("run_id") or ""),
+            "authority": authority(e.payload),
+            **_conclusion(e.payload.get("conclusion")),
+        },
+        person=person,
+        disagreed_at=e.at,
+        latest_at=e.at,
+        extra={
+            "closed": _conclusion(stood.get("category")),
+            "challenge": {
+                "evidence_count": 1,
+                "from_case": e.payload.get("from_case"),
+                "answer": None,
+                "answered_by": None,
+                "answered_at": None,
+                "answer_reason": None,
+                "answer_reason_state": None,
+                "changed_to": None,
+                "ended_reason": None,
+            },
+        },
+    )
+
+
+def challenged_conclusion(walk: Walk) -> Iterable[Row]:
+    """An agent challenged a person's conclusion; one row per challenge.
+
+    A ``raised`` entry starts a row, ``evidence`` entries add to it, and an
+    ``answered`` or ``ended`` entry ends it. The next ``raised`` is a new row.
+    Nothing a person does to the case afterwards (a close, a reopen, a merge)
+    changes it. The ending is read from the entries, since the closure row keeps
+    only the latest challenge.
+    """
+    standing: Optional[Entry] = None
+    row: Optional[Row] = None
+    for e in walk.entries:
+        if e.action == CLOSE:
+            standing = e
+        elif e.action != CHALLENGE:
+            continue
+        else:
+            event = e.payload.get("event")
+            if event == "raised":
+                if row is not None:
+                    yield row
+                row = _challenge_row(walk, e, standing)
+            elif row is None:
+                continue  # a challenge that is no row, or one before the trail starts
+            elif event == "evidence":
+                row.extra["challenge"]["evidence_count"] += 1
+                row.latest_at = e.at
+            elif event in ("answered", "ended"):
+                said = row.extra["challenge"]
+                row.latest_at = e.at
+                if event == "ended":
+                    row.stage, said["ended_reason"] = ENDED, e.payload.get("reason")
+                else:
+                    answer = e.payload.get("answer")
+                    row.stage = (
+                        answer
+                        if answer in (KEPT, CHANGED, NO_LONGER_HOLDS)
+                        else CHANGED
+                    )
+                    # An answer always has a reason beside the hash; none left is erased.
+                    given = bool(e.operator_text)
+                    said.update(
+                        answer=answer,
+                        answered_by=(e.actor_text or "").strip() or None,
+                        answered_at=e.at,
+                        answer_reason=e.operator_text or None,
+                        answer_reason_state="given" if given else "erased",
+                        changed_to=(
+                            _conclusion(e.payload.get("category"))
+                            if answer == ANSWER_CHANGE
+                            else None
+                        ),
+                    )
+                yield row
+                row = None
+    if row is not None:
+        yield row
+
+
 # Each kind of disagreement is one source.
 SOURCES: tuple[Source, ...] = (
     reopened_agent_close,
     concluded_over_agent,
     late_run_over_person,
     refused_by_conclusion,
+    challenged_conclusion,
 )
 
 
 def _candidates(session, since: datetime, until: datetime) -> List[str]:
-    """Cases with a person's close or reopen, a late run's note or a refused close,
-    in the period, from the partial time indexes."""
+    """Cases with a person's close or reopen, a late run's note, a refused close or a
+    raised challenge, in the period, from the partial time indexes."""
     return [
         r[0]
         for r in session.execute(
@@ -471,6 +600,11 @@ def _candidates(session, since: datetime, until: datetime) -> List[str]:
                 " WHERE occurred_at >= :since AND occurred_at < :until"
                 " AND payload->>'action' = 'case.close.refused'"
                 " AND payload->>'case_id' IS NOT NULL"
+                " UNION SELECT payload->>'case_id' FROM audit_trail"
+                " WHERE occurred_at >= :since AND occurred_at < :until"
+                " AND payload->>'action' = 'case.challenge'"
+                " AND payload->>'event' = 'raised'"
+                " AND payload->>'case_id' IS NOT NULL"
             ),
             {"since": since, "until": until, "channels": list(PERSON_CHANNELS)},
         )
@@ -478,14 +612,15 @@ def _candidates(session, since: datetime, until: datetime) -> List[str]:
 
 
 def _entries(session, case_ids: List[str]) -> Dict[str, List[Entry]]:
-    """Each case's closes, reopens, late-run notes and refused closes in seq order,
-    from the case index."""
+    """Each case's closes, reopens, late-run notes, refused closes and challenges in
+    seq order, from the case index."""
     out: Dict[str, List[Entry]] = {c: [] for c in case_ids}
     for r in session.execute(
         text(
             "SELECT payload->>'case_id', seq, occurred_at, payload, actor_text, operator_text"
             " FROM audit_trail WHERE payload->>'case_id' = ANY(:ids)"
-            " AND (payload->>'action' IN ('case.close', 'case.reopen', 'case.close.refused')"
+            " AND (payload->>'action' IN ('case.close', 'case.reopen', 'case.close.refused',"
+            " 'case.challenge')"
             " OR (payload->>'action' = 'case.journal' AND payload->>'late_run' IS NOT NULL))"
             " ORDER BY seq"
         ),
@@ -501,8 +636,8 @@ def _establish(session, walks: Dict[str, List[Entry]]) -> Dict[str, str]:
     A close from before #7203 stored chat, token and MCP closes on the agent
     channel, and could carry a run id (chat's claims have one). Only a run that
     exists is a Vigil run, which is the test migration 0212 used. A late run's
-    note and a refusal name their run from Vigil's own delivery, so only the
-    workflow is read.
+    note, a refusal and a challenge name their run from Vigil's own delivery, so only
+    the workflow is read.
     Returns ``{run_id: workflow_id}``.
     """
     late_runs = {
@@ -510,7 +645,7 @@ def _establish(session, walks: Dict[str, List[Entry]]) -> Dict[str, str]:
         for entries in walks.values()
         for e in entries
         if (e.action == LATE and e.payload.get("late_run"))
-        or (e.action == REFUSED and e.payload.get("run_id"))
+        or (e.action in (REFUSED, CHALLENGE) and e.payload.get("run_id"))
     }
     close_runs = {
         e.payload.get("run_id")
@@ -540,6 +675,29 @@ def _establish(session, walks: Dict[str, List[Entry]]) -> Dict[str, str]:
             ):
                 e.run_id = run
     return found
+
+
+def _names(session, walks: Dict[str, List[Entry]]) -> Dict[str, Optional[str]]:
+    """The name now of each person whose conclusion a challenge put in question: the
+    principal's label, which erasure blanks. The trail holds only the principal id."""
+    ids = {
+        e.payload["stood"]["closed_by"]
+        for entries in walks.values()
+        for e in entries
+        if e.action == CHALLENGE
+        and isinstance(e.payload.get("stood"), Mapping)
+        and e.payload["stood"].get("closed_by")
+    }
+    if not ids:
+        return {}
+    return dict(
+        session.execute(
+            text(
+                "SELECT principal_id, label FROM principals WHERE principal_id = ANY(:ids)"
+            ),
+            {"ids": sorted(ids)},
+        ).all()
+    )
 
 
 def _verdicts(session, case_ids: List[str]) -> Dict[str, List[tuple]]:
@@ -592,9 +750,10 @@ def disagreements(
     entries = _entries(session, case_ids)
     workflows = _establish(session, entries)
     verdicts = _verdicts(session, case_ids)
+    names = _names(session, entries)
     rows: List[Row] = []
     for case_id in case_ids:
-        walk = Walk(case_id, entries[case_id], workflows, verdicts[case_id])
+        walk = Walk(case_id, entries[case_id], workflows, verdicts[case_id], names)
         for source in SOURCES:
             rows.extend(r for r in source(walk) if since <= r.disagreed_at < until)
     rows.sort(key=lambda r: (r.disagreed_at, r.case_id), reverse=True)
@@ -646,6 +805,7 @@ def _item(row: Row, title: Optional[str], deleted: bool) -> Dict[str, Any]:
         "agent": row.agent,
         "person": row.person,
         "closed": row.extra.get("closed"),
+        "challenge": row.extra.get("challenge"),
         "disagreed_at": row.disagreed_at,
         "reopened_at": row.reopened_at,
         "latest_at": row.latest_at,

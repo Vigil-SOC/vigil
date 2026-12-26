@@ -63,6 +63,8 @@ ACTION_FINDING_NOISE_CLEAR = "finding.noise.clear"
 ACTION_FINDING_RESCUE = "finding.rescue"
 # An agent dismissed an alert as noise: a run, or console chat (#7061).
 ACTION_FINDING_DISMISS = "finding.dismiss"
+# A person exported findings with real values (#7121): the filters and the row count, never a value.
+ACTION_FINDING_EXPORT = "finding.export"
 OUTCOME_DONE = "done"
 OUTCOME_DENIED = "denied"
 OUTCOME_RECORDED_LATE = "recorded late"

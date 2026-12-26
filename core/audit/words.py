@@ -196,6 +196,12 @@ def _ioc_export(p: Mapping[str, Any]) -> str:
     )
 
 
+def _finding_export(p: Mapping[str, Any]) -> str:
+    n = p.get("rows")
+    rows = f"{n} finding{'' if n == 1 else 's'}" if isinstance(n, int) else "findings"
+    return f"Exported {rows} as CSV, with real values"
+
+
 def _opencti_send(p: Mapping[str, Any]) -> str:
     n = p.get("indicators")
     count = f" with {n} indicator{'' if n == 1 else 's'}" if isinstance(n, int) else ""
@@ -327,6 +333,7 @@ _ALARM_ENDED = {
     "acknowledged": "its owner acknowledged it",
     "closed": "the case was closed",
     "cleared": "a later investigation cleared the case",
+    "merged": "its case was merged into another case",
 }
 
 
@@ -345,6 +352,26 @@ def _alarm(p: Mapping[str, Any]) -> str:
     if event in ("send_failed", "email_failed"):
         how = "by email " if event == "email_failed" else ""
         return f"Could not tell a person {how}about the alarm"
+    if event == "moved":
+        return (
+            "Told the new team and the owner the case was taken from that "
+            "the case moved and nobody has the attack"
+        )
+    if event == "merged_in":
+        page = {
+            "moved": ", and moved its PagerDuty page here",
+            "resolved": ", and resolved its PagerDuty page, as this case has its own",
+        }.get(str(p.get("page")), "")
+        joined = "joined" if p.get("joined") else "became"
+        return (
+            f"An attack nobody had, on a case merged into this one, {joined} "
+            f"this case's alarm{page}"
+        )
+    if event == "ended" and p.get("how") == "merged":
+        return (
+            f"Ended the alarm: its case was merged into {p.get('into')}, "
+            "and the attack went on there"
+        )
     if event == "ended":
         how = _ALARM_ENDED.get(str(p.get("how")), "")
         took = ", taking it from an owner who had not acknowledged it"
@@ -1198,6 +1225,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     trail.ACTION_FINDING_NOISE_CLEAR: _noise_clear,
     trail.ACTION_FINDING_RESCUE: _rescue,
     trail.ACTION_FINDING_DISMISS: _dismiss,
+    trail.ACTION_FINDING_EXPORT: _finding_export,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",

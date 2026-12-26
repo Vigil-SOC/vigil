@@ -2732,13 +2732,14 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     Five kinds: a person reopened a Vigil run's close, a person closed a case on
          *     the other side of what an agent concluded, a run delivered after a person
-         *     closed the case the other way, and a run's close was refused by a person's
-         *     standing conclusion (the conclusion stands until a person acts). Each is
-         *     one row at its latest stage.
+         *     closed the case the other way, a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts), and a run
+         *     challenged a person's conclusion (open until a person answers it or it ends).
+         *     Each is one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, when the close was refused, or when the challenge was raised. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -6907,6 +6908,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/findings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Findings
+         * @description The findings as one CSV, with the console table's columns and the same filters.
+         *
+         *     The reply is ``{format, content, rows, cap, truncated, identities}``. At most
+         *     ``EXPORT_ROW_CAP`` rows; ``truncated`` says more matched. A hidden-identity
+         *     caller's export always hides identities under pseudonyms made for it alone,
+         *     as does a holder's with ``hide_identities=true``; one with real values is
+         *     audited (#7121). ``search`` matches as the list's does, which differs from the
+         *     console's search box over displayed columns. ``subnet`` filters on real
+         *     addresses, so a caller without ``entities.clear`` is refused it.
+         */
+        get: operations["get_api_findings_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/findings/stats/summary": {
         parameters: {
             query?: never;
@@ -10465,6 +10494,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Timeline
+         * @description The events ``/range`` returns for the same ``start``, ``end`` and ``limit``
+         *     as one CSV (``id, severity, technique, kind, timestamp``), oldest first.
+         *
+         *     It names nobody, so there is no hiding and no audit entry. ``truncated`` says
+         *     more findings fell in the range than ``limit``; the newest are kept.
+         */
+        get: operations["get_api_timeline_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/range": {
         parameters: {
             query?: never;
@@ -12189,13 +12242,14 @@ export interface paths {
          * Get Disagreements
          * @description Where a person overruled an agent, newest first, read from the case trail (#7060).
          *
-         *     Four kinds: a person reopened a Vigil run's close, a person closed a case on
+         *     Five kinds: a person reopened a Vigil run's close, a person closed a case on
          *     the other side of what an agent concluded, a run delivered after a person
-         *     closed the case the other way, and a run's close was refused by a person's
-         *     standing conclusion (the conclusion stands until a person acts). Each is
-         *     one row at its latest stage.
+         *     closed the case the other way, a run's close was refused by a person's
+         *     standing conclusion (the conclusion stands until a person acts), and a run
+         *     challenged a person's conclusion (open until a person answers it or it ends).
+         *     Each is one row at its latest stage.
          *     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-         *     goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
+         *     goes by when the person disagreed, when the late run finished, when the close was refused, or when the challenge was raised. Nothing is guessed: an entry that cannot say
          *     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
          *     Restricted cases the caller may not read are left out of the rows and the total;
          *     ``left_out`` says how many. There is no figure by person.
@@ -13122,6 +13176,34 @@ export interface paths {
          *         Paginated list of findings with total count and has_more flag.
          */
         get: operations["get_api_v1_findings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/findings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Findings
+         * @description The findings as one CSV, with the console table's columns and the same filters.
+         *
+         *     The reply is ``{format, content, rows, cap, truncated, identities}``. At most
+         *     ``EXPORT_ROW_CAP`` rows; ``truncated`` says more matched. A hidden-identity
+         *     caller's export always hides identities under pseudonyms made for it alone,
+         *     as does a holder's with ``hide_identities=true``; one with real values is
+         *     audited (#7121). ``search`` matches as the list's does, which differs from the
+         *     console's search box over displayed columns. ``subnet`` filters on real
+         *     addresses, so a caller without ``entities.clear`` is refused it.
+         */
+        get: operations["get_api_v1_findings_export"];
         put?: never;
         post?: never;
         delete?: never;
@@ -15219,7 +15301,7 @@ export interface components {
             /** Ended By */
             ended_by?: string | null;
             /** Ended How */
-            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared" | "merged") | null;
             /** Followed Up At */
             followed_up_at?: string | null;
             /**
@@ -18542,7 +18624,8 @@ export interface components {
          * DisagreementAgent
          * @description What the agent concluded: a run's close, an investigation's verdict where no run
          *     closed, a run that delivered after a person closed the case (``late_run``), or a run
-         *     whose close a person's standing conclusion refused (``refused``).
+         *     whose close a person's standing conclusion refused (``refused``), or a run that
+         *     challenged a person's conclusion (``challenge``: ``outcome`` is what it would conclude).
          */
         DisagreementAgent: {
             /**
@@ -18560,7 +18643,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "close" | "verdict" | "late_run" | "refused";
+            kind: "close" | "verdict" | "late_run" | "refused" | "challenge";
             /** Outcome */
             outcome?: string | null;
             /** Run Id */
@@ -18569,6 +18652,29 @@ export interface components {
             side?: string | null;
             /** Workflow Id */
             workflow_id?: string | null;
+        };
+        /**
+         * DisagreementChallenge
+         * @description What a challenge row adds: its evidence, where it came from, and how it ended.
+         */
+        DisagreementChallenge: {
+            /** Answer */
+            answer?: string | null;
+            /** Answer Reason */
+            answer_reason?: string | null;
+            /** Answer Reason State */
+            answer_reason_state?: string | null;
+            /** Answered At */
+            answered_at?: string | null;
+            /** Answered By */
+            answered_by?: string | null;
+            changed_to?: components["schemas"]["DisagreementConclusion"] | null;
+            /** Ended Reason */
+            ended_reason?: string | null;
+            /** Evidence Count */
+            evidence_count: number;
+            /** From Case */
+            from_case?: string | null;
         };
         /**
          * DisagreementConclusion
@@ -18641,6 +18747,7 @@ export interface components {
             agent: components["schemas"]["DisagreementAgent"];
             /** Case Id */
             case_id: string;
+            challenge?: components["schemas"]["DisagreementChallenge"] | null;
             closed?: components["schemas"]["DisagreementConclusion"] | null;
             /**
              * Deleted
@@ -19263,6 +19370,28 @@ export interface components {
             success: boolean;
             /** Updated Fields */
             updated_fields?: string[];
+        };
+        /** FindingsExportResponse */
+        FindingsExportResponse: {
+            /** Cap */
+            cap: number;
+            /** Content */
+            content: string;
+            /**
+             * Format
+             * @default csv
+             * @constant
+             */
+            format: "csv";
+            /**
+             * Identities
+             * @enum {string}
+             */
+            identities: "hidden" | "clear";
+            /** Rows */
+            rows: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /** FindingsSummaryResponse */
         FindingsSummaryResponse: {
@@ -27140,6 +27269,22 @@ export interface components {
             start: string;
             /** Type */
             type: string;
+        };
+        /** TimelineExportResponse */
+        TimelineExportResponse: {
+            /** Cap */
+            cap: number;
+            /** Content */
+            content: string;
+            /**
+             * Format
+             * @default csv
+             */
+            format: string;
+            /** Rows */
+            rows: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /**
          * TimelineResponse
@@ -40393,6 +40538,53 @@ export interface operations {
             };
         };
     };
+    get_api_findings_export: {
+        parameters: {
+            query?: {
+                severity?: string | null;
+                data_source?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                exclusions?: "include" | "hide" | "only";
+                sort_by?: "timestamp" | "created_at" | "anomaly_score" | "severity" | "data_source";
+                sort_order?: "asc" | "desc";
+                /** @description Earliest finding time */
+                start?: string | null;
+                /** @description Latest finding time */
+                end?: string | null;
+                /** @description Only findings naming an address in this CIDR range */
+                subnet?: string | null;
+                /** @description As the list's search: IDs, descriptions and entity context, not the console table's displayed columns. Refused while identities are hidden. */
+                search?: string | null;
+                hide_identities?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingsExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_findings_stats_summary: {
         parameters: {
             query?: {
@@ -46910,6 +47102,43 @@ export interface operations {
             };
         };
     };
+    get_api_timeline_export: {
+        parameters: {
+            query?: {
+                /** @description Start time (ISO format) */
+                start?: string | null;
+                /** @description End time (ISO format) */
+                end?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelineExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_timeline_range: {
         parameters: {
             query?: {
@@ -51532,6 +51761,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_findings_export: {
+        parameters: {
+            query?: {
+                severity?: string | null;
+                data_source?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                exclusions?: "include" | "hide" | "only";
+                sort_by?: "timestamp" | "created_at" | "anomaly_score" | "severity" | "data_source";
+                sort_order?: "asc" | "desc";
+                /** @description Earliest finding time */
+                start?: string | null;
+                /** @description Latest finding time */
+                end?: string | null;
+                /** @description Only findings naming an address in this CIDR range */
+                subnet?: string | null;
+                /** @description As the list's search: IDs, descriptions and entity context, not the console table's displayed columns. Refused while identities are hidden. */
+                search?: string | null;
+                hide_identities?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingsExportResponse"];
                 };
             };
             /** @description Validation Error */

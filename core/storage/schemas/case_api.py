@@ -366,7 +366,9 @@ class CaseAlarmView(BaseModel):
     conclusion: Optional[str] = None
     owes: Optional[str] = None
     holder: Optional[str] = None
-    ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
+    ended_how: Optional[
+        Literal["claimed", "acknowledged", "closed", "cleared", "merged"]
+    ] = None
     ended_by: Optional[str] = None
     # The follow-up (#7020): when the running timer falls due, the last
     # follow-up while it still waits (``late`` when sent past a tick after due),
@@ -494,9 +496,11 @@ class DisagreementConclusion(BaseModel):
 class DisagreementAgent(DisagreementConclusion):
     """What the agent concluded: a run's close, an investigation's verdict where no run
     closed, a run that delivered after a person closed the case (``late_run``), or a run
-    whose close a person's standing conclusion refused (``refused``)."""
+    whose close a person's standing conclusion refused (``refused``), or a run that
+    challenged a person's conclusion (``challenge``: ``outcome`` is what it would conclude).
+    """
 
-    kind: Literal["close", "verdict", "late_run", "refused"]
+    kind: Literal["close", "verdict", "late_run", "refused", "challenge"]
     at: datetime
     run_id: Optional[str] = None
     workflow_id: Optional[str] = None
@@ -518,6 +522,25 @@ class DisagreementPerson(BaseModel):
     reopen_reason: Optional[str] = None
 
 
+class DisagreementChallenge(BaseModel):
+    """What a challenge row adds: its evidence, where it came from, and how it ended."""
+
+    evidence_count: int
+    # The case that raised it, when not the case's own run.
+    from_case: Optional[str] = None
+    # keep, change or no_longer_holds once a person answered; None otherwise.
+    answer: Optional[str] = None
+    answered_by: Optional[str] = None
+    answered_at: Optional[datetime] = None
+    answer_reason: Optional[str] = None
+    # given, none (none given), erased, or not_recorded.
+    answer_reason_state: Optional[str] = None
+    # What a change set the conclusion to.
+    changed_to: Optional[DisagreementConclusion] = None
+    # reopened or attack_gone when it ended with no answer.
+    ended_reason: Optional[str] = None
+
+
 class DisagreementRow(BaseModel):
     """One disagreement at its latest stage."""
 
@@ -527,7 +550,8 @@ class DisagreementRow(BaseModel):
     deleted: bool = False
     source: str
     # reopened, concluded, agreed, no_side or closed_again; stands for a late or
-    # refused run whose person's conclusion nobody has acted on since.
+    # refused run whose person's conclusion nobody has acted on since. A challenge is
+    # open (not answered yet), keep, change, no_longer_holds (a person answered), or ended unanswered.
     stage: str
     # For closed_again: who closed it (run, chat, api_token, ...).
     ended_by: Optional[str] = None
@@ -535,6 +559,8 @@ class DisagreementRow(BaseModel):
     person: DisagreementPerson
     # What the person closed it as, once they have.
     closed: Optional[DisagreementConclusion] = None
+    # Set on a challenge row.
+    challenge: Optional[DisagreementChallenge] = None
     disagreed_at: datetime
     reopened_at: Optional[datetime] = None
     latest_at: datetime

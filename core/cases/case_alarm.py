@@ -9,17 +9,19 @@ the transaction that confirms, claims, acknowledges, reassigns or closes:
 - ``owes``: the owner who must acknowledge it, else None;
 - ``notices``: the bell notices sent since it last ended;
 - ``ended``: ``{how, by, at}`` of the last ending. ``closed`` and ``cleared``
-  are final: a later confirmation opens a fresh alarm.
+  are final: a later confirmation opens a fresh alarm. ``merged`` is the same,
+  for an alarm nobody had that moved to the case its case was merged into.
 
 The follow-up (#7020), beside these:
 
 - ``timer_at``: when the running timer started, else None. Due at it plus
   ``unclaimed_alarm_minutes``, read at each use; 0 cancels running timers.
   Starts when an alarm opens or someone new owes it, on new evidence when none
-  runs, and on losing a holder (a reassign here, or found not current by the
-  tick). None while held.
+  runs, and on losing a holder (a reassign or move here, or found not current by
+  the tick). None while held. Nobody having it is no loss: a new owner who only
+  owes it, or a move, leaves a running timer alone (D6, D19).
 - ``waiting``: followed up, waiting for a trigger: no second follow-up until
-  new evidence, a new owner or an ending. Distinct from "no timer yet".
+  new evidence, a lost holder or an ending. Distinct from "no timer yet".
 - ``followups``; ``followed``: ``{at, late}`` of the last one.
 - ``page``: the open PagerDuty incident, ``{key, state, error, tries, at}``;
   ``resolves``: the earlier incidents still owed a resolve.
@@ -55,7 +57,7 @@ KIND = "case_alarm"
 # A challenge's follow-up (#7142) is entries of its own ``case.challenge`` action.
 CHALLENGE_ACTION = "case.challenge"
 CHALLENGE_KIND = "case_challenge"
-FINAL = ("closed", "cleared")
+FINAL = ("closed", "cleared", "merged")
 OWED, UNCLAIMED, HELD = "owed", "unclaimed", "held"
 INVESTIGATED = "An investigation concluded malicious and the review upheld it"
 HANDED_OFF = "A threat hunt handed an attack off to incident response"
@@ -64,6 +66,7 @@ _ENDED_LINE = {
     "acknowledged": "Ended: {by} acknowledged the attack.",
     "closed": "Ended: {by} closed the case.",
     "cleared": "Ended: a later investigation cleared the case.",
+    "merged": "Ended: the attack moved to case {into}, where this case was merged.",
 }
 
 
@@ -214,11 +217,17 @@ def _send(
     fresh,
     *,
     followup: Optional[dict] = None,
+    moved: Optional[str] = None,
+    opening: Optional[str] = None,
 ) -> list[int]:
     """Write one bell notice per recipient in this transaction. Never the title or
     alert text. Returns the ids to mail after commit. ``followup`` (its
-    ``minutes`` and ``late``) tells owner, team and SOC lead at once instead."""
+    ``minutes`` and ``late``) tells owner, team and SOC lead at once instead.
+    ``moved`` (the owner the case was taken from, or "") says the case moved and
+    nobody has the attack, to the team's claimable members and that owner;
+    ``opening`` starts the message in place of the default's."""
     severity = f"Severity: {(case.priority or 'unknown').lower()}."
+    others: dict[str, str] = {}  # a recipient who gets their own words
     if followup is not None:
         principals, lead = _followup_recipients(session, case, owner)
         who = "followup"
@@ -229,12 +238,25 @@ def _send(
             f"minutes. {alarm.get('conclusion') or INVESTIGATED}. {severity} "
             "Claim the case, or assign someone who will."
         )
+    elif moved is not None:
+        mine, team, _leads = _people(session, case, owner)
+        principals, who = list(dict.fromkeys([*mine, *team])), "team"
+        message = (
+            "The case moved and nobody has the confirmed attack. "
+            f"{alarm.get('conclusion') or INVESTIGATED}. {severity} Claim the case."
+        )
+        gone = _principal_of(session, moved)
+        if gone and gone not in principals and _reads(case, gone, session):
+            principals.append(gone)
+            others[gone] = (
+                "This case moved to another team and nobody has the confirmed "
+                f"attack on it. {severity}"
+            )
     else:
         principals, who = _recipients(session, case, owner)
-        lead = "" if fresh else "New evidence. "
-        message = (
-            f"{lead}{alarm.get('conclusion') or INVESTIGATED}. {severity} {_NEED[who]}"
-        )
+        if opening is None:
+            opening = "" if fresh else "New evidence. "
+        message = f"{opening}{alarm.get('conclusion') or INVESTIGATED}. {severity} {_NEED.get(who, "")}"
     if not principals:
         _append(session, case.case_id, "no_recipient", **(followup or {}))
         return []
@@ -250,8 +272,13 @@ def _send(
         # The case id lives in the metadata: a row with a case column
         # is hidden from the bell.
         metadata={"case_id": case.case_id, "run_id": run_id},
+        others=others,
     )
-    event = "followed_up" if followup is not None else "notified"
+    event = (
+        "followed_up"
+        if followup is not None
+        else "moved" if moved is not None else "notified"
+    )
     _append(
         session,
         case.case_id,
@@ -274,9 +301,14 @@ def _deliver(
     nothing; a principal who may not read the case gets none."""
     from core.platform.notices import notify
 
+    others = notice.pop("others", None) or {}
+    default_message = notice.get("message")
     sent: list[int] = []
     told: list[str] = []
     for principal in principals:
+        payload = notice
+        if others:
+            payload = {**notice, "message": others.get(principal, default_message)}
         try:
             with session.begin_nested():
                 notice_id = notify(
@@ -284,7 +316,7 @@ def _deliver(
                     priority="high",
                     session=session,
                     about_case=case_id,
-                    **notice,
+                    **payload,
                 )
         except Exception as exc:  # noqa: BLE001 - one failed send blocks nothing
             logger.exception("notice on %s not written", case_id)
@@ -312,6 +344,18 @@ def _names(session: Session, principals: list[str]) -> Optional[str]:
         ).all()
     )
     return ", ".join(names.get(p, p) for p in principals) or None
+
+
+def _principal_of(session: Session, username: Optional[str]) -> Optional[str]:
+    return session.scalar(
+        select(User.principal_id).where(User.username == _blank(username))
+    )
+
+
+def _reads(case: Case, principal: str, session: Session) -> bool:
+    from core.cases.assignee import principal_reads_case
+
+    return principal_reads_case(case, principal, session)
 
 
 def _start_timer(session: Session, alarm: dict) -> None:
@@ -511,7 +555,8 @@ def on_owner_change(
     session: Session, case_id: str, previous: Optional[str], new: Optional[str]
 ) -> None:
     """A save that changes the owner: anyone but the one who has the attack now
-    owes it, and the new owner, or the team, is told after commit."""
+    owes it, and the new owner, or the team, is told after commit. The timer
+    restarts only when the owner it was taken from had the attack (D6)."""
     from core.auth.deactivation import when_committed
     from core.platform.notices import send_notices
 
@@ -529,7 +574,8 @@ def on_owner_change(
     if new is None and holder is None and alarm.get("owes") is None:
         return  # nobody had it: nothing changes for anyone
     alarm = {**alarm, "holder": None, "owes": new, "ended": None}
-    _start_timer(session, alarm)
+    if holder is not None and holder == previous:
+        _start_timer(session, alarm)  # D6: only losing the holder restarts it
     _append(
         session,
         case_id,
@@ -538,6 +584,136 @@ def on_owner_change(
     )
     sent = _send(session, case, alarm, new, None, fresh=True)
     case.alarm = alarm
+    session.flush()
+    when_committed(session, lambda: send_notices(sent))
+
+
+def on_move(
+    session: Session, case: Case, previous: Optional[str], new: Optional[str]
+) -> None:
+    """A move to another team, in its transaction after the team and owner are set
+    and the case is locked. A holder who stays keeps the attack and nobody is told.
+    A holder the move dropped loses it: a fresh timer. Otherwise nobody had it and
+    the timer, the wait and the page stand (D6, D19). When nobody has it, the new
+    team's claimable members and the owner it was taken from are told once."""
+    from core.auth.deactivation import when_committed
+    from core.platform.notices import send_notices
+
+    case = case_held(session, case)
+    alarm = live(case.alarm)
+    previous, new = _blank(previous), _blank(new)
+    if alarm is None or case.status == "closed":
+        return
+    alarm = dict(alarm)  # _send adds the notice ids: a changed object is saved
+    holder = alarm.get("holder")
+    if holder is not None and holder == previous and holder == new:
+        return
+    if holder is not None and holder == previous:
+        alarm = {**alarm, "holder": None, "owes": new, "ended": None}
+        _start_timer(session, alarm)
+        _append(
+            session, case.case_id, "reopened", f"{holder}, {new}" if new else holder
+        )
+    elif new != previous:
+        alarm = {**alarm, "owes": new}  # the new owner owes it, the timer runs on
+    sent = _send(session, case, alarm, new, None, True, moved=previous or "")
+    case.alarm = alarm
+    session.flush()
+    when_committed(session, lambda: send_notices(sent))
+
+
+def on_merge(session: Session, source: Case, target: Case, merged_by: str) -> None:
+    """A merge, with both cases locked and before the source closes: an attack
+    nobody has goes on, with its timer and page, on the case it joins. One someone
+    has, or on a closed case, ends as it did, through the close."""
+    from core.auth.deactivation import when_committed
+    from core.platform.notices import end_notices, send_notices
+
+    source, target = case_held(session, source), case_held(session, target)
+    stored = live(source.alarm)
+    if stored is None or "closed" in (source.status, target.status):
+        return
+    state = alarm_state(session, stored, source.assignee, source.status, source.team_id)
+    if not listed(state):
+        return
+    onto = live(target.alarm)
+    prior = target.alarm if isinstance(target.alarm, dict) else {}
+    moving, kept = dict(stored), onto or {}
+    own, theirs = kept.get("page") or {}, (moving.get("page") or {}).get("key")
+    if own.get("key"):
+        _retire_page(moving)  # the target's page stays: one open attack page
+    timers = [t for t in (moving.get("timer_at"), kept.get("timer_at")) if t]
+    owner = _blank(target.assignee)
+    merged = {
+        **(kept or moving),
+        "opened_at": kept.get("opened_at") or moving.get("opened_at"),
+        "runs": list(
+            dict.fromkeys([*(moving.get("runs") or []), *(kept.get("runs") or [])])
+        ),
+        "keys": list(
+            dict.fromkeys([*(prior.get("keys") or []), *(moving.get("keys") or [])])
+        ),
+        "evidence": sorted(
+            {*(moving.get("evidence") or []), *(kept.get("evidence") or [])}
+        ),
+        "conclusion": kept.get("conclusion") or moving.get("conclusion"),
+        # Nobody has it on the target either, even if its owner had the target's.
+        "holder": None,
+        "owes": owner if _current_member(session, owner, target.team_id) else None,
+        "ended": None,
+        "notices": list(kept.get("notices") or []),
+        # The earlier start of the running timers carries on.
+        "timer_at": min(timers, key=_when) if timers else None,
+        "waiting": not timers
+        and bool(moving.get("waiting") and (not kept or kept.get("waiting"))),
+        "followups": int(moving.get("followups") or 0)
+        + int(kept.get("followups") or 0),
+        "followed": kept.get("followed") or moving.get("followed"),
+        "page": own if own.get("key") else (moving.get("page") or own or None),
+        "resolves": [*(prior.get("resolves") or []), *(moving.get("resolves") or [])],
+        "chat": {**(moving.get("chat") or {}), **(prior.get("chat") or {})},
+    }
+    # The source's alarm ends here, owing nothing: its page and resolves are the
+    # target's now, so the close that follows finds nothing to end or resolve.
+    line = _ENDED_LINE["merged"].format(into=target.case_id)
+    end_notices(session, stored.get("notices") or [], line)
+    source.alarm = {
+        **stored,
+        "ended": {
+            "how": "merged",
+            "by": merged_by,
+            "into": target.case_id,
+            "at": utcnow().isoformat(),
+        },
+        "timer_at": None,
+        "waiting": False,
+        "page": None,
+        "resolves": [],
+        "chat": {},
+        "notices": [],
+    }
+    paged = ("resolved" if own.get("key") else "moved") if theirs else None
+    _append(
+        session, source.case_id, "ended", merged_by, how="merged", into=target.case_id
+    )
+    _append(
+        session,
+        target.case_id,
+        "merged_in",
+        source_case_id=source.case_id,
+        joined=bool(onto),
+        page=paged,
+    )
+    sent = _send(
+        session,
+        target,
+        merged,
+        owner,
+        None,
+        True,
+        opening="An attack was merged into this case. ",
+    )
+    target.alarm = merged
     session.flush()
     when_committed(session, lambda: send_notices(sent))
 

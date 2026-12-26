@@ -549,6 +549,7 @@ def move_case(
         to_team_name=destination.name,
     )
     note_owner(session, case_id=case_id, previous=previous, new=new_owner)
+    case_alarm.on_move(session, case, previous, new_owner)
     logger.info("Moved case %s to team %s", case_id, destination.team_id)
     return case
 

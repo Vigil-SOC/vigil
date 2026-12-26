@@ -796,13 +796,14 @@ def get_disagreements(
 ):
     """Where a person overruled an agent, newest first, read from the case trail (#7060).
 
-    Four kinds: a person reopened a Vigil run's close, a person closed a case on
+    Five kinds: a person reopened a Vigil run's close, a person closed a case on
     the other side of what an agent concluded, a run delivered after a person
-    closed the case the other way, and a run's close was refused by a person's
-    standing conclusion (the conclusion stands until a person acts). Each is
-    one row at its latest stage.
+    closed the case the other way, a run's close was refused by a person's
+    standing conclusion (the conclusion stands until a person acts), and a run
+    challenged a person's conclusion (open until a person answers it or it ends).
+    Each is one row at its latest stage.
     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-    goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
+    goes by when the person disagreed, when the late run finished, when the close was refused, or when the challenge was raised. Nothing is guessed: an entry that cannot say
     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
     Restricted cases the caller may not read are left out of the rows and the total;
     ``left_out`` says how many. There is no figure by person.
@@ -1944,7 +1945,9 @@ def export_iocs(
             out = {"format": "stix", "content": content, **left}
         else:
             if format == "csv":
-                content, withheld = ioc_service.export_iocs_csv(case_id, session)
+                content, withheld = ioc_service.export_iocs_csv(
+                    case_id, session, quote_all=hidden
+                )
             else:
                 format = "json"
                 content, withheld = ioc_service.export_iocs_json(case_id, session)
