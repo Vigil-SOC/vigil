@@ -66,9 +66,25 @@ SECRET_WRITE_REFUSED_DETAIL = (
     "directory is private to one pod and cleared on restart. Supply them through "
     "the Helm chart's secrets.existingSecret or ExternalSecrets instead."
 )
+# The detection-source list (detection_sources.json) lives in the State Directory:
+# a source only this pod knows has its rules marked removed by every other pod's
+# sync, the daemon's included. Overlay rule files are under VIGIL_DIR too.
+RULE_SOURCE_WRITE_REFUSED_DETAIL = (
+    "Rule sources cannot be added, updated or imported on this deployment: its "
+    "state directory is private to one pod, so other pods and the daemon don't see "
+    "the source and mark its rules removed. Set the Helm chart's "
+    "stateDirectory.volume to a ReadWriteMany volume for the source list, and "
+    "detectionRules.volume for the rule files in ~/security-detections."
+)
+OVERLAY_WRITE_REFUSED_DETAIL = (
+    "Rules cannot be saved to Vigil's overlay on this deployment: its state "
+    "directory is private to one pod, so other pods and the daemon don't see the "
+    "rule and mark it removed. Set the Helm chart's stateDirectory.volume to a "
+    "ReadWriteMany volume."
+)
 
 
-def secret_writes_refused() -> bool:
+def state_dir_ephemeral() -> bool:
     # os.environ, not Settings: exported by the chart beside VIGIL_DIR.
     flag = os.environ.get(STATE_DIR_EPHEMERAL_ENV, "")  # noqa: ENV001
     return flag.strip().lower() in ("1", "true", "yes", "on")
@@ -76,7 +92,7 @@ def secret_writes_refused() -> bool:
 
 def secret_write_failure_detail(fallback: str) -> str:
     """HTTP detail for a failed set_secret: the refusal if that was the cause."""
-    return SECRET_WRITE_REFUSED_DETAIL if secret_writes_refused() else fallback
+    return SECRET_WRITE_REFUSED_DETAIL if state_dir_ephemeral() else fallback
 
 
 class SecretsBackend(ABC):
@@ -716,7 +732,7 @@ class SecretsManager:
         Returns:
             True if successful
         """
-        if secret_writes_refused():
+        if state_dir_ephemeral():
             logger.error(
                 "Refusing to write secret: state directory is per-pod (%s)",
                 STATE_DIR_EPHEMERAL_ENV,

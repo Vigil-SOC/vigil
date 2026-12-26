@@ -1749,6 +1749,8 @@ export function useDetectionRules() {
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [refused, setRefused] = useState(false)
+  // why the server refuses source writes on this deployment (a per-pod State Directory)
+  const [writesRefused, setWritesRefused] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -1761,6 +1763,7 @@ export function useDetectionRules() {
       .then(([s, st]) => {
         if (cancelled) return
         setSources((s.data.sources || []) as DetectionSource[])
+        setWritesRefused(s.data.writes_refused || null)
         setStats(st.data as DetectionStats)
         setPhase('ready')
       })
@@ -1807,7 +1810,7 @@ export function useDetectionRules() {
     [reload],
   )
 
-  return { sources, stats, phase, error, refused, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget }
+  return { sources, stats, phase, error, refused, writesRefused, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget }
 }
 
 const JOB_POLL_MS = 1000

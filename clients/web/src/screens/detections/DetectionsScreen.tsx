@@ -8,6 +8,7 @@ import { detectionRulesApi } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
 import { Empty, Failure } from '../shared/x1'
 import { TabStrip } from '../../shared/TabStrip'
+import { Icon } from '../../shared/icons'
 import RuleExceptions, { KEEP_DAYS } from './RuleExceptions'
 import RuleFindings from './RuleFindings'
 import RuleStages from './RuleStages'
@@ -327,12 +328,24 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
   // Import rules reads a repo, then imports it: both routes must be allowed.
   const { can } = useAuth()
   const canImport = can('post /api/detection-rules/libraries/read') && can('post /api/detection-rules/libraries/import')
+  // Why the server refuses an import on this deployment (a per-pod State Directory), said before a click.
+  const [importRefused, setImportRefused] = useState<string | null>(null)
+  useEffect(() => {
+    if (!canImport) return
+    let live = true
+    detectionRulesApi.listSources().then(
+      (r) => live && setImportRefused(r.data?.writes_refused || null),
+      () => {}, // an import refused after all says why itself
+    )
+    return () => { live = false }
+  }, [canImport])
   return (
     <div className="x1 de">
       <div className="de-top de-top-tabs">
         <TabStrip label="Detections sections" tabs={SECTIONS} active={section} onChange={setSection} />
-        {canImport && <button type="button" className="btn primary" onClick={() => setImporting(true)}>Import rules</button>}
+        {canImport && <button type="button" className="btn primary" disabled={!!importRefused} title={importRefused || undefined} onClick={() => setImporting(true)}>Import rules</button>}
       </div>
+      {canImport && importRefused && <div className="settings-banner warn" role="status"><Icon name="alert" size={14} /><span>{importRefused}</span></div>}
       {importing && (
         <RuleImportDialog
           onClose={() => setImporting(false)}
@@ -342,7 +355,7 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
           }}
         />
       )}
-      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
+      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} importRefused={importRefused} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
     </div>
   )
 }
@@ -407,7 +420,7 @@ function ReadsImpact({ report, field, siem }: { report: RulesReport; field: stri
 }
 
 /** Rule health across every SIEM: the KPI strip, health by SIEM, blind spots and the inventory. */
-function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void }) {
+function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void; importRefused?: string | null }) {
   const [view, setView] = useState<View>('attention')
   const [siem, setSiem] = useState<Siem | 'all'>('all')
   const [typed, setTyped] = useState('')
@@ -563,7 +576,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   if (report.total === 0) {
     return (
       <Empty title="The inventory is empty">
-        {onImport ? <button type="button" className="x1-link" onClick={onImport}>Import rules</button> : 'Someone with access to import rule libraries can import rules'} from a repository, or enable the Elastic, Splunk or Wazuh integration. Vigil reads rules from those and tags them from what they declare.
+        {onImport ? <button type="button" className="x1-link" disabled={!!importRefused} title={importRefused || undefined} onClick={onImport}>Import rules</button> : 'Someone with access to import rule libraries can import rules'} from a repository, or enable the Elastic, Splunk or Wazuh integration. Vigil reads rules from those and tags them from what they declare.
       </Empty>
     )
   }
