@@ -690,12 +690,28 @@ def demo_jira(cases: list[dict]) -> Optional[tuple[str, dict]]:
     }
     return case_id, {
         "issues": [issue],
+        # An agent looked after the resolution and concluded the opposite, so nothing
+        # is filled in (#7183).
         "prepared": {
-            "category": "false_alarm",
-            "reason": "Resolved in Jira: SEC-101 as False Positive by Dana Ortiz.",
-            "note": None,
+            "category": None,
+            "reason": None,
+            "note": (
+                "An agent looked at this after Jira resolved it and concluded "
+                "something else (malicious): pick what was found."
+            ),
         },
         "unsettled": ["1 alert since the last run"],
+        "agent": {
+            "run_id": "demo-look-1",
+            "at": "2026-01-15T10:05:00+00:00",
+            "disposition": "malicious",
+            "category": None,
+            "jira_category": "false_alarm",
+            "reason": (
+                "The sign-in came from an address no other session of this user "
+                "has used, and the same host then ran an encoded PowerShell command."
+            ),
+        },
     }
 
 
