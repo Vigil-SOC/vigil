@@ -19,6 +19,8 @@ import {
 } from '../../services/api'
 import { healthId, healthLevel, healthPhrase, loglmRefused, loglmSeen, windowCounts } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
+import { useAuth } from '../../contexts/AuthContext'
+import { AccessNote, CHANGES_INTEGRATIONS, useWriteFailure } from './access'
 import { useFederation } from './useSettings'
 import type { SectionProps } from './types'
 
@@ -82,26 +84,33 @@ function EveryInput({
   seconds,
   onCommit,
   label,
+  canEdit,
 }: {
   seconds: number
-  onCommit: (seconds: number | null) => void
+  /** resolves true when the change was refused: what was typed stays as typed */
+  onCommit: (seconds: number | null) => Promise<boolean> | void
   label: string
+  canEdit: boolean
 }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const commit = () => {
+  const commit = async () => {
     if (draft === null) return
     const next = parseEvery(draft)
-    setDraft(null)
-    if (next === null || next !== seconds) onCommit(next)
+    // a typed draft stays on screen, locked, once the access is gone; otherwise it clears as before
+    if (next !== null && next === seconds) return setDraft(null)
+    const kept = await onCommit(next)
+    if (!kept) setDraft(null)
   }
+  if (!canEdit && draft === null) return <>{formatEvery(seconds)}</>
   return (
     <TextInput
       className="!w-24"
       aria-label={label}
+      disabled={!canEdit}
       value={draft ?? formatEvery(seconds)}
       onFocus={(e) => e.target.select()}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onBlur={() => void commit()}
       onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
     />
   )
@@ -342,9 +351,15 @@ function IntakeDetail({ sourceId }: { sourceId: string }) {
 const INTEGRATIONS_TO = '/settings?section=integrations'
 
 export default function FederationSection({ notify }: SectionProps) {
-  const { sources, globalEnabled, phase, error, reload, setGlobal, patchSource, pollNow } =
+  const { sources, globalEnabled, phase, error, refused, reload, setGlobal, patchSource, pollNow } =
     useFederation()
   const { health, int, loglm, setLoglm } = useIntegrationsState()
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canGlobal = can('put /api/federation/settings')
+  const canPatch = can('patch /api/federation/sources/{source_id}')
+  const canPoll = can('post /api/federation/sources/{source_id}/poll-now')
+  const canLoglm = can('post /api/config/integrations')
   const [loglmBusy, setLoglmBusy] = useState(false)
   const [intakeOpen, setIntakeOpen] = useState<string | null>(null)
   const healthById = useMemo(() => {
@@ -357,7 +372,10 @@ export default function FederationSection({ notify }: SectionProps) {
     return <div className="text-sm text-tx-3 py-16 text-center">Loading alert collection…</div>
   }
   if (phase === 'error') {
-    return (
+    // a refusal is the role's, not a fault: no retry
+    return refused ? (
+      <div className="py-16 text-center text-sm text-tx-3">{error}</div>
+    ) : (
       <div className="py-16 text-center flex flex-col items-center gap-2.5">
         <span className="text-sm text-tx-3">Couldn’t load alert collection sources: {error}</span>
         <button className="btn ghost" onClick={reload}>Retry</button>
@@ -369,33 +387,37 @@ export default function FederationSection({ notify }: SectionProps) {
     try {
       await setGlobal(!globalEnabled)
       notify('ok', `Alert collection turned ${!globalEnabled ? 'on' : 'off'}.`)
-    } catch {
-      notify('err', 'Failed to update alert collection.')
+    } catch (e) {
+      notify('err', writeFailure(e, 'Your role can no longer change alert collection. Nothing was changed.', 'Failed to update alert collection.').text)
     }
   }
 
+  // true when the server refused the change for the role's access
   const onPatch = async (id: string, patch: Parameters<typeof patchSource>[1]) => {
     try {
       await patchSource(id, patch)
-    } catch {
-      notify('err', `Failed to update ${nameOf(id)}.`)
+      return false
+    } catch (e) {
+      const f = writeFailure(e, `Your role can no longer change ${nameOf(id)}. Nothing was changed.`, () => `Failed to update ${nameOf(id)}.`)
+      notify('err', f.text)
+      return f.refused
     }
   }
 
-  const onEvery = (id: string, seconds: number | null) => {
+  const onEvery = async (id: string, seconds: number | null) => {
     if (seconds === null || seconds < MIN_EVERY || seconds > MAX_EVERY) {
       notify('err', 'Poll every must be between 10 seconds and 24 hours, for example 5 min or 90 s.')
-      return
+      return false
     }
-    onPatch(id, { interval_seconds: seconds })
+    return onPatch(id, { interval_seconds: seconds })
   }
 
   const onPollNow = async (id: string) => {
     try {
       await pollNow(id)
       notify('ok', `Triggered poll for ${nameOf(id)}.`)
-    } catch {
-      notify('err', `Failed to trigger poll for ${nameOf(id)}.`)
+    } catch (e) {
+      notify('err', writeFailure(e, 'Your role can no longer poll sources. Nothing was triggered.', () => `Failed to trigger poll for ${nameOf(id)}.`).text)
     }
   }
 
@@ -405,8 +427,8 @@ export default function FederationSection({ notify }: SectionProps) {
     try {
       await setLoglm(want)
       notify('ok', `LogLM findings ${want ? 'accepted again' : 'refused until you switch it on'}.`)
-    } catch {
-      notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
+    } catch (e) {
+      notify('err', writeFailure(e, 'Your role can no longer change integrations. LogLM was not switched.', () => `Could not switch LogLM ${want ? 'on' : 'off'}.`).text)
     }
     setLoglmBusy(false)
   }
@@ -426,8 +448,9 @@ export default function FederationSection({ notify }: SectionProps) {
                 settings. Collected alerts go to triage like any other.
               </span>
             </div>
-            <Toggle checked={globalEnabled} onChange={onToggleGlobal} label="Alert collection" />
+            {canGlobal && <Toggle checked={globalEnabled} onChange={onToggleGlobal} label="Alert collection" />}
           </div>
+          {!(canGlobal && canPatch && canPoll && canLoglm) && <AccessNote>{CHANGES_INTEGRATIONS}</AccessNote>}
         </div>
       </section>
 
@@ -504,28 +527,37 @@ export default function FederationSection({ notify }: SectionProps) {
                         </div>
                       </td>
                       <td>
-                        <Toggle
-                          checked={s.enabled}
-                          disabled={!s.is_configured}
-                          label={`Collect from ${name}`}
-                          onChange={(v) => onPatch(s.source_id, { enabled: v })}
-                        />
+                        {canPatch ? (
+                          <Toggle
+                            checked={s.enabled}
+                            disabled={!s.is_configured}
+                            label={`Collect from ${name}`}
+                            onChange={(v) => void onPatch(s.source_id, { enabled: v })}
+                          />
+                        ) : (
+                          s.enabled ? 'On' : 'Off'
+                        )}
                       </td>
                       <td className="col-low">
                         <EveryInput
                           seconds={s.interval_seconds}
                           label={`Poll ${name} every`}
+                          canEdit={canPatch}
                           onCommit={(sec) => onEvery(s.source_id, sec)}
                         />
                       </td>
                       <td className="col-low">
-                        <div className="w-36">
-                          <Select
-                            value={s.min_severity || ''}
-                            options={SEVERITY_OPTIONS}
-                            onSelect={(v) => onPatch(s.source_id, { min_severity: v || null })}
-                          />
-                        </div>
+                        {canPatch ? (
+                          <div className="w-36">
+                            <Select
+                              value={s.min_severity || ''}
+                              options={SEVERITY_OPTIONS}
+                              onSelect={(v) => void onPatch(s.source_id, { min_severity: v || null })}
+                            />
+                          </div>
+                        ) : (
+                          SEVERITY_OPTIONS.find((o) => o.value === (s.min_severity || ''))?.label ?? s.min_severity
+                        )}
                       </td>
                       <td>
                         <LastPoll s={s} name={name} source={healthById.get(healthId(s.source_id))} failed={health.failed} />
@@ -546,14 +578,16 @@ export default function FederationSection({ notify }: SectionProps) {
                         )}
                       </td>
                       <td className="col-act" style={{ textAlign: 'right' }}>
-                        <button
-                          className="btn ghost"
-                          disabled={!s.is_configured}
-                          onClick={() => onPollNow(s.source_id)}
-                          title={s.is_configured ? 'Trigger an immediate poll' : off ? 'Switched off: switch it on in Integrations first' : 'Not configured: add it in Integrations first'}
-                        >
-                          Poll now
-                        </button>
+                        {canPoll && (
+                          <button
+                            className="btn ghost"
+                            disabled={!s.is_configured}
+                            onClick={() => onPollNow(s.source_id)}
+                            title={s.is_configured ? 'Trigger an immediate poll' : off ? 'Switched off: switch it on in Integrations first' : 'Not configured: add it in Integrations first'}
+                          >
+                            Poll now
+                          </button>
+                        )}
                       </td>
                     </tr>
                     {open && (
@@ -605,7 +639,11 @@ export default function FederationSection({ notify }: SectionProps) {
                       </div>
                     </td>
                     <td>
-                      <Toggle checked={ls.intake_enabled} disabled={loglmBusy || int.phase !== 'ready'} label="Accept LogLM findings" onChange={onLoglm} />
+                      {canLoglm ? (
+                        <Toggle checked={ls.intake_enabled} disabled={loglmBusy || int.phase !== 'ready'} label="Accept LogLM findings" onChange={onLoglm} />
+                      ) : (
+                        ls.intake_enabled ? 'On' : 'Off'
+                      )}
                     </td>
                     <td>
                       {ls.receiving.last_at ? (

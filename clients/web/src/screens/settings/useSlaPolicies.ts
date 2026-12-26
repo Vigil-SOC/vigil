@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
 import { slaPoliciesApi } from '../../services/api'
+import { readFailure } from './access'
 
 export type Phase = 'loading' | 'ready' | 'error'
 type PriorityLevel = 'critical' | 'high' | 'medium' | 'low'
@@ -50,6 +52,8 @@ export function useSlaPolicies() {
   const [policies, setPolicies] = useState<SlaPolicy[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  const { refreshUser } = useAuth()
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -58,6 +62,7 @@ export function useSlaPolicies() {
     // a refresh keeps the table (and an open editor) on screen
     setPhase((p) => (p === 'ready' ? p : 'loading'))
     setError(null)
+    setRefused(false)
     slaPoliciesApi
       .getAll()
       .then((res) => {
@@ -78,13 +83,17 @@ export function useSlaPolicies() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError((e as { message?: string })?.message || 'Failed to load SLA policies')
+        const f = readFailure(e, 'SLA policies are not shown because your role can’t read them.', () => (e as { message?: string })?.message || 'Failed to load SLA policies')
+        // a refusal is never an empty table; it re-reads who the person is so the tab follows
+        if (f.refused) { setPolicies([]); void refreshUser() }
+        setError(f.text)
+        setRefused(f.refused)
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [reloadKey])
+  }, [reloadKey, refreshUser])
 
   const create = useCallback(
     async (data: SlaPolicyCreate) => { await slaPoliciesApi.create(data); reload() },
@@ -99,5 +108,5 @@ export function useSlaPolicies() {
     [reload],
   )
 
-  return { policies, usage, phase, error, reload, create, update, remove }
+  return { policies, usage, phase, error, refused, reload, create, update, remove }
 }
