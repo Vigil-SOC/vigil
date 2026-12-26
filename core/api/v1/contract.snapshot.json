@@ -2288,6 +2288,14 @@
             "title": "Linked Findings",
             "type": "array"
           },
+          "merged_conclusions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MergedConclusion"
+            },
+            "title": "Merged Conclusions",
+            "type": "array"
+          },
           "mitre_techniques": {
             "default": [],
             "items": {
@@ -5974,6 +5982,51 @@
         "title": "ClosureInfo",
         "type": "object"
       },
+      "ConclusionChoiceResponse": {
+        "description": "A person's merge that must choose which conclusion stands (#7168). Nothing\nwas written; send ``conclusion_choice`` and ``conclusion_reason``.",
+        "properties": {
+          "code": {
+            "const": "conclusion_choice_required",
+            "title": "Code",
+            "type": "string"
+          },
+          "conclusions": {
+            "$ref": "#/components/schemas/MergeConclusions"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "open_challenge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeOpenChallenge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          }
+        },
+        "required": [
+          "detail",
+          "code",
+          "conclusions"
+        ],
+        "title": "ConclusionChoiceResponse",
+        "type": "object"
+      },
       "DealtWithRequest": {
         "properties": {
           "why": {
@@ -7141,9 +7194,166 @@
         "title": "InterruptedResponse",
         "type": "object"
       },
+      "MergeConclusion": {
+        "description": "A case's standing conclusion as a merge recorded it (#7075).",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By"
+          },
+          "person_concluded": {
+            "default": false,
+            "title": "Person Concluded",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "MergeConclusion",
+        "type": "object"
+      },
+      "MergeConclusions": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "MergeConclusions",
+        "type": "object"
+      },
+      "MergeOpenChallenge": {
+        "description": "The merged-away case's open challenge, as the merge's refusal shows it.",
+        "properties": {
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "raised_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raised At"
+          },
+          "stood_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stood Category"
+          }
+        },
+        "title": "MergeOpenChallenge",
+        "type": "object"
+      },
       "MergeRequest": {
         "description": "Merge another case into this one.",
         "properties": {
+          "conclusion_choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "target",
+                  "neither"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion Choice"
+          },
+          "conclusion_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion Reason"
+          },
           "merged_by": {
             "default": "system",
             "title": "Merged By",
@@ -7169,6 +7379,116 @@
           "source_case_id"
         ],
         "title": "MergeRequest",
+        "type": "object"
+      },
+      "MergedConclusion": {
+        "description": "A conclusion a merge brought to this case (#7168), and whether it is the\none that stands here. Restricted: the reader can't read its case, so\nnothing else is said.",
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
+          },
+          "person_concluded": {
+            "default": false,
+            "title": "Person Concluded",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "restricted": {
+            "default": false,
+            "title": "Restricted",
+            "type": "boolean"
+          },
+          "stands": {
+            "default": false,
+            "title": "Stands",
+            "type": "boolean"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "MergedConclusion",
         "type": "object"
       },
       "MttdResponse": {
@@ -15568,11 +15888,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ConclusionChoiceResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Choose which conclusion stands (`conclusion_choice_required`)."
           }
         },
         "summary": "Merge Cases",

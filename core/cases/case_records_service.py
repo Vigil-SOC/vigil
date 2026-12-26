@@ -478,7 +478,11 @@ def _replaced_named(session: Session, entries: List[dict]) -> List[dict]:
 
     def replaced(e: dict) -> Optional[str]:
         payload = e.get("payload") or {}
-        r = payload.get("replaces") if payload.get("action") == "case.close" else None
+        r = (
+            payload.get("replaces")
+            if payload.get("action") in ("case.close", "case.conclusion.chosen")
+            else None
+        )
         return r.get("closed_by") if isinstance(r, dict) else None
 
     ids = {i for e in entries if (i := replaced(e))}

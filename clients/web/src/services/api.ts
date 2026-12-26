@@ -593,12 +593,18 @@ export const casesApi = {
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),
 
-  /** A reopen reason reopens a closed target in the same save. */
-  merge: (targetCaseId: string, sourceCaseId: string, reopenReason?: string) =>
+  /** A reopen reason reopens a closed target in the same save; `choice` is which conclusion stands on the target, when the server asks (#7168). */
+  merge: (
+    targetCaseId: string,
+    sourceCaseId: string,
+    reopenReason?: string,
+    choice?: { conclusion_choice: 'source' | 'target' | 'neither'; conclusion_reason: string },
+  ) =>
     api.post<Schema<'CaseMergeResponse'>>(`/cases/${targetCaseId}/merge`, {
       source_case_id: sourceCaseId,
       merged_by: 'user',
       ...(reopenReason ? { reopen_reason: reopenReason } : {}),
+      ...(choice ?? {}),
     }),
 
   /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */

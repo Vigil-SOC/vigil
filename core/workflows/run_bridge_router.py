@@ -2076,6 +2076,10 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     if why := _merge_held(case_id, run_id):
         _left_open_by_merge(case_id, run_id, disposition, why)
         return
+    # A person's conclusion a merge brought, nobody having chosen since (#7168).
+    if why := _merged_conclusion_held(case_id, category):
+        _left_open_by_merged_conclusion(case_id, run_id, disposition, why)
+        return
     # Another run's waiting close stands: this run's ending agrees with it or drops
     # it (settle_case, after this), and the case closes on that stored conclusion.
     if any(other != run_id for _c, other in _waiting_runs(case_id)):
@@ -2331,6 +2335,50 @@ def _merge_held(case_id: str, run_id: str) -> Optional[str]:
         return None
 
 
+def _merged_conclusion_held(
+    case_id: str, category: Optional[ClosureCategory]
+) -> Optional[str]:
+    """Why a person's conclusion that came with a merge holds this close for a
+    person (#7168); None when it may, or unread: the close checks again under
+    the lock."""
+    from core.cases.agent_closure import service_session
+    from core.cases.closure import person_concluded
+    from core.storage.models import CaseClosureInfo
+
+    if category is None:
+        return None
+    try:
+        with service_session() as session:
+            closure = session.get(CaseClosureInfo, case_id)
+            if person_concluded(session, closure):
+                return None
+            came = merge_refusal.merged_conclusion(
+                session, case_id, closure, category.value
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception("could not read the merged conclusions of case %s", case_id)
+        return None
+    return merge_refusal.held_reason(category.value, came) if came else None
+
+
+def _left_open_by_merged_conclusion(
+    case_id: str, run_id: str, disposition: Optional[str], why: str
+) -> None:
+    """Stored as a held close Needs you lists at once, and said on the case."""
+    _store_step_score(run_id, None, {"check": HELD_BY_MERGED_CONCLUSION, "reason": why})
+    _add_activity(
+        case_id,
+        "agent_run_left_open",
+        f"Left open for a person: {_concluded(disposition)}, but {why}",
+        {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": _category(disposition).value,
+            "reason": why,
+        },
+    )
+
+
 def _left_open_by_merge(
     case_id: str, run_id: str, disposition: Optional[str], why: str
 ) -> None:
@@ -2389,7 +2437,12 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
-    from core.cases.closure import ChallengeOpen, ConclusionStands, MergeHeld
+    from core.cases.closure import (
+        ChallengeOpen,
+        ConclusionStands,
+        MergedConclusionStands,
+        MergeHeld,
+    )
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
@@ -2399,6 +2452,7 @@ def _close_by_run(
     )
     stood: Optional[Dict[str, Any]] = None
     merged: Optional[str] = None
+    came: Optional[str] = None
     with service_session() as session:
         # A closed case is left as it stands, below: not refused, not retried.
         case = case_for_write(session, case_id, write=OPEN)
@@ -2421,6 +2475,16 @@ def _close_by_run(
                     step_score=quoted,
                     reason=reason,
                     **({"false_positive_cause": cause.value} if cause else {}),
+                )
+            except MergedConclusionStands as exc:
+                # A person's conclusion a merge brought, unchosen (#7168).
+                came = merge_refusal.held_reason(
+                    category.value,
+                    {
+                        "category": exc.category,
+                        "closed_by": exc.author,
+                        "case_id": exc.from_case,
+                    },
                 )
             except ConclusionStands as exc:
                 # A person's differing conclusion stands (#7004), or a challenge
@@ -2453,6 +2517,9 @@ def _close_by_run(
     if merged:
         _left_open_by_merge(case_id, run_id, disposition, merged)
         return False
+    if came:
+        _left_open_by_merged_conclusion(case_id, run_id, disposition, came)
+        return False
     if held:
         _left_open_by_person(case_id, run_id, disposition, held["status"], quoted)
         return False
@@ -2467,6 +2534,8 @@ WAITING_CLOSE = "close"
 AWAITING = "response"
 # A close a merge keeps off the case (#7078), held for a person like a cap's.
 HELD_BY_MERGE = "held_by_merge"
+# A close a person's conclusion that came with a merge holds (#7168): listed at once.
+HELD_BY_MERGED_CONCLUSION = "held_by_merged_conclusion"
 WAITING_ACTIVITY = "agent_run_waiting_to_close"
 DROPPED_ACTIVITY = "agent_run_close_dropped"
 # Why a waiting close a person kept open was dropped: their answer, asked no more.
@@ -2758,6 +2827,12 @@ def settle_waiting(case_id: str, run_id: str) -> bool:
     # A merge since the close was stored keeps it off the case (#7078).
     if why := _merge_held(case_id, run_id):
         _end_hold(case_id, run_id, disposition, why, HELD_BY_MERGE)
+        return False
+    # As does a person's conclusion one brought, unchosen (#7168).
+    if why := _merged_conclusion_held(
+        case_id, _category(disposition) if disposition else None
+    ):
+        _end_hold(case_id, run_id, disposition, why, HELD_BY_MERGED_CONCLUSION)
         return False
     items = unsettled(case_id, closing_run=run_id, agent=True)
     _queue_review(case_id, run_id, score, items)

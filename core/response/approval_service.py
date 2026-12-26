@@ -2793,7 +2793,16 @@ _KNOWN_ASKED = frozenset(
 )
 _ALARM_CALLS = frozenset({"malicious", "suspicious"})
 _DISMISSAL_CALLS = frozenset({"benign", "false_positive", "blocked_attempt"})
-_HELD_CHECKS = frozenset({"held", "held_by_cap", "held_by_bar", "held_by_merge"})
+_HELD_CHECKS = frozenset(
+    {
+        "held",
+        "held_by_cap",
+        "held_by_bar",
+        "held_by_merge",
+        # A person's conclusion a merge brought, unchosen (#7168).
+        "held_by_merged_conclusion",
+    }
+)
 # Group 2, every declared outcome except a run that completed.
 _NOT_SETTLED = frozenset(outcome for outcome in RUN_OUTCOMES if outcome != "completed")
 # sign_in_runs stops a run as this actor. It is not a person, even if a username matches.
@@ -3189,6 +3198,9 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
         # that was left for a person; no check at all is a dismissal still open.
         if check == "closed":
             return None
+        if check == "held_by_merged_conclusion" and stored:
+            # Names both conclusions (#7168).
+            return pack("held_close", "held_dismissal", "Held", stored)
         if check in _HELD_CHECKS:
             return pack(
                 "held_close", "held_dismissal", "Close held", stored or run.reason
