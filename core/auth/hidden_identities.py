@@ -31,7 +31,8 @@ import hmac
 import ipaddress
 import json
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import quote, unquote
 
 from core.auth import key_ring
@@ -145,6 +146,7 @@ class _Hider:
         self.facts: Dict[str, Dict[str, Any]] = {}  # entity key -> enrichment fields
         self.titles: set = set()
         self.prose_emails: set = set()
+        self.originals: Dict[str, str] = {}  # normalised value, email key -> as written
         self.canonical: Dict[str, str] = {}
         self.cache: Dict[Tuple[str, str], str] = {}
         self.pattern: Optional[re.Pattern[str]] = None
@@ -158,18 +160,22 @@ class _Hider:
             if not key:
                 continue
             self.known.setdefault(_norm(item), (kind, key))
+            self.originals.setdefault(_norm(item), item.strip())
             # DOMAIN\user: the bare account, written alone in prose, is hidden
             # too, under its own key so it reads the same on every page.
             if kind == "user" and "\\" in item:
                 bare = item.rsplit("\\", 1)[1]
                 if entity_key(kind, bare):
                     self.known.setdefault(_norm(bare), (kind, entity_key(kind, bare)))
+                    self.originals.setdefault(_norm(bare), bare.strip())
 
     def collect(self, node: Any) -> None:
         if isinstance(node, str):
             # Emails written only in prose still take their link's pseudonym.
             for m in _EMAIL_WHOLE.finditer(node) if "@" in node or "at" in node else ():
-                self.prose_emails.add(self._email_key(m.group(0)))
+                key = self._email_key(m.group(0))
+                self.prose_emails.add(key)
+                self.originals.setdefault(key, m.group(0))
             return
         if isinstance(node, list):
             for item in node:
@@ -437,6 +443,215 @@ def hide(body: Any, known: Iterable[Any] = (), all_ips: Optional[bool] = None) -
     hider.link()
     hider.compile()
     return hider.rewrite(body)
+
+
+# ---- the inverse: what a hidden person writes (#7124) -------------------------
+# A person who reads pseudonyms writes them back: a comment naming HOST-91C2VW0E,
+# a title saved unchanged. :class:`Resolver` swaps each display form :func:`hide`
+# makes, of a value on the case itself, for the real value before the text is
+# stored. A token naming nothing on the case, or two things, stays as typed with a
+# label; it never says whether the value exists elsewhere.
+UNRESOLVED = "unresolved pseudonym"
+_LABEL = f" ({UNRESOLVED})"
+_TOKEN = r"[A-Z2-7]{8}"
+# Uppercase only: `user-defined` is prose, not a pseudonym.
+_SHAPE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    rf"(?P<ip>(?:internal(?: \u00b7 [^\u00b7\n]*?)? \u00b7 )?IP-(?P<it>{_TOKEN}))(?P<rdns> \(reverse DNS\))?"
+    rf"|(?P<kind>USER|HOST)-(?P<wt>{_TOKEN})(?P<attr> \((?:[^()\n]|\([^()\n]*\))*\))?"
+    rf"|EMAIL-(?P<et>{_TOKEN})(?:@(?P<dom>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+))?"
+    r")(?![A-Za-z0-9])"
+)
+_ADDRESS = re.compile(f"{_IPV4}|{_IPV6}", re.IGNORECASE)
+_RDNS_NAME = re.compile(_RDNS, re.IGNORECASE)
+# token pool -> identity key -> (display prefix, real value, display form). Users
+# and bare emails share a pool: their tokens collide when a person is linked.
+_Pool = Dict[Tuple[str, str, str], Dict[str, Tuple[str, str, str]]]
+
+
+@dataclass
+class Resolution:
+    text: Optional[str]
+    resolved: List[str] = field(default_factory=list)
+    unresolved: List[str] = field(default_factory=list)
+    ambiguous: List[str] = field(default_factory=list)
+
+
+def _strings(node: Any) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _strings(item)
+    elif isinstance(node, dict):
+        for name, value in node.items():
+            if name != "source_evidence":
+                yield from _strings(value)
+
+
+class Resolver:
+    """A case's own pseudonyms, read back as the values they stand for.
+
+    Built lazily from the case row and its linked alerts' entity context (the
+    values the reader's own case reply was hidden against), only when a text
+    holds something token-shaped. ``hidden=False`` passes every text through.
+    """
+
+    def __init__(
+        self, case_id: str, case: Optional[Dict[str, Any]] = None, hidden: bool = True
+    ) -> None:
+        self._case = (case_id, case) if hidden else None
+        self._pool: Optional[_Pool] = None
+        self._hider = _Hider()
+
+    def text(self, text: Optional[str]) -> Optional[str]:
+        return self(text).text
+
+    def __call__(self, text: Optional[str]) -> Resolution:
+        res = Resolution(text)
+        if self._case is None or not text:
+            return res
+        # A URL-encoded run is read decoded, as hide() does; the rest as it is, so
+        # a token in a run is not resolved (or labelled) a second time.
+        out, last = [], 0
+        for run in _PERCENT.finditer(text) if "%" in text else ():
+            out += [self._plain(text[last : run.start()], res), self._encoded(run, res)]
+            last = run.end()
+        res.text = "".join([*out, self._plain(text[last:], res)])
+        return res
+
+    def _encoded(self, match: re.Match, res: Resolution) -> str:
+        run = decoded = match.group(0)
+        for _ in range(3):
+            if (again := unquote(decoded)) == decoded:
+                break
+            decoded = again
+        out = self._plain(decoded, res)
+        return run if out == decoded else quote(out, safe="")
+
+    # ---- the case's values ----------------------------------------------
+    def _build(self) -> _Pool:
+        from core.cases.case_brief import linked_values
+
+        case_id, case = self._case  # type: ignore[misc]
+        if case is None:
+            from core.storage.database_data_service import get_database_data_service
+
+            case = get_database_data_service().get_case(case_id)
+        nodes = [case or {}, *linked_values([case_id])]
+        h, pool = self._hider, {}
+        for node in nodes:
+            h.collect(node)
+        h.link()
+
+        def add(group, prefix, token, key, real, shown, domain=""):
+            held = pool.setdefault((group, token, domain), {})
+            # One entity, several spellings (an account, its display name): the
+            # first stands, unless a later one is the account the key was made from.
+            if key not in held or (
+                entity_key(prefix.lower(), real) == key
+                and entity_key(prefix.lower(), held[key][1]) != key
+            ):
+                held[key] = (prefix, real, shown)
+
+        def address(real: str) -> None:
+            shown = h.email(real)
+            token, _, domain = shown[len("EMAIL-") :].partition("@")
+            add("E", "EMAIL", token, h._email_key(real), real, shown, domain.lower())
+
+        for norm, (kind, key) in h.known.items():
+            real = h.originals.get(norm, norm)
+            if _EMAIL_WHOLE.fullmatch(real):
+                address(real)
+            elif kind == "user":
+                add("P", "USER", h._tok(key), key, real, h.pseudonym(kind, key))
+            elif kind == "host":
+                add("H", "HOST", h._tok(key), key, real, h.pseudonym(kind, key))
+            elif kind == "email":
+                shown = f"EMAIL-{h._tok(key)}"
+                add("P", "EMAIL", h._tok(key), key, real, shown)
+        for key in h.prose_emails:
+            address(h.originals[key])
+        for text in (t for node in nodes for t in _strings(node)):
+            for found in _ADDRESS.finditer(text):
+                shown = h.ip(found.group(0))
+                if shown and shown.startswith("internal"):
+                    add("I", "IP", shown[-8:], shown, found.group(0), shown)
+            for found in _RDNS_NAME.finditer(text):  # 4.3.20.10.in-addr.arpa
+                octets = re.split(_DOT, found.group(0), flags=re.IGNORECASE)[:4]
+                real = ".".join(reversed(octets))
+                shown = h.ip(real)
+                if shown and shown.startswith("internal"):
+                    add("I", "IP", shown[-8:], shown, real, shown)
+        return pool
+
+    # ---- the text -------------------------------------------------------
+    def _plain(self, text: str, res: Resolution) -> str:
+        if not _SHAPE.search(text):
+            return text
+        if self._pool is None:
+            self._pool = self._build()
+        out, last = [], 0
+        for m in _SHAPE.finditer(text):
+            if m.start() < last:
+                continue
+            out.append(text[last : m.start()])
+            piece, last = self._swap(m, text, res)
+            out.append(piece)
+        out.append(text[last:])
+        return "".join(out)
+
+    def _swap(self, m: re.Match, text: str, res: Resolution) -> Tuple[str, int]:
+        """The replacement for a pseudonym and the text offset it runs to."""
+        typed, end = m.group(0), m.end()
+        if m.group("ip"):
+            prefix, token, group, domain = "IP", m.group("it"), "I", ""
+        elif m.group("kind"):
+            prefix, token = m.group("kind"), m.group("wt")
+            group, domain = ("P" if prefix == "USER" else "H"), ""
+        else:
+            prefix, token, domain = (
+                "EMAIL",
+                m.group("et"),
+                (m.group("dom") or "").lower(),
+            )
+            group = "E" if domain else "P"
+        name = f"{prefix}-{token}"
+        found = (self._pool or {}).get((group, token, domain), {})
+        attr = m.groupdict().get("attr")
+        if len(found) == 1 and next(iter(found.values()))[0] == prefix:
+            _, real, shown = next(iter(found.values()))
+            res.resolved.append(name)
+            # A label an earlier save put on this token goes: it resolves now.
+            if attr == _LABEL:
+                typed = typed[: -len(_LABEL)]
+            elif text.startswith(_LABEL, end):
+                end += len(_LABEL)
+            if group == "I":
+                full, tail = m.group("ip"), m.group("rdns") or ""
+                # The whole display form is the value; an edited prefix keeps its text.
+                head = real if full == shown else full[: -len(name)] + real
+                if tail and full == shown:  # an IPv4's reverse-DNS name
+                    try:
+                        octets = str(ipaddress.IPv4Address(defang(real))).split(".")
+                        return ".".join([*octets[::-1], "in-addr.arpa"]), end
+                    except ValueError:
+                        pass
+                return head + tail, end
+            if group == "E" or typed == shown:
+                return real, end
+            # The attribute text was edited: the bare token alone is replaced.
+            return real + typed[len(name) :], end
+        (res.ambiguous if len(found) > 1 else res.unresolved).append(name)
+        labelled = attr == _LABEL or text.startswith(_LABEL, end)
+        return typed + ("" if labelled else _LABEL), end
+
+
+def resolver(
+    case_id: str, case: Optional[Dict[str, Any]] = None, hidden: bool = True
+) -> Resolver:
+    """A hidden person's own writes about ``case_id``, resolved (see Resolver)."""
+    return Resolver(case_id, case, hidden)
 
 
 # A ledger call's result as the model read it (services/agent/core/security.ts):
