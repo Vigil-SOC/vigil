@@ -12,6 +12,9 @@ a SIEM holds what its retention keeps):
   for ``network_connection`` rules only (``DeviceNetworkEvents``, its rows projected
   onto Sysmon's Sigma names). It keeps 30 days, so a longer window reads 30 days and
   the row says so; a rule it cannot read is a ``skipped`` row and spends nothing.
+- Microsoft Sentinel: the same ``DeviceNetworkEvents`` read, through the same
+  mapping, on the azure-sentinel workspace's Log Analytics (its own retention, no
+  clamp). A workspace without that table answers with a ``skipped`` row.
 
 Per SIEM, two reads, each one search of that SIEM's budget:
 
@@ -52,7 +55,19 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import yaml
 
@@ -882,6 +897,128 @@ def defender_doc(row: Mapping[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in doc.items() if v not in (None, "")}
 
 
+def kql_refusal(
+    logsource: Mapping[str, Any],
+    fields: Sequence[str],
+    modifiers: Sequence[str],
+    reader: str,
+) -> Optional[str]:
+    """Why a KQL replay (``reader``: Defender, Sentinel) cannot read the rule, before
+    any search; None when it can."""
+    category = logsource.get("category") or ""
+    if category not in DEFENDER_TABLES:
+        known = _plain_list(sorted(DEFENDER_TABLES))
+        return (
+            f"its logsource category {category or '(none)'!r} is not one {reader} "
+            f"replay reads (only {known})"
+        )
+    unmapped = [f for f in fields if f.lower() not in _DEFENDER_FIELD_OF]
+    if unmapped:
+        return (
+            f"{_plain_list(unmapped)} {'has' if len(unmapped) == 1 else 'have'} no "
+            f"{DEFENDER_TABLES[category]} column replay maps"
+        )
+    bad = [
+        m
+        for m in modifiers
+        if m not in _DEFENDER_MODIFIERS and m not in _DEFENDER_RE_FLAGS
+    ]
+    if bad:
+        return f"the read cannot honour the modifier {_plain_list(bad)}"
+    return None
+
+
+def kql_search(
+    table: str, where: str, start: datetime, end: datetime, size: int
+) -> str:
+    """The replay's KQL over ``table``: rows that are connections, as tool.py's traffic
+    read keeps them, newest ``size`` first."""
+    return (
+        f"{table}"
+        f" | where Timestamp between ({_kql_time(start)} .. {_kql_time(end)})"
+        ' | where ActionType != "ListeningConnectionCreated"'
+        " and isnotempty(RemoteIP)"
+        f"{where}"
+        f" | project {_DEFENDER_COLUMNS}"
+        f" | order by Timestamp desc | take {size}"
+    )
+
+
+def kql_read(
+    rows: Sequence[Mapping[str, Any]], size: int, partial: bool = False
+) -> Read:
+    """DeviceNetworkEvents rows as a Read. A full page (or a partial answer) is the
+    sign more remain."""
+    docs = list({d["_id"]: d for d in map(defender_doc, rows[:size])}.values())
+    total = len(docs) + 1 if partial or len(rows) >= size else len(docs)
+    return Read(total=total, docs=docs)
+
+
+def _kql_holding(fields: Sequence[str]) -> str:
+    """Rows where a column behind a rule field is present ("" for no field)."""
+    columns = dict.fromkeys(
+        c
+        for f in fields
+        if f.lower() in _DEFENDER_FIELD_OF
+        for c in DEFENDER_FIELDS[_DEFENDER_FIELD_OF[f.lower()]]
+    )
+    return " or ".join(f"isnotempty({c})" for c in columns)
+
+
+Search = Callable[[str, datetime, datetime, int], Awaitable[Read]]
+
+
+async def kql_attack(
+    search: Search,
+    claim: Optional[Claim],
+    ids: Sequence[str],
+    fields: Sequence[str],
+    start: datetime,
+    end: datetime,
+) -> Read:
+    """The attack read on DeviceNetworkEvents through ``search(where, start, end, size)``."""
+    if ids:
+        # An id is DeviceId:ReportId:Timestamp, as defender_id writes it, or
+        # DeviceId:ReportId.
+        pairs = [i.split(":", 2)[:2] for i in ids if i.count(":") >= 1]
+        terms = " or ".join(
+            f"(DeviceId == {_kql_value(d)} and ReportId == {int(r)})"
+            for d, r in pairs
+            if r.strip().isdigit()
+        )
+        if not terms:
+            return Read()
+        found = await search(f" | where {terms}", start, end, MAX_ATTACK)
+        wanted = set(ids)
+        docs = [
+            d
+            for d in found.docs
+            if d["_id"] in wanted or ":".join(d["_id"].split(":", 2)[:2]) in wanted
+        ]
+        # Cut short only when the read itself was, not when the filter dropped rows.
+        total = len(docs) + 1 if found.cut_short else len(docs)
+        return Read(total=total, docs=docs)
+    if claim is None:
+        return Read()
+    terms = _defender_terms(claim)
+    if not terms:
+        return Read()
+    held = _kql_holding(fields)
+    return await search(
+        f" | where ({terms})" + (f" and ({held})" if held else ""),
+        max(start, claim.start),
+        min(end, claim.end),
+        MAX_ATTACK,
+    )
+
+
+async def kql_benign(
+    search: Search, fields: Sequence[str], start: datetime, end: datetime
+) -> Read:
+    held = _kql_holding(fields)
+    return await search(f" | where {held}" if held else "", start, end, MAX_BENIGN)
+
+
 class DefenderSource(Source):
     siem = "microsoft_defender"
 
@@ -902,27 +1039,7 @@ class DefenderSource(Source):
         fields: Sequence[str],
         modifiers: Sequence[str],
     ) -> Optional[str]:
-        category = logsource.get("category") or ""
-        if category not in DEFENDER_TABLES:
-            known = _plain_list(sorted(DEFENDER_TABLES))
-            return (
-                f"its logsource category {category or '(none)'!r} is not one Defender "
-                f"replay reads (only {known})"
-            )
-        unmapped = [f for f in fields if f.lower() not in _DEFENDER_FIELD_OF]
-        if unmapped:
-            return (
-                f"{_plain_list(unmapped)} {'has' if len(unmapped) == 1 else 'have'} no "
-                f"{DEFENDER_TABLES[category]} column replay maps"
-            )
-        bad = [
-            m
-            for m in modifiers
-            if m not in _DEFENDER_MODIFIERS and m not in _DEFENDER_RE_FLAGS
-        ]
-        if bad:
-            return f"the read cannot honour the modifier {_plain_list(bad)}"
-        return None
+        return kql_refusal(logsource, fields, modifiers, "Defender")
 
     def window(self, start: datetime, end: datetime) -> Tuple[datetime, datetime]:
         oldest = datetime.now(timezone.utc) - timedelta(days=DEFENDER_DAYS)
@@ -938,20 +1055,10 @@ class DefenderSource(Source):
 
         if start >= end:  # older than Defender keeps
             return Read()
-        # Rows that are connections, as tool.py's traffic read keeps them.
-        kql = (
-            f"{self.index}"
-            f" | where Timestamp between ({_kql_time(start)} .. {_kql_time(end)})"
-            ' | where ActionType != "ListeningConnectionCreated"'
-            " and isnotempty(RemoteIP)"
-            f"{where}"
-            f" | project {_DEFENDER_COLUMNS}"
-            f" | order by Timestamp desc | take {size}"
-        )
         try:
             rows = await asyncio.to_thread(
                 self.service.hunting_query,
-                kql,
+                kql_search(self.index, where, start, end, size),
                 DEFENDER_CALL_S,
                 f"{_iso_z(start)}/{_iso_z(end)}",
             )
@@ -966,21 +1073,7 @@ class DefenderSource(Source):
             else:
                 why = f"runHuntingQuery failed: {f'HTTP {status}' if status else exc.kind}."
             raise RuntimeError(why) from exc
-        docs = list({d["_id"]: d for d in map(defender_doc, rows[:size])}.values())
-        # A full page is the sign more remain.
-        total = len(docs) + 1 if len(rows) >= size else len(docs)
-        return Read(total=total, docs=docs)
-
-    @staticmethod
-    def _holding(fields: Sequence[str]) -> str:
-        """Rows where a column behind a rule field is present ("" for no field)."""
-        columns = dict.fromkeys(
-            c
-            for f in fields
-            if f.lower() in _DEFENDER_FIELD_OF
-            for c in DEFENDER_FIELDS[_DEFENDER_FIELD_OF[f.lower()]]
-        )
-        return " or ".join(f"isnotempty({c})" for c in columns)
+        return kql_read(rows, size)
 
     async def attack(
         self,
@@ -990,47 +1083,75 @@ class DefenderSource(Source):
         start: datetime,
         end: datetime,
     ) -> Read:
-        if ids:
-            # An id is DeviceId:ReportId:Timestamp, as defender_id writes it, or
-            # DeviceId:ReportId.
-            pairs = [i.split(":", 2)[:2] for i in ids if i.count(":") >= 1]
-            terms = " or ".join(
-                f"(DeviceId == {_kql_value(d)} and ReportId == {int(r)})"
-                for d, r in pairs
-                if r.strip().isdigit()
-            )
-            if not terms:
-                return Read()
-            found = await self._search(f" | where {terms}", start, end, MAX_ATTACK)
-            wanted = set(ids)
-            docs = [
-                d
-                for d in found.docs
-                if d["_id"] in wanted or ":".join(d["_id"].split(":", 2)[:2]) in wanted
-            ]
-            # Cut short only when the read itself was, not when the filter dropped rows.
-            total = len(docs) + 1 if found.cut_short else len(docs)
-            return Read(total=total, docs=docs)
-        if claim is None:
-            return Read()
-        terms = _defender_terms(claim)
-        if not terms:
-            return Read()
-        held = self._holding(fields)
-        return await self._search(
-            f" | where ({terms})" + (f" and ({held})" if held else ""),
-            max(start, claim.start),
-            min(end, claim.end),
-            MAX_ATTACK,
-        )
+        return await kql_attack(self._search, claim, ids, fields, start, end)
 
     async def benign(
         self, fields: Sequence[str], start: datetime, end: datetime
     ) -> Read:
-        held = self._holding(fields)
-        return await self._search(
-            f" | where {held}" if held else "", start, end, MAX_BENIGN
+        return await kql_benign(self._search, fields, start, end)
+
+
+class Skipped(Exception):
+    """The SIEM answered that it cannot read the rule (a table it lacks): the row is
+    ``skipped`` with this reason, not an error."""
+
+
+class AzureSentinelSource(Source):
+    """DeviceNetworkEvents in the Sentinel workspace, through Log Analytics. The
+    workspace keeps what its own retention keeps: no window clamp."""
+
+    siem = "azure_sentinel"
+
+    def spend(self, what: str) -> bool:
+        from core.integrations._base import search_budget
+        from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
+
+        return search_budget.spend(
+            AZURE_SENTINEL.id, self.per_hour, f"proposal-replay:{self.siem}:{what}"
         )
+
+    def refuse(
+        self,
+        logsource: Mapping[str, Any],
+        fields: Sequence[str],
+        modifiers: Sequence[str],
+    ) -> Optional[str]:
+        return kql_refusal(logsource, fields, modifiers, "Sentinel")
+
+    async def _search(
+        self, where: str, start: datetime, end: datetime, size: int
+    ) -> Read:
+        from core.integrations.azure_sentinel import logs
+
+        try:
+            rows, partial = await asyncio.to_thread(
+                logs.query,
+                self.service,
+                kql_search(self.index, where, start, end, size),
+                f"{_iso_z(start)}/{_iso_z(end)}",
+                DEFENDER_CALL_S,
+            )
+        except logs.LogsError as exc:
+            if exc.missing_table:
+                raise Skipped(str(exc)) from exc
+            # A 403 or any failure is the row's error, never zero hits.
+            raise RuntimeError(f"{exc}.") from exc
+        return kql_read(rows, size, partial)
+
+    async def attack(
+        self,
+        claim: Optional[Claim],
+        ids: Sequence[str],
+        fields: Sequence[str],
+        start: datetime,
+        end: datetime,
+    ) -> Read:
+        return await kql_attack(self._search, claim, ids, fields, start, end)
+
+    async def benign(
+        self, fields: Sequence[str], start: datetime, end: datetime
+    ) -> Read:
+        return await kql_benign(self._search, fields, start, end)
 
 
 def _defender_terms(claim: Claim) -> str:
@@ -1069,6 +1190,21 @@ def _defender_ready() -> bool:
         return False
     config = resolve(MICROSOFT_DEFENDER)
     return not missing(config, *(f.name for f in MICROSOFT_DEFENDER.fields))
+
+
+def _sentinel_ready() -> bool:
+    """azure-sentinel is enabled and has its credentials and workspace, as _defender_ready."""
+    from core.config import load_integrations_config
+    from core.integrations._base.config import missing, resolve
+    from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
+
+    integrations = load_integrations_config()
+    if not integrations["configured"]:
+        return False
+    if AZURE_SENTINEL.id not in integrations["enabled_integrations"]:
+        return False
+    config = resolve(AZURE_SENTINEL)
+    return not missing(config, *(f.name for f in AZURE_SENTINEL.fields))
 
 
 def configured_sources(
@@ -1132,6 +1268,20 @@ def configured_sources(
                 sees.DEFAULT_PER_HOUR,
             )
         )
+    # Never in Defender's place: a Sentinel copy is judged on this row alone.
+    if not _sentinel_ready():
+        skipped.append("Microsoft Sentinel: not enabled or missing its login")
+    else:
+        from core.integrations._base.config import resolve
+        from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
+
+        sources.append(
+            AzureSentinelSource(
+                resolve(AZURE_SENTINEL),
+                DEFENDER_TABLES["network_connection"],
+                sees.DEFAULT_PER_HOUR,
+            )
+        )
     return sources, skipped
 
 
@@ -1144,7 +1294,10 @@ def _plain_list(items: Sequence[str]) -> str:
 
 def siem_name(siem: str) -> str:
     """A SIEM's key as a person reads it: ``microsoft_defender`` is Microsoft Defender."""
-    return siem.replace("_", " ").title()
+    return SIEM_NAMES.get(siem) or siem.replace("_", " ").title()
+
+
+SIEM_NAMES = {"azure_sentinel": "Microsoft Sentinel"}
 
 
 async def _replay_one(
@@ -1181,6 +1334,9 @@ async def _replay_one(
             _union(attack_claims), named, fields, start, end
         )
         benign_read = await source.benign(fields, start, end)
+    except Skipped as exc:  # the SIEM cannot read it: no further search
+        out["skipped"] = str(exc)
+        return out
     except Exception as exc:  # a SIEM's own error, named on the step
         logger.warning("proposal replay: %s read failed: %s", source.siem, exc)
         out["error"] = str(exc) or type(exc).__name__
