@@ -25,9 +25,9 @@ from core.auth.permissions import (
     covered,
     permission_gate,
 )
+from core.auth.tool_principal import Claims
 from core.cases.case_access import readable
 from core.cases.case_brief import case_values
-from core.auth.tool_principal import Claims
 from core.deps import provide_approvals, provide_mcp_registry
 from core.findings.overview import alert_values
 from core.integrations.mcp.registry import MCPRegistry
@@ -61,8 +61,8 @@ from core.response.approval_service import (
     withdraw_review_answer,
 )
 from core.response.proposal_targets import check_until
-from core.run_ids import run_id_for
 from core.routing import Auth, RouterMeta
+from core.run_ids import run_id_for
 from core.storage.models import User
 
 router = APIRouter()
