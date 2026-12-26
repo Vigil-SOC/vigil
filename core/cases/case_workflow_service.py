@@ -2009,8 +2009,8 @@ class CaseWorkflowService:
             # again: its closer, time and reason stand.
             from core.response.approval_service import (
                 _end_for_close,
-                reparent_for_merge,
                 reparent_acts_for_merge,
+                reparent_for_merge,
             )
 
             # The source's asks follow its evidence rather than settle (#5107).
