@@ -456,8 +456,11 @@ def _limits(user: User, session: Session) -> session_policy.Limits:
     not end the sign-in for idleness.
     """
     held = AuthService.get_user_permissions(user.user_id, session)
+    role = session.get(Role, user.role_id)
     return session_policy.limits(
-        [name for name, on in held.items() if on], _is_service_account(user)
+        [name for name, on in held.items() if on],
+        _is_service_account(user),
+        display=bool(role and role.is_display),
     )
 
 

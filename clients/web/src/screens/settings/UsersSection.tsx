@@ -837,7 +837,12 @@ type RoleDialog =
   | { mode: 'edit'; role: Role }
   | { mode: 'view'; role: Role }
 
-const EMPTY_ROLE: RolePayload = { name: '', description: '', permissions: {} }
+const EMPTY_ROLE: RolePayload = { name: '', description: '', permissions: {}, is_display: false }
+
+/** What stops a role being a wall display: it may hold read permissions only. Mirrors users.py. */
+function displayBlockers(perms: Record<string, boolean>): string[] {
+  return Object.keys(perms).filter((k) => perms[k] && !k.endsWith('.read'))
+}
 
 function RolesCard({
   roles,
@@ -905,13 +910,13 @@ function RolesCard({
   const openCopy = (r: Role) =>
     open(
       { mode: 'create' },
-      { name: `${r.name} copy`, description: r.description, permissions: onlyKnown(r.permissions) },
+      { name: `${r.name} copy`, description: r.description, permissions: onlyKnown(r.permissions), is_display: false },
       `role:${r.role_id}`,
     )
   const openRole = (r: Role) =>
     open(
       canEdit(r) ? { mode: 'edit', role: r } : { mode: 'view', role: r },
-      { name: r.name, description: r.description, permissions: { ...r.permissions } },
+      { name: r.name, description: r.description, permissions: { ...r.permissions }, is_display: !!r.is_display },
     )
 
   const pickStart = (v: string) => {
@@ -919,8 +924,8 @@ function RolesCard({
     const [kind, id] = [v.slice(0, v.indexOf(':')), v.slice(v.indexOf(':') + 1)]
     const preset = kind === 'preset' ? meta.presets.find((p) => p.key === id) : undefined
     const role = kind === 'role' ? roles.find((r) => r.role_id === id) : undefined
-    if (preset) setForm({ name: preset.name, description: preset.description, permissions: { ...preset.permissions } })
-    else if (role) setForm({ name: `${role.name} copy`, description: role.description, permissions: onlyKnown(role.permissions) })
+    if (preset) setForm({ name: preset.name, description: preset.description, permissions: { ...preset.permissions }, is_display: false })
+    else if (role) setForm({ name: `${role.name} copy`, description: role.description, permissions: onlyKnown(role.permissions), is_display: false })
     else setForm(blankRole())
   }
 
@@ -933,9 +938,14 @@ function RolesCard({
       setDialogError('A role needs a name.')
       return
     }
+    const payload = { ...form, name: form.name.trim(), permissions: onlyKnown(form.permissions) }
+    const blockers = payload.is_display ? displayBlockers(payload.permissions) : []
+    if (blockers.length) {
+      setDialogError(`A display role may hold read permissions only. Not allowed: ${blockers.join(', ')}`)
+      return
+    }
     setSaving(true)
     setDialogError('')
-    const payload = { ...form, name: form.name.trim(), permissions: onlyKnown(form.permissions) }
     try {
       if (dialog.mode === 'edit') {
         await updateRole(dialog.role.role_id, payload)
@@ -1031,6 +1041,7 @@ function RolesCard({
                     {r.kind === 'builtin' && <span className="chip">Built-in</span>}
                     {r.reserved && <span className="chip">Directory sync</span>}
                     {!r.permissions[ENTITIES_CLEAR] && <span className="chip">Hidden identities</span>}
+                    {r.is_display && <span className="chip">Display</span>}
                     {r.kind === 'legacy' && <span className="chip sel">Review</span>}
                     {r.modified && (
                       <span className="chip sel" title={Object.keys(r.diff ?? {}).join(', ')}>
@@ -1159,6 +1170,30 @@ function RolesCard({
                   ))}
                 </div>
               ))}
+            </div>
+          </div>
+          <div>
+            <label
+              className="flex items-center gap-2 text-xs"
+              style={{ cursor: viewing ? 'default' : 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={!!form.is_display}
+                disabled={!!viewing}
+                onChange={() => setForm((f) => ({ ...f, is_display: !f.is_display }))}
+              />
+              <span>Wall display</span>
+            </label>
+            <div className="text-xs text-tx-3 mt-1">
+              A display role’s replies hide every address, internal and external. Its sign-in lasts up to 24 hours with no
+              idle sign-out: a stated exception, because a wall can’t re-authenticate when idle. MFA is still asked at
+              sign-in. Only a role holding read permissions may be marked, and no other role gets this session.
+              {form.is_display && displayBlockers(form.permissions).length > 0 && (
+                <span className="block mt-1 text-high">
+                  Not allowed on a display role: <span className="font-mono">{displayBlockers(form.permissions).join(', ')}</span>
+                </span>
+              )}
             </div>
           </div>
           {!form.permissions[ENTITIES_CLEAR] && (

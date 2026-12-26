@@ -490,12 +490,13 @@ def ioc_values(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, List[str]]]:
     return out
 
 
-def replacer(known: Iterable[Any] = ()) -> Callable[[str], bool]:
-    """Whether :func:`hide` with ``all_ips`` off would change a value, given the
+def replacer(known: Iterable[Any] = (), all_ips: bool = False) -> Callable[[str], bool]:
+    """Whether :func:`hide` with ``all_ips`` would change a value, given the
     same ``known`` values. For a handler that must leave out what the reply edge
     would rewrite (a STIX pattern turned to a pseudonym is not a pattern); the one
-    allowed call to this module from a handler."""
-    hider = _Hider(all_ips=False)
+    allowed call to this module from a handler. ``all_ips`` matches a wall
+    display, which hides every address."""
+    hider = _Hider(all_ips=all_ips)
     for extra in known:
         hider.collect(extra)
     hider.link()

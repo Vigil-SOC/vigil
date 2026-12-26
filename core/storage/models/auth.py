@@ -438,6 +438,12 @@ class Role(Base):
     # System role flag (cannot be deleted/modified)
     is_system_role: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    # A wall display (#7119): replies hide every IP, the sign-in holds up to 24 h
+    # with no idle limit. Only a role with read permissions may be marked.
+    is_display: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=utcnow, server_default=text("now()")
