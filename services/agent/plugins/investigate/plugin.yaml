@@ -275,9 +275,12 @@ guard:
   # sources alone, and anyone who can publish to a feed can shape what it says.
   # entity_facts is uncounted as entity_recall is: a fact read is context, not a source.
   # add_case_ioc is a write, so citing one can't stand in for a source.
+  # A catalog or dataset list is context, not a source: Cribl Search's dataset
+  # list binds to telemetry_search but is uncounted by its tool name.
   # read_vulnerability_record says what a CVE is, never whether this estate is safe.
   uncounted: [shell, get_finding, entity_recall, entity_facts, intel_observable, intel_indicator,
-              intel_entities, intel_relationships, add_case_ioc, read_vulnerability_record]
+              intel_entities, intel_relationships, add_case_ioc, read_vulnerability_record,
+              cribl-search_cribl_listDatasets]
   reviewer_prompt: |
     The agent wants to close this case as benign, a false positive, or a
     blocked attempt; the answer under review says which.

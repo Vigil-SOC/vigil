@@ -231,7 +231,9 @@ ACME = register_descriptor(
 
 A tool server can also be **a declared source**: `sources/<name>.md` in the
 declared directory, with a literal https `url` and `{{field}}` credentials (see
-`core/sources.py`). It needs no code and no rebuild.
+`core/sources.py`). It needs no code and no rebuild. For the Trino and Cribl
+Search servers a federated search engine sits behind, see
+[federated search](federated-search.md).
 
 So an integration's tool server is defined on its descriptor, and an
 operator's own server is a declared source.
