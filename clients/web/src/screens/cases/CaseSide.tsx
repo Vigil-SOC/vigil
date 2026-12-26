@@ -5,6 +5,7 @@ import { casesApi, notesApi, type Note } from '../../services/api'
 import { slaLevel } from '../../shared/LevelBadge'
 import { EmulationMark } from '../../shared/EmulationMark'
 import { StatePill } from '../../shared/StatePill'
+import { Pseudonym } from '../../shared/PseudonymPivot'
 import { useNoSideways } from '../../shared/useNoSideways'
 import { utcDay } from '../../shared/utc'
 import { commentCount, CommentsView, inputCls, SectionCard, TasksView, useComments, useResource, useTasks, type Resource } from './CaseSections'
@@ -52,8 +53,9 @@ function Block({ title, children, anchor }: { title: string; children: ReactNode
   )
 }
 
-function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold, anchor, onRetrySla }: {
+function Details({ caseId, linked, openedFrom, latest, workflowNames, sla, closed, fold, anchor, onRetrySla }: {
   anchor: RefObject<HTMLElement | null>
+  caseId: string
   linked: CaseLinkedFinding[]
   openedFrom: string | null
   latest: CaseInvestigationRef | null
@@ -84,7 +86,7 @@ function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold,
         <dt>Resolve by</dt>
         <dd><SlaValue sla={sla} closed={closed} onRetry={onRetrySla} /></dd>
         <dt>Entities</dt>
-        <dd>{entities.length ? <Entities values={entities} /> : '—'}</dd>
+        <dd>{entities.length ? <Entities caseId={caseId} values={entities} /> : '—'}</dd>
       </dl>
     </Block>
   )
@@ -117,10 +119,10 @@ const ENTITY_TAIL = 6
 // A pseudonym the server wrote for a role that hides identities: `HOST-LGGCQUFJ (laptop computer)`.
 const PSEUDONYM = /\b(?:USER|HOST|IP|EMAIL)-[A-Z2-7]{8}\b/
 
-function Entity({ entity }: { entity: string }) {
+function Entity({ entity, caseId }: { entity: string; caseId: string }) {
   const value = entityShown(entity)
   // A cut keeps a name's tail, which tells hosts apart; a pseudonym's tail is its attribute, so it wraps whole.
-  if (PSEUDONYM.test(value)) return <span className="side-ent wrap" title={entity}>{value}</span>
+  if (PSEUDONYM.test(value)) return <span className="side-ent wrap" title={entity}><Pseudonym value={value} caseId={caseId} /></span>
   return <CutEntity entity={entity} value={value} />
 }
 
@@ -157,7 +159,7 @@ function CutEntity({ entity, value }: { entity: string; value: string }) {
 }
 
 /** The first few entities, then "+N" for the rest (DESIGN.md §7, "Rows stay even"). One line per value, however many keys name it. */
-function Entities({ values }: { values: string[] }) {
+function Entities({ values, caseId }: { values: string[]; caseId: string }) {
   const [all, setAll] = useState(false)
   const seen = new Set<string>()
   const distinct = values.filter((value) => {
@@ -169,7 +171,7 @@ function Entities({ values }: { values: string[] }) {
   const shown = all ? distinct : distinct.slice(0, ENTITIES_SHOWN)
   return (
     <div className="side-ents">
-      {shown.map((value) => <Entity key={value} entity={value} />)}
+      {shown.map((value) => <Entity key={value} entity={value} caseId={caseId} />)}
       {distinct.length > ENTITIES_SHOWN && (
         <button type="button" className="side-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>
           {all ? 'Show fewer' : `+${distinct.length - ENTITIES_SHOWN}`}
@@ -549,7 +551,7 @@ export function CaseSide({ caseId, linked, openedFrom = null, owner, ownerStale,
   const keys = [...new Set([...recalled, ...linked.flatMap((f) => f.entity_keys)])]
   return (
     <>
-      <Details anchor={anchor} linked={linked} openedFrom={openedFrom} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onRetrySla={onRetrySla} />
+      <Details anchor={anchor} caseId={caseId} linked={linked} openedFrom={openedFrom} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onRetrySla={onRetrySla} />
       <Alerts caseId={caseId} items={linked} />
       <RelatedCases caseId={caseId} />
       <Known fold={fold} hasRun={latest !== null} keys={keys} onWritten={onWritten} />

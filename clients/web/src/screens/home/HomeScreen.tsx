@@ -407,6 +407,10 @@ function DecisionCard({
   /** A carrier mismatch: the step, with the current state, for another decision. */
   notice?: string
 }) {
+  const { can } = useAuth()
+  // Deciding is refused to a hidden-identity person, who may still read the card: no button for it.
+  const mayApprove = can('post /api/approvals/{action_id}/approve')
+  const mayReject = can('post /api/approvals/{action_id}/reject')
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
@@ -445,7 +449,7 @@ function DecisionCard({
   const containment = restricted ? null : containmentOf(item.containment)
   const recording = item.can_carry_out === false && (item.kind === 'approval' || item.kind === 'recommendation')
   const decidable = !restricted && !caseWait && !failedStep
-  const approvable = decidable && (recording || !(containment && containment.candidates.length === 0))
+  const approvable = decidable && mayApprove && (recording || !(containment && containment.candidates.length === 0))
   const ready = !busy && (recording || canApprove(containment, picked))
   const candidate = recording ? undefined : chosenCandidate(containment, picked)
   const verb = recording || item.kind !== 'checkpoint' ? 'Accept' : 'Approve'
@@ -494,7 +498,7 @@ function DecisionCard({
         ) : (
           <HoldButton label={verb} name={`${verb} ${ask.text}`} disabled={!ready} onConfirm={() => onApprove(item, false, candidate)} />
         )}
-        {!decidable ? null : rejecting ? (
+        {!decidable || !mayReject ? null : rejecting ? (
           <form
             className="home-reject"
             onSubmit={(event) => {

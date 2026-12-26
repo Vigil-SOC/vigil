@@ -32,9 +32,13 @@ Every reply the reply edge hides or refuses carries the header `X-Vigil-Identiti
 - **Search is off for them.** A search by a real value would confirm it, so free-text search is refused on routes that hide identities.
 - **Dev mode makes everyone an Admin.** With `DEV_MODE=true` every request runs as an admin, so nothing is hidden. Do not use it where hiding matters.
 
+## Triage, Needs you and the lists beside them
+
+A hidden-identity person can read Triage, Needs you and the approvals lists (`GET /api/triage`, `/api/approvals`, `/api/approvals/needs-you`, `/api/approvals/{id}`), the ATT&CK drill-down, the Timeline's range and a finding's feed links, with values as pseudonyms. A title or target that names a host is hidden by what Vigil knows from the row's alerts, its run's tool results and its case. Approving, rejecting, undoing, marking a step dealt with or answering a review stay refused, and so do a triage row's model calls and a run's coverage evidence. The people picker (`GET /api/users/people`) lists Vigil's operators by name, clear.
+
 ## Runs
 
-A hidden-identity person with `automation.read` (the Junior Analyst preset holds it; roles copied from the preset before this keep what they had, so add it to them) can open an agent run: its record, steps, results, and call, frame and replay reads, with identities hidden against the run's own tool results and the values of the case it started from. They can write a note to a run, or give a reason when they stop one they started; a pseudonym they type there is turned into the real value before the run reads it, and one that names nothing on the run (or more than one thing) refuses the text. Approving a checkpoint still needs `ai_decisions.approve`. The detection proposals a hunt led to and the approvals list stay refused to them.
+A hidden-identity person with `automation.read` (the Junior Analyst preset holds it; roles copied from the preset before this keep what they had, so add it to them) can open an agent run: its record, steps, results, and call, frame and replay reads, with identities hidden against the run's own tool results and the values of the case it started from. They can write a note to a run, or give a reason when they stop one they started; a pseudonym they type there is turned into the real value before the run reads it, and one that names nothing on the run (or more than one thing) refuses the text. Approving a checkpoint still needs `ai_decisions.approve`. The detection proposals a hunt led to stay refused to them.
 
 ## Hiding every IP
 

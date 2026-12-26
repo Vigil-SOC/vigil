@@ -44,7 +44,12 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
    values, read back as the same pseudonyms, and a save left unchanged changes nothing.
    A token naming nothing on the case, a restricted case's host included, is stored
    as typed and labelled; an alert titled with one is stored as is.
-7. A run on the open case (#7129): its ledger holds a tool result naming values no
+7. What they pivot on (#7127): a pseudonym of one user and one address, asked of the
+   open case and of its alert, lists the other case and alerts holding them and never
+   the restricted case, and no reply shows a seeded value. A pseudonym from another
+   record, a made-up one and a holder's all answer the same empty list; a restricted
+   case they can't read answers 404.
+8. A run on the open case (#7129): its ledger holds a tool result naming values no
    alert or case does. They read the run's routes (the covered walk, and its call read
    below) as pseudonyms; a directive naming a pseudonym is queued with the real
    value, one naming nothing on the run is refused, and a holder's runs unchanged.
@@ -445,9 +450,19 @@ def seed(tag: str) -> dict:
             title="restricted_ruth on rhost-secret-01 (10.66.0.9)",
             description="Only the case's readers know restricted_ruth.",
             entity_context={
-                "usernames": ["restricted_ruth"],
+                "usernames": ["restricted_ruth", "CORP\\jsmith"],
                 "hostnames": ["rhost-secret-01"],
                 "src_ips": ["10.66.0.9"],
+                "source_evidence": raw_event,
+            },
+        ),
+        # The same user and address on a second case (#7127).
+        "second": dict(
+            title="Second logon by CORP\\jsmith from 10.20.3.4",
+            description="Same account again.",
+            entity_context={
+                "usernames": ["CORP\\jsmith"],
+                "src_ips": ["10.20.3.4"],
                 "source_evidence": raw_event,
             },
         ),
@@ -475,8 +490,10 @@ def seed(tag: str) -> dict:
     cases = {
         "open": f"case-leak-{tag}-open",
         "restricted": f"case-leak-{tag}-restricted",
+        "second": f"case-leak-{tag}-second",
     }
     data.create_case(cases["open"], "Leak check: open", [ids["open"]])
+    data.create_case(cases["second"], "Leak check: second", [ids["second"]])
     data.create_case(
         cases["restricted"],
         "Leak check: restricted",
@@ -521,6 +538,23 @@ def seed(tag: str) -> dict:
                 expires_at=now + timedelta(days=1),
             )
         )
+
+    # A triage row for the open alert, and an approval on the open case: both
+    # name a seeded host in a title with no field beside it (#7128).
+    from core.response.approval_service import ActionType, ApprovalService
+    from core.storage.intake_queue import insert_intake_trigger
+
+    if insert_intake_trigger(kind="detection", finding_id=ids["open"]) is None:
+        sys.exit("::error::could not queue the triage row")
+    approval = ApprovalService().create_action(
+        ActionType.ISOLATE_HOST,
+        "Isolate WKS-0042",
+        "WKS-0042 logged on as CORP\\jsmith and reached 10.20.3.4",
+        "wks-0042",
+        "jsmith's host beaconed to fileserver01.corp.example",
+        [ids["open"]],
+        parameters={"case_id": cases["open"], "note": "adm-kowalski asked"},
+    )
 
     # A run on the open case, started by the person. Its ledger holds one tool result
     # naming two values that no alert or case does (#7129).
@@ -589,6 +623,7 @@ def seed(tag: str) -> dict:
         "internal": get_secret("AGENT_INTERNAL_TOKEN") or "",
         "findings": ids,
         "cases": cases,
+        "approval": approval.action_id,
         "run_id": run_id,
         "hide_external_was": original,  # put back after pass 2
         "display": display,
@@ -682,6 +717,7 @@ def fill(path: str, seeded: dict, param_values: bool) -> list:
     pool = {
         "finding_id": list(seeded["findings"].values()),
         "case_id": list(seeded["cases"].values()),
+        "action_id": [seeded["approval"]],
         "run_id": [seeded["run_id"]],
         "ref": ["r1"],
         "seq": ["1"],
@@ -926,6 +962,98 @@ def written(seeded: dict, session: str, errors: list) -> None:
     )
 
 
+def pivoted(seeded: dict, session: str, errors: list) -> None:
+    """The hidden person asks where a pseudonym shows up (#7127)."""
+    from core.auth.hidden_identities import token
+    from core.memory.entity_keys import entity_key
+
+    case_open, case_second = seeded["cases"]["open"], seeded["cases"]["second"]
+    case_secret = seeded["cases"]["restricted"]
+    find_open, find_second = seeded["findings"]["open"], seeded["findings"]["second"]
+    find_loose = seeded["findings"]["loose"]
+    find_secret = seeded["findings"]["restricted"]
+
+    def check(ok: bool, what: str) -> None:
+        if not ok:
+            errors.append(f"pivot: {what}")
+
+    def ask(pseudonym: str, who: str = session, **record):
+        query = "&".join(
+            f"{k}={quote(v)}" for k, v in {"pseudonym": pseudonym, **record}.items()
+        )
+        code, text = call("GET", f"/api/pivot/entity?{query}", who)
+        return code, text, (json.loads(text) if code == 200 else {})
+
+    # The display forms as they read them on the open alert.
+    code, text = call("GET", f"/api/findings/{find_open}", session)
+    shown = json.loads(text).get("entity_context", {}) if code == 200 else {}
+    jsmith = entity_key("user", "CORP\\jsmith")
+    user_tok = f"USER-{token(jsmith)}"
+    user = next((u for u in shown.get("usernames", []) if u.startswith(user_tok)), "")
+    addr = next((a for a in shown.get("src_ips", []) if "IP-" in a), "")
+    if not (user and addr):
+        errors.append(
+            f"pivot: the open alert shows no pseudonym to ask about: {shown!r}"
+        )
+        return
+
+    empty = {"cases": [], "findings": [], "has_more": False}
+    for what, pseudonym, want_case, want_find in (
+        ("user", user, {case_second}, {find_second, find_loose}),
+        ("address", addr, {case_second}, {find_second}),
+    ):
+        for record in ({"finding_id": find_open}, {"case_id": case_open}):
+            code, text, body = ask(pseudonym, **record)
+            tag = f"{what} from {next(iter(record))}"
+            check(code == 200, f"{tag}: HTTP {code} {text[:200]}")
+            check(not leaked(text), f"{tag}: shows {leaked(text)}")
+            cases = {c["case_id"] for c in body.get("cases", [])}
+            finds = {f["finding_id"] for f in body.get("findings", [])}
+            check(want_case <= cases, f"{tag}: the other case is missing: {cases}")
+            check(want_find <= finds, f"{tag}: the other alerts are missing: {finds}")
+            check(
+                case_open not in cases and find_open not in finds,
+                f"{tag}: lists the record asked about",
+            )
+            check(
+                case_secret not in text and find_secret not in text,
+                f"{tag}: names the restricted case or its alert",
+            )
+            check(body.get("has_more") is False, f"{tag}: has_more on a short list")
+
+    # A pseudonym of another record's value, a made-up one, a bare token and the
+    # same with an unreadable record: one empty answer, no oracle.
+    ruth = f"USER-{token(entity_key('user', 'restricted_ruth'))}"
+    for what, pseudonym in (
+        ("another record's", ruth),
+        ("made up", "USER-AAAAAAAA"),
+        ("a bare token", user_tok.split("-")[1]),
+        ("prose", f"seen {user} twice"),
+    ):
+        code, text, body = ask(pseudonym, finding_id=find_open)
+        check(
+            code == 200 and body == empty,
+            f"{what} pseudonym answered {code} {text[:200]}",
+        )
+    code, text = call(
+        "GET",
+        f"/api/pivot/entity?pseudonym={quote(ruth)}&case_id={case_secret}",
+        session,
+    )
+    check(code == 404 and not leaked(text), f"a restricted case answered HTTP {code}")
+    code, text = call(
+        "GET", f"/api/pivot/entity?pseudonym={quote(user)}&case_id=case-nope", session
+    )
+    check(code == 404, f"a missing case answered HTTP {code}")
+    code, _ = call("GET", f"/api/pivot/entity?pseudonym={quote(user)}", session)
+    check(code == 422, f"no record answered HTTP {code}, not 422")
+    # A holder of entities.clear reads real values: no pseudonym to ask about.
+    code, text, body = ask(user, who=seeded["holder"], finding_id=find_open)
+    check(
+        code == 200 and body == empty, f"a holder's pivot answered {code} {text[:200]}"
+    )
+
+
 def steered(seeded: dict, session: str, errors: list) -> None:
     """The person reads and steers a run on the open case (#7129). The values its
     ledger alone names are pseudonyms in every read; a directive naming one is
@@ -1149,7 +1277,7 @@ def inside(routes: list) -> int:
 
     for who, token in (("session", session), ("API token", seeded["api_token"])):
         saw_findings, saw_evidence, refused, hiding = set(), 0, 0, 0
-        saw_external = False
+        saw_external = saw_triage = saw_approval = False
         saw_new, saw_kept = set(), set()
         for route in covered:
             for path in fill(route, seeded, True):
@@ -1175,6 +1303,10 @@ def inside(routes: list) -> int:
                 if code == 200:  # the new kinds hidden, the rest left readable (#7130)
                     saw_new |= {m.group(1) for m in NEW_PSEUDONYM.finditer(text)}
                     saw_kept |= {k for k in KEPT if k in text.lower()}
+                if code == 200 and route == "/api/triage":
+                    saw_triage |= seeded["findings"]["open"] in text
+                if code == 200 and route.startswith("/api/approvals"):
+                    saw_approval |= seeded["approval"] in text
                 if code == 200:
                     saw_findings |= {
                         f for f in seeded["findings"].values() if f in text
@@ -1200,6 +1332,11 @@ def inside(routes: list) -> int:
             errors.append(
                 f"{who}: the covered walk never saw {sorted(missing)}: it proves nothing"
             )
+        for seen, what in ((saw_triage, "triage row"), (saw_approval, "approval")):
+            if not seen:
+                errors.append(
+                    f"{who}: the covered walk never saw the seeded {what}: it proves nothing"
+                )
         if not saw_evidence:
             errors.append(
                 f"{who}: no covered reply held a raw event: it proves nothing"
@@ -1272,6 +1409,9 @@ def inside(routes: list) -> int:
     before = len(errors)
     written(seeded, session, errors)
     print(f"written: {len(errors) - before} problems", flush=True)
+    before = len(errors)
+    pivoted(seeded, session, errors)
+    print(f"pivot: {len(errors) - before} problems", flush=True)
     before = len(errors)
     steered(seeded, session, errors)
     print(f"run: {len(errors) - before} problems", flush=True)
