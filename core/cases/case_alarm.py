@@ -243,7 +243,7 @@ def _send(
         principals, who = _recipients(session, case, owner)
         if opening is None:
             opening = "" if fresh else "New evidence. "
-        message = f"{opening}{alarm.get('conclusion') or INVESTIGATED}. {severity} {_NEED[who]}"
+        message = f"{opening}{alarm.get('conclusion') or INVESTIGATED}. {severity} {_NEED.get(who, "")}"
     if not principals:
         _append(session, case.case_id, "no_recipient", **(followup or {}))
         return []
@@ -560,6 +560,7 @@ def on_move(
     previous, new = _blank(previous), _blank(new)
     if alarm is None or case.status == "closed":
         return
+    alarm = dict(alarm)  # _send adds the notice ids: a changed object is saved
     holder = alarm.get("holder")
     if holder is not None and holder == previous and holder == new:
         return
