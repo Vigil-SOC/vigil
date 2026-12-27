@@ -340,8 +340,8 @@
       color: var(--tx-3);
    }
 
-   /* the input inside drops its own outline, so the box shows keyboard focus (3:1 on --bg-2) */
-   .search:has(input:focus-visible) {
+   .search:focus-within {
+      border-color: var(--ac);
       outline: 2px solid var(--ac);
       outline-offset: -1px;
    }
@@ -1811,7 +1811,9 @@
    }
 
    .chat-input:focus-within {
-      border-color: var(--accent-line);
+      border-color: var(--ac);
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
    }
 
    .chat-input textarea {
@@ -2688,8 +2690,9 @@
    }
 
    .feedback-box:focus {
-      outline: none;
-      border-color: var(--accent-line);
+      border-color: var(--ac);
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
    }
 
    .range-tabs {
@@ -2910,7 +2913,9 @@
    }
 
    .tl-date-field input:focus {
-      border-color: var(--accent-line);
+      border-color: var(--ac);
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
    }
 
    .tl-date-field input[aria-invalid='true'] {
@@ -3499,7 +3504,9 @@
    }
 
    .drop-search:focus {
-      border-color: var(--accent-line);
+      border-color: var(--ac);
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
    }
 
    .drop-empty {
@@ -3583,7 +3590,9 @@
    }
 
    .field-input:focus {
-      border-color: var(--accent-line);
+      border-color: var(--ac);
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
    }
 
    .field-input:disabled {
@@ -4517,7 +4526,11 @@
       outline: none;
    }
 
-   .cb-code:focus { border-color: var(--accent-line); }
+   .cb-code:focus {
+      border-color: var(--ac);
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
+   }
 
    .cb-result { display: flex; flex-direction: column; gap: 8px; }
    .cb-checks { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--tx1); }
@@ -8496,7 +8509,9 @@
 }
 
 .auth .ctrl input:focus {
-   border-color: var(--accent-line);
+   border-color: var(--ac);
+   outline: 2px solid var(--ac);
+   outline-offset: -1px;
    box-shadow: 0 0 0 3px var(--accent-dim);
 }
 
@@ -8836,7 +8851,11 @@
 .soc-console .sk-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .soc-console .sk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 4px; }
 .soc-console .sk-search { display: flex; align-items: center; gap: 8px; flex: 0 1 360px; min-width: 0; height: var(--size-button); box-sizing: border-box; padding: 0 10px 0 12px; border-radius: var(--radius-button); background: var(--bg1); border: 1px solid var(--ln1); color: var(--tx3); }
-.soc-console .sk-search:focus-within { border-color: var(--ac-ln); }
+.soc-console .sk-search:focus-within {
+   border-color: var(--ac);
+   outline: 2px solid var(--ac);
+   outline-offset: -1px;
+}
 .soc-console .sk-search svg { width: 15px; height: 15px; flex: none; }
 .soc-console .sk-search input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; color: var(--tx0); font-size: 13px; }
 .soc-console .sk-search input::-webkit-search-cancel-button { display: none; }

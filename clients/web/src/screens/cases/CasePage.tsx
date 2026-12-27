@@ -78,7 +78,7 @@ import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
 import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
-import { EmptyState, useOverlayFocus } from '../../shared/ui'
+import { EmptyState, useMenuKeys, useOverlayFocus } from '../../shared/ui'
 import { errorText } from '../../shared/errorText'
 import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
@@ -1612,23 +1612,24 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
   )
 }
 
-/** ⋯ menu in the head row. Same pattern as the console's More menu: closes on outside click and Escape. */
+/** ⋯ menu in the head row. Closes on outside click, Tab out, and Escape. */
 function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit?: () => void; onMerge?: () => void; onDelete?: () => void }) {
   const [open, setOpen] = useState(false)
+  const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first')
   const ref = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const close = useCallback(() => setOpen(false), [])
 
-  useEffect(() => {
-    if (!open) return
-    const onDoc = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false)
-    }
-    // capture: the drawer stops mousedown from bubbling to the document
-    document.addEventListener('mousedown', onDoc, true)
-    return () => document.removeEventListener('mousedown', onDoc, true)
-  }, [open])
-  // a layer above the drawer, so Escape closes only the menu; focus goes back to ⋯
-  useOverlayFocus(open, { onEscape: () => setOpen(false), returnTo: () => triggerRef.current })
+  useOverlayFocus({
+    open,
+    onClose: close,
+    returnFocusRef: triggerRef,
+    restoreFocus: 'escape',
+    containsTarget: (t) => Boolean(ref.current?.contains(t)),
+    label: 'case-menu',
+  })
+  const onMenuKeyDown = useMenuKeys(open, menuRef, triggerRef, close, initialFocus)
 
   const pick = (fn: () => void) => () => {
     setOpen(false)
@@ -1637,7 +1638,14 @@ function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit?: () => void; onMerge?
   }
 
   return (
-    <div className="vg-more dh-more" ref={ref}>
+    <div
+      className="vg-more dh-more"
+      ref={ref}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null
+        if (open && next && !ref.current?.contains(next)) setOpen(false)
+      }}
+    >
       <button
         type="button"
         ref={triggerRef}
@@ -1646,12 +1654,19 @@ function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit?: () => void; onMerge?
         aria-expanded={open}
         aria-label="Case actions"
         title="Case actions"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { setInitialFocus('first'); setOpen((v) => !v) }}
+        onKeyDown={(e) => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            setInitialFocus(e.key === 'ArrowUp' ? 'last' : 'first')
+            setOpen(true)
+          }
+        }}
       >
         <Icon name="more" size={15} />
       </button>
       {open && (
-        <div className="vg-more-menu dh-menu" role="menu" aria-label="Case actions">
+        <div ref={menuRef} className="vg-more-menu dh-menu" role="menu" aria-label="Case actions" onKeyDown={onMenuKeyDown}>
           {onEdit && <button type="button" role="menuitem" onClick={pick(onEdit)}><Icon name="edit" size={14} /> Edit</button>}
           {onMerge && <button type="button" role="menuitem" onClick={pick(onMerge)}><Icon name="link" size={14} /> Merge</button>}
           {onDelete && (
@@ -2638,7 +2653,13 @@ export function CasePage({
   const verdict = caseVerdict(
     [...runs]
       .sort((a, b) => (b.ref.created_at ?? '').localeCompare(a.ref.created_at ?? ''))
-      .map((one) => ({ fold: one.fold, label: runLabel(one.ref, workflowNames), phase: one.phase })),
+      // The run row's word, as the Cases list reads it; the ledger's only for a finished run whose row kept none (before 0174).
+      .map((one) => ({
+        disposition: one.ref.disposition ?? (one.ref.live ? null : one.fold?.disposition ?? null),
+        fold: one.fold,
+        label: runLabel(one.ref, workflowNames),
+        phase: one.phase,
+      })),
   )
   // A case with several runs can ask where they part ways; the brief carries every run.
   const started = howStarted(runs)

@@ -1,8 +1,8 @@
 import { useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { CasesDetail } from '../screens/cases/CasesScreen'
-import { useOverlayFocus } from '../shared/ui'
 import type { ChatSeed } from '../shared/types'
+import { useOverlayFocus } from '../shared/ui'
 import { withDrawer } from './drawerCase'
 
 /** The case page under the header. Expand opens it full page at /cases?case=, noting where it came from. */
@@ -22,25 +22,25 @@ export default function CaseDrawer({
 }) {
   const navigate = useNavigate()
   const location = useLocation()
+  const drawerRef = useRef<HTMLElement>(null)
+  const caseIdRef = useRef(caseId)
+  caseIdRef.current = caseId
 
-  const asideRef = useRef<HTMLElement>(null)
-  // Focus goes into the drawer and back to the row (or whatever opened it) when it closes.
-  useOverlayFocus(true, {
-    late: true, // after the dock's and menus' document handlers
-    onEscape: (event) => {
-      // Esc in a text field must not close the drawer and drop what was typed (same guard as the full page)
-      const target = event.target as HTMLElement | null
-      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return false
-      onClose()
-    },
-    focusIn: () => asideRef.current,
-    keepIn: () => asideRef.current,
+  useOverlayFocus({
+    open: true,
+    onClose,
+    panelRef: drawerRef,
+    restoreFocus: 'always',
+    // Esc in a text field must not close the drawer and drop what was typed (same guard as the full page)
+    allowEscape: (event) => !(event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]'),
+    fallbackFocus: () => document.querySelector<HTMLElement>(`[data-case-id="${CSS.escape(caseIdRef.current)}"]`),
+    label: 'case-drawer',
   })
 
   return (
     <div className="vg-drawer-scrim" onMouseDown={onClose}>
       <aside
-        ref={asideRef}
+        ref={drawerRef}
         tabIndex={-1}
         className="vg-case-drawer"
         role="dialog"

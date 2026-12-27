@@ -8867,7 +8867,8 @@ export interface paths {
         };
         /**
          * List Investigations
-         * @description List all investigations with optional status filter.
+         * @description A page of the investigations the caller may read, newest first, with an
+         *     optional status filter. ``total`` counts every match; ``count`` this page.
          */
         get: operations["get_api_orchestrator_investigations"];
         put?: never;
@@ -16110,6 +16111,8 @@ export interface components {
             cost_usd: number;
             /** Created At */
             created_at?: string | null;
+            /** Disposition */
+            disposition?: string | null;
             /** Grounded */
             grounded?: boolean | null;
             /** Investigation Id */
@@ -16449,6 +16452,11 @@ export interface components {
              * @default false
              */
             restricted: boolean;
+            /**
+             * Runs
+             * @default []
+             */
+            runs: components["schemas"]["CaseVerdictRun"][];
             /**
              * Sla Paused
              * @default false
@@ -17176,6 +17184,30 @@ export interface components {
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
+        };
+        /**
+         * CaseVerdictRun
+         * @description One run on a queue row, newest first: what the page needs to name it and to
+         *     work out the case verdict by the Summary's rule (#7436).
+         */
+        CaseVerdictRun: {
+            /** Created At */
+            created_at?: string | null;
+            /** Disposition */
+            disposition?: string | null;
+            /**
+             * Live
+             * @default false
+             */
+            live: boolean;
+            /** Run Id */
+            run_id: string;
+            /** Status */
+            status: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Workflow Name */
+            workflow_name?: string | null;
         };
         /**
          * CaseWatcherSchema
@@ -22594,7 +22626,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "unchecked";
+            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "alarm" | "unchecked";
             /** Part */
             part?: string | null;
             /** Reason */
@@ -22605,6 +22637,8 @@ export interface components {
             run_again_via?: string | null;
             /** Run Id */
             run_id?: string | null;
+            /** Run Ids */
+            run_ids?: string[] | null;
             /** Status */
             status?: string | null;
             /** Step */
@@ -44416,6 +44450,8 @@ export interface operations {
         parameters: {
             query?: {
                 status?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: {
                 authorization?: string | null;

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from core.agents.projections import run_id_for
 from core.auth.permissions import case_read_clause, may_read_case
 from core.cases import case_trail
-from core.cases.case_state import withheld_ref
+from core.cases.case_state import case_run_refs, run_ids, withheld_ref
 from core.exceptions import NotFoundError, RelationshipReserved
 from core.storage import case_merges as merges
 from core.storage.models import (
@@ -165,12 +165,22 @@ def case_runs(session: Session, case_id: str, withheld: bool = False) -> CaseRun
     does not move an investigation, and a deleted case's investigation has lost its
     case, so that one is found by its run row. ``withheld``: also list the runs of a
     deleted case, as ``CaseRuns.withheld``; the chat brief reads without them."""
+    return cases_runs(session, [case_id], withheld)[case_id]
+
+
+def cases_runs(
+    session: Session, case_ids: Sequence[str], withheld: bool = False
+) -> Dict[str, CaseRuns]:
+    """``case_runs`` of each case, in a fixed number of queries (a list page's)."""
     edges = merges.edges(session)
-    ids = {case_id} | merges.merged_into(edges, case_id)
+    feeds = {one: {one} | merges.merged_into(edges, one) for one in case_ids}
+    every = set().union(*feeds.values()) if feeds else set()
+    if not every:
+        return {}
     run_case = WorkflowRun.trigger_context["case_id"].astext
     investigations = (
         session.query(Investigation)
-        .filter(Investigation.case_id.in_(ids))
+        .filter(Investigation.case_id.in_(every))
         .order_by(
             Investigation.created_at.desc(), Investigation.investigation_id.desc()
         )
@@ -178,13 +188,42 @@ def case_runs(session: Session, case_id: str, withheld: bool = False) -> CaseRun
     )
     runs = (
         session.query(WorkflowRun)
-        .filter(run_case.in_(ids), WorkflowRun.deleted_at.is_(None))
+        .filter(run_case.in_(every), WorkflowRun.deleted_at.is_(None))
         .order_by(WorkflowRun.started_at.desc(), WorkflowRun.run_id.desc())
         .all()
     )
-    if len(ids) == 1:
+    merged = {one for ids in feeds.values() if len(ids) > 1 for one in ids}
+    cases = (
+        {c.case_id: c for c in session.query(Case).filter(Case.case_id.in_(merged))}
+        if merged
+        else {}
+    )
+    return {
+        case_id: _case_runs(
+            edges,
+            cases,
+            case_id,
+            [i for i in investigations if i.case_id in ids],
+            [r for r in runs if str(r.trigger_context.get("case_id")) in ids],
+            withheld,
+            len(ids) == 1,
+        )
+        for case_id, ids in feeds.items()
+    }
+
+
+def _case_runs(
+    edges: merges.Edges,
+    cases: Dict[str, Case],
+    case_id: str,
+    investigations: List[Investigation],
+    runs: List[WorkflowRun],
+    withheld: bool,
+    alone: bool,
+) -> CaseRuns:
+    """One case's runs, from rows already read for its case and those merged in."""
+    if alone:
         return CaseRuns(investigations, runs, {}, [])
-    cases = {c.case_id: c for c in session.query(Case).filter(Case.case_id.in_(ids))}
     fates: Dict[str, Optional[str]] = {}
 
     def fate(run_id, origin, started, finished) -> Optional[str]:
@@ -415,8 +454,9 @@ def review_volume_due(
 
 def list_run_facts(session: Session, run_ids: Sequence[str]) -> Dict[str, dict]:
     """What each run's report stands on, in one query: ``outcome``, ``capped``,
-    ``citation_count``, ``grounded``, and the ``workflow_version`` it ran, so an
-    investigation's ref carries its run's. A null column is left out; so is a run
+    ``citation_count``, ``grounded``, the ``workflow_version`` it ran, so an
+    investigation's ref carries its run's, and the ``disposition`` its terminal
+    said (``ending``; none before revision 0174), the word the case verdict reads. A null column is left out; so is a run
     with none.
     """
     if not run_ids:
@@ -428,13 +468,52 @@ def list_run_facts(session: Session, run_ids: Sequence[str]) -> Dict[str, dict]:
         WorkflowRun.citation_count,
         WorkflowRun.grounded,
         WorkflowRun.workflow_version,
+        WorkflowRun.ending["disposition"].astext,
     ).filter(WorkflowRun.run_id.in_(run_ids))
-    keys = ("outcome", "capped", "citation_count", "grounded", "workflow_version")
+    keys = (
+        "outcome",
+        "capped",
+        "citation_count",
+        "grounded",
+        "workflow_version",
+        "disposition",
+    )
     facts = {
         run_id: {key: value for key, value in zip(keys, values) if value is not None}
         for run_id, *values in rows
     }
     return {run_id: kept for run_id, kept in facts.items() if kept}
+
+
+# What a list row carries per run: enough for the page to name it and run caseVerdict.
+VERDICT_RUN_KEYS = (
+    "run_id",
+    "workflow_id",
+    "workflow_name",
+    "created_at",
+    "status",
+    "live",
+    "disposition",
+)
+
+
+def with_runs(session: Session, rows: List[dict]) -> List[dict]:
+    """Set ``runs`` on each case row: its runs newest first, as the case page lists
+    them, each with its own disposition word. Withheld runs are left out, as the
+    Summary leaves them. Worked out at read, never stored; a fixed number of queries
+    for the page, none per row."""
+    found = cases_runs(session, [row["case_id"] for row in rows])
+    facts = list_run_facts(
+        session,
+        [one for f in found.values() for one in run_ids(f.investigations, f.runs)],
+    )
+    for row in rows:
+        f = found.get(row["case_id"])
+        refs = case_run_refs(f.investigations, f.runs, facts=facts) if f else []
+        row["runs"] = [
+            {key: ref.get(key) for key in VERDICT_RUN_KEYS} for ref, _ in refs
+        ]
+    return rows
 
 
 def run_step_counts(session: Session, run_ids: Sequence[str]) -> Dict[str, int]:

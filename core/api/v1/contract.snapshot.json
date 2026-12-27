@@ -3331,6 +3331,17 @@
             ],
             "title": "Created At"
           },
+          "disposition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposition"
+          },
           "grounded": {
             "anyOf": [
               {
@@ -4216,6 +4227,14 @@
             "default": false,
             "title": "Restricted",
             "type": "boolean"
+          },
+          "runs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseVerdictRun"
+            },
+            "title": "Runs",
+            "type": "array"
           },
           "sla_paused": {
             "default": false,
@@ -5234,6 +5253,74 @@
           "success"
         ],
         "title": "CaseUpdateResponse",
+        "type": "object"
+      },
+      "CaseVerdictRun": {
+        "description": "One run on a queue row, newest first: what the page needs to name it and to\nwork out the case verdict by the Summary's rule (#7436).",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposition"
+          },
+          "live": {
+            "default": false,
+            "title": "Live",
+            "type": "boolean"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          },
+          "workflow_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Name"
+          }
+        },
+        "required": [
+          "run_id",
+          "status"
+        ],
+        "title": "CaseVerdictRun",
         "type": "object"
       },
       "CeilingBody": {
@@ -8802,6 +8889,7 @@
               "containment",
               "alerts",
               "keep_open",
+              "alarm",
               "unchecked"
             ],
             "title": "Kind",
@@ -8854,6 +8942,20 @@
               }
             ],
             "title": "Run Id"
+          },
+          "run_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Ids"
           },
           "status": {
             "anyOf": [

@@ -542,7 +542,9 @@
 }
 
 .chat .chat-input:focus-within {
-  border-color: var(--ac-ln);
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
 }
 
 .chat .chat-input.dragging {
@@ -767,7 +769,9 @@
 }
 
 .chat .chist-search:focus-within {
-  border-color: var(--ac-ln);
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
 }
 
 .chat .chist-search svg {
@@ -1047,6 +1051,12 @@
 
 .vg-command-bar.is-open {
   border-color: var(--ac-ln);
+}
+
+.vg-command-bar:focus-within {
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
 }
 
 .vg-command-bar.dragging {
@@ -1611,8 +1621,8 @@
   min-width: 0;
   background: var(--bg);
   box-shadow: -16px 0 40px var(--shadow);
+  outline: none;
 }
-.vg-case-drawer:focus { outline: none; } /* focused on open as the dialog itself, like .modal */
 
 /* Right-hand drawers (skill, agent) */
 .vg-side-scrim {
@@ -2921,6 +2931,13 @@ select.vg-side-input {
   background: var(--bg3);
 }
 
+.soc-console .user-pop button:focus-visible,
+.soc-console .user-pop a:focus-visible {
+  background: var(--bg3);
+  outline: 2px solid var(--ac);
+  outline-offset: -2px;
+}
+
 .soc-console .user-pop svg {
   flex-shrink: 0;
   color: var(--tx2);
@@ -3653,7 +3670,11 @@ select.vg-side-input {
 /* Revert to shadow, asked in the notification. */
 .rh-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .rh-ask input { flex: 1; min-width: 0; height: 30px; box-sizing: border-box; padding: 0 9px; border: 1px solid var(--ln2); border-radius: 7px; background: var(--bg0); color: var(--tx0); font: inherit; font-size: 12.5px; outline: none; }
-.rh-ask input:focus { border-color: var(--ac-ln); }
+.rh-ask input:focus {
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
+}
 .rh-ask-go { height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--ac); color: #0b1a26; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .rh-ask-go:disabled { opacity: .6; cursor: default; }
 .rh-ask .rh-error { flex-basis: 100%; margin: 0; }

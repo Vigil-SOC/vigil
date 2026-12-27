@@ -4399,6 +4399,7 @@ def _person_settles(
         else:
             mine = kind in (
                 cc.KEEP_OPEN,
+                cc.ALARM,
                 cc.UNCHECKED,
                 cc.CONTAINMENT,
                 cc.FAILED_STEP,
