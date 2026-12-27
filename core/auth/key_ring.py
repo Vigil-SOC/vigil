@@ -187,6 +187,7 @@ def _read(session, secret: str) -> dict[str, list[Key]]:
 
 def _snapshot(force: bool = False) -> dict[str, list[Key]]:
     global _cache, _loaded, _forced
+    refreshed = False
     with _lock:
         now = time.monotonic()
         if force and now - _forced < FORCED_REFRESH:
@@ -194,11 +195,8 @@ def _snapshot(force: bool = False) -> dict[str, list[Key]]:
         elif force:
             _forced = now
         if _cache is None or force or now - _loaded > REFRESH:
+            refreshed = True
             try:
-                try:
-                    retire_expired()
-                except Exception as exc:  # reading must not depend on a write
-                    logger.warning("key ring retirement failed: %s", exc)
                 with unit_of_work() as session:
                     _cache = _read(session, wrapping_secret())
             except KeyRingError:
@@ -210,7 +208,25 @@ def _snapshot(force: bool = False) -> dict[str, list[Key]]:
             _loaded = now
         if not _cache:
             raise KeyRingError("the key ring is empty: the API has not adopted yet")
-        return _cache
+        ring = _cache
+    if refreshed:
+        _retire_later()
+    return ring
+
+
+def _retire_later() -> None:
+    """Retire expired keys outside ``_lock``, and after the caller's transaction
+    if it holds the trail lock: the retirement's own entry waits for that lock.
+    Expired keys are never live meanwhile."""
+    from core.auth import trail_events
+
+    def retire() -> None:
+        try:
+            retire_expired()
+        except Exception as exc:  # reading must not depend on a write
+            logger.warning("key ring retirement failed: %s", exc)
+
+    trail_events._after_lock(retire)
 
 
 def forget() -> None:
