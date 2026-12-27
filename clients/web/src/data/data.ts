@@ -101,6 +101,8 @@ export interface CaseRow {
   maxCostUsd?: number | null
   budgetHealth?: string | null
   comments?: number
+  /** Values the server sent as null: a search row says "not available" rather than 0, "—" or Open. */
+  unread: { status: boolean; comments: boolean; timeLeft: boolean }
   owner: string
   /** The stored owner; '' is Unassigned. */
   ownerName: string

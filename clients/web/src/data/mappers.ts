@@ -222,6 +222,11 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     maxCostUsd: c.max_cost_usd,
     budgetHealth: c.budget_health,
     comments: c.comment_count ?? undefined,
+    unread: {
+      status: !(c.combined_state || c.status),
+      comments: c.comment_count == null,
+      timeLeft: c.sla_seconds_left == null && !c.sla_paused,
+    },
     needsYou: c.needs_you === true,
     needsReason: c.needs_you_reason || undefined,
     needsGroup: isNeedsYouGroup(c.needs_you_group) ? c.needs_you_group : undefined,

@@ -3,8 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { PeriodControl } from '../../shared/PeriodControl'
 import { utcDay, utcDayClock } from '../../shared/utc'
-import { analyticsApi, caseSearchApi, casesApi, workflowApi, type AgreementTally } from '../../services/api'
-import { mapQueueCase } from '../../data/mappers'
+import { analyticsApi, casesApi, workflowApi, type AgreementTally } from '../../services/api'
 import { CASE_EDIT_FIELDS, type CaseEditField, type CaseEditValues, type CaseRecord, type CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
 import type { ChatSeed, ConsoleScreenProps } from '../../shared/types'
@@ -52,6 +51,7 @@ import { caseConflicts, errorDetail, refusedText, OWNER_CANNOT_READ_NOTE, STALE_
 import { FeedIndicators } from './FeedIndicators'
 import { caseVerdict, wordDisplay } from './caseFold'
 import { CloseCounts } from './CloseCounts'
+import { useCaseSearch, type CaseSearch, type SearchAsk } from './useCaseSearch'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -529,16 +529,12 @@ function CasesTable({
     }
   }, [])
   const [showAdvanced, setShowAdvanced] = useState(false)
-  // Advanced search replaces the page until cleared. Results stay in API order.
-  const [results, setResults] = useState<CaseRow[] | null>(null)
+  // Advanced search replaces the page until it ends; its state is its own, whatever the list is doing.
+  const { search, start: startSearch, end: endSearch, rerun: rerunSearch } = useCaseSearch()
   const [newOpen, setNewOpen] = useState(false)
-
-  // a case changed in the drawer over this list: its search results are stale
-  useEffect(() => {
-    const clear = () => setResults(null)
-    window.addEventListener(CASES_CHANGED, clear)
-    return () => window.removeEventListener(CASES_CHANGED, clear)
-  }, [])
+  // any change to the list's controls (or Back/Forward) ends the search; a late reply is dropped
+  const controls = JSON.stringify([filters, pickedTeam])
+  useEffect(() => endSearch(), [controls, endSearch])
 
   const setFilters = (partial: Partial<CaseFilters>) =>
     onFilters(
@@ -570,9 +566,9 @@ function CasesTable({
     (filters.sla ? 1 : 0) +
     (filters.zone ? 1 : 0) +
     (filters.figure ? 1 : 0)
-  const showingSearch = results !== null
+  const showingSearch = search !== null
   // A role that hides identities filters the loaded page by a typed pseudonym; nothing is sent (#7127).
-  const display = showingSearch ? results : clear ? rows : pseudonymFilter(rows, filters.query, (c) => [c.title, c.desc])
+  const display = clear ? rows : pseudonymFilter(rows, filters.query, (c) => [c.title, c.desc])
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
   const stateKeys = [
     ...STATE_WORDS.map((o) => o.value),
@@ -718,7 +714,7 @@ function CasesTable({
               <button className="btn ghost" aria-pressed={showAdvanced} onClick={() => setShowAdvanced((v) => !v)}>
                 Advanced
               </button>
-              <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={() => { reloadPeople(); reload() }}><Icon name="refresh" /></button>
+              <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={() => { reloadPeople(); reload(); rerunSearch() }}><Icon name="refresh" /></button>
               {canCreate && <button className="btn primary" onClick={() => setNewOpen(true)}><Icon name="plus" /> New case</button>}
             </>
           }
@@ -893,7 +889,7 @@ function CasesTable({
               />
             )}
           </div>
-          {!filters.view && phase === 'ready' && (
+          {!filters.view && !showingSearch && phase === 'ready' && (
             <span className="filter-row-summary" role={filters.figure ? 'status' : undefined}>
               {filters.figure
                 ? `${total.toLocaleString()} ${total === 1 ? 'case' : 'cases'} · ${FIGURE_LABELS[filters.figure]}${figureWindow(listed, filters.period === 'dates' && (filters.since.includes('T') || filters.until.includes('T')))}`
@@ -908,20 +904,15 @@ function CasesTable({
         </div>
       </div>
       {!filters.view && filters.state === 'closed' && !showingSearch && <CloseCounts onOpen={onSelect} />}
-      {!filters.view && showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} clear={clear} />}
-      {!filters.view && results && (
-        <div className="adv-results-bar">
-          <span>Showing <b>{results.length}</b> search result{results.length === 1 ? '' : 's'}</span>
-          <button className="btn ghost" onClick={() => setResults(null)}>Clear search</button>
-        </div>
-      )}
+      {!filters.view && showAdvanced && <AdvancedSearchPanel onSearch={startSearch} onEnd={endSearch} busy={search?.phase === 'loading'} demo={openCases.demo} rows={rows} owners={owners} me={me} clear={clear} />}
+      {!filters.view && search && <SearchBar search={search} demo={openCases.demo} onEnd={endSearch} />}
       {filters.view ? (
         filters.view === 'disagreements'
           ? <Disagreements filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
           : <Containments filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
       ) : (<>
       <div className="cases-card list-scroll" data-testid="cases-scroll">
-        <div className={`cases-grid${filters.figure ? ' has-close' : ''}`} role="table" aria-label="Cases">
+        <div className={`cases-grid${filters.figure ? ' has-close' : ''}${showingSearch ? ' has-search' : ''}`} role="table" aria-label="Cases">
           <div className="cg-row cg-head" role="row">
             <span role="columnheader"><span className="sr-only">Select</span></span>
             <span role="columnheader">Case</span>
@@ -937,25 +928,28 @@ function CasesTable({
             <span role="columnheader"><span className="sr-only">Comments</span></span>
           </div>
           <div role="rowgroup">
-            {phase === 'loading' && <StateRow><EmptyState loading table compact icon="folder" title="Loading cases…" /></StateRow>}
-            {phase === 'error' && (
+            {search && <SearchStates search={search} demo={openCases.demo} onRetry={rerunSearch} onEnd={endSearch} />}
+            {!search && phase === 'loading' && <StateRow><EmptyState loading table compact icon="folder" title="Loading cases…" /></StateRow>}
+            {!search && phase === 'error' && (
               <StateRow>
                 <EmptyState error table icon="alert" title="Couldn’t load cases" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
               </StateRow>
             )}
-            {phase === 'ready' && display.length === 0 && (
+            {!search && phase === 'ready' && display.length === 0 && (
               <StateRow>
                 <EmptyState
                   table
-                  icon={showingSearch || activeFilters || filters.query ? 'filter' : 'folder'}
-                  title={showingSearch ? 'No cases match this search' : activeFilters || filters.query ? 'No cases match these filters' : 'No cases yet'}
-                  body={showingSearch || activeFilters || filters.query ? 'Clear the search and filters to return to the open queue.' : 'Create a case manually or link findings from the dashboard to start an investigation record.'}
-                  primary={showingSearch || activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { setResults(null); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }, pickedTeam) }, icon: 'close' } : canCreate ? { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' } : undefined}
+                  icon={activeFilters || filters.query ? 'filter' : 'folder'}
+                  title={activeFilters || filters.query ? 'No cases match these filters' : 'No cases yet'}
+                  body={activeFilters || filters.query ? 'Clear the search and filters to return to the open queue.' : 'Create a case manually or link findings from the dashboard to start an investigation record.'}
+                  primary={activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { endSearch(); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }, pickedTeam) }, icon: 'close' } : canCreate ? { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' } : undefined}
                 />
               </StateRow>
             )}
-            {phase === 'ready' &&
-              display.map((c) => {
+            {(search ? search.phase === 'results' : phase === 'ready') &&
+              (search ? search.rows : display).map((c, i) => {
+                const na = search ? c.unread : undefined // a search row says so for what it could not read
+                const why = search?.matchedOn[i] ?? []
                 return (
                   <div
                     key={c.id}
@@ -972,6 +966,7 @@ function CasesTable({
                     <span role="cell" className="cg-id" title={c.id}>{c.id}</span>
                     <span role="cell" className="cg-what" title={[c.needsGroup && needsYouGroupWord(c.needsGroup), c.needsReason || c.desc || c.title].filter(Boolean).join(' · ')}>
                       <span className="cg-title">{c.title}</span>
+                      {why.length > 0 && <span className="cg-match">{why.map((w) => MATCHED_ON[w] ?? `Matched: ${w}`).join(' · ')}</span>}
                       {(c.needsGroup || c.needsReason) && (
                         <span className="cg-why">
                           {c.needsGroup && <NeedsYouGroup group={c.needsGroup} />}
@@ -988,11 +983,13 @@ function CasesTable({
                     <span role="cell" className="cg-kind col-low" title={kindName(c)}>{kindName(c)}</span>
                     <span role="cell"><SeverityMark level={c.prio} /></span>
                     <span role="cell">
-                      <StatePill
-                        state={c.status}
-                        needs={c.needsYou}
-                        label={!c.needsYou && agentWorking(c.status) ? 'Agent working' : undefined}
-                      />
+                      {na?.status ? <NotAvailable /> : (
+                        <StatePill
+                          state={c.status}
+                          needs={c.needsYou}
+                          label={!c.needsYou && agentWorking(c.status) ? 'Agent working' : undefined}
+                        />
+                      )}
                     </span>
                     <span role="cell" className="cg-team" title={c.teamName || undefined}>{c.teamName || '—'}</span>
                     {!filters.figure && (
@@ -1011,8 +1008,8 @@ function CasesTable({
                           </span>
                         </span>
                         <span role="cell" className="cg-time col-low">
-                          <span>{c.timeLeft}</span>
-                          {!c.slaPaused && c.timeLeft !== '—' && <LevelBadge level={slaLevel(c.slaHealth)} variant="pill" />}
+                          {na?.timeLeft ? <NotAvailable /> : <span>{c.timeLeft}</span>}
+                          {!na?.timeLeft && !c.slaPaused && c.timeLeft !== '—' && <LevelBadge level={slaLevel(c.slaHealth)} variant="pill" />}
                         </span>
                       </>
                     )}
@@ -1033,7 +1030,7 @@ function CasesTable({
                     )}
                     <span role="cell" className={`cg-comments${c.comments ? '' : ' none'}`}>
                       <Icon name="comment" size={13} />
-                      {c.comments ?? 0}
+                      {na?.comments ? <NotAvailable /> : c.comments ?? 0}
                     </span>
                   </div>
                 )
@@ -1132,8 +1129,94 @@ function DeleteCaseDialog({
   )
 }
 
-function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
-  onResults: (r: CaseRow[] | null) => void
+/** Why a result matched, when the text is not in its title or ID. */
+const MATCHED_ON: Record<string, string> = {
+  description: 'Matched in the description',
+  indicator: 'Matched an indicator on the case',
+  alert: 'Matched in a linked alert',
+}
+
+function NotAvailable() {
+  return <span className="cg-na" title="The server did not send this value">not available</span>
+}
+
+/** The states a search covered, from what the panel sent: its picked status, else every state. */
+const statesCovered = (status: CaseSearch['status']) => (status === 'open' ? 'the open states' : status === 'closed' ? 'the closed state' : 'any state')
+/** An indicator search needs 3 characters; the server says so, and a short text says it before the reply. */
+const indicatorsSkipped = (s: CaseSearch) => s.indicatorsSearched === false || (s.indicatorsSearched === null && s.text.trim().length > 0 && s.text.trim().length < 3)
+const restrictedNote = (n: number) => `${n.toLocaleString()} restricted not counted (any team or state)`
+
+/** The line above the results: the only count on screen for them. */
+function SearchBar({ search, demo, onEnd }: { search: CaseSearch; demo: boolean; onEnd: () => void }) {
+  const done = search.phase === 'results'
+  // in demo mode an empty result is not "no match": the sample cases were never read
+  const sample = demo && done && search.total === 0
+  const shown = search.rows.length
+  return (
+    <div className="adv-results-bar" role="status">
+      <span>
+        {search.phase === 'loading' && 'Searching…'}
+        {search.phase === 'failed' && <b>The search failed</b>}
+        {done && search.total === 0 && (sample ? 'Sample cases were not searched' : <>No case found in {statesCovered(search.status)}</>)}
+        {done && search.total > 0 && (
+          <>
+            Found <b>{search.total.toLocaleString()}</b> {search.total === 1 ? 'case' : 'cases'} in {statesCovered(search.status)}
+            {shown < search.total && <> · Showing the first <b>{shown.toLocaleString()}</b> of <b>{search.total.toLocaleString()}</b></>}
+          </>
+        )}
+        {done && !sample && search.restricted > 0 && ` · ${restrictedNote(search.restricted)}`}
+        {search.refreshing && ' · Updating…'}
+        {done && (
+          <span className="adv-results-note">
+            The search box and filters above don’t apply to these results.
+            {search.status && ' The status is chosen by the case’s own status, which a row can show differently while an agent is working.'}
+            {indicatorsSkipped(search) && ' Indicators weren’t searched: the text is under 3 characters, and indicators need 3 or more.'}
+          </span>
+        )}
+      </span>
+      <button className="btn ghost" onClick={onEnd}>Clear search</button>
+    </div>
+  )
+}
+
+/** The search's loading, failed and no-match rows, whatever the list behind it is doing. */
+function SearchStates({ search, demo, onRetry, onEnd }: { search: CaseSearch; demo: boolean; onRetry: () => void; onEnd: () => void }) {
+  if (search.phase === 'loading') return <StateRow><EmptyState loading table compact icon="search" title="Searching cases…" /></StateRow>
+  if (search.phase === 'failed') {
+    return (
+      <StateRow>
+        <EmptyState error table icon="alert" title="The search failed" body={`${search.error}. This isn’t “no match”: nothing was found or ruled out.`} primary={{ label: 'Retry', onClick: onRetry, icon: 'refresh' }} secondary={{ label: 'Clear search', onClick: onEnd }} />
+      </StateRow>
+    )
+  }
+  if (search.rows.length > 0) return null
+  const indicators = !indicatorsSkipped(search)
+  return (
+    <StateRow>
+      <EmptyState
+        table
+        icon="filter"
+        title={demo ? 'Advanced search doesn’t cover the sample cases' : 'No case matches this search'}
+        body={demo
+          ? 'The list is showing sample cases. Advanced search reads only stored cases, so this isn’t “no match”.'
+          : <>
+              Searched {search.text.trim() ? <>title, description, case ID{indicators && ' and indicators'}</> : 'the fields you set'} in {statesCovered(search.status)}.
+              {!indicators && ' Indicators weren’t searched: the text is under 3 characters, and indicators need 3 or more.'}
+              {' '}Alerts that aren’t in a case weren’t searched.
+              {search.restricted > 0 && ` ${restrictedNote(search.restricted)}.`}
+            </>}
+        primary={{ label: 'Clear search', onClick: onEnd, icon: 'close' }}
+      />
+    </StateRow>
+  )
+}
+
+function AdvancedSearchPanel({ onSearch, onEnd, busy, demo, rows, owners, me, clear }: {
+  onSearch: (ask: SearchAsk) => void
+  onEnd: () => void
+  busy: boolean
+  /** the list shows sample cases, which this search does not read */
+  demo: boolean
   rows: CaseRow[]
   owners: { owners: CaseOwner[]; failed: boolean }
   me: string
@@ -1147,8 +1230,6 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
   const [tags, setTags] = useState('')
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
   const [sugOpen, setSugOpen] = useState(false)
 
   // typeahead suggestions drawn from loaded case titles/ids matching the query
@@ -1168,7 +1249,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
     return out
   }, [rows, query])
 
-  const run = async () => {
+  const run = () => {
     const filters: Partial<Schema<'SearchRequest'>> = {}
     if (query.trim()) filters.query_text = query.trim()
     if (priority) filters.priority = [priority]
@@ -1180,26 +1261,13 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
     if (tagList.length) filters.tags = tagList
     if (start) filters.created_after = start
     if (end) filters.created_before = `${end}T23:59:59`
-    if (Object.keys(filters).length === 0) {
-      onResults(null)
-      return
-    }
-    setBusy(true)
-    setErr('')
-    try {
-      const res = await caseSearchApi.search({ ...filters, unassigned: filters.unassigned ?? false, wide: false, limit: 50, offset: 0 })
-      onResults(res.data.results.map((c) => mapQueueCase(c)))
-    } catch (e) {
-      setErr(errorDetail(e, 'Search failed'))
-    } finally {
-      setBusy(false)
-    }
+    if (Object.keys(filters).length === 0) return onEnd()
+    onSearch({ body: { ...filters, unassigned: filters.unassigned ?? false, wide: true, limit: 50, offset: 0 }, text: query.trim(), status: status === 'open' || status === 'closed' ? status : '' })
   }
 
   const reset = () => {
     setQuery(''); setPriority(''); setStatus(''); setAssignee(''); setTags(''); setStart(''); setEnd('')
-    setErr('')
-    onResults(null)
+    onEnd()
   }
 
   const onKey = (e: KeyboardEvent) => {
@@ -1272,7 +1340,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
         <input className={inputCls} type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
       </label>
       <div className="af-actions">
-        {err && <span className="muted" style={{ color: 'var(--crit)' }}>{err}</span>}
+        {demo && <span className="muted">Advanced search doesn’t cover the sample cases this list shows.</span>}
         <span style={{ flex: 1 }} />
         <button className="btn ghost" onClick={reset}>Clear</button>
         <button className="btn primary" onClick={run} disabled={busy}>{busy ? 'Searching…' : 'Search'}</button>
