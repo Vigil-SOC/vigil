@@ -26,7 +26,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.integrations import bindings
 from core.response.approval_service import (
@@ -1435,10 +1435,15 @@ def _lift(original: PendingAction, offered: set) -> Any:
 
 
 async def undo(
-    action_id: str, claims, registry, reason: Optional[str] = None
+    action_id: str,
+    claims,
+    registry,
+    reason: Optional[str] = None,
+    before: Optional[Callable[[Any], None]] = None,
 ) -> PendingAction:
     """Release, enable or unblock what ``action_id`` contained, as ``claims``' person: the
     approved undo row, run at once (held when stopped), with their ``reason``.
+    ``before(session)`` runs in the row's transaction, once nothing refuses it.
     Raises ``NotUndoable``."""
     registry = await live_registry(registry)
     offered = set(registry.get_tool_names())
@@ -1450,6 +1455,7 @@ async def undo(
         claims.username,
         person,
         reason,
+        before,
     )
     if row.held:
         return row

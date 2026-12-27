@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { approvalsApi, type NeedsYouItem } from '../services/api'
 import { errorText } from './errorText'
+import { ReopenAnswer } from './ReopenAnswer'
 
 /** A containment released outside Vigil: Contain it again (proposes it, through every gate a proposal meets)
- *  and Leave it released, which needs a reason kept with your name (#7014). Only people who may decide see them. */
+ *  and Leave it released, which needs a reason kept with your name (#7014). Only people who may decide see them.
+ *  On a closed case either one asks once for the reason that reopens it (#7353). */
 export function ReleasedOutsideControls({
   item,
   variant,
@@ -18,6 +20,8 @@ export function ReleasedOutsideControls({
   const { can } = useAuth()
   const [busy, setBusy] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  // a closed case: which answer is asking for the reopen's reason
+  const [reopening, setReopening] = useState<'again' | 'leave' | null>(null)
   const [why, setWhy] = useState('')
   const [said, setSaid] = useState('')
   const home = variant === 'home'
@@ -26,9 +30,6 @@ export function ReleasedOutsideControls({
   const noteClass = home ? 'home-card-note' : 'needs-blocked'
   const id = item.source_id
 
-  if (item.closed_case) {
-    return <p className={noteClass}>Its case is closed: answering there comes later.</p>
-  }
   // the answers go to routes a hidden-identity person is refused: not offered
   if (!item.can_decide || !can('post /api/approvals/{action_id}/released-outside')) return null
 
@@ -45,17 +46,35 @@ export function ReleasedOutsideControls({
       setBusy(false)
     }
   }
-  const again = async () => {
-    await approvalsApi.outside(id, 'contain_again')
+  const closed = item.closed_case
+  const again = async (reason?: string, caseId?: string) => {
+    await approvalsApi.outside(id, 'contain_again', reason, caseId)
+    setReopening(null)
     return 'Proposed: it waits for approval like any proposal'
   }
-  const leave = async () => {
-    const res = await approvalsApi.outside(id, 'leave_released', why.trim())
+  const leave = async (reason = why.trim(), caseId?: string) => {
+    const res = await approvalsApi.outside(id, 'leave_released', reason, caseId)
     setLeaving(false)
+    setReopening(null)
     setWhy('')
     const { answer, recorded } = res.data
     // Someone answered first: theirs stands, and this person is told what it was.
     if (!recorded) return `Already left released by ${answer.by}: ${answer.why}`
+  }
+
+  if (closed && reopening) {
+    return (
+      <>
+        <ReopenAnswer
+          cases={item.case_ids ?? []}
+          busy={busy}
+          label={reopening === 'again' ? 'Reopen and contain it again' : 'Reopen and leave it released'}
+          onCancel={() => setReopening(null)}
+          onSubmit={(reason, caseId) => void run(reopening === 'again' ? () => again(reason, caseId) : () => leave(reason, caseId))}
+        />
+        {said && <span className={noteClass} role="status">{said}</span>}
+      </>
+    )
   }
 
   return (
@@ -63,11 +82,15 @@ export function ReleasedOutsideControls({
       {item.proposed_again_id ? (
         <span className={noteClass}>Proposed to contain it again: waiting for approval.</span>
       ) : (
-        <button type="button" className={`${button} primary`} disabled={busy} onClick={() => void run(again)}>
+        <button type="button" className={`${button} primary`} disabled={busy} onClick={() => (closed ? setReopening('again') : void run(() => again()))}>
           Contain it again
         </button>
       )}
-      {leaving ? (
+      {closed ? (
+        <button type="button" className={`${button} ${quiet}`} disabled={busy} onClick={() => setReopening('leave')}>
+          Leave it released
+        </button>
+      ) : leaving ? (
         <form
           className={home ? 'home-reject' : 'needs-reject'}
           onSubmit={(event) => {

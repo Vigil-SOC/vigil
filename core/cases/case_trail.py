@@ -78,6 +78,8 @@ SETTLE = "approval.settle"
 # An ask nobody answered ended without a decision: expiry, a merge, a reopen that
 # leaves it so (#6482).
 NOT_TAKEN = "approval.not_taken"
+# A reopen returned an ask a close had settled to pending: one entry per step (#7353).
+ASKED_AGAIN = "approval.asked_again"
 # The case row and its journal (#3403)
 CREATE = "case.create"
 STATUS = "case.status"

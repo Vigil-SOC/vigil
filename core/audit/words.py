@@ -1239,6 +1239,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "approval.interrupted": "Found an action had no recorded answer; ran it again",
     "approval.settle": _settle,
     "approval.not_taken": "Marked an unanswered action not taken",
+    "approval.asked_again": "Asked an action again on a reopen",
     "approval.request": lambda p: "Asked for approval"
     + (f" of {_word(p['action_type'])}" if p.get("action_type") else ""),
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,
