@@ -621,8 +621,11 @@ def _entities(source: Mapping[str, Any], language: str) -> Dict[str, List[str]]:
             value = next((source[f] for f in names if source.get(f)), None)
         else:
             value = get(*path)
-        if isinstance(value, (str, int)):
-            out[key] = [str(value)]
+        # A multivalue field arrives as a list: keep each usable value (#7441).
+        values = value if isinstance(value, (list, tuple)) else [value]
+        kept = [str(v) for v in values if isinstance(v, (str, int)) and v != ""]
+        if kept:
+            out[key] = kept
     return out
 
 
