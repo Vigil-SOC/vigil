@@ -756,6 +756,8 @@ def get_cases(
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
         with_handoff(session, cases, now)
+        # Each row's runs and their words, for the row's verdict (#7436).
+        case_records_service.with_runs(session, cases)
         if listed:
             found = close_details(session, [c["case_id"] for c in cases])
             for c in cases:

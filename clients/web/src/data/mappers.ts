@@ -146,6 +146,7 @@ interface QueueCase {
   outcome?: string | null
   permitted_by?: string | null
   closed_by_run?: boolean | null
+  runs?: Schema<'CaseVerdictRun'>[] | null
 }
 
 function formatSpan(seconds?: number | null): string {
@@ -228,6 +229,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     closedAs: c.outcome || c.closure_category,
     permittedBy: c.permitted_by,
     closedByRun: c.closed_by_run === true,
+    runs: c.runs ?? undefined,
   }
 }
 

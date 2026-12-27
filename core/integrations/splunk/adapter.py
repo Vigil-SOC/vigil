@@ -188,18 +188,24 @@ def _splunk_event_to_finding(
         "hostnames": [],
         "usernames": [],
     }
-    for f in ("src_ip", "src", "source_ip"):
-        if event.get(f):
-            entity_context["src_ips"].append(event[f])
-    for f in ("dest_ip", "dest", "destination_ip"):
-        if event.get(f):
-            entity_context["dest_ips"].append(event[f])
-    for f in ("host", "hostname", "src_host", "dest_host"):
-        if event.get(f):
-            entity_context["hostnames"].append(event[f])
-    for f in ("user", "username", "src_user"):
-        if event.get(f):
-            entity_context["usernames"].append(event[f])
+
+    def add(key: str, value: Any) -> None:
+        # Splunk returns a multivalue field as a (possibly nested) list: take
+        # each value, once, so case matching sees every address (#7441).
+        if isinstance(value, (list, tuple)):
+            for v in value:
+                add(key, v)
+        elif value and value not in entity_context[key]:
+            entity_context[key].append(value)
+
+    for key, fields in (
+        ("src_ips", ("src_ip", "src", "source_ip")),
+        ("dest_ips", ("dest_ip", "dest", "destination_ip")),
+        ("hostnames", ("host", "hostname", "src_host", "dest_host")),
+        ("usernames", ("user", "username", "src_user")),
+    ):
+        for f in fields:
+            add(key, event.get(f))
 
     return {
         "finding_id": finding_id,

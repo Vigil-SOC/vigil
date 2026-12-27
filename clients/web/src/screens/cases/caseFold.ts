@@ -1242,7 +1242,10 @@ export function strongestRows(fold: RunFold | null): StrongRow[] {
 
 /** One run as the case verdict reads it. */
 export interface VerdictRun {
-  fold: RunFold | null
+  /** The run's own disposition word; null when it said none. */
+  disposition: string | null
+  /** The run's read, where one is loaded (the Summary): only "Do now" reads it. */
+  fold?: RunFold | null
   /** The run's title, as the page's headings write it. */
   label: string
   phase: Phase
@@ -1272,10 +1275,10 @@ const OBJECTIONS = ['malicious', 'suspicious', 'blocked_attempt', 'needs_review'
  */
 export function caseVerdict(runs: VerdictRun[]): CaseVerdict | null {
   if (runs.some((run) => run.phase === 'loading')) return null
-  const spoke = runs.flatMap((run) => (run.fold?.disposition ? [{ label: run.label, word: run.fold.disposition, fold: run.fold }] : []))
+  const spoke = runs.flatMap((run) => (run.disposition ? [{ label: run.label, word: run.disposition, fold: run.fold ?? null }] : []))
   const newest = spoke[0]
   if (!newest) return null
-  const doNow = (fold: RunFold) => (fold.kind === 'lead' ? fold.nextSteps : [])
+  const doNow = (fold: RunFold | null) => (fold?.kind === 'lead' ? fold.nextSteps : [])
   if (!DISMISSALS.includes(newest.word)) {
     const lead = ALARMS.map((word) => spoke.find((one) => one.word === word)).find(Boolean) ?? newest
     return { word: lead.word, basis: null, doNow: doNow(lead.fold) }

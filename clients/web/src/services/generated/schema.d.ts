@@ -1024,6 +1024,9 @@ export interface paths {
          *     it was: a failed step still reads failed. The first answer stands: a second
          *     one is not recorded and returns the first, with ``recorded`` false. Only a
          *     person signed in to the console answers; an agent or MCP client reads the item.
+         *     When every case it is on is closed, the answer reopens one (``reopen_case_id``
+         *     when there are several) in the same request, through the one reopen path, with
+         *     the same reason; a refused answer leaves the case closed (#7353).
          */
         post: operations["post_api_approvals_action_id_dealt-with"];
         delete?: never;
@@ -1072,7 +1075,9 @@ export interface paths {
          *     item and leaves the act no longer in force. ``contain_again`` proposes the same act
          *     on the same target as the person's own ask: it waits for approval like any
          *     proposal, and the item ends when the target is contained again. Only a person
-         *     signed in to the console answers.
+         *     signed in to the console answers. On a closed case either answer needs a reason
+         *     and reopens a case first (``reopen_case_id`` when its cases are several) with it,
+         *     in the same request (#7353).
          */
         post: operations["post_api_approvals_action_id_released-outside"];
         delete?: never;
@@ -1097,7 +1102,8 @@ export interface paths {
          *     it through the undo path. A reason is required and kept, with who and when and the
          *     date it replaced, beside every earlier answer. The first answer to a review stands:
          *     a second returns it with ``answered`` false and changes nothing. 409 when the
-         *     containment is not waiting on this review or its case is closed.
+         *     containment is not waiting on this review. On a closed case the answer reopens a case first (``reopen_case_id`` when its
+         *     cases are several) with the same reason, in the same request (#7353).
          */
         post: operations["post_api_approvals_action_id_review"];
         delete?: never;
@@ -8867,7 +8873,8 @@ export interface paths {
         };
         /**
          * List Investigations
-         * @description List all investigations with optional status filter.
+         * @description A page of the investigations the caller may read, newest first, with an
+         *     optional status filter. ``total`` counts every match; ``count`` this page.
          */
         get: operations["get_api_orchestrator_investigations"];
         put?: never;
@@ -11851,6 +11858,9 @@ export interface paths {
          *     it was: a failed step still reads failed. The first answer stands: a second
          *     one is not recorded and returns the first, with ``recorded`` false. Only a
          *     person signed in to the console answers; an agent or MCP client reads the item.
+         *     When every case it is on is closed, the answer reopens one (``reopen_case_id``
+         *     when there are several) in the same request, through the one reopen path, with
+         *     the same reason; a refused answer leaves the case closed (#7353).
          */
         post: operations["post_api_v1_approvals_action_id_dealt-with"];
         delete?: never;
@@ -11899,7 +11909,9 @@ export interface paths {
          *     item and leaves the act no longer in force. ``contain_again`` proposes the same act
          *     on the same target as the person's own ask: it waits for approval like any
          *     proposal, and the item ends when the target is contained again. Only a person
-         *     signed in to the console answers.
+         *     signed in to the console answers. On a closed case either answer needs a reason
+         *     and reopens a case first (``reopen_case_id`` when its cases are several) with it,
+         *     in the same request (#7353).
          */
         post: operations["post_api_v1_approvals_action_id_released-outside"];
         delete?: never;
@@ -11924,7 +11936,8 @@ export interface paths {
          *     it through the undo path. A reason is required and kept, with who and when and the
          *     date it replaced, beside every earlier answer. The first answer to a review stands:
          *     a second returns it with ``answered`` false and changes nothing. 409 when the
-         *     containment is not waiting on this review or its case is closed.
+         *     containment is not waiting on this review. On a closed case the answer reopens a case first (``reopen_case_id`` when its
+         *     cases are several) with the same reason, in the same request (#7353).
          */
         post: operations["post_api_v1_approvals_action_id_review"];
         delete?: never;
@@ -14724,6 +14737,12 @@ export interface components {
              */
             interrupted: boolean;
             /**
+             * Read Back
+             * @description The tool can be asked whether the attempt with no recorded answer took effect, by the vendor ID it was sent with.
+             * @default false
+             */
+            read_back: boolean;
+            /**
              * Set Going At
              * @description The latest of its start, its release from a stop and its approval.
              */
@@ -14831,6 +14850,16 @@ export interface components {
              * @default false
              */
             record_only: boolean;
+            /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.
+             */
+            reopen_case_id?: string | null;
+            /**
+             * Reopen Reason
+             * @description A person in the console running a step again on a closed case: why. The case is reopened with it first. Left out, the call is as it was: it works on the closed case and is marked as coming after the close.
+             */
+            reopen_reason?: string | null;
         };
         /**
          * AuditEntry
@@ -16110,6 +16139,8 @@ export interface components {
             cost_usd: number;
             /** Created At */
             created_at?: string | null;
+            /** Disposition */
+            disposition?: string | null;
             /** Grounded */
             grounded?: boolean | null;
             /** Investigation Id */
@@ -16449,6 +16480,11 @@ export interface components {
              * @default false
              */
             restricted: boolean;
+            /**
+             * Runs
+             * @default []
+             */
+            runs: components["schemas"]["CaseVerdictRun"][];
             /**
              * Sla Paused
              * @default false
@@ -17176,6 +17212,30 @@ export interface components {
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
+        };
+        /**
+         * CaseVerdictRun
+         * @description One run on a queue row, newest first: what the page needs to name it and to
+         *     work out the case verdict by the Summary's rule (#7436).
+         */
+        CaseVerdictRun: {
+            /** Created At */
+            created_at?: string | null;
+            /** Disposition */
+            disposition?: string | null;
+            /**
+             * Live
+             * @default false
+             */
+            live: boolean;
+            /** Run Id */
+            run_id: string;
+            /** Status */
+            status: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Workflow Name */
+            workflow_name?: string | null;
         };
         /**
          * CaseWatcherSchema
@@ -18655,8 +18715,13 @@ export interface components {
         /** DealtWithRequest */
         DealtWithRequest: {
             /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.
+             */
+            reopen_case_id?: string | null;
+            /**
              * Why
-             * @description Why the step is dealt with. Required, and kept with who and when.
+             * @description Why the step is dealt with. Required, and kept with who and when. On a closed case it is also the reopen's reason.
              */
             why: string;
         };
@@ -22203,7 +22268,7 @@ export interface components {
             approver: string;
             /**
              * Can Answer
-             * @description The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.
+             * @description The caller may answer it now: they hold the approve permission and demo mode is off.
              * @default false
              */
             can_answer: boolean;
@@ -22211,7 +22276,7 @@ export interface components {
             carried_out_at?: string | null;
             /**
              * Case Closed
-             * @description Every case it is on is closed: answering there comes later.
+             * @description Every case it is on is closed: an answer reopens one first, with its reason.
              */
             case_closed: boolean;
             /**
@@ -22276,7 +22341,7 @@ export interface components {
             can_carry_out?: boolean | null;
             /**
              * Can Decide
-             * @description failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.
+             * @description failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person).
              */
             can_decide?: boolean | null;
             /**
@@ -22308,7 +22373,7 @@ export interface components {
             checkpoint_id?: string | null;
             /**
              * Closed Case
-             * @description failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.
+             * @description failed_step or released_outside: every case it is on is closed: an answer reopens one first, with the answer's reason.
              * @default false
              */
             closed_case: boolean;
@@ -22594,7 +22659,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "unchecked";
+            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "alarm" | "unchecked";
             /** Part */
             part?: string | null;
             /** Reason */
@@ -22605,6 +22670,8 @@ export interface components {
             run_again_via?: string | null;
             /** Run Id */
             run_id?: string | null;
+            /** Run Ids */
+            run_ids?: string[] | null;
             /** Status */
             status?: string | null;
             /** Step */
@@ -23043,8 +23110,13 @@ export interface components {
              */
             answer: "leave_released" | "contain_again";
             /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.
+             */
+            reopen_case_id?: string | null;
+            /**
              * Why
-             * @description Kept with who and when. Required for leave_released.
+             * @description Kept with who and when. Required for leave_released, and for either answer on a closed case, where it is also the reopen's reason.
              * @default
              */
             why: string;
@@ -24492,9 +24564,14 @@ export interface components {
             date?: string | null;
             /**
              * Reason
-             * @description Why. Required.
+             * @description Why. Required; on a closed case it is also the reopen's reason.
              */
             reason: string;
+            /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.
+             */
+            reopen_case_id?: string | null;
             /**
              * Review At
              * @description The review being answered: the item's `review_at`, as shown.
@@ -27679,6 +27756,16 @@ export interface components {
              * @description Why the containment is being undone. Later runs read it in an analyst note once the tool confirms the undo, on targets Vigil keeps notes on (not a network, or a tool block for every caller).
              */
             reason?: string | null;
+            /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.
+             */
+            reopen_case_id?: string | null;
+            /**
+             * Reopen Reason
+             * @description A person in the console releasing on a closed case: why. The case is reopened with it first. Left out, the call is as it was: it works on the closed case and is marked as coming after the close.
+             */
+            reopen_reason?: string | null;
         };
         /**
          * UnknownModule
@@ -30440,21 +30527,19 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not a step waiting on a person, or its case is closed. */
+            /** @description Not a step waiting on a person. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No reason, or which closed case to reopen was not said. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -30528,21 +30613,19 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits. */
+            /** @description Not a released-outside item waiting on a person, or a proposal to contain it again already waits. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No reason, or which closed case to reopen was not said. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -44416,6 +44499,8 @@ export interface operations {
         parameters: {
             query?: {
                 status?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: {
                 authorization?: string | null;
@@ -49865,21 +49950,19 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not a step waiting on a person, or its case is closed. */
+            /** @description Not a step waiting on a person. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No reason, or which closed case to reopen was not said. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -49953,21 +50036,19 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits. */
+            /** @description Not a released-outside item waiting on a person, or a proposal to contain it again already waits. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No reason, or which closed case to reopen was not said. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };

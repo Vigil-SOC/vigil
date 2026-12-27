@@ -28,6 +28,8 @@ export interface CaseInvestigationRef {
   created_at?: string | null
   /** The case's run, the one its page reads; set by the API, not a follow-up a handoff started. */
   primary?: boolean
+  /** The run's own disposition word, from its terminal; null when unsaid or ended before it was kept (0174). */
+  disposition?: string | null
   /** The case this run ran on, when a merge moved it here. */
   origin_case_id?: string | null
   /** That case is deleted: only the id, state and origin are given. */
@@ -439,6 +441,7 @@ function asInvestigations(raw: unknown): CaseInvestigationRef[] {
       iteration_count: typeof o.iteration_count === 'number' ? o.iteration_count : 0,
       created_at: typeof o.created_at === 'string' ? o.created_at : null,
       primary: o.primary === true,
+      disposition: typeof o.disposition === 'string' ? o.disposition : null,
       origin_case_id: typeof o.origin_case_id === 'string' ? o.origin_case_id : null,
       withheld: o.withheld === true,
     }]

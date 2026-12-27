@@ -15,6 +15,7 @@ import {
   type TextareaHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon, type IconName } from './icons'
@@ -44,6 +45,133 @@ function removeEscapeLayer(layer: symbol) {
 
 function isTopEscapeLayer(layer: symbol) {
   return escapeLayers[escapeLayers.length - 1] === layer
+}
+
+export interface OverlayFocusOptions {
+  open: boolean
+  onClose: () => void
+  /** Element to focus when the overlay opens (modal panel, drawer aside, chat input). */
+  panelRef?: RefObject<HTMLElement | null>
+  /** Explicit trigger element to return focus to on close; defaults to document.activeElement on open. */
+  returnFocusRef?: RefObject<HTMLElement | null>
+  /** Fallback lookup if the captured opener detached while open (e.g. a re-rendered list row). */
+  fallbackFocus?: () => HTMLElement | null
+  /** 'always' for modals/drawers (restore on any close); 'escape' for popovers/menus (restore only on Escape). */
+  restoreFocus?: 'always' | 'escape'
+  /** Guard before Escape dismisses the layer (e.g. ignore Escape inside a text input). */
+  allowEscape?: (e: KeyboardEvent) => boolean
+  /** Outside-click check for non-modal popovers: returns true if the target belongs to the trigger or popover. */
+  containsTarget?: (target: Node) => boolean
+  label?: string
+}
+
+/** Shared open/close focus management and escape-layer stack for modals, drawers, and custom popovers. */
+export function useOverlayFocus({
+  open,
+  onClose,
+  panelRef,
+  returnFocusRef,
+  fallbackFocus,
+  restoreFocus = 'always',
+  allowEscape,
+  containsTarget,
+  label = 'overlay',
+}: OverlayFocusOptions) {
+  const escapeLayerRef = useRef(Symbol(label))
+  // Keep latest callbacks in refs so the effect only depends on `open` and never re-runs on render.
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const fallbackRef = useRef(fallbackFocus)
+  fallbackRef.current = fallbackFocus
+  const allowEscapeRef = useRef(allowEscape)
+  allowEscapeRef.current = allowEscape
+  const containsTargetRef = useRef(containsTarget)
+  containsTargetRef.current = containsTarget
+  const restoreFocusRef = useRef(restoreFocus)
+  restoreFocusRef.current = restoreFocus
+
+  useEffect(() => {
+    if (!open) return
+    const escapeLayer = escapeLayerRef.current
+    addEscapeLayer(escapeLayer)
+    const opener = document.activeElement as HTMLElement | null
+    const trigger = returnFocusRef?.current
+    let escaped = false
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !isTopEscapeLayer(escapeLayer)) return
+      if (allowEscapeRef.current && !allowEscapeRef.current(e)) return
+      escaped = true
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      onCloseRef.current()
+    }
+    // Capture phase so popovers inside a drawer (whose aside stops mousedown propagation) still see outside clicks.
+    const onDoc = containsTargetRef.current
+      ? (e: MouseEvent) => {
+          if (!containsTargetRef.current?.(e.target as Node)) onCloseRef.current()
+        }
+      : null
+    document.addEventListener('keydown', onKey)
+    if (onDoc) document.addEventListener('mousedown', onDoc, true)
+    panelRef?.current?.focus()
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      if (onDoc) document.removeEventListener('mousedown', onDoc, true)
+      removeEscapeLayer(escapeLayer)
+      if (restoreFocusRef.current === 'always' || escaped) {
+        const target =
+          trigger && trigger.isConnected
+            ? trigger
+            : opener && opener !== document.body && opener.isConnected
+              ? opener
+              : fallbackRef.current?.()
+        target?.focus?.(restoreFocusRef.current === 'escape' ? { preventScroll: true } : undefined)
+      }
+    }
+  }, [open, panelRef, returnFocusRef])
+}
+
+/** Keyboard navigation for role="menu" popovers: ArrowUp/ArrowDown/Home/End move between items,
+    and Tab closes the menu while letting native Tab advance from the trigger. */
+export function useMenuKeys(
+  open: boolean,
+  menuRef: RefObject<HTMLElement | null>,
+  triggerRef: RefObject<HTMLElement | null>,
+  onClose: () => void,
+  initialFocus: 'first' | 'last' = 'first',
+) {
+  useEffect(() => {
+    if (!open) return
+    const items = menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')
+    if (!items?.length) return
+    const target = initialFocus === 'last' ? items[items.length - 1] : items[0]
+    target?.focus({ preventScroll: true })
+  }, [open, initialFocus, menuRef])
+
+  return useCallback(
+    (e: ReactKeyboardEvent<HTMLElement>) => {
+      if (e.key === 'Tab') {
+        // Make inline menus inert before native Tab runs from triggerRef so forward Tab skips the unmounting items.
+        if (menuRef.current) menuRef.current.inert = true
+        onClose()
+        triggerRef.current?.focus({ preventScroll: true })
+        return
+      }
+      const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])]
+      if (!items.length) return
+      const at = items.indexOf(document.activeElement as HTMLElement)
+      let next: number
+      if (e.key === 'ArrowDown') next = at < 0 ? 0 : (at + 1) % items.length
+      else if (e.key === 'ArrowUp') next = at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length
+      else if (e.key === 'Home') next = 0
+      else if (e.key === 'End') next = items.length - 1
+      else return
+      e.preventDefault()
+      e.stopPropagation()
+      items[next]?.focus({ preventScroll: true })
+    },
+    [menuRef, triggerRef, onClose],
+  )
 }
 
 /** keeps non-button elements given role="button"/"switch" keyboard-operable */
@@ -132,34 +260,16 @@ export function Popup({
   centered?: boolean
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
-  const escapeLayerRef = useRef(Symbol('popup'))
   const titleId = useId()
-  // onClose is usually a fresh inline arrow each render; depending on it would
-  // re-run the focus effect on every keystroke and steal focus back to the panel,
-  // so inputs inside the modal would accept only one character.
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = dismissible ? onClose : () => {}
 
-  useEffect(() => {
-    if (!open) return
-    const escapeLayer = escapeLayerRef.current
-    addEscapeLayer(escapeLayer)
-    const opener = document.activeElement as HTMLElement | null
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isTopEscapeLayer(escapeLayer)) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        onCloseRef.current()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    panelRef.current?.focus()
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      removeEscapeLayer(escapeLayer)
-      opener?.focus?.()
-    }
-  }, [open])
+  useOverlayFocus({
+    open,
+    onClose,
+    panelRef,
+    restoreFocus: 'always',
+    allowEscape: () => dismissible,
+    label: 'popup',
+  })
 
   if (!open) return null
   return (
@@ -210,30 +320,29 @@ export function FilterButton({
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const onDoc = (e: MouseEvent) => {
-      const t = e.target as Element
-      // a Select inside the panel portals its menu out, so a pick there is not outside
-      if (t.closest?.('.field-menu')) return
-      if (ref.current && !ref.current.contains(t)) setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      // Escape closes an open Select menu first
-      if (e.key === 'Escape' && !document.querySelector('.field-menu')) setOpen(false)
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
+  useOverlayFocus({
+    open,
+    onClose: () => setOpen(false),
+    returnFocusRef: triggerRef,
+    restoreFocus: 'escape',
+    // a Select inside the panel portals its menu out, so a pick there is not outside
+    containsTarget: (t) => Boolean(ref.current?.contains(t) || (t as Element).closest?.('.field-menu')),
+    label: 'filters',
+  })
 
   return (
-    <div className="drop" ref={ref}>
+    <div
+      className="drop"
+      ref={ref}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Element | null
+        if (open && next && !ref.current?.contains(next) && !next.closest?.('.field-menu')) setOpen(false)
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         className={`btn ghost${activeCount > 0 ? ' has-filters' : ''}`}
         aria-haspopup="dialog"

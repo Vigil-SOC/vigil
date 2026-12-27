@@ -1754,7 +1754,11 @@
   background: var(--bg2);
 }
 
-.case-composer .chat-input:focus-within { border-color: var(--ac-ln); }
+.case-composer .chat-input:focus-within {
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
+}
 
 .case-composer .chat-input .ci-row { display: contents; }
 .case-composer .chat-input .ci-grow { display: none; }
@@ -1882,6 +1886,8 @@
 }
 .cg-title { font-size: 13px; font-weight: 650; color: var(--tx0); }
 .cg-sub { color: var(--tx2); }
+/* The case verdict, first on the meta line: the word is text, weight sets it apart (#7436). */
+.cg-verdict b { font-weight: 650; color: var(--tx0); }
 /* The group's mark and the reason, 12px tx2, in the flexible column. The reason
    wraps and stops at two lines; Enter on the row opens the case, which has the rest. */
 .cg-why {

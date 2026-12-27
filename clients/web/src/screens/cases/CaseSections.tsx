@@ -112,7 +112,7 @@ function AddBtn({ on, onClick }: { on: boolean; onClick: () => void }) {
 }
 
 export const inputCls =
-  'bg-bg-2 border border-line rounded-md px-2.5 py-[7px] text-[13px] text-tx outline-hidden focus:border-accent-line w-full'
+  'bg-bg-2 border border-line rounded-md px-2.5 py-[7px] text-[13px] text-tx outline-hidden focus:border-accent focus:outline-solid focus:outline-2 focus:outline-accent focus:-outline-offset-1 w-full'
 
 export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId: string; title?: string; onWritten?: () => void }) {
   const { data, phase, error, reload } = useResource<Schema<'CaseEvidenceSchema'>[]>(caseId, () =>

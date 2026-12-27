@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { configApi } from '../services/api'
 import { refusalOf } from '../shared/decisionOffer'
 import { Icon } from '../shared/icons'
+import { useMenuKeys, useOverlayFocus } from '../shared/ui'
 import { HOME_SETUP_HREF } from '../screens/home/setupHidden'
 import { ENTITIES_CLEAR } from './landing'
 import { useColorScheme } from '../contexts/ColorSchemeContext'
@@ -57,6 +58,7 @@ export default function UserMenu({
   const [searchParams, setSearchParams] = useSearchParams()
   const { scheme, setScheme } = useColorScheme()
   const [open, setOpen] = useState(false)
+  const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first')
   // ConfirmItHost reopens setup on the way back from the provider, on every page that asks.
   const [twoStepOpen, setTwoStepOpen] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
@@ -66,6 +68,7 @@ export default function UserMenu({
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
+  const close = useCallback(() => setOpen(false), [])
 
   const place = useCallback(() => {
     const el = ref.current
@@ -74,24 +77,26 @@ export default function UserMenu({
     setPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) })
   }, [])
 
-  useEffect(() => {
-    if (!open) return
+  useOverlayFocus({
+    open,
+    onClose: close,
+    returnFocusRef: avatarRef,
+    restoreFocus: 'escape',
+    containsTarget: (t) => Boolean(ref.current?.contains(t) || menuRef.current?.contains(t)),
+    label: 'user-menu',
+  })
+
+  const onMenuKeyDown = useMenuKeys(open && Boolean(pos), menuRef, avatarRef, close, initialFocus)
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null)
+      return
+    }
     place()
-    const onDoc = (e: MouseEvent) => {
-      const t = e.target as Node
-      if (ref.current?.contains(t) || menuRef.current?.contains(t)) return
-      setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
@@ -177,6 +182,11 @@ export default function UserMenu({
         role="menu"
         aria-label="Account"
         style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 80 }}
+        onKeyDown={onMenuKeyDown}
+        onBlur={(e) => {
+          const next = e.relatedTarget as Node | null
+          if (next && !menuRef.current?.contains(next) && !avatarRef.current?.contains(next)) setOpen(false)
+        }}
       >
         <div className="user-pop-head">
           <span className="user-pop-initials" aria-hidden="true">{initials}</span>
@@ -215,7 +225,7 @@ export default function UserMenu({
           <Icon name={scheme === 'dark' ? 'sun' : 'moon'} size={15} />
           {scheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
         </button>
-        <button role="menuitem" onClick={() => { setOpen(false); setTwoStepOpen(true) }}>
+        <button role="menuitem" onClick={() => { setOpen(false); avatarRef.current?.focus(); setTwoStepOpen(true) }}>
           <Icon name="shield" size={15} />
           Two-step sign-in
           <span className="user-pop-note">{user.mfa_enabled ? 'On' : 'Off'}</span>
@@ -275,7 +285,14 @@ export default function UserMenu({
       <button
         ref={avatarRef}
         className={`vg-avatar${open ? ' active' : ''}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => { setInitialFocus('first'); setOpen((o) => !o) }}
+        onKeyDown={(e) => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            setInitialFocus(e.key === 'ArrowUp' ? 'last' : 'first')
+            setOpen(true)
+          }
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Account menu"

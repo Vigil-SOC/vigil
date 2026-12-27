@@ -50,6 +50,7 @@ import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue, s
 import { ClosedRefusal, closeRefused, refusedBy, type Refused } from './ClosedRefusal'
 import { caseConflicts, errorDetail, refusedText, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
 import { FeedIndicators } from './FeedIndicators'
+import { caseVerdict, wordDisplay } from './caseFold'
 import { CloseCounts } from './CloseCounts'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
@@ -87,6 +88,35 @@ function metaLine(c: CaseRow): string {
     c.lastActive !== '—' && `active ${c.lastActive} ago`,
     c.age !== '—' && `age ${c.age}`,
   ].filter(Boolean).join(' · ')
+}
+
+/**
+ * The row's verdict by the Summary's rule (caseVerdict) over the runs the queue sent, newest first. Where
+ * no run has a word: none on the case, one still going, every run failed or stopped, or finished silent.
+ * Null on a row that carries no runs (a search result).
+ */
+function rowVerdict(c: CaseRow): { word: string } | { note: string } | null {
+  const runs = c.runs
+  if (!runs) return null
+  const verdict = caseVerdict(
+    runs.map((run) => ({ disposition: run.disposition ?? null, label: run.workflow_name || run.workflow_id || run.run_id, phase: 'ready' as const })),
+  )
+  if (verdict) return { word: verdict.word }
+  if (runs.length === 0) return { note: 'Not investigated yet' }
+  if (runs.some((run) => run.live)) return { note: 'Run in progress' }
+  if (runs.every((run) => run.status !== 'completed')) return { note: runs.length === 1 ? 'Run failed or stopped' : 'Every run failed or stopped' }
+  return { note: 'No verdict' }
+}
+
+function RowVerdict({ c }: { c: CaseRow }) {
+  const v = rowVerdict(c)
+  if (!v) return null
+  return (
+    <>
+      {'word' in v ? <span className="cg-verdict">Runs say <b>{wordDisplay(v.word)}</b></span> : <span className="cg-verdict">{v.note}</span>}
+      {' · '}
+    </>
+  )
 }
 
 const TIME_LEFT_TIP = {
@@ -927,6 +957,7 @@ function CasesTable({
                 return (
                   <div
                     key={c.id}
+                    data-case-id={c.id}
                     role="row"
                     className={`cg-row cg-case${c.needsYou ? ' needs' : ''}`}
                     tabIndex={0}
@@ -946,6 +977,7 @@ function CasesTable({
                         </span>
                       )}
                       <span className="cg-sub">
+                        <RowVerdict c={c} />
                         {c.practice && <><PracticeMark />{' · '}</>}
                         {c.restricted && <><RestrictedMark names={readerNames(c.readers, c.readerTeams)} limit={2} />{' · '}</>}
                         {metaLine(c)}

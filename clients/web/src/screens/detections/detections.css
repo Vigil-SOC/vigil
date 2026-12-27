@@ -75,7 +75,11 @@
 .de-seg button:hover { color: var(--tx0); }
 .de-seg button.on { background: var(--bg3); color: var(--tx0); }
 .de-search { display: flex; align-items: center; gap: 8px; width: 300px; max-width: 100%; height: 36px; box-sizing: border-box; padding: 0 12px; border-radius: 9px; background: var(--bg0); border: 1px solid var(--ln1); color: var(--tx3); }
-.de-search:focus-within { border-color: var(--ac-ln); }
+.de-search:focus-within {
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
+}
 .de-search svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; flex: none; }
 .de-search input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--tx0); font: inherit; font-size: 12.5px; }
 
@@ -235,7 +239,11 @@
 .de-x-in { width: 100%; min-width: 0; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--ln1); background: var(--bg0); color: var(--tx0); font: inherit; font-size: 12.5px; outline: none; }
 .de-x-in.mono { font-family: var(--font-mono); font-size: 12px; }
 .de-x-in::placeholder { color: var(--tx3); }
-.de-x-in:focus { border-color: var(--ac-ln); }
+.de-x-in:focus {
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
+}
 .de-x-more { justify-self: start; font-size: 12px; }
 .de-x-actions { display: flex; gap: 8px; }
 .de-x-btn { height: 28px; padding: 0 12px; font-size: 12px; }

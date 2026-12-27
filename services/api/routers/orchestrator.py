@@ -73,8 +73,13 @@ def _unreadable():
     return exists().where(Case.case_id == Investigation.case_id, ~case_read_clause())
 
 
-def _readable_investigations(status: Optional[str] = None) -> List[Dict]:
-    """Every investigation the caller may read, newest first."""
+def _readable_investigations(
+    status: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> tuple[List[Dict], int]:
+    """The investigations the caller may read, newest first, and how many match
+    in all. No ``limit`` returns every one."""
     from core.storage.connection import get_db_manager
     from core.storage.models import Investigation
     from core.storage.schemas import InvestigationSchema
@@ -83,9 +88,14 @@ def _readable_investigations(status: Optional[str] = None) -> List[Dict]:
         query = session.query(Investigation).filter(~_unreadable())
         if status:
             query = query.filter_by(status=status)
-        return InvestigationSchema.dump_many(
-            query.order_by(Investigation.created_at.desc()).all()
-        )
+        total = query.count()
+        # The id breaks ties so pages neither repeat nor skip rows.
+        query = query.order_by(
+            Investigation.created_at.desc(), Investigation.investigation_id
+        ).offset(offset)
+        if limit is not None:
+            query = query.limit(limit)
+        return InvestigationSchema.dump_many(query.all()), total
 
 
 def _with_endings(investigations: List[Dict]) -> List[Dict]:
@@ -250,7 +260,7 @@ def get_orchestrator_status():
     stats = {}
 
     if orch:
-        investigations = _readable_investigations()
+        investigations, _ = _readable_investigations()
         cost_summary = orch.get_cost_summary()
         stats = orch.stats
 
@@ -435,16 +445,31 @@ async def purge_investigations(
 
 
 @router.get("/investigations", dependencies=_INVESTIGATION_READ)
-def list_investigations(status: Optional[str] = Query(None)):
-    """List all investigations with optional status filter."""
+def list_investigations(
+    status: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    """A page of the investigations the caller may read, newest first, with an
+    optional status filter. ``total`` counts every match; ``count`` this page."""
     orch = _get_orchestrator()
     if not orch:
-        return {"investigations": [], "count": 0}
+        return {
+            "investigations": [],
+            "count": 0,
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
 
-    investigations = _with_endings(_readable_investigations(status))
+    page, total = _readable_investigations(status, limit, offset)
+    investigations = _with_endings(page)
     return {
         "investigations": investigations,
         "count": len(investigations),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
     }
 
 
