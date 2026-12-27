@@ -5,6 +5,7 @@ import json
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from core.auth.tool_principal import current_claims
 from core.response.approval_service import (  # noqa: F401 (ActionNotFound re-exported)
     PRACTICE,
     PRACTICE_WORDS,
@@ -13,6 +14,7 @@ from core.response.approval_service import (  # noqa: F401 (ActionNotFound re-ex
     ApprovalService,
     PendingAction,
     case_ids_for,
+    record_response,
     unanswered_start,
 )
 
@@ -193,6 +195,10 @@ async def decide_reject(
     if updated is None:
         return None
     record_decision(updated, rejected_by, reason, via)
+    # An unattended run withdrawing its own action is Vigil's ending, not an answer.
+    claims = current_claims()
+    if claims is None or claims.username:
+        await asyncio.to_thread(record_response, updated)
     await rollout_decided(updated, rejected_by, reason)
     resume_result = None
     if updated.workflow_run_id:
