@@ -1936,11 +1936,11 @@ def _executed_act(entry: Dict[str, Any], vendor_id: str, field: Optional[str], k
     return None
 
 
-def _direct_row(tool: str, args: Dict[str, Any], claims) -> Optional[PendingAction]:
+def _direct_target(tool: str, args: Dict[str, Any], claims):
+    """``(entry, lifting, case_id, vendor_id, original, target)`` for a direct
+    call, or None when it leaves no row: no carrier, no case, no key, or nothing
+    of Vigil's to lift."""
     from core.cases.case_access import run_case_id
-    from core.response.approval_service import case_ids_for
-    from core.response.ceiling import autonomy_permit, read_ceiling
-    from core.response.checkpoints import proposer_principal_id
     from core.storage.unit_of_work import unit_of_work
 
     found = _direct_carrier(tool)
@@ -1953,17 +1953,44 @@ def _direct_row(tool: str, args: Dict[str, Any], claims) -> Optional[PendingActi
     key = args.get(field or entry["id_arg"])
     if not case_id or key in (None, ""):
         return None
-    kind = entry["act"]
     scope = args.get(entry["scope_arg"]) if entry.get("scope_arg") else None
     vendor_id = str(key) if scope in (None, "") else f"{key}@{scope}"
-    service = ApprovalService()
     original = None
     if lifting:
         found_id = _executed_act(entry, vendor_id, field, key)
-        original = service.get_action(found_id) if found_id else None
+        original = ApprovalService().get_action(found_id) if found_id else None
         if original is None:  # nothing Vigil did to lift: the run's record only
             return None
     target = original.target if original else str(args.get("target") or vendor_id)
+    return entry, lifting, case_id, vendor_id, original, target
+
+
+def direct_cases(
+    tool: str, args: Dict[str, Any], claims
+) -> Optional[Tuple[List[str], str]]:
+    """``(cases, target)`` a direct call's row would be written on, as
+    ``_direct_row`` writes it, or None when it writes none."""
+    from core.response.approval_service import case_ids_for
+
+    found = _direct_target(tool, args, claims)
+    if found is None:
+        return None
+    _, _, case_id, _, original, target = found
+    cases = [case_id, *(case_ids_for(original) if original else [])]
+    return list(dict.fromkeys(cases)), target
+
+
+def _direct_row(tool: str, args: Dict[str, Any], claims) -> Optional[PendingAction]:
+    from core.response.approval_service import case_ids_for
+    from core.response.ceiling import autonomy_permit, read_ceiling
+    from core.response.checkpoints import proposer_principal_id
+
+    found = _direct_target(tool, args, claims)
+    if found is None:
+        return None
+    entry, lifting, case_id, vendor_id, original, target = found
+    kind = entry["act"]
+    service = ApprovalService()
     verb = UNDO_VERBS[kind] if lifting else kind.replace("_", " ").capitalize()
     candidate = {
         "id": f"{entry['server']}:{vendor_id}",
