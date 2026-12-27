@@ -124,6 +124,8 @@ def _result(row: ApprovalActionRow) -> str:
         return f"not run{hold}"
     if row.status == ActionStatus.EXECUTED.value:
         done = DONE_STATE.get(row.action_type)
+        if result.get("found_in_place") and not result.get("undone_by"):
+            return "found in place by a reading; Vigil can't tell whose call did it"
         undone = result.get("undone_by") or state == UNDONE_STATE.get(row.action_type)
         if undone:
             return "carried out by Vigil"

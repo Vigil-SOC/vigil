@@ -317,6 +317,12 @@
             "title": "Interrupted",
             "type": "boolean"
           },
+          "read_back": {
+            "default": false,
+            "description": "The tool can be asked whether the attempt with no recorded answer took effect, by the vendor ID it was sent with.",
+            "title": "Read Back",
+            "type": "boolean"
+          },
           "set_going_at": {
             "anyOf": [
               {

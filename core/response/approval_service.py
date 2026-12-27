@@ -113,6 +113,9 @@ DEALT_WITH = "dealt_with"
 # Released outside Vigil (#7014): a person's answers (parameters, append-only), and what
 # the checks write on the act's execution_result: ``released_outside`` ({at, back_at}),
 # ``gone_since``, ``unreachable_since``/``unreachable_why`` and ``checked_at``.
+# Found in place by a reading of an act with no answer (#7355): on its execution_result,
+# ``found_in_place`` ({at}). Vigil can't tell whose call it was, so it never releases it.
+FOUND_IN_PLACE = "found_in_place"
 OUTSIDE_ANSWERS = "outside_answers"
 LEFT_RELEASED = "left_released"
 CONTAIN_AGAIN = "contain_again"
@@ -224,6 +227,17 @@ def attempt_of(row: Any) -> Optional[Dict[str, Any]]:
         reading["set_going_at"] = _iso_utc(going) if going > datetime.min else None
         reading["interrupted"] = not row.held and utcnow() - going >= _STALE_RUN
     return reading
+
+
+def read_ready(result: Any, reading: Optional[Dict[str, Any]]) -> bool:
+    """Whether an act's unanswered start may be read from its tool (#7355): it timed
+    out or is interrupted. A fresh running mark with no reason is a call that may
+    still be out, and so is a new attempt that carried an earlier timeout forward."""
+    if not reading or not reading["started"]:
+        return False
+    if isinstance(result, dict) and result.get("state") == RUNNING:
+        return bool(result.get("why") or reading["interrupted"])
+    return bool(reading["interrupted"] or reading["timed_out"])
 
 
 def _interruption_note(row: Any, _now: datetime) -> str:
@@ -611,6 +625,10 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         disposition=disposition_of(row),
         attempt=attempt_of(row),
     )
+    if action.attempt and action.attempt["started"]:
+        from core.response.containment import reads_back
+
+        action.attempt["read_back"] = reads_back(row.action_type, action.parameters)
     action.can_carry_out = _kind_for_action(action) != "recommendation"
     from core.response.containment import standing_of
 
@@ -1767,18 +1785,24 @@ class ApprovalService:
 
     def confirmed_containments(self) -> List[PendingAction]:
         """Every executed containment confirmed in place, or found released outside
-        and not since found held (#7014), oldest first. Not capped as ``list_actions``
+        and not since found held (#7014), and every approved one that may have no
+        answer to read (#7355), oldest first. Not capped as ``list_actions``
         is: an old act is read as often as a new one."""
         result = ApprovalActionRow.execution_result
         with get_db_manager().session_scope() as session:
             rows = session.execute(
                 select(ApprovalActionRow)
                 .where(ApprovalActionRow.action_type.in_(list(CONTAINMENT_TYPES)))
-                .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
                 .where(
                     or_(
-                        result["state"].astext.in_(list(set(DONE_STATE.values()))),
-                        result["released_outside"].astext.isnot(None),
+                        (ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+                        & or_(
+                            result["state"].astext.in_(list(set(DONE_STATE.values()))),
+                            result["released_outside"].astext.isnot(None),
+                        ),
+                        # An approved act with no answer is read too (#7355).
+                        (ApprovalActionRow.status == ActionStatus.APPROVED.value)
+                        & ApprovalActionRow.held.is_(False),
                     )
                 )
                 .order_by(ApprovalActionRow.created_at.asc())
@@ -1889,6 +1913,67 @@ class ApprovalService:
                         released_outside={"at": now, "seen": seen},
                     )
                     events.append("released_outside")
+            row.execution_result = result
+            session.flush()
+            return _row_to_pending(row), events
+
+    def record_unanswered_check(
+        self,
+        action_id: str,
+        verdict: str,
+        error: Optional[str] = None,
+        seen: Any = None,
+    ) -> tuple[Optional[PendingAction], List[str]]:
+        """Record one read of an act whose start has no recorded answer (#7355), under
+        the row's lock. Only ``held`` changes the act: the tool shows the target in
+        place, so the row becomes executed in its done state with ``found_in_place``
+        (when) saying a reading found it and Vigil can't tell whose call did it.
+        ``unreachable`` keeps when and why beside the running mark; anything else
+        only stamps ``checked_at``. Dropped (None) when the row is no longer approved,
+        unheld and unanswered: a Run again or a late answer won. Never a release."""
+        now = utcnow().isoformat()
+        with get_db_manager().session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            reading = attempt_of(row) if row is not None else None
+            if (
+                row is None
+                or row.status != ActionStatus.APPROVED.value
+                or row.held
+                or not is_act(row)
+                or not read_ready(row.execution_result, reading)
+            ):
+                return None, []
+            kind, params = row.action_type, row.parameters or {}
+            result = dict(row.execution_result or {})
+            events: List[str] = []
+            if verdict == "held":
+                from core.response.containment import _vendor_of
+
+                vendor, vendor_id = _vendor_of(params)
+                row.status = ActionStatus.EXECUTED.value
+                row.executed_at = utcnow()
+                result = {
+                    "state": DONE_STATE[kind],
+                    "vendor": vendor,
+                    "vendor_id": vendor_id,
+                    "tool": params.get("tool"),
+                    "read": seen,
+                    "read_at": now,
+                    "checked_at": now,
+                    "unanswered": None,
+                    FOUND_IN_PLACE: {"at": now},
+                }
+                events.append("found_in_place")
+            else:
+                result["checked_at"] = now
+                if verdict == "unreachable":
+                    result.setdefault("unreachable_since", now)
+                    result["unreachable_why"] = " ".join(
+                        (error or "no answer").split()
+                    )[:300]
+                else:
+                    result.pop("unreachable_since", None)
+                    result.pop("unreachable_why", None)
             row.execution_result = result
             session.flush()
             return _row_to_pending(row), events
@@ -5785,6 +5870,8 @@ def _release_due(
         or undone(row.action_type, result)
         # Released in the tool: nothing for Vigil to release, even if it is found held again.
         or result.get("released_outside")
+        # Found in place by a reading: perhaps someone else's call, so never ended by Vigil.
+        or result.get(FOUND_IN_PLACE)
     ):
         return None
     if params.get("ended"):
