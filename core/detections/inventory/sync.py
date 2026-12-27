@@ -977,6 +977,9 @@ def sync_repos() -> List[Any]:
             # After Runs, and before Sees' searches can spend the budget.
             reports.append(quiet.sweep_splunk(splunk_config))
             reports.append(splunk_sees.sweep(splunk_config))
+        elif _splunk_instances():
+            # No base Splunk: copies naming a Splunk instance still need Sees.
+            reports.append(splunk_sees.sweep(None))
         # A read-only copy of the workspace's analytics rules: no search sweeps.
         reports.append(_sync_azure_sentinel())
         defender_report = _sync_microsoft_defender()
@@ -1000,6 +1003,17 @@ def sync_repos() -> List[Any]:
             "detection rules: %d rules of unconfigured sources removed", removed
         )
     return reports
+
+
+def _splunk_instances() -> List[str]:
+    """The connected Splunk instances (#7066): copies may name one (#7465)."""
+    from core.integrations.integration_bridge_service import instances
+
+    try:
+        return [i for i, base in instances().items() if base == splunk.SOURCE]
+    except Exception as exc:  # noqa: BLE001 -- the Splunk sync's report stands
+        logger.warning("detection rules: Splunk instances unread: %s", exc)
+        return []
 
 
 def _overlay_elastic_config() -> Optional[Dict[str, Any]]:

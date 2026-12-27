@@ -369,15 +369,35 @@ def splunk_refusal(text: str) -> Optional[str]:
     query = doc.get("search")
     if not isinstance(query, str) or "`" not in query:
         return None
-    config = rollout._splunk_config()
+    instance = rollout.splunk_instance(doc)  # its macros are that Splunk's
+    config = rollout._splunk_config(instance)
     if config is None:
         return None
-    macros = splunk.service_of(config)._macro_entries()
+    macros = splunk.service_of(config, instance or splunk.SOURCE)._macro_entries()
     if macros is None:
         return None
     if why := side_effect_refusal(query, macros):
         return f"splunk copy is refused: {why}"
     return None
+
+
+def splunk_instance_refusal(text: str) -> Optional[str]:
+    """Why a Splunk copy's top-level ``instance`` is refused (#7465): it must be a
+    connected Splunk instance's id; leaving it out means the base splunk."""
+    doc = sigma_text.parse(text) if text and text.strip() else None
+    if not isinstance(doc, dict) or "instance" not in doc:
+        return None
+    from core.integrations.integration_bridge_service import instances
+
+    value = doc["instance"]
+    connected = sorted(i for i, base in instances().items() if base == "splunk")
+    if isinstance(value, str) and value in connected:
+        return None
+    listed = ", ".join(connected) if connected else "none is connected"
+    return (
+        f"splunk copy is refused: instance {value!r} is not a connected Splunk "
+        f"instance (connected: {listed}); leave instance out to run on the base splunk"
+    )
 
 
 def _parse(slot: str, text: str) -> RuleRecord:
@@ -836,7 +856,9 @@ def save_rule(
             if why := wazuh5_refusal(copies["wazuh"], v5):
                 raise Refused(why)
         if "splunk" in copies:
-            if why := splunk_refusal(copies["splunk"]):
+            if why := splunk_instance_refusal(copies["splunk"]) or splunk_refusal(
+                copies["splunk"]
+            ):
                 raise Refused(why)
         prepared = _prepare(copies)
         wanted = _wanted(exceptions, copies)

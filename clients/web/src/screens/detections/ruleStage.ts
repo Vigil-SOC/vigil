@@ -32,6 +32,8 @@ export interface StageFields {
   unproven?: string | null
   /** Its shadow count came from Vigil's Wazuh sandbox replaying a sample of the archive (#4099). */
   sampled?: SampledCount | null
+  /** The Splunk instance an overlay Splunk copy runs on (#7465); absent or null on the base. */
+  instance?: string | null
 }
 
 export interface WaitingNote {

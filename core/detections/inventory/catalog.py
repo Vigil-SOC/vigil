@@ -1539,7 +1539,13 @@ def _haystack(row: Dict[str, Any]) -> str:
     """What a search reads, lowercased once: name, reason, techniques and where
     the rule reads its data."""
     return "\n".join(
-        (row["name"], row["why"], row["where"] or "", *row["techniques"])
+        (
+            row["name"],
+            row["why"],
+            row["where"] or "",
+            row.get("instance") or "",
+            *row["techniques"],
+        )
     ).lower()
 
 
@@ -1847,6 +1853,17 @@ def _copy_rows(session: Any, rule_ids: Optional[Set[int]] = None) -> List[Any]:
             DetectionRule.latest_version,
             DetectionRuleVersion.checks,
             DetectionRuleVersion.first_seen,
+            # The Splunk instance an overlay Splunk copy runs on (#7465): a scalar.
+            case(
+                (
+                    and_(
+                        DetectionRule.source == OVERLAY_SOURCE,
+                        DetectionRule.language == "splunk",
+                    ),
+                    DetectionRuleVersion.content["instance"].astext,
+                ),
+                else_=None,
+            ).label("instance"),
         )
         .join(DetectionRuleVersion, _latest_join())
         .where(LISTED)
@@ -2060,6 +2077,8 @@ def _health_rows(
                 # Named in an Emulate's goal: the version a catch proves.
                 "version": rule.latest_version,
                 "where": _where(checks, tool_of(rule.source)),
+                # The Splunk instance it runs on; None on the base.
+                "instance": rule.instance or None,
                 # The fields its Sees derived (Splunk today); None is "not known".
                 "reads": _reads(checks),
                 "health": state,

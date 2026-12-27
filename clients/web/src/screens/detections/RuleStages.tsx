@@ -81,6 +81,11 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
           ))}
         </ul>
       )}
+      {row.instance && (
+        <p className="de-x-none" data-testid="rule-instance">
+          Runs on the Splunk instance <span className="de-where de-inst" title={row.instance}>{row.instance}</span>, by Vigil only: it is not deployed, and no Splunk saved search takes it over.
+        </p>
+      )}
       {row.sampled && <p className="de-x-none" data-testid="rule-sampled">{sampledText(row.sampled)}</p>}
       <p className="de-x-none">
         {waiting

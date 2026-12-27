@@ -141,15 +141,22 @@ async def _run_copy(
         from core.detections.inventory import splunk
         from core.integrations.splunk.descriptor import SPLUNK
 
-        config = rollout._splunk_config()
+        # The Splunk the copy's instance names, else the base (#7465).
+        instance = rollout.splunk_instance(rule)
+        config, why = rollout._splunk_resolved(instance)
         if config is None:
-            return None, [], "Splunk is not enabled or missing its login"
+            return (
+                None,
+                [],
+                why if instance else "Splunk is not enabled or missing its login",
+            )
+        integration = instance or SPLUNK.id
         if not search_budget.spend(
-            SPLUNK.id, splunk.per_hour_of(config), "save-proof:splunk"
+            integration, splunk.per_hour_of(config), "save-proof:splunk"
         ):
-            return None, [], "Splunk's search budget for this hour is spent"
+            return None, [], f"{integration}'s search budget for this hour is spent"
         total, docs = await rollout._splunk_query(
-            splunk.service_of(config), _Rule(rule), start, end
+            splunk.service_of(config, integration), _Rule(rule), start, end
         )
         return total, docs, None
     from core.detections.inventory import kibana, sees
@@ -188,8 +195,10 @@ async def _prove_sigma(
     end: datetime,
     excepted: Sequence[Mapping[str, Any]],
     keep: List[Tuple[str, Dict[str, Any]]],
+    splunk_instance: Optional[str] = None,
 ) -> Dict[str, Any]:
-    sources, skipped = siem_replay.configured_sources()
+    # proven_event_ids.splunk names events on the saved Splunk copy's own Splunk.
+    sources, skipped = siem_replay.configured_sources(splunk_instance=splunk_instance)
     sources = [s for s in sources if s.siem in named]
     # Every Verdict concluded since the window opened claims its events.
     days = max(1, (datetime.now(timezone.utc) - start).days + 1)
@@ -312,7 +321,17 @@ async def _prove(
     excepted: Sequence[Mapping[str, Any]],
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Kept]]:
     sigma_hits: List[Tuple[str, Dict[str, Any]]] = []
-    sigma_check = await _prove_sigma(sigma, named, start, end, excepted, sigma_hits)
+    instance = next(
+        (
+            rollout.splunk_instance(rules[r.native_key])
+            for language, _, r in prepared
+            if language == "splunk"
+        ),
+        None,
+    )
+    sigma_check = await _prove_sigma(
+        sigma, named, start, end, excepted, sigma_hits, instance
+    )
     hit_start, hit_end = _hits_window(sigma_check) or (start, end)
     out: Dict[str, Dict[str, Any]] = {}
     kept: Dict[str, Kept] = {}

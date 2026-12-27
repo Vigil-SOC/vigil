@@ -423,7 +423,7 @@ SECURITY_DETECTION_TOOLS = [
             "properties": {
                 "splunk_yaml": {
                     "type": "string",
-                    "description": "Splunk copy: ESCU-style YAML with name, search and optionally id, mitre_attack_id, description.",
+                    "description": "Splunk copy: ESCU-style YAML with name, search and optionally id, mitre_attack_id, description. Optionally a top-level instance: <id> naming a connected Splunk instance (e.g. splunk-emea) for the copy to run on: Vigil alone runs it there (never deployed), proves it there (proven_event_ids.splunk then names that instance's events), and its findings carry that id as data_source. Leave instance out to run on the base splunk; an id that is not a connected Splunk instance is refused.",
                 },
                 "elastic_toml": {
                     "type": "string",
