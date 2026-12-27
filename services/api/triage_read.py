@@ -1040,7 +1040,11 @@ def _overruled(finding: Optional[dict]) -> Optional[dict]:
     if not one:
         return None
     return {
-        **{k: v for k, v in one.items() if k not in ("at", "dismissed_at", "finding_id")},
+        **{
+            k: v
+            for k, v in one.items()
+            if k not in ("at", "dismissed_at", "finding_id")
+        },
         "at": _iso(one["at"]),
         "dismissed_at": _iso(one["dismissed_at"]),
     }
@@ -1602,8 +1606,17 @@ def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
         at = _utc_naive(at)
         event = events.setdefault(
             (fid, at),
-            {"finding_id": fid, "at": at, "seq": seq, "cleared": False, "rescued": False,
-             "kind": None, "run": None, "by": None, "reason": None},
+            {
+                "finding_id": fid,
+                "at": at,
+                "seq": seq,
+                "cleared": False,
+                "rescued": False,
+                "kind": None,
+                "run": None,
+                "by": None,
+                "reason": None,
+            },
         )
         event["seq"] = max(event["seq"], seq)
         event["cleared"] |= action == trail.ACTION_FINDING_NOISE_CLEAR
@@ -1611,7 +1624,9 @@ def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
         event["kind"] = event["kind"] or kind
         event["run"] = event["run"] or run
         who = (who or "").strip()
-        event["by"] = event["by"] or (who if who and who != CALLER_UNAUTHENTICATED else None)
+        event["by"] = event["by"] or (
+            who if who and who != CALLER_UNAUTHENTICATED else None
+        )
         if action == trail.ACTION_FINDING_RESCUE:
             event["reason"] = (said or "").strip() or None
     # a rescue with no noise mark beside it may be a rescue of triage's own dismissal
@@ -1638,15 +1653,22 @@ def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
     for event in sorted(events.values(), key=lambda e: (e["at"], e["seq"])):
         if event["kind"] == "agent":
             dismissed_by, dismissed_at, reason = "agent", None, None
-        elif not event["kind"] and event["finding_id"] in triage_ids and not event["cleared"]:
+        elif (
+            not event["kind"]
+            and event["finding_id"] in triage_ids
+            and not event["cleared"]
+        ):
             # the alert's latest intake row before the rescue must be triage's dismissal
             before = [
-                r for r in intakes.get(event["finding_id"], [])
+                r
+                for r in intakes.get(event["finding_id"], [])
                 if r[3] is not None and r[3] < event["at"] - _CLOCK_MARGIN
             ]
             if not before or not (
                 before[-1][1] == "not_offered"
-                and (before[-1][2] or "").startswith(dismissal_samples.TRIAGE_DISMISS_PREFIX)
+                and (before[-1][2] or "").startswith(
+                    dismissal_samples.TRIAGE_DISMISS_PREFIX
+                )
             ):
                 continue
             dismissed_by = "triage"
@@ -1679,7 +1701,8 @@ def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
             _DISMISSALS,
             {
                 "action": trail.ACTION_FINDING_DISMISS,
-                "since": (_naive(since) or start).replace(tzinfo=timezone.utc) - timedelta(hours=1),
+                "since": (_naive(since) or start).replace(tzinfo=timezone.utc)
+                - timedelta(hours=1),
                 "until": max(f["at"] for f in agents).replace(tzinfo=timezone.utc),
                 "ids": ids,
             },
@@ -1694,7 +1717,11 @@ def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
         for f in agents:
             # the latest entry before the overruling is the dismissal that was overruled
             entry = next(
-                (e for e in reversed(entries.get(f["finding_id"], [])) if e[0] < f["at"]),
+                (
+                    e
+                    for e in reversed(entries.get(f["finding_id"], []))
+                    if e[0] < f["at"]
+                ),
                 None,
             )
             sample = samples.get(f["finding_id"])
@@ -1707,7 +1734,10 @@ def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
                 or None
             )
             f["run_id"] = (
-                (entry and entry[2]) or f["run_id"] or (sample and sample.run_id) or None
+                (entry and entry[2])
+                or f["run_id"]
+                or (sample and sample.run_id)
+                or None
             )
     return found
 
@@ -1727,7 +1757,10 @@ def _overruled_read(
             }
     except Exception as exc:  # noqa: BLE001
         logger.error("could not read the overruled dismissals: %s", exc)
-        return {}, {"error": "The audit trail could not be read", "history_starts": None}
+        return {}, {
+            "error": "The audit trail could not be read",
+            "history_starts": None,
+        }
 
 
 def _sample_stats(session, drawn: Optional[date]) -> dict:
@@ -1804,7 +1837,10 @@ def triage_payload(
         dismissed_window = tuple(
             _naive(t)
             for t in period_bounds(
-                period, _midnight(since), _midnight(until), now.replace(tzinfo=timezone.utc)
+                period,
+                _midnight(since),
+                _midnight(until),
+                now.replace(tzinfo=timezone.utc),
             )
         )
     from core.config import is_demo_mode
@@ -1862,7 +1898,10 @@ def triage_payload(
             # Built from the trail first; its alerts then go through the row machinery.
             overrulings, overruled_note = _overruled_read(
                 session,
-                *(dismissed_window or (datetime(1970, 1, 1), now + timedelta(seconds=1))),
+                *(
+                    dismissed_window
+                    or (datetime(1970, 1, 1), now + timedelta(seconds=1))
+                ),
             )
             only = (
                 Finding.finding_id.in_(sorted(overrulings))
