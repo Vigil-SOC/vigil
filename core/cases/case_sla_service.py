@@ -74,18 +74,18 @@ def missed_deadlines(sla, status: Optional[str], now: datetime) -> List[str]:
     never met. A closed case whose resolution was never recorded is not breached
     for it. A deadline missed stays missed after the answer or the close.
     """
-    held = bool(sla.is_paused)
+    # A hold stops the clocks: a deadline is judged as of the moment it began.
+    as_of = sla.paused_at if sla.is_paused and sla.paused_at else now
     missed = []
     if sla.response_recorded and (
         sla.response_sla_met is False
-        or (sla.response_completed_at is None and not held and now > sla.response_due)
+        or (sla.response_completed_at is None and as_of > sla.response_due)
     ):
         missed.append("response")
     if sla.resolution_sla_met is False or (
         sla.resolution_completed_at is None
         and status != CLOSED
-        and not held
-        and now > sla.resolution_due
+        and as_of > sla.resolution_due
     ):
         missed.append("resolution")
     return missed
@@ -122,65 +122,50 @@ class BusinessHoursCalculator:
         return True
 
     def add_business_hours(self, start_time: datetime, hours: float) -> datetime:
-        """
-        Add business hours to a datetime.
-
-        Args:
-            start_time: Starting datetime
-            hours: Number of business hours to add
-
-        Returns:
-            Datetime after adding business hours
-        """
+        """Add business hours to a datetime, minutes and a start outside hours included."""
         if hours <= 0:
             return start_time
 
-        current = start_time
-        remaining_hours = hours
+        current = self._next_business_hour(start_time)
+        remaining = timedelta(hours=hours)
+        while True:
+            day_end = current.replace(
+                hour=self.business_end_hour, minute=0, second=0, microsecond=0
+            )
+            left = day_end - current
+            if remaining <= left:
+                return current + remaining
+            remaining -= left
+            current = self._next_business_hour(day_end)
 
-        # Move to next business hour if starting outside business hours
-        if not self.is_business_hours(current):
-            current = self._next_business_hour(current)
-
-        while remaining_hours > 0:
-            # Calculate hours remaining in current business day
-            hours_left_today = self.business_end_hour - current.hour
-
-            if remaining_hours <= hours_left_today:
-                # Can finish today
-                current = current + timedelta(hours=remaining_hours)
-                remaining_hours = 0
-            else:
-                # Move to end of business day and continue tomorrow
-                remaining_hours -= hours_left_today
-                current = current.replace(
-                    hour=self.business_end_hour, minute=0, second=0
+    def business_seconds_between(self, start: datetime, end: datetime) -> float:
+        """Seconds of business hours inside ``[start, end)``."""
+        total = 0.0
+        day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+        while day < end:
+            if day.weekday() in self.business_days:
+                opens = day.replace(hour=self.business_start_hour)
+                closes = day.replace(hour=self.business_end_hour)
+                total += max(
+                    0.0, (min(closes, end) - max(opens, start)).total_seconds()
                 )
-                current = self._next_business_hour(current)
-
-        return current
+            day += timedelta(days=1)
+        return total
 
     def _next_business_hour(self, dt: datetime) -> datetime:
-        """Get the next business hour after the given datetime."""
-        current = dt
-
-        # If within business day but after hours, move to next business day start
-        if (
-            current.weekday() in self.business_days
-            and current.hour >= self.business_end_hour
-        ):
-            current = current + timedelta(days=1)
-            current = current.replace(hour=self.business_start_hour, minute=0, second=0)
-
-        # Keep advancing until we hit a business day
-        while current.weekday() not in self.business_days:
-            current = current + timedelta(days=1)
-
-        # Set to business start hour if before it
-        if current.hour < self.business_start_hour:
-            current = current.replace(hour=self.business_start_hour, minute=0, second=0)
-
-        return current
+        """``dt`` if it is in business hours, else the next start of a business day."""
+        if self.is_business_hours(dt):
+            return dt
+        start = dt.replace(
+            hour=self.business_start_hour, minute=0, second=0, microsecond=0
+        )
+        # Before opening on a business day, that day; otherwise the next one.
+        if dt.weekday() in self.business_days and dt.hour < self.business_start_hour:
+            return start
+        start += timedelta(days=1)
+        while start.weekday() not in self.business_days:
+            start += timedelta(days=1)
+        return start
 
 
 class CaseSLAService:
@@ -406,8 +391,10 @@ class CaseSLAService:
                 """Seconds left and percent elapsed, or None for a clock not running."""
                 if not running:
                     return None, None
-                total = (due - case_sla.created_at).total_seconds()
-                elapsed = (current_time - case_sla.created_at).total_seconds()
+                # Time on hold or closed is not time used.
+                gone = case_sla.total_pause_duration or 0
+                total = (due - case_sla.created_at).total_seconds() - gone
+                elapsed = (current_time - case_sla.created_at).total_seconds() - gone
                 return (
                     max(0, (due - current_time).total_seconds()),
                     min(100.0, elapsed / total * 100) if total > 0 else 0.0,
@@ -466,6 +453,86 @@ class CaseSLAService:
                 "is_paused": case_sla.is_paused,
                 "health_status": health_status,
             }
+
+    def _give_back(
+        self, session: Session, sla: CaseSLA, start: datetime, end: datetime
+    ) -> None:
+        """Take ``[start, end)`` out of the clocks still running and not missed at ``start``.
+
+        A deadline moves by the span, or by the business hours inside it on a
+        business-hours policy. A clock already answered, closed or missed keeps
+        its deadline, so time given back never undoes a result. How far a deadline
+        moved is added to ``total_pause_duration`` for the time used.
+        """
+        if end <= start:
+            return
+        policy = session.get(SLAPolicy, sla.sla_policy_id)
+        calc = self.business_hours_calc
+        if policy and policy.business_hours_only:
+            seconds = calc.business_seconds_between(start, end)
+
+            def move(due):
+                return calc.add_business_hours(due, seconds / 3600)
+
+        else:
+            seconds = (end - start).total_seconds()
+
+            def move(due):
+                return due + timedelta(seconds=seconds)
+
+        # What the time used leaves out is how far a deadline moved, which is
+        # the span itself on an all-hours policy.
+        excluded = None
+        if sla.response_completed_at is None and start <= sla.response_due:
+            due = move(sla.response_due)
+            excluded = (due - sla.response_due).total_seconds()
+            sla.response_due = due
+        if (
+            sla.resolution_completed_at is None
+            and sla.resolution_sla_met is not False
+            and start <= sla.resolution_due
+        ):
+            due = move(sla.resolution_due)
+            excluded = (due - sla.resolution_due).total_seconds()
+            sla.resolution_due = due
+        if excluded is not None:
+            sla.total_pause_duration += int(excluded)
+
+    def _end_hold(self, session: Session, sla: CaseSLA, at: datetime) -> None:
+        """End a hold at ``at``, giving back its span to the clocks it stopped."""
+        if sla.paused_at:
+            self._give_back(session, sla, sla.paused_at, at)
+        sla.is_paused = False
+        sla.resumed_at = at
+
+    def reopen_clock(
+        self,
+        session: Session,
+        case_id: str,
+        closed_at: Optional[datetime],
+        now: Optional[datetime] = None,
+    ) -> None:
+        """Start the resolution clock again for a reopened case.
+
+        A hold ends where the close began, so hours both held and closed are
+        given back once. The closed span is not counted, and a resolution
+        already missed stays missed. The next close records a new result.
+        """
+        now = now or utcnow()
+        # The reopen calling this holds the case already: its own write.
+        case_to_write(session, case_id, wait=True, write=OPEN)
+        sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
+        if not sla:
+            return
+        closed_at = closed_at or sla.resolution_completed_at
+        # Let the clock count as running, so the spans below move its deadline.
+        sla.resolution_completed_at = None
+        if sla.resolution_sla_met is True:
+            sla.resolution_sla_met = None
+        if sla.is_paused:
+            self._end_hold(session, sla, min(now, closed_at) if closed_at else now)
+        if closed_at:
+            self._give_back(session, sla, closed_at, now)
 
     @case_trail.on_error(False)
     def pause_sla(
@@ -543,18 +610,7 @@ class CaseSLAService:
                 logger.warning(f"SLA for case {case_id} is not paused")
                 return True
 
-            # Calculate pause duration
-            if case_sla.paused_at:
-                pause_duration = (utcnow() - case_sla.paused_at).total_seconds()
-                case_sla.total_pause_duration += int(pause_duration)
-
-                # Extend deadlines by pause duration
-                pause_delta = timedelta(seconds=pause_duration)
-                case_sla.response_due += pause_delta
-                case_sla.resolution_due += pause_delta
-
-            case_sla.is_paused = False
-            case_sla.resumed_at = utcnow()
+            self._end_hold(session, case_sla, utcnow())
             case_trail.append_or_legacy(
                 session,
                 action=case_trail.SLA_RESUME,
@@ -590,9 +646,23 @@ class CaseSLAService:
             if not case_sla:
                 return False
 
+            # The first close wins: a repeat close, a correction or a merge's
+            # close leaves the recorded time and result alone.
+            if case_sla.resolution_completed_at is not None:
+                return True
+
             current_time = utcnow()
+            # Judged as of the moment a hold began; a missed deadline stays missed.
+            as_of = (
+                case_sla.paused_at
+                if case_sla.is_paused and case_sla.paused_at
+                else current_time
+            )
             case_sla.resolution_completed_at = current_time
-            case_sla.resolution_sla_met = current_time <= case_sla.resolution_due
+            case_sla.resolution_sla_met = (
+                as_of <= case_sla.resolution_due
+                and case_sla.resolution_sla_met is not False
+            )
 
             logger.info(
                 f"Resolution marked complete for case {case_id}, "

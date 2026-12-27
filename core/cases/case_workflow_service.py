@@ -1305,6 +1305,7 @@ class CaseWorkflowService:
 
         Once this commits, the case's Elastic alerts take its status (#6895).
         """
+        from core.cases.case_sla_service import CaseSLAService
         from core.storage.models import CaseClosureInfo
 
         # The status write calling this holds the case already.
@@ -1357,6 +1358,10 @@ class CaseWorkflowService:
             closure.standing_reason_state = None
             closure.closure_category = ClosureCategory.UNSPECIFIED.value
             closure.false_positive_cause = None
+        # The resolution clock runs again, without the time the case was closed.
+        CaseSLAService().reopen_clock(
+            session, case_id, closure.closed_at if closure else None
+        )
         # One entry, with the reason beside the hash and any archived-team move.
         record_reopen(
             session,
