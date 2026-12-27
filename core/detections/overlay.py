@@ -376,7 +376,7 @@ def splunk_refusal(text: str) -> Optional[str]:
     if macros is None:
         return None
     if why := side_effect_refusal(query, macros):
-        return f"splunk copy is refused: {why}"
+        return f"splunk copy is refused: {why.removeprefix('Refused: ')}"
     return None
 
 
@@ -558,7 +558,9 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
         record = _parse(slot, text)
         if language == "splunk":
             if why := _stage_refusal(record.query, macro_calls="`" in record.query):
-                raise Refused(f"splunk copy is refused: {why}")
+                raise Refused(
+                    f"splunk copy is refused: {why.removeprefix('Refused: ')}"
+                )
         if language in sync.LINTED_LANGUAGES:
             lint = lint_record(record)
             if lint and not lint["passed"]:
