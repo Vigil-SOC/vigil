@@ -21,6 +21,7 @@ from core.response.approval_service import (
     _case_ids_for_action,
     _case_lookups,
     _first_review_answer,
+    attach_answerers,
     _restricted_cases,
     _row_to_pending,
     review_due,
@@ -156,7 +157,11 @@ def listing(
     chosen = who if which == "alone" else state
     picked = shown.get(chosen, [])
     rows: List[Dict[str, Any]] = []
-    for a in picked[offset : offset + limit]:
+    page = picked[offset : offset + limit]
+    # Who answers for each, for the page at once; its rows are readable (left-outs are
+    # not in ``shown``).
+    attach_answerers(page, resolved)
+    for a in page:
         result, standing = a.execution_result or {}, a.in_force
         cases = []
         for cid in resolved[a.action_id]:
@@ -184,6 +189,9 @@ def listing(
                 **_review(a, now),
                 "run_by": result.get("run_by"),
                 "by": _who(result.get("run_by")),
+                "responsible": a.responsible,
+                "responsible_state": a.responsible_state,
+                "can_change_responsible": a.can_change_responsible,
             }
         )
     return {

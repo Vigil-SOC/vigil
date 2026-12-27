@@ -3,6 +3,8 @@ import { useAuth } from '../contexts/AuthContext'
 import { approvalsApi, type NeedsYouItem } from '../services/api'
 import { errorText } from './errorText'
 import { ReopenAnswer } from './ReopenAnswer'
+import { ResponsibleLine } from './Responsible'
+import { notifyCasesChanged } from '../screens/cases/useCases'
 import { UtcTime } from './UtcTime'
 import { localInput } from './utc'
 import { visibleText } from './visibleText'
@@ -81,13 +83,16 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
         Review was due <UtcTime at={review.review_at} utc />
         {!onCase && <> · Permitted by: {visibleText(review.approver)}</>} · Case owner: {review.owner ? visibleText(review.owner) : 'Unassigned'}
       </p>
-      {review.responsible && (
-        <p className="review-line">
-          Responsible: {visibleText(review.responsible)}
-          {review.responsible_state === 'inactive' && ' · This account is no longer active, so nobody is answering for it.'}
-          {review.responsible_state === 'lost_access' && ' · This account can no longer decide actions or read the case, so nobody is answering for it.'}
-        </p>
-      )}
+      <ResponsibleLine
+        actionId={item.source_id}
+        responsible={review.responsible}
+        state={review.responsible_state}
+        can={review.can_change_responsible}
+        closed={review.case_closed}
+        cases={item.case_ids ?? []}
+        buttonClass={buttonClass}
+        onChanged={() => { notifyCasesChanged(); onAnswered() }}
+      />
       {review.case_closed && <p className="review-line">This case is closed. Answering reopens it with your reason.</p>}
       {first && (
         <p className="review-line" role="status">

@@ -523,6 +523,14 @@ class PendingAction:
     # How the calls behind this request were reviewed, set at read. None on a
     # placeholder: a restricted case carries none of this.
     review: Optional[Dict[str, Any]] = None
+    # Set at read (#7504), never stored, null/False on a placeholder: who answers for
+    # a carried-out act and whether they still qualify, whether the caller's naming
+    # someone else is allowed (``can_name_responsible``), and, when every case the act
+    # is on is closed, the ones one of which an answer reopens.
+    responsible: Optional[str] = None
+    responsible_state: Optional[str] = None
+    can_change_responsible: bool = False
+    reopen_cases: Optional[List[str]] = None
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:
@@ -2627,6 +2635,10 @@ def screen_actions(
             for p in readers.get(cid, [])
         }
     )
+    attach_answerers(
+        [a for a in actions if not hidden.intersection(resolved.get(a.action_id, []))],
+        resolved,
+    )
     shown = []
     for action in actions:
         cases = resolved.get(action.action_id, [])
@@ -4720,13 +4732,25 @@ def case_rows(session, case_ids: Iterable[str]) -> List[Case]:
     return session.query(Case).filter(Case.case_id.in_(ids)).all() if ids else []
 
 
-def _standing(session, user: Any, deleted: Any, cases: Sequence[Any]) -> str:
+def _standing(
+    session,
+    user: Any,
+    deleted: Any,
+    cases: Sequence[Any],
+    lacks: Optional[Dict[Any, bool]] = None,
+) -> str:
+    """``lacks`` remembers, per user, whether the approve permission is missing."""
     from core.auth.permissions import missing_permission
     from core.cases.assignee import owner_reads_case
 
     if not user.is_active or user.service_account or deleted is not None:
         return INACTIVE
-    if missing_permission(user.user_id, DECIDE_PERMISSION, session) is not None:
+    lacks = {} if lacks is None else lacks
+    if user.user_id not in lacks:
+        lacks[user.user_id] = (
+            missing_permission(user.user_id, DECIDE_PERMISSION, session) is not None
+        )
+    if lacks[user.user_id]:
         return LOST_ACCESS
     if not all(owner_reads_case(session, c, user.username) for c in cases):
         return LOST_ACCESS
@@ -4901,6 +4925,113 @@ def responsible_choices(action_id: str) -> List[Any]:
     return people
 
 
+def can_name_responsible(action: PendingAction) -> bool:
+    """Whether someone may be named to answer for ``action`` (#7462): carried out,
+    a containment with an undo (not itself an undo), no end time, and in force or
+    Vigil can't tell. ``name_responsible`` and the console's Change both ask this."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+
+    params = action.parameters or {}
+    return (
+        action.status == ActionStatus.EXECUTED.value
+        and action.action_type in UNDONE_STATE
+        and not params.get("undoes")
+        and not params.get("until")
+        and (action.in_force or {}).get("state") in (IN_FORCE, CANT_TELL)
+    )
+
+
+def answerers(
+    session, actions: Sequence[PendingAction], resolved: Dict[str, List[str]]
+) -> Dict[str, Dict[str, Any]]:
+    """Per action id, the fields ``attach_answerers`` sets, for ``actions`` the
+    caller may read, looked up for the whole page at once (#7504): the people in one
+    query, the case rows in one, the approve permission once per person."""
+    from core.storage.models import User
+
+    executed = [a for a in actions if a.status == ActionStatus.EXECUTED.value]
+    named = {a.action_id: answered_for(a.parameters or {}) for a in executed}
+    can = {a.action_id: can_name_responsible(a) for a in executed}
+    wanted = [a for a in executed if named[a.action_id] or can[a.action_id]]
+    if not wanted:
+        return {}
+    rows = {
+        c.case_id: c
+        for c in case_rows(
+            session, {c for a in wanted for c in resolved.get(a.action_id, [])}
+        )
+    }
+    # A merged-away closed case is answered on its survivor, as _reopen_to_answer has it.
+    homes: Dict[str, str] = {}
+    if any(c.status == CLOSED for c in rows.values()):
+        homes = merges.homes(merges.edges(session))
+        survivors = {homes[i] for i in rows if i in homes} - set(rows)
+        rows.update({c.case_id: c for c in case_rows(session, survivors)})
+
+    def closed(case_id: str) -> bool:
+        return getattr(rows.get(case_id), "status", None) == CLOSED
+
+    names = {n for n in named.values() if n}
+    people = (
+        {
+            u.username: (u, deleted)
+            for u, deleted in _people(session).filter(User.username.in_(names))
+        }
+        if names
+        else {}
+    )
+    lacks: Dict[Any, bool] = {}
+    found: Dict[str, Dict[str, Any]] = {}
+    for a in wanted:
+        ids = resolved.get(a.action_id, [])
+        who = named[a.action_id]
+        state = None
+        if who:
+            one = people.get(who)
+            state = (
+                INACTIVE
+                if one is None
+                else _standing(
+                    session, one[0], one[1], [rows[c] for c in ids if c in rows], lacks
+                )
+            )
+        targets = list(dict.fromkeys(homes.get(c, c) if closed(c) else c for c in ids))
+        found[a.action_id] = {
+            "responsible": who,
+            "responsible_state": state,
+            "can_change_responsible": can[a.action_id],
+            "reopen_cases": (
+                targets
+                if can[a.action_id] and targets and all(closed(c) for c in targets)
+                else None
+            ),
+        }
+    # A survivor of a merge the caller can't read is not named; the act's own cases
+    # were checked by the caller.
+    survivors = {c for f in found.values() for c in f["reopen_cases"] or []}
+    hidden, _readers = _restricted_cases(survivors - set(rows))
+    for f in found.values():
+        if hidden.intersection(f["reopen_cases"] or []):
+            f["reopen_cases"] = None
+    return found
+
+
+def attach_answerers(
+    actions: Sequence[PendingAction],
+    resolved: Dict[str, List[str]],
+    session=None,
+) -> None:
+    """Set ``responsible``, ``responsible_state``, ``can_change_responsible`` and
+    ``reopen_cases`` on each of ``actions`` (all readable by the caller)."""
+    if session is None:
+        with get_db_manager().session_scope() as own:
+            return attach_answerers(actions, resolved, own)
+    found = answerers(session, actions, resolved)
+    for a in actions:
+        for key, value in found.get(a.action_id, {}).items():
+            setattr(a, key, value)
+
+
 def name_responsible(
     action_id: str,
     who: str,
@@ -4923,7 +5054,6 @@ def name_responsible(
 
     from core.auth.deactivation import when_committed
     from core.auth.permissions import case_restricted
-    from core.response.containment import CANT_TELL, IN_FORCE
     from core.storage.models import User
 
     with get_db_manager().session_scope() as session:
@@ -4933,13 +5063,7 @@ def name_responsible(
         _refuse_unreadable(row)
         action = _row_to_pending(row)
         params = row.parameters or {}
-        if (
-            row.status != ActionStatus.EXECUTED.value
-            or row.action_type not in UNDONE_STATE
-            or params.get("undoes")
-            or params.get("until")
-            or action.in_force["state"] not in (IN_FORCE, CANT_TELL)
-        ):
+        if not can_name_responsible(action):
             raise ReviewNotDue(
                 f"{action_id} is not a containment in force with no end time"
             )
@@ -4990,6 +5114,7 @@ def name_responsible(
             when_committed(session, send)
         session.flush()
         updated = _row_to_pending(row)
+        attach_answerers([updated], {action_id: [c.case_id for c in cases]}, session)
     return updated
 
 
@@ -5051,18 +5176,14 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
             for c in case_rows(session, {c for a in due for c in resolved[a.action_id]})
         }
         owners = {cid: c.assignee for cid, c in rows_by_id.items()}
-        # Who answers for each, named even when they no longer qualify, and whether
-        # they still do (#7462). Readable items only: a placeholder names nobody.
-        answerable: Dict[str, tuple] = {}
-        for action in due:
-            cases = resolved[action.action_id]
-            who = answered_for(action.parameters)
-            if who and not any(c in hidden for c in cases):
-                rows = [rows_by_id[c] for c in cases if c in rows_by_id]
-                answerable[action.action_id] = (
-                    who,
-                    responsible_state(session, who, rows),
-                )
+        # Who answers for each, named even when they no longer qualify, whether they
+        # still do (#7462), and whether it may be changed. Readable items only: a
+        # placeholder names nobody.
+        answerable = answerers(
+            session,
+            [a for a in due if not any(c in hidden for c in resolved[a.action_id])],
+            resolved,
+        )
     items: List[Dict[str, Any]] = []
     hidden_ids: set[str] = set()
     for action in due:
@@ -5114,10 +5235,13 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
                     "in_force": action.in_force["words"],
                     "approver": approver,
                     "owner": owner,
-                    "responsible": answerable.get(action.action_id, (None, None))[0],
-                    "responsible_state": answerable.get(action.action_id, (None, None))[
-                        1
-                    ],
+                    "responsible": answerable.get(action.action_id, {}).get(
+                        "responsible"
+                    ),
+                    "responsible_state": answerable.get(action.action_id, {}).get(
+                        "responsible_state"
+                    ),
+                    "can_change_responsible": can_name_responsible(action),
                     "case_closed": bool(cases)
                     and all(statuses.get(c) == CLOSED for c in cases),
                 },

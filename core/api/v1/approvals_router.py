@@ -425,6 +425,22 @@ class PendingActionResponse(BaseModel):
             "running, or unreadable. Absent on a restricted placeholder."
         ),
     )
+    responsible: Optional[str] = Field(
+        default=None,
+        description="Who answers for it, shown even when they no longer qualify. Null when nobody is named, and on a restricted placeholder.",
+    )
+    responsible_state: Optional[Literal["current", "inactive", "lost_access"]] = Field(
+        default=None,
+        description="Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).",
+    )
+    can_change_responsible: bool = Field(
+        default=False,
+        description="Whether someone may be named to answer for it: carried out, not an undo, no end time, in force or can't tell. The rule `POST /approvals/{action_id}/responsible` applies; the caller's permission is separate.",
+    )
+    reopen_cases: Optional[List[str]] = Field(
+        default=None,
+        description="When every case it is on is closed and `can_change_responsible`: the cases a change reopens one of (`reopen_case_id` picks, when there are several). Null otherwise.",
+    )
 
 
 class ApprovalListResponse(BaseModel):
@@ -686,6 +702,10 @@ class NeedsYouContainmentReview(BaseModel):
         default=None,
         description="Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).",
     )
+    can_change_responsible: bool = Field(
+        default=False,
+        description="Whether someone may be named to answer for it: false for a timed act a close left for a person.",
+    )
     case_closed: bool = Field(
         description="Every case it is on is closed: an answer reopens one first, with its reason."
     )
@@ -945,6 +965,18 @@ class ContainmentRow(BaseModel):
     )
     by: Literal["alone", "person", "local_account", "unrecorded"] = Field(
         description="alone: the ceiling or a run's direct call. local_account: dev mode's account (a person)."
+    )
+    responsible: Optional[str] = Field(
+        default=None,
+        description="Who answers for it, shown even when they no longer qualify. Null when nobody is named, and on a restricted placeholder.",
+    )
+    responsible_state: Optional[Literal["current", "inactive", "lost_access"]] = Field(
+        default=None,
+        description="Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).",
+    )
+    can_change_responsible: bool = Field(
+        default=False,
+        description="Whether someone may be named to answer for it: carried out, not an undo, no end time, in force or can't tell. The rule `POST /approvals/{action_id}/responsible` applies; the caller's permission is separate.",
     )
 
 

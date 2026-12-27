@@ -218,9 +218,9 @@ export const approvalsApi = {
   responsibleChoices: (actionId: string) =>
     api.get<Schema<'ResponsibleChoices'>>(`/approvals/${actionId}/responsible`),
   /** Name who answers for it and when it comes back for review; no body names the caller, a week on.
-   *  A close held only on it goes ahead on the server. */
-  nameResponsible: (actionId: string, body: Schema<'ResponsibleRequest'> = {}) =>
-    afterWrite('needs-you', api.post<Schema<'ResponsibleResult'>>(`/approvals/${actionId}/responsible`, body)),
+   *  A close held only on it goes ahead on the server. On a closed case `reopen` carries the reason that reopens it (#7504). */
+  nameResponsible: (actionId: string, body: Schema<'ResponsibleRequest'> = {}, reopen?: Reopen) =>
+    afterWrite('needs-you', api.post<Schema<'ResponsibleResult'>>(`/approvals/${actionId}/responsible`, { ...body, ...reopenBody(reopen) })),
   /** A person marks a failed step dealt with, with a reason (#7013). The first answer stands:
    *  a second returns it with `recorded` false. */
   dealtWith: (actionId: string, why: string, reopenCaseId?: string) =>
