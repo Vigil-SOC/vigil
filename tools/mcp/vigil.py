@@ -555,7 +555,6 @@ def update_case(
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
     dropped_suggestions: Optional[list] = None,
-    close_over_open_work: Optional[bool] = None,
 ) -> str:
     """Update a case. Closing or reopening records the closure row.
 
@@ -571,11 +570,10 @@ def update_case(
     they become Not taken with your reason. A person's own steps, and
     containment for a confirmed attack, still hold the close.
 
-    An outside client's close over open work (live runs, open steps) is
-    refused with the list in ``unsettled``. Send ``close_over_open_work: true``
-    to close over it: live runs stop, proposed steps become Not taken, and the
-    close's Record entry lists what it went over. Unread alerts alone don't
-    refuse. A part that couldn't be checked refuses either way."""
+    An outside client can't close over open work (live runs, open steps): it
+    is refused with the list in ``unsettled``, and a person closes the case in
+    the console. Unread alerts alone don't refuse. A part that couldn't be
+    checked refuses too."""
     if _hidden_caller() and (refused := _not_found(case_id)) is not None:
         return refused
     own = _own_words(case_id)
@@ -590,7 +588,6 @@ def update_case(
         add_note=own(add_note),
         reason=reason,
         dropped_suggestions=dropped_suggestions,
-        close_over_open_work=close_over_open_work,
     )
 
 
