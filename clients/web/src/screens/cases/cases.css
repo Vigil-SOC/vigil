@@ -1842,11 +1842,22 @@
 .cg-close-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--ac); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
 .cg-close-link:hover { text-decoration: underline; }
 
+/* a search row can say "not available" where the comment count goes, so that track is 68px wider */
+.cases-grid.has-search { --cg-tracks: 1044px; }
+.has-search .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 80px 72px 132px 120px 116px 108px 100px; }
+.cases-grid.has-search.has-close { --cg-tracks: 1010px; }
+.has-search.has-close .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 80px 72px 132px 120px 200px 100px; }
+.cg-na { color: var(--tx3); font-style: italic; white-space: nowrap; }
+.cg-match { font-size: 12px; color: var(--ac); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adv-results-bar .adv-results-note { display: block; margin-top: 2px; font-size: 12px; color: var(--tx2); }
+
 /* Kind, Owner and Time left (304px + 3 gaps) step aside while Ask Vigil is docked: a hidden grid cell
    would still take a track, so the cells leave the grid and the tracks are redefined without them */
 @container main (max-width: 1399px) {
   .main.chat-open .cases-grid { --cg-tracks: 642px; }
   .main.chat-open .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 72px 132px 120px 32px; }
+  .main.chat-open .cases-grid.has-search { --cg-tracks: 710px; }
+  .main.chat-open .has-search .cg-row { grid-template-columns: 22px 176px minmax(0, 1fr) 72px 132px 120px 100px; }
   .main.chat-open .cg-row > .col-low { display: none; }
 }
 
