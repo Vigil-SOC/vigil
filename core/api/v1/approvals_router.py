@@ -630,6 +630,9 @@ class NeedsYouUnsettled(BaseModel):
     status: Optional[str] = None
     finding_ids: Optional[List[str]] = None
     part: Optional[str] = None
+    timed: Optional[bool] = Field(
+        default=None, description="The containment has an end time."
+    )
 
 
 class NeedsYouReadyClose(BaseModel):

@@ -22769,6 +22769,11 @@ export interface components {
             status?: string | null;
             /** Step */
             step?: string | null;
+            /**
+             * Timed
+             * @description The containment has an end time.
+             */
+            timed?: boolean | null;
         };
         /** NoiseMarkRequest */
         NoiseMarkRequest: {
