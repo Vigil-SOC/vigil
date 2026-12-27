@@ -345,6 +345,17 @@ def _retire(session, purpose, version, *, reason: str, operator=None) -> None:
 def retire_expired() -> None:
     """Delete the material of signing keys whose overlap has ended."""
     with unit_of_work() as session:
+        if (
+            session.execute(
+                text(
+                    "SELECT 1 FROM public.auth_keys "
+                    "WHERE state = 'verify_only' AND verify_until <= now() LIMIT 1"
+                )
+            ).first()
+            is None
+        ):
+            return
+        _advisory(session)
         rows = session.execute(text("""
                 UPDATE public.auth_keys SET state = 'retired', wrapped = NULL,
                     retired_at = now(), verify_until = NULL
@@ -360,6 +371,7 @@ def retire_expired() -> None:
                 reason="overlap_ended",
             )
     if rows:
+        forget()
         logger.info("key ring: retired %s", ", ".join(f"{p}-{v}" for p, v in rows))
 
 
@@ -1048,19 +1060,29 @@ def status() -> list[tuple]:
 
 
 async def adopt_when_ready() -> None:
-    """Run as a background task: on Helm the schema arrives after the pods
-    start, so a failed attempt retries (capped backoff) until it works."""
+    """Adopt the key ring once the schema is ready, then retire expired
+    signing keys on a schedule.
+
+    On Helm the schema arrives after the pods start, so adoption retries
+    (capped backoff) until it works. Retirement runs here rather than in
+    ``_snapshot`` so reading a key never writes to the audit trail."""
     import asyncio
 
     delay = 2.0
     while True:
         try:
             await asyncio.to_thread(adopt)
-            return
+            break
         except Exception as exc:  # noqa: BLE001 - the table may not exist yet
             logger.warning("key ring adoption waiting: %s", exc)
         await asyncio.sleep(delay)
         delay = min(delay * 2, 30.0)
+    while True:
+        try:
+            await asyncio.to_thread(retire_expired)
+        except Exception as exc:  # noqa: BLE001 - the next pass tries again
+            logger.warning("key ring retirement failed: %s", exc)
+        await asyncio.sleep(REFRESH)
 
 
 # --- host command --------------------------------------------------------------
