@@ -13,8 +13,8 @@ from core.cases.case_sla_service import missed_deadlines
 from core.cases.case_status import CLOSED
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
-from core.storage.case_repository import CaseRepository
 from core.storage.case_merges import MERGED_INTO, naive
+from core.storage.case_repository import CaseRepository
 from core.storage.models import Case, CaseRelationship, CaseSLA, SLAPolicy, User
 from core.storage.schemas import CaseSchema, SLAPolicySchema
 from core.time import utcnow
