@@ -66,10 +66,18 @@ from core.detections import proof_events, save_proof
 from core.detections import wazuh_xml as wxml
 from core.detections.detection_rules_service import DetectionRulesService
 from core.detections.engineering import sigma_text
-from core.detections.inventory import readers, rollout, sync, wazuh, wazuh_shadow
+from core.detections.inventory import (
+    readers,
+    rollout,
+    splunk,
+    sync,
+    wazuh,
+    wazuh_shadow,
+)
 from core.detections.inventory.record import RuleRecord, fingerprint
 from core.detections.lint import lint_record, lint_sigma
 from core.detections.replay import replay_sigma
+from core.integrations.splunk.client import _stage_refusal, side_effect_refusal
 from core.secrets import OVERLAY_WRITE_REFUSED_DETAIL, state_dir_ephemeral
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -349,6 +357,29 @@ def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
     return None
 
 
+def splunk_refusal(text: str) -> Optional[str]:
+    """Why a Splunk copy's ``search`` is refused against Splunk's macro
+    definitions, or None when it has no macro call or Splunk can't be read.
+    Called before locks because reading macros may make a Splunk HTTP call."""
+    if not text or not text.strip():
+        return None
+    doc = sigma_text.parse(text)
+    if not isinstance(doc, dict):
+        return None
+    query = doc.get("search")
+    if not isinstance(query, str) or "`" not in query:
+        return None
+    config = rollout._splunk_config()
+    if config is None:
+        return None
+    macros = splunk.service_of(config)._macro_entries()
+    if macros is None:
+        return None
+    if why := side_effect_refusal(query, macros):
+        return f"splunk copy is refused: {why}"
+    return None
+
+
 def _parse(slot: str, text: str) -> RuleRecord:
     """The copy as the overlay's own reader will see it, its path in its slot's folder;
     Refused unless it reads as the slot's language."""
@@ -525,6 +556,9 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
             if why:
                 raise Refused(f"elastic copy is refused: {why}")
         record = _parse(slot, text)
+        if language == "splunk":
+            if why := _stage_refusal(record.query, macro_calls="`" in record.query):
+                raise Refused(f"splunk copy is refused: {why}")
         if language in sync.LINTED_LANGUAGES:
             lint = lint_record(record)
             if lint and not lint["passed"]:
@@ -800,6 +834,9 @@ def save_rule(
         if "wazuh" in copies and wazuh_shadow.is_sigma(copies["wazuh"]):
             # Asked of the manager and indexer before anything is written.
             if why := wazuh5_refusal(copies["wazuh"], v5):
+                raise Refused(why)
+        if "splunk" in copies:
+            if why := splunk_refusal(copies["splunk"]):
                 raise Refused(why)
         prepared = _prepare(copies)
         wanted = _wanted(exceptions, copies)

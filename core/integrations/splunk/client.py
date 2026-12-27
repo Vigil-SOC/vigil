@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import httpx
 
@@ -87,6 +87,7 @@ _STAGE = re.compile(r"\|\s*([^\s|\[\]]*)|\[\s*([A-Za-z_]\w*)(?![\w=!<>:*.])")
 _SAVED = re.compile(r"savedsearch[\"'\s]*:", re.IGNORECASE)
 _MACRO = re.compile(r"`([^`]*)`")
 _COMMENT = re.compile(r"```.*?```", re.S)
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 _MACRO_DEPTH = 10
 
 
@@ -100,11 +101,48 @@ def _quote_comment_overlap(spl: str) -> bool:
     for match in _COMMENT.finditer(spl):
         if '"' in match.group(0):
             return True
-    rest = _COMMENT.sub(" ", spl)
-    if any("```" in m.group(0) for m in re.finditer(r'"[^"]*"', rest)):
+    if any("```" in m.group(0) for m in _QUOTED.finditer(spl)):
         return True
+    rest = _COMMENT.sub(" ", spl)
     # A lone ``` with quotes left: bounds are uncertain on both sides.
     return "```" in rest and '"' in rest
+
+
+def _blank_quoted(spl: str) -> str:
+    """Blank double-quoted strings when their bounds are certain.
+
+    ``\"`` and ``\\`` are escapes inside double quotes; an unclosed quote, a
+    backslash just before an opening quote, or a single quote or backtick
+    inside leaves bounds uncertain, so ``spl`` is returned untouched.
+    """
+    ranges: List[Tuple[int, int]] = []
+    start: Optional[int] = None
+    i = 0
+    while i < len(spl):
+        c = spl[i]
+        if start is not None:
+            if c == "\\" and i + 1 < len(spl):
+                i += 2
+                continue
+            if c == '"':
+                if "'" in spl[start:i] or "`" in spl[start:i]:
+                    return spl
+                ranges.append((start, i + 1))
+                start = None
+        elif c == '"':
+            if i > 0 and spl[i - 1] == "\\":
+                return spl
+            start = i
+        i += 1
+    if start is not None or not ranges:
+        return spl
+    out: List[str] = []
+    pos = 0
+    for s, e in ranges:
+        out.extend((spl[pos:s], '""'))
+        pos = e
+    out.append(spl[pos:])
+    return "".join(out)
 
 
 def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
@@ -116,18 +154,7 @@ def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
             "Refused: a ``` comment and a quoted string overlap; "
             "SPL that hides code can't be checked"
         )
-    # Quoted strings hold rex patterns and values, not commands. Where an escaped
-    # quote, a single quote inside or an odd count leaves their bounds uncertain,
-    # every "|" and "[" counts. A string holding a backtick is left alone too:
-    # blanking it could hide a macro call or comment marker.
-    quoted = re.findall(r'"[^"]*"', spl)
-    if (
-        '\\"' not in spl
-        and spl.count('"') % 2 == 0
-        and not any("'" in q for q in quoted)
-        and not any("`" in q for q in quoted)
-    ):
-        spl = re.sub(r'"[^"]*"', '""', spl)
+    spl = _blank_quoted(spl)
     for found in _STAGE.finditer(spl):
         command = (found.group(1) or found.group(2) or "").lower()
         if command in _READ_COMMANDS or (macro_calls and command.startswith("`")):
