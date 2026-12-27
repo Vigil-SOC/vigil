@@ -150,6 +150,8 @@ from core.findings.source_evidence import rule_guide
 from core.integrations._base import search_budget
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.integrations.elastic.descriptor import ELASTIC
+from core.integrations.splunk.adapter import _SEVERITY_MAP as _SPLUNK_SEVERITY
+from core.integrations.splunk.adapter import _one as _splunk_one
 from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 from core.integrations.wazuh.client import WazuhError
 from core.storage.connection import get_db_manager
@@ -340,8 +342,44 @@ def _elastic_config() -> Optional[Dict[str, Any]]:
     return None if missing(config, "elasticsearch_url") else config
 
 
-def _splunk_config() -> Optional[Dict[str, Any]]:
-    """splunk's resolved config, read as ``sync._sync_splunk`` reads it."""
+def splunk_instance(rule: Mapping[str, Any]) -> Optional[str]:
+    """The Splunk instance id a Splunk copy names in its YAML, or None for base."""
+    raw = rule.get("instance")
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    return val or None
+
+
+def _splunk_instance_config(
+    instance: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """(config, error) for a named Splunk instance; never falls back to base."""
+    from core.config import load_integrations_config
+    from core.integrations import integration_bridge_service
+    from core.integrations._base.config import resolve
+
+    integrations = load_integrations_config()
+    if not integrations["configured"]:
+        return None, f"Splunk instance {instance!r} is not configured"
+    mapped = integration_bridge_service.instances(integrations["integrations"])
+    if mapped.get(instance) != SPLUNK.id:
+        return None, f"Splunk instance {instance!r} is not configured"
+    if instance not in integrations["enabled_integrations"]:
+        return None, f"Splunk instance {instance!r} is disabled"
+    config = resolve(SPLUNK, instance)
+    if absent := splunk_missing(config):
+        return (
+            None,
+            f"Splunk instance {instance!r} is missing its login ({', '.join(absent)})",
+        )
+    return config, None
+
+
+def _splunk_config(instance: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """splunk's (or a named Splunk instance's) resolved config."""
+    if instance:
+        return _splunk_instance_config(instance)[0]
     from core.config import load_integrations_config
     from core.integrations._base.config import resolve
 
@@ -368,7 +406,12 @@ def handed_off(rule_ids: List[int]) -> Set[int]:
     """
     if not rule_ids:
         return set()
-    o, r, s = aliased(DetectionRule), aliased(DetectionRule), aliased(DetectionRule)
+    o, r, s, v = (
+        aliased(DetectionRule),
+        aliased(DetectionRule),
+        aliased(DetectionRule),
+        aliased(DetectionRuleVersion),
+    )
     vigil_file = func.concat("vigil_", o.native_key, ".xml")
     same_rule = (
         select(r.id)
@@ -402,7 +445,20 @@ def handed_off(rule_ids: List[int]) -> Set[int]:
     )
     with get_db_manager().session_scope() as session:
         ids = session.scalars(
-            select(o.id).where(o.id.in_(list(rule_ids)), linked)
+            select(o.id)
+            .outerjoin(
+                v,
+                and_(v.rule_id == o.id, v.version == o.latest_version),
+            )
+            .where(
+                o.id.in_(list(rule_ids)),
+                # A Splunk copy naming an instance is never handed off to base Splunk.
+                ~and_(
+                    o.language == "splunk",
+                    func.coalesce(func.btrim(v.content["instance"].astext), "") != "",
+                ),
+                linked,
+            )
         ).all()
     return set(ids)
 
@@ -630,6 +686,8 @@ def _entities(source: Mapping[str, Any], language: str) -> Dict[str, List[str]]:
 
 
 def _data_source(copy: Copy) -> str:
+    if copy.language == "splunk":
+        return splunk_instance(copy.rule) or copy.language
     if copy.language != KQL:
         return copy.language
     sentinel = (copy.path or "").startswith(SENTINEL_FOLDER)
@@ -648,6 +706,13 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
         ts = copy.rule.get("timestamp_override") or "@timestamp"
     stamp = source.get(ts) if isinstance(source.get(ts), str) else end.isoformat()
     severity = str(copy.rule.get("severity") or "medium").lower()
+    if copy.language == "splunk":
+        # Match Splunk alert collection: let a row's own grade override the rule's.
+        for key in ("urgency", "severity"):
+            raw = _splunk_one(source.get(key))
+            if isinstance(raw, str) and (mapped := _SPLUNK_SEVERITY.get(raw.lower())):
+                severity = mapped
+                break
     # An Elastic copy's TOML note/false_positives; a Splunk ESCU's known_false_positives.
     guide = rule_guide(
         copy.rule.get("note"),
@@ -1565,7 +1630,8 @@ def _deploy(
     pending = [
         c
         for c in copies
-        if targets.get(c.language)
+        if not (c.language == "splunk" and splunk_instance(c.rule))
+        and targets.get(c.language)
         and c.toml  # a Splunk copy whose file went unread has nothing to add
         and (_deploy_due(c) or c.rule_id in again)
     ]
@@ -2347,14 +2413,19 @@ def overlay_only() -> List[Dict[str, Any]]:
     ``untested`` says so (None for a copy that went live)."""
     from core.detections.detection_rules_service import deploy_host_refused
 
-    live = _deployable(_copies())
+    live = [
+        c
+        for c in _copies()
+        if c.language != KQL and (c.stage == "live" or c.language == WAZUH)
+    ]
     gone = handed_off([c.rule_id for c in live])
     targets = _deploy_targets()
     rows = []
     for c in live:
         if c.rule_id in gone:
             continue
-        target = targets.get(c.language)
+        instance_named = c.language == "splunk" and bool(splunk_instance(c.rule))
+        target = None if instance_named else targets.get(c.language)
         # A target Vigil won't deploy to (not GitHub) is no target for the button.
         refused = deploy_host_refused(target) if target else ""
         deploy = _deployed(c)
@@ -2404,11 +2475,13 @@ def _deployable(copies: List[Copy]) -> List[Copy]:
     """The copies a person may deploy: live ones, and any Wazuh copy, which Vigil
     may not be able to validate in shadow (archives off, or a rule it can't
     translate)."""
-    # A Defender copy never: Vigil writes nothing to Defender.
+    # A Defender copy or instance-named Splunk copy never deploys to the base repo.
     return [
         c
         for c in copies
-        if c.language != KQL and (c.stage == "live" or c.language == WAZUH)
+        if c.language != KQL
+        and not (c.language == "splunk" and splunk_instance(c.rule))
+        and (c.stage == "live" or c.language == WAZUH)
     ]
 
 
@@ -2655,28 +2728,54 @@ def _run_elastic_copies(
 def _run_splunk_copies(
     copies: List[Copy], now: datetime, report: RolloutReport
 ) -> None:
-    config = _splunk_config()
-    if config is None:
-        report.skipped.append("splunk not enabled or missing its login")
-        return
-    why = "a splunk copy needs a search: add search: <SPL> to its YAML"
-    blocked = [(c, why) for c in copies if not str(c.rule.get("search") or "").strip()]
-    blocked += _held([c for c in copies if str(c.rule.get("search") or "").strip()])
-    held = {id(c) for c, _ in blocked}
-    ready = [c for c in copies if id(c) not in held]
-    results = asyncio.run(
-        _run_all(
-            splunk.SOURCE,
-            splunk.service_of(config),
-            _splunk_query,
-            ready,
-            splunk.per_hour_of(config),
-            now,
-            report,
+    by_instance: Dict[Optional[str], List[Copy]] = {}
+    for c in copies:
+        by_instance.setdefault(splunk_instance(c.rule), []).append(c)
+    missing_search = "a splunk copy needs a search: add search: <SPL> to its YAML"
+    for instance, group in by_instance.items():
+        if instance is None:
+            config = _splunk_config()
+            if config is None:
+                report.skipped.append("splunk not enabled or missing its login")
+                continue
+            integration = splunk.SOURCE
+        else:
+            config, err = _splunk_instance_config(instance)
+            if config is None:
+                # Fail per copy before _held() so it counts toward OFF_AFTER_FAILURES.
+                _finish(
+                    group,
+                    {c.rule_id: (None, [], err) for c in group},
+                    now,
+                    report,
+                )
+                continue
+            integration = instance
+        blocked = [
+            (c, missing_search)
+            for c in group
+            if not str(c.rule.get("search") or "").strip()
+        ]
+        blocked += _held([c for c in group if str(c.rule.get("search") or "").strip()])
+        held = {id(c) for c, _ in blocked}
+        ready = [c for c in group if id(c) not in held]
+        results = (
+            asyncio.run(
+                _run_all(
+                    integration,
+                    splunk.service_of(config, integration),
+                    _splunk_query,
+                    ready,
+                    splunk.per_hour_of(config),
+                    now,
+                    report,
+                )
+            )
+            if ready
+            else {}
         )
-    )
-    report.written += _write_unrunnable(blocked, now)
-    _finish(ready, results, now, report)
+        report.written += _write_unrunnable(blocked, now)
+        _finish(ready, results, now, report)
 
 
 def _defender_doc(row: Any) -> Dict[str, Any]:

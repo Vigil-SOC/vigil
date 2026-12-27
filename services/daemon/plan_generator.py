@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 # The brief lists this many of the findings a run was opened on.
 BRIEF_FINDINGS = 5
+_TITLE_LIMIT = 200
+_ENTITY_LIMIT = 80
 
 
 def select_workflow(finding: Dict[str, Any]) -> str:
@@ -55,14 +57,26 @@ def _infer_title(finding: Dict[str, Any], workflow_id: str) -> str:
     top = top_technique(iter_techniques(finding))
     tid = (top.get("technique_id") or top.get("id")) if top else None
 
-    # The alert's own title leads; cut it first so host and technique survive callers' [:200].
-    title = case_title(str(finding.get("title") or ""), 150)
-    if title:
-        if subject_parts:
-            title += f" on {subject_parts[0]}"
-        return f"{title} ({tid})" if tid else title
+    raw_title = str(finding.get("title") or "")
+    if raw_title.strip():
+        entity = (
+            case_title(str(subject_parts[0]), _ENTITY_LIMIT) if subject_parts else ""
+        )
+        suffix = f" on {entity}" if entity else ""
+        if tid:
+            suffix += f" ({case_title(str(tid))})"
+        # Cut the alert title before appending suffixes so callers' [:200] keeps them.
+        budget = _TITLE_LIMIT - len(suffix)
+        title = (
+            case_title(raw_title, budget)
+            if budget > 0
+            else case_title(raw_title, _TITLE_LIMIT)
+        )
+        if title:
+            return f"{title}{suffix}" if budget > 0 else title
 
     subject = subject_parts[0] if subject_parts else "Unknown Entity"
+
     if top:
         return f"Suspicious Activity on {subject} ({tid})"
 

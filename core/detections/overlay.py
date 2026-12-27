@@ -376,7 +376,7 @@ def splunk_refusal(text: str) -> Optional[str]:
     if macros is None:
         return None
     if why := side_effect_refusal(query, macros):
-        return f"splunk copy is refused: {why}"
+        return f"splunk copy is refused: {why.removeprefix('Refused: ')}"
     return None
 
 
@@ -520,6 +520,28 @@ def _record_replay(key: str, replay: Dict[str, Any]) -> None:
         )
 
 
+def _check_splunk_instance(text: str) -> None:
+    """Refuse a Splunk copy whose top-level ``instance`` is not a connected Splunk instance."""
+    from core.integrations import integration_bridge_service
+
+    doc = yaml.safe_load(text)
+    if not isinstance(doc, dict) or "instance" not in doc:
+        return
+    connected = sorted(
+        iid
+        for iid, base in integration_bridge_service.instances().items()
+        if base == "splunk"
+    )
+    value = doc["instance"]
+    if isinstance(value, str) and value and value in connected:
+        return
+    have = ", ".join(connected) if connected else "none"
+    raise Refused(
+        f"splunk copy's instance {value!r} is not a connected Splunk instance "
+        f"(connected Splunk instances: {have}); leave the instance key out for the base Splunk"
+    )
+
+
 def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
     if not ({"splunk", "elastic", "wazuh", "kql", "sentinel"} & copies.keys()):
         raise Refused(
@@ -550,6 +572,8 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
             text = _wazuh_with_id(text)
         else:
             text = _with_id(slot, text)
+        if language == "splunk":
+            _check_splunk_instance(text)
         if language == "elastic":
             # Vigil runs the copy itself (rollout): only languages it can run.
             why = rollout.runnable(tomllib.loads(text).get("rule") or {})
@@ -558,7 +582,9 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
         record = _parse(slot, text)
         if language == "splunk":
             if why := _stage_refusal(record.query, macro_calls="`" in record.query):
-                raise Refused(f"splunk copy is refused: {why}")
+                raise Refused(
+                    f"splunk copy is refused: {why.removeprefix('Refused: ')}"
+                )
         if language in sync.LINTED_LANGUAGES:
             lint = lint_record(record)
             if lint and not lint["passed"]:

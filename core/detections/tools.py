@@ -726,6 +726,8 @@ class SecurityDetectionsTools:
     ) -> Dict:
         """Save one rule's copies into Vigil's overlay; each Splunk and Elastic
         copy enters shadow (a Wazuh copy too: Vigil searches wazuh-archives-* for it in shadow).
+        A Splunk copy's YAML may carry a top-level ``instance: <id>`` naming a connected
+        Splunk instance to run, prove and check it there (omit for the base Splunk).
 
         ``wazuh_xml`` is the one Wazuh copy, in the form the manager runs: XML
         for 4.x; for 5.x a Wazuh 5 Sigma rule in YAML (``metadata.title``,

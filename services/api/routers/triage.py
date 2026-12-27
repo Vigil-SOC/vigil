@@ -44,12 +44,22 @@ def get_triage(
     ),
     by: Optional[Literal["agents", "people"]] = Query(
         None,
-        description="Only alerts now dismissed by agents (a run, or triage itself) or by people. `range` then bounds when they were dismissed, not when the alert arrived.",
+        description="Only alerts now dismissed by agents (a run, or triage itself) or by people. `period` (or `range`, when no period is named) then bounds when they were dismissed, not when the alert arrived.",
     ),
     zone: Optional[str] = Query(
         None,
         description="Only alerts the declared site places in this zone (#7207). An undeclared zone answers 422.",
     ),
+    overruled: bool = Query(
+        False,
+        description="Only alerts an agent dismissed (a run's noise mark, or triage itself) that a person then undid or rescued, read from the audit trail and kept whatever became of the alert since. Where the trail cannot say whose dismissal it was, there is no row; `overruled.history_starts` says where it begins. `period` then bounds when the person overruled it.",
+    ),
+    period: Optional[Literal["24h", "7d", "30d"]] = Query(
+        None,
+        description="With `by` or `overruled`: back from now, replacing `range` for that list. `since` and `until` (UTC dates) name two dates instead. None named: `range` bounds it as before.",
+    ),
+    since: Optional[date] = None,
+    until: Optional[date] = None,
 ):
     """Intake rows, ranking inputs, and the strip. Polled.
 
@@ -67,6 +77,10 @@ def get_triage(
             drawn=drawn,
             by=by,
             zone=zone or None,
+            overruled=overruled,
+            period=period,
+            since=since,
+            until=until,
         )
     except UnknownZone as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -2682,7 +2682,7 @@ export function CasePage({
       onReject={reject}
       foldOf={(run) => reads[run]?.fold ?? null}
       onTab={chooseTab}
-      onChanged={() => void loadNeeds()}
+      onChanged={() => { void loadNeeds(); onChanged() }}
       alarmAction={alarmAction}
       onJiraClose={(prepared) => { setPrepared(prepared); setClosing(true) }}
       onKeepOpen={keepOpen}
@@ -2693,7 +2693,7 @@ export function CasePage({
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
   // Not offered when its read is refused; a hidden-identity role reads it hidden, and its Release/Run again stay can()-gated.
   const containBlock = can('get /api/approvals') ? (
-    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => void loadNeeds()} />
+    <CaseRecommendations key={`recs-${id}`} caseId={id} closed={closed} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => { void loadNeeds(); onChanged() }} />
   ) : null
 
   return (
