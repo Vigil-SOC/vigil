@@ -9,7 +9,7 @@ type Row = Schema<'ContainmentRow'>
 
 const TIP = {
   source: 'The approval rows of every containment Vigil carried out (isolate, disable, block, quarantine, slow, revoke), read as the case page reads them. Nothing is stored for this list and no tool is asked.',
-  calculation: 'In force is the same answer the case page gives: Vigil last confirmed it, and no undo or outside release has been recorded since. Can’t tell is a containment Vigil cannot confirm, for example a block its tool cannot read back. Carried out alone goes by when the act ran: Vigil alone is the autonomy ceiling or a run’s own direct call; a person ran the rest. Dev mode’s local account counts as a person.',
+  calculation: 'In force is the same answer the case page gives: Vigil last confirmed it, and no undo or outside release has been recorded since. Can’t tell is a containment Vigil cannot confirm, for example a block its tool cannot read back. Carried out alone goes by when the act ran: Vigil alone is the autonomy ceiling or a run’s own direct call; a person ran the rest. Dev mode’s local account counts as a person. A containment with no end time comes back for review a week on: Due for review lists those in force or can’t-tell whose review date has passed and nobody has answered, the same ones Needs you lists, so its number overlaps the other two. Answering a review (keep it to a later date, give it an end time, or release it) is done on the case page.',
   limit: 'Complete for containment Vigil ran. A step Vigil only recorded, or an act done outside Vigil, is not listed. A containment on a case you can’t read is left out and counted. There is no figure by person.',
 }
 
@@ -37,7 +37,7 @@ export function Containments({ filters, onFilters, onSelect }: {
   const { rows, total, counts, left_out: leftOut } = data
   const first = alone ? 'alone' : 'in_force'
   const second = alone ? 'person' : 'cant_tell'
-  const picked = filters.sub === second || (alone && filters.sub === 'unrecorded') ? filters.sub : first
+  const picked = filters.sub === second || (alone ? filters.sub === 'unrecorded' : filters.sub === 'due') ? filters.sub : first
   const from = filters.offset + 1
   const to = filters.offset + rows.length
   return (
@@ -45,13 +45,14 @@ export function Containments({ filters, onFilters, onSelect }: {
       <div className="dg-picks" role="group" aria-label={alone ? 'Who ran it' : 'Whether it holds'}>
         <FilterChip list active={picked === first} label={alone ? 'Vigil alone' : 'In force'} count={(counts[first] ?? 0).toLocaleString()} onClick={() => onFilters({ sub: '' })} />
         <FilterChip list active={picked === second} label={alone ? 'A person ran it' : 'Can’t tell'} count={(counts[second] ?? 0).toLocaleString()} onClick={() => onFilters({ sub: second })} />
+        {!alone && <FilterChip list active={picked === 'due'} label="Due for review" count={(counts.due ?? 0).toLocaleString()} onClick={() => onFilters({ sub: 'due' })} />}
         {alone && (counts.unrecorded > 0 || picked === 'unrecorded') && <FilterChip list active={picked === 'unrecorded'} label="Run by not recorded" count={(counts.unrecorded ?? 0).toLocaleString()} onClick={() => onFilters({ sub: 'unrecorded' })} />}
       </div>
       <p className="dg-summary" role="status">
         <b>{total.toLocaleString()}</b> containment{total === 1 ? '' : 's'}
         {alone
           ? <> {picked === 'alone' ? 'Vigil carried out alone' : picked === 'person' ? 'a person ran' : total === 1 ? 'that does not say who ran it' : 'that do not say who ran them'}, {data.since && data.until ? `${utcDay(data.since)} to ${utcDay(new Date(Date.parse(data.until) - 1).toISOString())}` : 'any time'}</>
-          : <> {picked === 'in_force' ? 'in force across cases, closed cases included' : 'Vigil can’t confirm either way'}</>}
+          : <> {picked === 'in_force' ? 'in force across cases, closed cases included' : picked === 'due' ? 'in force or can’t tell whose review is due and not answered' : 'Vigil can’t confirm either way'}</>}
         <InfoTip label="How containment is listed" align="start" {...TIP} />
         <span className="dg-note"> · Complete for containment Vigil ran</span>
         {leftOut > 0 && <span className="dg-note"> · {leftOut.toLocaleString()} left out: you can’t read those cases</span>}
@@ -59,7 +60,7 @@ export function Containments({ filters, onFilters, onSelect }: {
       {rows.length === 0 ? (
         <EmptyState
           icon="shield"
-          title={alone ? 'No containment in this list for this period' : picked === 'in_force' ? 'No containment in force' : 'Nothing Vigil can’t tell'}
+          title={alone ? 'No containment in this list for this period' : picked === 'in_force' ? 'No containment in force' : picked === 'due' ? 'No review is due' : 'Nothing Vigil can’t tell'}
           body={alone ? 'Vigil ran no containment of this kind in it. Try a longer period.' : 'No executed containment is on record in this state.'}
         />
       ) : (
@@ -109,7 +110,25 @@ function ContainmentItem({ r, alone, onSelect }: { r: Row; alone: boolean; onSel
         <span className="dg-reason">{r.words}</span>
         <span className="dg-muted">Last confirmed: {r.confirmed_at ? utcDayClock(r.confirmed_at) : 'not confirmed'}</span>
         <span className="dg-muted">Ends: {r.until ? utcDayClock(r.until) : 'no end time'}</span>
+        <Review r={r} />
       </div>
     </li>
+  )
+}
+
+const ANSWER = { keep: 'Kept to a later date', end_time: 'Given an end time', release: 'Released' } as const
+
+/** The review of a row with no end time: its date, and the answer's words. A keep moved the date on, so the current review is unanswered. */
+function Review({ r }: { r: Row }) {
+  const a = r.review_answer
+  if (!r.review_at && !a) return null
+  const words = a && `${ANSWER[a.answer]}${a.set ? ` (${utcDayClock(a.set)})` : ''} by ${a.who ?? 'not recorded'}, ${utcDayClock(a.at)}`
+  return (
+    <>
+      {r.review_at && <span className="dg-muted">Review: {utcDayClock(r.review_at)}{r.review_due && ' · due'}</span>}
+      <span className="dg-muted" title={a?.reason}>
+        {r.review_answered ? `Answered: ${words}` : a ? `Not answered · earlier: ${words}` : 'Not answered'}
+      </span>
+    </>
   )
 }

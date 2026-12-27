@@ -813,11 +813,9 @@ def _check(
 
 
 def sweep(config: Optional[Mapping[str, Any]]) -> SplunkSeesReport:
-    """Check Sees for the active Splunk saved searches and the stageful Splunk
-    overlay copies, as far as the hour's budget goes. A copy naming a Splunk
-    instance is checked on that instance, with its budget (#7465); one whose
-    instance doesn't resolve is left alone, as its runs already fail. With no
-    base ``config``, only the instances' copies are checked."""
+    """Check Sees for the active Splunk saved searches (when ``config`` is set)
+    and the stageful Splunk overlay copies (each on its named instance, or the
+    base when it names none), as far as each hour's budget goes."""
     from core.detections.inventory import rollout
 
     report = SplunkSeesReport()
@@ -832,41 +830,62 @@ def sweep(config: Optional[Mapping[str, Any]]) -> SplunkSeesReport:
             copies = []
         else:  # left-out copies close only when the selection was read
             report.closed = sees.close_unchecked("splunk", {k[0] for k, _ in copies})
-        groups: Dict[Optional[str], List[Tuple[RuleKey, Mapping[str, Any]]]] = {}
-        for key, content in copies:
-            groups.setdefault(rollout.splunk_instance(content), []).append(
-                (key, content)
-            )
-        # (budget integration, config, rules) per Splunk: the base's saved searches
-        # and copies, then each resolvable instance's copies.
-        checks: List[Tuple[str, Mapping[str, Any], List[Any]]] = []
-        if config is not None:
-            checks.append((splunk.SOURCE, config, rules + groups.get(None, [])))
-        for instance, group in groups.items():
-            named = rollout._splunk_config(instance) if instance else None
-            if named is not None:
-                checks.append((instance, named, group))
+        by_instance: Dict[Optional[str], List[Tuple[RuleKey, Mapping[str, Any]]]] = {}
+        for item in copies:
+            by_instance.setdefault(rollout.splunk_instance(item[1]), []).append(item)
         results: Dict[RuleKey, Dict[str, Any]] = {}
-        for integration, cfg, group in checks:
-            report.rules += len(group)
-            service = splunk.service_of(cfg, integration)
-            try:  # one unreachable Splunk leaves the others' results standing
+        checked_copies = 0
+        if config is not None:
+            base_copies = by_instance.pop(None, [])
+            checked_copies += len(base_copies)
+            try:
+                service = splunk.service_of(config)
                 results.update(
                     _check(
                         service,
-                        group,
+                        rules + base_copies,
                         service.server_url,
-                        splunk.per_hour_of(cfg),
+                        splunk.per_hour_of(config),
                         report,
                         prior,
-                        integration,
+                        splunk.SOURCE,
                     )
                 )
-            except Exception as exc:  # noqa: BLE001 -- its rules are left as they are
-                logger.warning(
-                    "detection rules: Splunk Sees on %s failed: %s", integration, exc
+            except Exception as exc:  # noqa: BLE001 -- named instances still get Sees
+                logger.warning("detection rules: Splunk Sees for base failed: %s", exc)
+                report.error = (
+                    report.error or f"{splunk.SOURCE}: {type(exc).__name__}: {exc}"
                 )
-                report.error = f"{integration}: {type(exc).__name__}: {exc}"
+        else:
+            by_instance.pop(None, None)
+        for instance, group in by_instance.items():
+            if not instance:
+                continue
+            inst_config = rollout._splunk_config(instance)
+            if inst_config is None:
+                continue  # unresolvable instance: its Runs already fail
+            checked_copies += len(group)
+            try:
+                inst_service = splunk.service_of(inst_config, instance)
+                results.update(
+                    _check(
+                        inst_service,
+                        group,
+                        inst_service.server_url,
+                        splunk.per_hour_of(inst_config),
+                        report,
+                        prior,
+                        instance,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 -- other instances still get Sees
+                logger.warning(
+                    "detection rules: Splunk Sees for %s failed: %s", instance, exc
+                )
+                report.error = (
+                    report.error or f"{instance}: {type(exc).__name__}: {exc}"
+                )
+        report.rules = len(rules) + checked_copies
         report.written = sees.write_check(
             "sees",
             {k: results[k] for k, _ in rules if k in results},

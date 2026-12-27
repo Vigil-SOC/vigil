@@ -141,20 +141,20 @@ async def _run_copy(
         from core.detections.inventory import splunk
         from core.integrations.splunk.descriptor import SPLUNK
 
-        # The Splunk the copy's instance names, else the base (#7465).
         instance = rollout.splunk_instance(rule)
-        config, why = rollout._splunk_resolved(instance)
-        if config is None:
-            return (
-                None,
-                [],
-                why if instance else "Splunk is not enabled or missing its login",
-            )
+        if instance:
+            config, err = rollout._splunk_instance_config(instance)
+            if config is None:
+                return None, [], err
+        else:
+            config = rollout._splunk_config()
+            if config is None:
+                return None, [], "Splunk is not enabled or missing its login"
         integration = instance or SPLUNK.id
         if not search_budget.spend(
             integration, splunk.per_hour_of(config), "save-proof:splunk"
         ):
-            return None, [], f"{integration}'s search budget for this hour is spent"
+            return None, [], "Splunk's search budget for this hour is spent"
         total, docs = await rollout._splunk_query(
             splunk.service_of(config, integration), _Rule(rule), start, end
         )
@@ -197,7 +197,6 @@ async def _prove_sigma(
     keep: List[Tuple[str, Dict[str, Any]]],
     splunk_instance: Optional[str] = None,
 ) -> Dict[str, Any]:
-    # proven_event_ids.splunk names events on the saved Splunk copy's own Splunk.
     sources, skipped = siem_replay.configured_sources(splunk_instance=splunk_instance)
     sources = [s for s in sources if s.siem in named]
     # Every Verdict concluded since the window opened claims its events.
@@ -321,16 +320,22 @@ async def _prove(
     excepted: Sequence[Mapping[str, Any]],
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Kept]]:
     sigma_hits: List[Tuple[str, Dict[str, Any]]] = []
-    instance = next(
+    splunk_instance = next(
         (
-            rollout.splunk_instance(rules[r.native_key])
-            for language, _, r in prepared
+            rollout.splunk_instance(rules[record.native_key])
+            for language, _, record in prepared
             if language == "splunk"
         ),
         None,
     )
     sigma_check = await _prove_sigma(
-        sigma, named, start, end, excepted, sigma_hits, instance
+        sigma,
+        named,
+        start,
+        end,
+        excepted,
+        sigma_hits,
+        splunk_instance=splunk_instance,
     )
     hit_start, hit_end = _hits_window(sigma_check) or (start, end)
     out: Dict[str, Dict[str, Any]] = {}

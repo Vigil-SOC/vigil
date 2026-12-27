@@ -1364,6 +1364,29 @@ class CaseWorkflowService:
         reopen_settled(session, case_id)
         elastic_alert_sync.queue(session, case_id, reopened_by)
 
+    def reopen_for_answer(
+        self, session: Session, case_id: str, reason: str, reopened_by: str
+    ) -> None:
+        """The reopen a person's answer to a containment item on a closed case
+        makes (#7353): the status write a status edit makes, then ``reopen_case``
+        with the answer's reason, in the caller's transaction. A conclusion a
+        person reached is kept, as for any person's reopen."""
+        case = case_for_write(session, case_id, write=OPEN)
+        # A case the answerer can't read is not there (#4354).
+        if not isinstance(case, Case):
+            raise NotFoundError(f"Case {case_id} not found")
+        if case.status != CLOSED:
+            return
+        require_current_owner(session, case.assignee, is_open=True)
+        append_to_case(session, case_id, {}, write=OPEN, status="open")
+        record_status_change(
+            session,
+            case_id,
+            StatusChange.REOPEN,
+            closed_by=reopened_by,
+            reason=reason,
+        )
+
     def challenge(
         self,
         session: Session,

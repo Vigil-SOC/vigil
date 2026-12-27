@@ -515,8 +515,7 @@ def _siem(
     language: str, instance: Optional[str] = None
 ) -> Optional[Tuple[str, int, Any, Any]]:
     """(budget integration, per hour, service, rollout's query) a copy of this
-    language is searched with, or None when its SIEM is not configured. A Splunk
-    copy naming an ``instance`` is searched there, under its budget (#7465)."""
+    language is searched with, or None when its SIEM is not configured."""
     from core.detections.inventory import kibana, rollout, splunk, wazuh_sees
 
     if language == "splunk":
@@ -677,8 +676,7 @@ def shadow_proof(
     oldest = min(s.at for s in steps)
     for k in [k for k, at in _answered.items() if at < oldest]:
         del _answered[k]  # its run has left RUNS_WINDOW
-    # By language and, for a Splunk copy, the instance it names (#7465).
-    by_language: Dict[Tuple[str, Optional[str]], List[Tuple[Any, List[Step]]]] = {}
+    by_target: Dict[Tuple[str, Optional[str]], List[Tuple[Any, List[Step]]]] = {}
     for c in copies:
         if c.rule_id in skip:
             continue
@@ -695,13 +693,13 @@ def shadow_proof(
             instance = (
                 rollout.splunk_instance(c.rule) if c.language == "splunk" else None
             )
-            by_language.setdefault((c.language, instance), []).append((c, mine))
+            by_target.setdefault((c.language, instance), []).append((c, mine))
     # Read once, outside the async searches: active() opens its own session.
     excepted = exceptions.active(
-        [c.rule_id for pairs in by_language.values() for c, _ in pairs]
+        [c.rule_id for pairs in by_target.values() for c, _ in pairs]
     )
     out: Dict[Tuple[int, int], Dict[str, Any]] = {}
-    for (language, instance), pairs in by_language.items():
+    for (language, instance), pairs in by_target.items():
         try:  # one SIEM unreachable leaves the others' searches standing
             siem = _siem(language, instance)
             if siem is None:
@@ -718,7 +716,9 @@ def shadow_proof(
             )
         except Exception as exc:  # noqa: BLE001 -- untested this tick
             logger.warning(
-                "detection rules: Caught %s shadow search failed: %s", language, exc
+                "detection rules: Caught %s shadow search failed: %s",
+                instance or language,
+                exc,
             )
             continue
         report.searched += searched

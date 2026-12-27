@@ -713,16 +713,23 @@ class SplunkSource(Source):
     siem = "splunk"
 
     def __init__(
-        self, service: Any, index: str, per_hour: int, integration: str = "splunk"
+        self,
+        service: Any,
+        index: str,
+        per_hour: int,
+        integration: Optional[str] = None,
     ):
         super().__init__(service, index, per_hour)
-        self.integration = integration  # whose budget: the base, or an instance
+        self.integration = integration
 
     def spend(self, what: str) -> bool:
         from core.integrations._base import search_budget
+        from core.integrations.splunk.descriptor import SPLUNK
 
         return search_budget.spend(
-            self.integration, self.per_hour, f"proposal-replay:{self.siem}:{what}"
+            self.integration or SPLUNK.id,
+            self.per_hour,
+            f"proposal-replay:{self.siem}:{what}",
         )
 
     async def _search(
@@ -1218,9 +1225,7 @@ def configured_sources(
     wazuh_index: Optional[str] = None,
     splunk_instance: Optional[str] = None,
 ) -> Tuple[List[Source], List[str]]:
-    """The SIEMs Vigil reads, as sources; and why any is not read. The Splunk
-    source is ``splunk_instance``'s when given (a Splunk copy naming one), else
-    the base's."""
+    """The SIEMs Vigil reads, as sources; and why any is not read."""
     from core.detections.inventory import kibana, rollout, sees, splunk, wazuh_sees
 
     sources: List[Source] = []
@@ -1251,10 +1256,10 @@ def configured_sources(
                     rollout.INTEGRATION,
                 )
             )
-    splunk_config, why = rollout._splunk_resolved(splunk_instance)
+    splunk_config = rollout._splunk_config(splunk_instance)
     if splunk_config is None:
         skipped.append(
-            f"Splunk: {why}"
+            f"Splunk instance {splunk_instance!r}: not enabled or missing its login"
             if splunk_instance
             else "Splunk: not enabled or missing its login"
         )

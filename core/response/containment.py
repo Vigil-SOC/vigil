@@ -26,11 +26,12 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.integrations import bindings
 from core.response.approval_service import (
     CONTAINMENT_TYPES,
+    FOUND_IN_PLACE,
     PRACTICE,
     PRACTICE_WORDS,
     TIMED_OUT,
@@ -41,6 +42,7 @@ from core.response.approval_service import (
     _when,
     case_ids_for,
     practice_action,
+    read_ready,
     runs_here,
     screen_actions,
     stored_reversibility,
@@ -377,18 +379,20 @@ def _rule_refusal(target: str) -> Optional[str]:
     return why[0].upper() + why[1:] if why else None
 
 
-def _ran_on(action: PendingAction) -> str:
+def _ran_on(action: PendingAction, vendor_id: Any = None) -> str:
     """What to look an executed row's machine up by: its target, or for an
-    address the candidate's name, as an address is never looked up."""
+    address the candidate's name, as an address is never looked up. An act with
+    no answer gives the vendor ID it was sent with."""
     if not _is_ip(action.target):
         return action.target
     result = action.execution_result or {}
+    vendor_id = vendor_id or result.get("vendor_id")
     stored = (action.parameters or {}).get("containment") or {}
     return next(
         (
             c["name"]
             for c in stored.get("candidates") or []
-            if c.get("vendor_id") == result.get("vendor_id") and c.get("name")
+            if c.get("vendor_id") == vendor_id and c.get("name")
         ),
         action.target,
     )
@@ -879,11 +883,16 @@ def standing_of(action: PendingAction) -> Dict[str, Any]:
         UNDONE_STATE[kind],
     )
     if attempt.get("started") and not settled:
-        return _standing(
-            CANT_TELL,
+        words = (
             f"Can't tell: the attempt set going {_utc(attempt.get('unanswered_at'))} has "
-            "no recorded answer, so Vigil can't tell whether it took effect",
+            "no recorded answer, so Vigil can't tell whether it took effect"
         )
+        if result.get("unreachable_since"):
+            words += (
+                f". It couldn't be checked since {_utc(result['unreachable_since'])}: "
+                f"{result.get('unreachable_why') or 'no reason recorded'}"
+            )
+        return _standing(CANT_TELL, words)
     if status == ActionStatus.APPROVED.value:
         if action.held:
             return _standing(CANT_TELL, "Can't tell yet: a stop is holding it")
@@ -944,6 +953,14 @@ def standing_of(action: PendingAction) -> Dict[str, Any]:
             at,
         )
     words = f"In force: Vigil last confirmed it {_utc(at)}"
+    found = result.get(FOUND_IN_PLACE)
+    if isinstance(found, dict):
+        words = (
+            f"In force: found in place by a reading {_utc(found.get('at'))}, after the "
+            "call set going got no recorded answer. Vigil can't tell whose call did it"
+        )
+        if at != found.get("at"):
+            words += f". Vigil last confirmed it {_utc(at)}"
     if result.get("unreachable_since"):
         words += (
             f". It couldn't be checked since {_utc(result['unreachable_since'])}: "
@@ -969,9 +986,42 @@ def _confirmed(action: PendingAction) -> bool:
     )
 
 
+def _waiting(action: PendingAction) -> bool:
+    """An approved, unheld act of Vigil's whose start has no recorded answer and is
+    past a running call: it timed out, or is interrupted (#7355). A fresh running
+    mark with no reason is never read: that call may still be out."""
+    return (
+        action.status == ActionStatus.APPROVED.value
+        and not action.held
+        and (action.attempt or {}).get("carried_by") == "vigil"
+        and not _undoes(action)
+        and read_ready(action.execution_result, action.attempt)
+    )
+
+
+def _lookup_entry(action: PendingAction) -> Optional[Dict[str, Any]]:
+    """The carrier that can state an unanswered act's target by its vendor ID: a
+    lookup that reads a state. Not agentgateway (its hold comes only in an answer),
+    nor the keyless carriers."""
+    entry = _entry(action.action_type, _vendor_of(action.parameters or {})[0])
+    return entry if entry and entry["lookup"] and entry.get("state") else None
+
+
+def reads_back(kind: str, params: Dict[str, Any]) -> bool:
+    """Whether the tool can be asked if an act with no answer took effect."""
+    entry = _entry(kind, _vendor_of(params)[0])
+    return bool(entry and entry["lookup"] and entry.get("state"))
+
+
 def _checkable(action: PendingAction, max_age: timedelta) -> bool:
-    """A confirmed act with a way to read it back whose last check is ``max_age`` old."""
+    """A confirmed act, or one with no answer, with a way to read it back whose last
+    check is ``max_age`` old."""
     result = action.execution_result or {}
+    if _waiting(action):
+        if _lookup_entry(action) is None:
+            return False
+        last = _when(result.get("checked_at"))
+        return last is None or utcnow() - last >= max_age
     entry = _entry(action.action_type, result.get("vendor"))
     if not _confirmed(action) or entry is None:
         return False
@@ -984,21 +1034,22 @@ def _checkable(action: PendingAction, max_age: timedelta) -> bool:
 
 
 async def _look(
-    action: PendingAction, entry: Dict[str, Any], registry
+    action: PendingAction, entry: Dict[str, Any], registry, vendor_id: Any = None
 ) -> Tuple[str, Any, Optional[str]]:
     """(verdict, what the tool answered, why it is unreachable). Only an answer that
     states the target's state now, matched by the vendor's own ID, decides: a lookup's
     record whose ``id`` is the stored vendor ID, or an agentgateway read of the hold.
     A found record not in the done state is the only ``released``; anything else the
     tool answers that does not decide is ``cant_tell``. The Defender act's own status
-    stays Succeeded after a release, so a lookup is read before a state read."""
+    stays Succeeded after a release, so a lookup is read before a state read. An act
+    with no answer is read by the vendor ID it was sent with (``vendor_id``)."""
     result, done = action.execution_result or {}, DONE_STATE[action.action_type]
     if entry["lookup"] and entry.get("state"):
-        vendor_id = result.get("vendor_id")
+        vendor_id = vendor_id or result.get("vendor_id")
         answer, error = await _call(
             registry,
             _flat(entry, "lookup"),
-            bindings.lookup_args(entry, _ran_on(action)),
+            bindings.lookup_args(entry, _ran_on(action, vendor_id)),
         )
         if error:
             return "unreachable", None, error
@@ -1043,10 +1094,34 @@ async def _recheck(
     answer and its time standing, with when it stopped answering and why."""
     if not _checkable(action, max_age):
         return action
+    if _waiting(action):
+        return await _read_unanswered(action, registry)
     entry = _entry(action.action_type, (action.execution_result or {}).get("vendor"))
     verdict, seen, error = await _look(action, entry, registry)
     updated, events = await asyncio.to_thread(
         ApprovalService().record_check, action.action_id, verdict, error, seen
+    )
+    if updated is None:
+        return action
+    if events:
+        await asyncio.to_thread(_note_events, updated, events)
+    return updated
+
+
+async def _read_unanswered(action: PendingAction, registry) -> PendingAction:
+    """Ask the tool about an act with no recorded answer by the vendor ID it was sent
+    with (#7355). Reads only: the target shown in place records the act as found in
+    place; nothing else changes it, and nothing is ever contained again."""
+    entry = _lookup_entry(action)
+    verdict, seen, error = await _look(
+        action, entry, registry, _vendor_of(action.parameters or {})[1]
+    )
+    updated, events = await asyncio.to_thread(
+        ApprovalService().record_unanswered_check,
+        action.action_id,
+        verdict,
+        error,
+        seen,
     )
     if updated is None:
         return action
@@ -1062,6 +1137,7 @@ _EVENT_TYPES = {
     "in_force_again": "containment_in_force_again",
     "checks_failing": "containment_checks_failing",
     "checks_working": "containment_checks_working",
+    "found_in_place": "containment_found_in_place",
 }
 
 
@@ -1085,6 +1161,12 @@ def _event_words(action: PendingAction, event: str) -> str:
             "no longer in force"
             if result.get("released_outside")
             else f"{vendor} has what {what} placed again"
+        )
+    if event == "found_in_place":
+        return (
+            f"{vendor} shows {action.target} contained, and the call for {what} got no "
+            "recorded answer: found in place by a reading. Vigil can't tell whose call "
+            "did it, so it will not release it"
         )
     if event == "checks_failing":
         return (
@@ -1131,6 +1213,8 @@ async def read_state(
     from core.response.approval_decisions import record_execution
 
     result = action.execution_result or {}
+    if _waiting(action):
+        return await _recheck(action, registry, max_age) if max_age else action
     if action.status != ActionStatus.EXECUTED.value:
         return action
     if result.get("state") != REQUESTED:
@@ -1435,10 +1519,15 @@ def _lift(original: PendingAction, offered: set) -> Any:
 
 
 async def undo(
-    action_id: str, claims, registry, reason: Optional[str] = None
+    action_id: str,
+    claims,
+    registry,
+    reason: Optional[str] = None,
+    before: Optional[Callable[[Any], None]] = None,
 ) -> PendingAction:
     """Release, enable or unblock what ``action_id`` contained, as ``claims``' person: the
     approved undo row, run at once (held when stopped), with their ``reason``.
+    ``before(session)`` runs in the row's transaction, once nothing refuses it.
     Raises ``NotUndoable``."""
     registry = await live_registry(registry)
     offered = set(registry.get_tool_names())
@@ -1450,6 +1539,7 @@ async def undo(
         claims.username,
         person,
         reason,
+        before,
     )
     if row.held:
         return row

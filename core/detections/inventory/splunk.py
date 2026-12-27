@@ -292,7 +292,6 @@ def latest_run(
 
 
 def service_of(config: Mapping[str, Any], integration_id: str = SOURCE) -> Any:
-    """A client for this config; ``integration_id`` names whose saved proxy to use."""
     from core.integrations.splunk.client import service_from
 
     return service_from(config, integration_id)

@@ -511,6 +511,8 @@ def _open_pr(copy: Any, who: str, report: Any) -> bool:
     """Whether nothing is left to open: no target, or a PR (or the file) is there."""
     from core.detections.inventory import rollout
 
+    if copy.language == "splunk" and rollout.splunk_instance(copy.rule):
+        return True
     targets = rollout._deploy_targets()
     if not targets.get(copy.language):
         return True
