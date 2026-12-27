@@ -552,7 +552,6 @@ class CaseRepository:
         created_before: Optional[datetime] = None,
         updated_after: Optional[datetime] = None,
         updated_before: Optional[datetime] = None,
-        has_sla_breach: Optional[bool] = None,
         workflow: Optional[str] = None,
         data_source: Optional[str] = None,
         sla_at_risk: bool = False,
@@ -563,14 +562,6 @@ class CaseRepository:
     ) -> Select:
         """Build the filtered (unordered, unpaginated) case SELECT."""
         stmt: Select = select(Case)
-
-        if has_sla_breach is not None:
-            if has_sla_breach:
-                stmt = stmt.join(CaseSLA).where(CaseSLA.breached.is_(True))
-            else:
-                stmt = stmt.outerjoin(CaseSLA).where(
-                    or_(CaseSLA.breached.is_(False), CaseSLA.case_id.is_(None))
-                )
 
         conditions = []
         if query_text:
