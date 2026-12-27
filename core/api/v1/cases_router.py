@@ -47,6 +47,7 @@ from core.cases import (
     elastic_alert_sync,
     jira_readback,
     merge_refusal,
+    open_disagreements,
     opencti_send,
 )
 from core.cases.agent_closure import title_edited_activity
@@ -1008,7 +1009,10 @@ def get_case(
     if session is None and not data_service.is_demo_mode():
         raise HTTPException(status_code=503, detail="Database not initialized")
     # Copy: a demo-mode case is the stored dict, and this read must not write it.
-    case = dict(loaded)
+    # Another case's disagreement shows only that it disagrees to a reader who
+    # may not open that case (#7513).
+    case = open_disagreements.for_caller(session, dict(loaded))
+    case["disagreements"] = open_disagreements.views(case.get("activities"))
     if session is None:
         investigations, closure, runs, steps, facts = [], None, [], {}, {}
         found = None

@@ -14,8 +14,9 @@ from sqlalchemy import bindparam, select, text
 
 from core.audit import trail
 
-# Payload keys that name a case (the same ones ``object=`` matches, and links).
-CASE_KEYS = ("case_id", "source_case_id", "related_case_id")
+# Payload keys that name a case (the same ones ``object=`` matches, links, and
+# the case a correction or disagreement came from).
+CASE_KEYS = ("case_id", "source_case_id", "related_case_id", "from_case")
 _KEPT_COLUMNS = (
     "seq",
     "occurred_at",

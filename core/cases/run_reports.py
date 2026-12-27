@@ -40,12 +40,19 @@ def withhold_reports(activities: Any) -> list:
 
 
 def case_for_reader(case: Optional[dict], reads: bool) -> Optional[dict]:
-    """A copy of ``case`` with reports withheld unless ``reads``."""
+    """A copy of ``case`` with reports withheld unless ``reads``, and another
+    case's disagreement only named to a caller who may open it (#7513)."""
+    from core.cases.open_disagreements import for_caller
+
+    case = for_caller(None, case)
     if reads or not case:
         return case
     return {**case, "activities": withhold_reports(case.get("activities"))}
 
 
 def case_for_caller(case: Optional[dict]) -> Optional[dict]:
-    """``case_for_reader`` for the bound caller (agent and MCP tool calls)."""
-    return case_for_reader(case, run_content_refusal() is None)
+    """``case_for_reader`` for the bound caller (agent and MCP tool calls); a
+    run on the case reads what every reader of it may (#7513)."""
+    from core.cases.open_disagreements import for_run
+
+    return case_for_reader(for_run(case), run_content_refusal() is None)

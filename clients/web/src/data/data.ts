@@ -118,6 +118,8 @@ export interface CaseRow {
   alarm?: Schema<'CaseAlarmView'> | null
   /** Open challenges on cases merged into this one, each answered there (#7006); case page only. */
   carriedChallenges?: Schema<'CarriedChallenge'>[]
+  /** Runs on other cases that disagree with its agent conclusion, newest first (#7513); case page only. */
+  disagreements?: Schema<'CaseDisagreement'>[]
   /** The conclusions merges brought to this case, the one standing here marked (#7168); case page only. */
   mergedConclusions?: Schema<'MergedConclusion'>[]
   /** True when the case is restricted and its owner isn't a reader. */

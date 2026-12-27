@@ -27,7 +27,7 @@ from core.auth.permissions import (
     missing_permission,
     permission_gate,
 )
-from core.cases import case_journal_service, case_records_service
+from core.cases import case_journal_service, case_records_service, open_disagreements
 from core.cases.assignee import (
     require_current_owner,
     resolve_assignee,
@@ -841,6 +841,8 @@ async def get_case_record(
     case = data_service.get_case(case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
+    # Before the merge reads an activity's words (#7513).
+    case = open_disagreements.for_caller(session, case)
 
     found = case_records_service.case_runs(session, case_id)
     investigations, case_runs = found.investigations, found.runs

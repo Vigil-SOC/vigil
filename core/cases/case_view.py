@@ -319,6 +319,7 @@ def _records(
     comments.json holds."""
     from core.cases.assignee import with_owner_state
     from core.cases.case_evidence_service import CaseEvidenceService, case_dirs
+    from core.cases.open_disagreements import for_caller, for_run
     from core.cases.run_reports import withhold_reports
     from core.storage.database_data_service import get_database_data_service
     from core.storage.schemas import FindingSchema
@@ -332,7 +333,8 @@ def _records(
         findings = FindingSchema.dump_many(newest_first(on_case).all())
         records = side_records(session, case_id, on_case)
         # One owner lookup for the case and its tasks (a copy: demo rows are shared).
-        case = dict(case)
+        # Another case's disagreement, for this caller and the run's readers (#7513).
+        case = for_run(for_caller(session, dict(case)))
         if not full:
             # Flows sum the findings' telemetry: findings.read, as the records are.
             findings = [_summary(f) for f in findings]
@@ -462,9 +464,14 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
     Findings in full and recalled history are run content: a reader holding only
     cases.read gets the case page's finding summaries and no history.
     """
+    from core.agents.attribution import current_claims
+    from core.memory.recall import _run_case
+
     full, recall = await asyncio.to_thread(_grants)
+    # The run's own case decides which disagreements it reads in full (#7513).
+    own = await asyncio.to_thread(_run_case, current_claims())
     # The grants are part of the key, so a render is never served past a role change.
-    key = (case_id, *_caller(), full, recall)
+    key = (case_id, *_caller(), full, recall, own)
     held = _renders.get(key)
     stamp = None
     # What a Parallel Run holds out of the history (#5466) is part of the render:

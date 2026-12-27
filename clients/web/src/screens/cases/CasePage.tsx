@@ -96,7 +96,7 @@ import { RunNotes, RunTag } from './RunTag'
 import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
-import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, closurePayload, type ClosureCategory } from './ClosureFields'
+import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, DisagreementCard, closurePayload, type ClosureCategory } from './ClosureFields'
 import { MergedConclusionsCard } from './MergeConclusions'
 import { OpenCTISendDialog } from './OpenCTISendDialog'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
@@ -2466,6 +2466,7 @@ export function CasePage({
     <>
       <MergedConclusionsCard items={c?.mergedConclusions ?? []} ownStands={!!closure && storedCategory(closure) !== 'unspecified'} />
       {(c?.carriedChallenges ?? []).map((one) => <CarriedChallengeCard key={one.case_id} carried={one} />)}
+      {(c?.disagreements ?? []).map((one, i) => <DisagreementCard key={`${one.run_id ?? 'hidden'}-${i}`} item={one} />)}
     </>
   )
 
