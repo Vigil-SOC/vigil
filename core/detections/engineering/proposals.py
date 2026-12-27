@@ -857,16 +857,23 @@ _BlockDumper.add_representer(
 
 
 def _copy_row(
-    language: str, text: str, actor: str, wazuh_why: Optional[str] = None
+    language: str,
+    text: str,
+    actor: str,
+    wazuh_why: Optional[str] = None,
+    splunk_why: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One pasted copy as the overlay will read and lint it, without writing a file.
     ``language`` is the paste key; ``text`` is already in the overlay's form.
-    ``wazuh_why``: why a pasted Wazuh copy doesn't suit the manager (``_wazuh_why``)."""
+    ``wazuh_why``: why a pasted Wazuh copy doesn't suit the manager (``_wazuh_why``).
+    ``splunk_why``: why a pasted Splunk copy is refused against Splunk's macros."""
     from core.detections import overlay
 
     row: Dict[str, Any] = {"target": language, "pasted_by": actor}
     if language == "wazuh" and wazuh_why:
         return {**row, "status": "refused", "reason": wazuh_why}
+    if language == "splunk" and splunk_why:
+        return {**row, "status": "refused", "reason": splunk_why}
     as_saved = OVERLAY_SLOT[language]
     try:
         ((_, prepared, record),) = overlay._prepare({as_saved: text})
@@ -913,9 +920,12 @@ def convert(
     written reason (``accepted_unproven`` names its targets), and the heat map still
     counts the rule unproven.
     """
+    from core.detections import overlay
+
     kind = _kind(kind)
-    # Asked before the row is locked: it may call the manager and the indexer.
+    # Asked before the row is locked: it may call the manager, the indexer, or Splunk.
     wazuh_why = _wazuh_why((pasted or {}).get("wazuh", ""))
+    splunk_why = overlay.splunk_refusal((pasted or {}).get("splunk", ""))
     with unit_of_work() as session:
         proposal = _locked(session, proposal_id)
         if proposal.state not in (ProposalState.REPLAYED, ProposalState.CONVERTED):
@@ -930,7 +940,7 @@ def convert(
             if query.strip():
                 if language in KQL_TARGETS:
                     query = _defender_yaml(proposal, query, KQL_TARGETS[language])
-                rows.append(_copy_row(language, query, actor, wazuh_why))
+                rows.append(_copy_row(language, query, actor, wazuh_why, splunk_why))
         if not rows:
             raise Refused(
                 "Paste a Splunk, Elastic, Wazuh, Microsoft Defender or Microsoft "
