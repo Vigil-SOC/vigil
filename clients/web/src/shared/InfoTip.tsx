@@ -40,7 +40,13 @@ export function InfoTip({ label, text, align = 'end', ...lines }: InfoTipProps) 
       onBlur={(e) => {
         if (!root.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
       }}
-      onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
+      onKeyDown={(e) => {
+        if (open && e.key === 'Escape') {
+          e.nativeEvent.stopPropagation()
+          e.stopPropagation()
+          setOpen(false)
+        }
+      }}
     >
       <button type="button" aria-label={label} aria-expanded={open} onClick={() => setOpen(true)}>
         <Icon name="info" size={14} />

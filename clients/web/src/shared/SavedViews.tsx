@@ -5,7 +5,7 @@ import { savedViewsApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
 import { DRAWER_PARAM } from '../shell/drawerCase'
 import { errorText } from './errorText'
-import { ConfirmDialog, Field, Popup, Select, TextInput } from './ui'
+import { ConfirmDialog, Field, Popup, Select, TextInput, useOverlayFocus } from './ui'
 import { Icon } from './icons'
 
 type View = Schema<'SavedViewOut'>
@@ -61,27 +61,21 @@ export function SavedViews({ screen }: { screen: Screen }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const ref = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   const load = useCallback(() => {
     savedViewsApi.list(screen).then((r) => setData(r.data), () => setData((d) => d ?? { views: [], teams: [] }))
   }, [screen])
   useEffect(load, [load])
 
-  useEffect(() => {
-    if (!open) return
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('.field-menu')) setOpen(false)
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
+  useOverlayFocus({
+    open,
+    onClose: () => setOpen(false),
+    returnFocusRef: triggerRef,
+    restoreFocus: 'escape',
+    containsTarget: (t) => Boolean(ref.current?.contains(t) || (t as Element).closest?.('.field-menu')),
+    label: 'saved-views',
+  })
 
   const query = listQuery(search)
   const views = data?.views ?? []
@@ -92,6 +86,7 @@ export function SavedViews({ screen }: { screen: Screen }) {
   }
   const startEdit = (v: View | 'new') => {
     setOpen(false)
+    triggerRef.current?.focus({ preventScroll: true })
     setErr('')
     setEditing(v)
   }
@@ -111,8 +106,16 @@ export function SavedViews({ screen }: { screen: Screen }) {
   }
 
   return (
-    <div className="drop saved-views" ref={ref}>
+    <div
+      className="drop saved-views"
+      ref={ref}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Element | null
+        if (open && next && !ref.current?.contains(next) && !next.closest?.('.field-menu')) setOpen(false)
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         className={`field-select toolbar${current ? ' set' : ''}`}
         aria-haspopup="dialog"
@@ -162,6 +165,7 @@ export function SavedViews({ screen }: { screen: Screen }) {
                           aria-label={`Delete ${v.name}`}
                           onClick={() => {
                             setOpen(false)
+                            triggerRef.current?.focus({ preventScroll: true })
                             setErr('')
                             setDeleting(v)
                           }}

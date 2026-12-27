@@ -626,12 +626,15 @@ def _deliver(
         if update.outcome == "completed":
             step("retitle", _retitle_case, origin, run_id, update.title)
             step("close", _close_dismissed, origin, run_id, update)
+            # A waiting agent close on the case keeps the alarm (#7442): cleared, it
+            # would drop the hold and the next settle would close over the attack.
             step(
                 "alarm_cleared",
                 case_alarm.clear_if_cleared,
                 origin,
                 run_id,
-                lambda alarm: cleared_by(origin, run_id, alarm),
+                lambda alarm: not _waiting_runs(origin)
+                and cleared_by(origin, run_id, alarm),
             )
         # Any run finishing may settle a waiting close on its case (#7149), its own
         # included: a failed or stopped one too, which is one less live run.

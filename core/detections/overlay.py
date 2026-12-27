@@ -66,10 +66,18 @@ from core.detections import proof_events, save_proof
 from core.detections import wazuh_xml as wxml
 from core.detections.detection_rules_service import DetectionRulesService
 from core.detections.engineering import sigma_text
-from core.detections.inventory import readers, rollout, sync, wazuh, wazuh_shadow
+from core.detections.inventory import (
+    readers,
+    rollout,
+    splunk,
+    sync,
+    wazuh,
+    wazuh_shadow,
+)
 from core.detections.inventory.record import RuleRecord, fingerprint
 from core.detections.lint import lint_record, lint_sigma
 from core.detections.replay import replay_sigma
+from core.integrations.splunk.client import _stage_refusal, side_effect_refusal
 from core.secrets import OVERLAY_WRITE_REFUSED_DETAIL, state_dir_ephemeral
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -297,33 +305,6 @@ def _layout(slot: str, text: str) -> Tuple[str, str]:
     return LAYOUT[slot]
 
 
-def splunk_refusal(text: str) -> Optional[str]:
-    """Why a Splunk copy's search may not run, its macros expanded, or None.
-
-    Only when Splunk is configured and its macros can be read: offline, ``_prepare``
-    checks the search as written. A REST listing, no search."""
-    try:
-        query = str((yaml.safe_load(text) or {}).get("search") or "")
-    except (yaml.YAMLError, AttributeError):
-        return None  # _prepare says what is wrong with the copy
-    if "`" not in query:
-        return None  # _prepare's check is the whole check
-    config = rollout._splunk_config()
-    if config is None:
-        return None
-    from core.detections.inventory import splunk
-    from core.integrations.splunk.client import side_effect_refusal
-
-    try:
-        macros = splunk.service_of(config)._macro_entries()
-    except Exception:  # noqa: BLE001 -- unreachable: _prepare's check stands
-        return None
-    if macros is None:
-        return None
-    why = side_effect_refusal(query, macros)
-    return f"splunk copy is refused: {why.removeprefix('Refused: ')}" if why else None
-
-
 def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
     """Why a Wazuh 5 (YAML) copy can't be kept, or None: it needs a 5.x manager,
     the form, a product that is an integration of the install, and only fields
@@ -373,6 +354,29 @@ def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
             f"wazuh copy names {', '.join(unknown)}, not a field of "
             f"{wazuh.EVENTS}: Wazuh 5 rules use Wazuh Common Schema fields only"
         )
+    return None
+
+
+def splunk_refusal(text: str) -> Optional[str]:
+    """Why a Splunk copy's ``search`` is refused against Splunk's macro
+    definitions, or None when it has no macro call or Splunk can't be read.
+    Called before locks because reading macros may make a Splunk HTTP call."""
+    if not text or not text.strip():
+        return None
+    doc = sigma_text.parse(text)
+    if not isinstance(doc, dict):
+        return None
+    query = doc.get("search")
+    if not isinstance(query, str) or "`" not in query:
+        return None
+    config = rollout._splunk_config()
+    if config is None:
+        return None
+    macros = splunk.service_of(config)._macro_entries()
+    if macros is None:
+        return None
+    if why := side_effect_refusal(query, macros):
+        return f"splunk copy is refused: {why.removeprefix('Refused: ')}"
     return None
 
 
@@ -553,10 +557,6 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
                 raise Refused(f"elastic copy is refused: {why}")
         record = _parse(slot, text)
         if language == "splunk":
-            # Rollout runs only read-only SPL: a copy it would refuse fails every run.
-            # Macros are checked against Splunk's definitions in splunk_refusal.
-            from core.integrations.splunk.client import _stage_refusal
-
             if why := _stage_refusal(record.query, macro_calls="`" in record.query):
                 raise Refused(
                     f"splunk copy is refused: {why.removeprefix('Refused: ')}"
@@ -837,8 +837,9 @@ def save_rule(
             # Asked of the manager and indexer before anything is written.
             if why := wazuh5_refusal(copies["wazuh"], v5):
                 raise Refused(why)
-        if "splunk" in copies and (why := splunk_refusal(copies["splunk"])):
-            raise Refused(why)
+        if "splunk" in copies:
+            if why := splunk_refusal(copies["splunk"]):
+                raise Refused(why)
         prepared = _prepare(copies)
         wanted = _wanted(exceptions, copies)
         sigma_key = next(

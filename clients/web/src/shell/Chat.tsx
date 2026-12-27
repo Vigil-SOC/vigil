@@ -15,6 +15,7 @@ import { ThreadGrip } from './ThreadGrip'
 import { DockGrip } from './DockGrip'
 import { useThreadHeight } from './useThreadHeight'
 import { Icon } from '../shared/icons'
+import { useOverlayFocus } from '../shared/ui'
 import { VigilMark } from '../shared/VigilLogo'
 import { TITLES } from '../data/data'
 import api, {
@@ -400,7 +401,6 @@ function ChatPanel({
   const bodyRef = useRef<HTMLDivElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
   const abortRef = useRef<AbortController | null>(null)
-  const openerRef = useRef<HTMLElement | null>(null)
   const panelRef = useRef<HTMLElement>(null)
   const currentKeyRef = useRef<string | null>(null)
   const caseIdRef = useRef<string | null>(lockedCaseId ?? null)
@@ -466,16 +466,22 @@ function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId])
 
-  useEffect(() => {
-    if (pinned) return
-    if (open) {
-      openerRef.current = document.activeElement as HTMLElement | null
-      taRef.current?.focus()
-    } else {
-      openerRef.current?.focus?.()
-      openerRef.current = null
-    }
-  }, [open, pinned])
+  const full = size?.full ?? false
+  const onFull = size?.onFull
+
+  useOverlayFocus({
+    open: open && !pinned,
+    onClose: () => {
+      if (historyOpen) setHistoryOpen(false)
+      else if (mentionHits) setMentionHits(null)
+      else if (full) onFull?.(false)
+      else onClose()
+    },
+    panelRef: taRef,
+    restoreFocus: 'always',
+    allowEscape: () => !renamingId,
+    label: 'ask-vigil',
+  })
 
   // a closed dock reopens on the conversation, not the history view
   useEffect(() => {
@@ -488,28 +494,6 @@ function ChatPanel({
     if (!open || pinned || !root || root.contains(document.activeElement)) return
     root.querySelector<HTMLElement>(historyOpen ? '.chist-search input' : 'textarea')?.focus()
   }, [historyOpen, open, pinned, renamingId, serverConvos, history])
-
-  const full = size?.full ?? false
-  const onFull = size?.onFull
-
-  // Esc steps back one layer: rename field, mention list, history view, full
-  // screen, then the dock.
-  useEffect(() => {
-    if (!open || pinned) return
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape' || renamingId) return
-      if (historyOpen) setHistoryOpen(false)
-      else if (mentionHits) setMentionHits(null)
-      else if (full) {
-        // so a case drawer under the dock stays open
-        e.preventDefault()
-        onFull?.(false)
-      }
-      else onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open, pinned, mentionHits, onClose, historyOpen, renamingId, full, onFull])
 
   const onPanelKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (pinned || e.key !== 'Tab' || !open) return
@@ -1557,6 +1541,7 @@ function ChatPanel({
       role="dialog"
       aria-label="Ask Vigil"
       aria-hidden={!open}
+      inert={!open}
       onKeyDown={onPanelKeyDown}
     >
       {size?.resizable && open && (

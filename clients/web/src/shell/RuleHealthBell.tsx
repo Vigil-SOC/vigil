@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { createPortal } from 'react-dom'
 import { detectionRulesApi, noticesApi, type HealthEntry, type HealthGroup, type HealthItem, type HealthInbox, type Notice, type Notices } from '../services/api'
 import { Icon } from '../shared/icons'
+import { useOverlayFocus } from '../shared/ui'
 import { errorText } from '../shared/errorText'
 import { refusalOf } from '../shared/decisionOffer'
 import { relativeTime } from '../screens/settings/integrationHealth'
@@ -94,27 +95,24 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     if (r) setPos({ top: r.bottom + 6, right: Math.max(8, Math.min(window.innerWidth - r.right, window.innerWidth - Math.min(380, window.innerWidth - 16) - 8)) })
   }, [])
 
+  const close = useCallback(() => setOpen(false), [])
+
+  useOverlayFocus({
+    open,
+    onClose: close,
+    returnFocusRef: btnRef,
+    restoreFocus: 'escape',
+    containsTarget: (t) => Boolean(ref.current?.contains(t) || popRef.current?.contains(t)),
+    label: 'rule-health-bell',
+  })
+
   useEffect(() => {
     // My teams is a look inside the panel: closed, the badge counts everything again.
     if (!open) { setEarlierOpen(false); setExpanded(new Set()); setMine(false); return }
     place()
     load()
-    const onDoc = (e: MouseEvent) => {
-      const t = e.target as Node
-      if (ref.current?.contains(t) || popRef.current?.contains(t)) return
-      setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      setOpen(false)
-      btnRef.current?.focus()
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', place)
     return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', place)
     }
   }, [open, place, load])
@@ -300,6 +298,11 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   }
   const itemRow = (e: HealthItem) => (isGroup(e) ? groupRow(e) : entryRow(e))
 
+  const closeIfOutside = (next: EventTarget | null) => {
+    const node = next as Node | null
+    if (open && node && !ref.current?.contains(node) && !popRef.current?.contains(node)) setOpen(false)
+  }
+
   const root = ref.current?.closest('.soc-console') as HTMLElement | null
   const pop = open && pos ? (
     <div
@@ -308,6 +311,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
       role="dialog"
       aria-label="Notifications"
       style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 80 }}
+      onBlur={(e) => closeIfOutside(e.relatedTarget)}
     >
       <div className="rh-head">
         <span className="rh-titles">
@@ -392,7 +396,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   ) : null
 
   return (
-    <div className="rh-bell" ref={ref}>
+    <div className="rh-bell" ref={ref} onBlur={(e) => closeIfOutside(e.relatedTarget)}>
       <button
         ref={btnRef}
         type="button"
