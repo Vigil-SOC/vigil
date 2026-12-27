@@ -16319,6 +16319,12 @@ export interface components {
         CaseListResponse: {
             /** Cases */
             cases: components["schemas"]["CaseQueueItem"][];
+            exact?: components["schemas"]["CaseQueueItem"] | null;
+            /**
+             * Exact In List
+             * @default false
+             */
+            exact_in_list: boolean;
             figure?: components["schemas"]["CaseFigureInfo"] | null;
             /** Has More */
             has_more: boolean;

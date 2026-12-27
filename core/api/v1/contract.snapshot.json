@@ -3738,6 +3738,21 @@
             "title": "Cases",
             "type": "array"
           },
+          "exact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseQueueItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exact_in_list": {
+            "default": false,
+            "title": "Exact In List",
+            "type": "boolean"
+          },
           "figure": {
             "anyOf": [
               {

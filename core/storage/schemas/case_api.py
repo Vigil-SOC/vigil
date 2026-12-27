@@ -492,6 +492,10 @@ class CaseListResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    # The case the box text names as an id the caller may read, in any state or
+    # team, and whether the current filters already list it. Not part of ``total``.
+    exact: Optional[CaseQueueItem] = None
+    exact_in_list: bool = False
     # Restricted cases the caller may not read, never filtered (#4356).
     restricted_not_counted: int = 0
     strip: CaseQueueStrip
