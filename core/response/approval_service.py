@@ -4889,7 +4889,8 @@ def name_responsible(
     when several), after ``who`` is checked eligible; the reason, the person
     replaced and the earlier review date are kept on ``responsible``. Raises
     ``ActionNotFound`` (missing or on a case the caller can't read), ``ReviewNotDue``
-    (not such an act), ``NotEligible``, ``ClosedAnswerRefused`` or ``OwnerNotCurrent``."""
+    (not such an act), ``NotEligible``, ``ClosedAnswerRefused`` or ``OwnerNotCurrent``.
+    """
     from urllib.parse import quote
 
     from core.auth.deactivation import when_committed
