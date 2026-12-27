@@ -712,12 +712,24 @@ def _spl_holding(fields: Sequence[str]) -> str:
 class SplunkSource(Source):
     siem = "splunk"
 
+    def __init__(
+        self,
+        service: Any,
+        index: str,
+        per_hour: int,
+        integration: Optional[str] = None,
+    ):
+        super().__init__(service, index, per_hour)
+        self.integration = integration
+
     def spend(self, what: str) -> bool:
         from core.integrations._base import search_budget
         from core.integrations.splunk.descriptor import SPLUNK
 
         return search_budget.spend(
-            SPLUNK.id, self.per_hour, f"proposal-replay:{self.siem}:{what}"
+            self.integration or SPLUNK.id,
+            self.per_hour,
+            f"proposal-replay:{self.siem}:{what}",
         )
 
     async def _search(
@@ -1211,6 +1223,7 @@ def configured_sources(
     elastic_index: Optional[str] = None,
     splunk_index: Optional[str] = None,
     wazuh_index: Optional[str] = None,
+    splunk_instance: Optional[str] = None,
 ) -> Tuple[List[Source], List[str]]:
     """The SIEMs Vigil reads, as sources; and why any is not read."""
     from core.detections.inventory import kibana, rollout, sees, splunk, wazuh_sees
@@ -1243,15 +1256,21 @@ def configured_sources(
                     rollout.INTEGRATION,
                 )
             )
-    splunk_config = rollout._splunk_config()
+    splunk_config = rollout._splunk_config(splunk_instance)
     if splunk_config is None:
-        skipped.append("Splunk: not enabled or missing its login")
+        skipped.append(
+            f"Splunk instance {splunk_instance!r}: not enabled or missing its login"
+            if splunk_instance
+            else "Splunk: not enabled or missing its login"
+        )
     else:
+        integration = splunk_instance or splunk.SOURCE
         sources.append(
             SplunkSource(
-                splunk.service_of(splunk_config),
+                splunk.service_of(splunk_config, integration),
                 splunk_index or SPLUNK_INDEX,
                 splunk.per_hour_of(splunk_config),
+                integration,
             )
         )
     if not _defender_ready():

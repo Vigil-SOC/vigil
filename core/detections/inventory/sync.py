@@ -977,6 +977,9 @@ def sync_repos() -> List[Any]:
             # After Runs, and before Sees' searches can spend the budget.
             reports.append(quiet.sweep_splunk(splunk_config))
             reports.append(splunk_sees.sweep(splunk_config))
+        elif _has_splunk_instance():
+            # No base Splunk sync: instance-named overlay copies still need Sees.
+            reports.append(splunk_sees.sweep(None))
         # A read-only copy of the workspace's analytics rules: no search sweeps.
         reports.append(_sync_azure_sentinel())
         defender_report = _sync_microsoft_defender()
@@ -1011,6 +1014,22 @@ def _overlay_elastic_config() -> Optional[Dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001 -- the Elastic sync's report stands
         logger.warning("detection rules: elastic-siem config unread: %s", exc)
         return None
+
+
+def _has_splunk_instance() -> bool:
+    """Whether at least one connected Splunk instance resolves for overlay Sees."""
+    from core.detections.inventory.rollout import _splunk_config
+    from core.integrations import integration_bridge_service
+
+    try:
+        return any(
+            _splunk_config(iid) is not None
+            for iid, base in integration_bridge_service.instances().items()
+            if base == splunk.SOURCE
+        )
+    except Exception as exc:  # noqa: BLE001 -- the Splunk sync's report stands
+        logger.warning("detection rules: Splunk instances unread: %s", exc)
+        return False
 
 
 def _linked(report: SourceReport, link: Callable[[], tuple]) -> SourceReport:

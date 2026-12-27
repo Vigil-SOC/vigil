@@ -1536,10 +1536,16 @@ def _by_siem(listed: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
 
 
 def _haystack(row: Dict[str, Any]) -> str:
-    """What a search reads, lowercased once: name, reason, techniques and where
-    the rule reads its data."""
+    """What a search reads, lowercased once: name, reason, techniques, where
+    the rule reads its data, and its named Splunk instance if any."""
     return "\n".join(
-        (row["name"], row["why"], row["where"] or "", *row["techniques"])
+        (
+            row["name"],
+            row["why"],
+            row["where"] or "",
+            row.get("instance") or "",
+            *row["techniques"],
+        )
     ).lower()
 
 
@@ -1847,6 +1853,18 @@ def _copy_rows(session: Any, rule_ids: Optional[Set[int]] = None) -> List[Any]:
             DetectionRule.latest_version,
             DetectionRuleVersion.checks,
             DetectionRuleVersion.first_seen,
+            case(
+                (
+                    and_(
+                        DetectionRule.source == OVERLAY_SOURCE,
+                        DetectionRule.language == "splunk",
+                    ),
+                    func.nullif(
+                        func.btrim(DetectionRuleVersion.content["instance"].astext), ""
+                    ),
+                ),
+                else_=None,
+            ).label("instance"),
         )
         .join(DetectionRuleVersion, _latest_join())
         .where(LISTED)
@@ -2060,6 +2078,8 @@ def _health_rows(
                 # Named in an Emulate's goal: the version a catch proves.
                 "version": rule.latest_version,
                 "where": _where(checks, tool_of(rule.source)),
+                # Named Splunk instance for an overlay Splunk copy; None for base.
+                "instance": rule.instance,
                 # The fields its Sees derived (Splunk today); None is "not known".
                 "reads": _reads(checks),
                 "health": state,

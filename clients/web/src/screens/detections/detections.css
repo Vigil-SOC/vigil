@@ -138,8 +138,10 @@
 .de-overlaps { margin-top: 6px; font-size: 12px; line-height: 18px; color: var(--tx2); overflow-wrap: anywhere; }
 .de-health-cell { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .de-where { flex: none; padding: 1px 7px; border-radius: 5px; background: var(--bg3); color: var(--tx1); font-size: 12px; }
-.de-where-cell { min-width: 0; display: flex; align-items: center; gap: 8px; padding-top: 1px; }
-.de-source { min-width: 0; font-family: var(--font-mono); font-size: 11.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.de-where-cell { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-top: 1px; }
+.de-instance { flex: 0 1 auto; min-width: 0; max-width: 100%; font-family: var(--font-mono); font-size: 11.5px; color: var(--tx0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.de-source { flex: 1 1 80px; min-width: 0; font-family: var(--font-mono); font-size: 11.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.de-x .de-instance { white-space: normal; overflow-wrap: anywhere; }
 .de-tech { font-family: var(--font-mono); font-size: 12px; line-height: 20px; color: var(--tx1); white-space: nowrap; }
 .de-tech-more, .de-none { color: var(--tx3); }
 .de-fires-link { padding: 0; border: 0; background: none; color: var(--ac); font: inherit; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }

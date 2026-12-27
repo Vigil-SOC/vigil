@@ -511,19 +511,22 @@ def judge(
     return out
 
 
-def _siem(language: str) -> Optional[Tuple[str, int, Any, Any]]:
+def _siem(
+    language: str, instance: Optional[str] = None
+) -> Optional[Tuple[str, int, Any, Any]]:
     """(budget integration, per hour, service, rollout's query) a copy of this
     language is searched with, or None when its SIEM is not configured."""
     from core.detections.inventory import kibana, rollout, splunk, wazuh_sees
 
     if language == "splunk":
-        config = rollout._splunk_config()
+        config = rollout._splunk_config(instance)
         if config is None:
             return None
+        integration = instance or splunk.SOURCE
         return (
-            splunk.SOURCE,
+            integration,
             splunk.per_hour_of(config),
-            splunk.service_of(config),
+            splunk.service_of(config, integration),
             rollout._splunk_query,
         )
     if language == "elastic":
@@ -673,7 +676,7 @@ def shadow_proof(
     oldest = min(s.at for s in steps)
     for k in [k for k, at in _answered.items() if at < oldest]:
         del _answered[k]  # its run has left RUNS_WINDOW
-    by_language: Dict[str, List[Tuple[Any, List[Step]]]] = {}
+    by_target: Dict[Tuple[str, Optional[str]], List[Tuple[Any, List[Step]]]] = {}
     for c in copies:
         if c.rule_id in skip:
             continue
@@ -687,15 +690,16 @@ def shadow_proof(
             and (c.rule_id, c.version, s.run_id, s.start) not in _answered
         ]
         if mine:
-            by_language.setdefault(c.language, []).append((c, mine))
+            instance = rollout.splunk_instance(c.rule) if c.language == "splunk" else None
+            by_target.setdefault((c.language, instance), []).append((c, mine))
     # Read once, outside the async searches: active() opens its own session.
     excepted = exceptions.active(
-        [c.rule_id for pairs in by_language.values() for c, _ in pairs]
+        [c.rule_id for pairs in by_target.values() for c, _ in pairs]
     )
     out: Dict[Tuple[int, int], Dict[str, Any]] = {}
-    for language, pairs in by_language.items():
+    for (language, instance), pairs in by_target.items():
         try:  # one SIEM unreachable leaves the others' searches standing
-            siem = _siem(language)
+            siem = _siem(language, instance)
             if siem is None:
                 continue
             searched, found = asyncio.run(
@@ -710,7 +714,9 @@ def shadow_proof(
             )
         except Exception as exc:  # noqa: BLE001 -- untested this tick
             logger.warning(
-                "detection rules: Caught %s shadow search failed: %s", language, exc
+                "detection rules: Caught %s shadow search failed: %s",
+                instance or language,
+                exc,
             )
             continue
         report.searched += searched

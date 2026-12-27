@@ -178,7 +178,7 @@ def _splunk(doc: Dict[str, Any], rel: str) -> RuleRecord:
         path=rel,
         query=str(doc.get("search") or ""),
         techniques=_techniques(doc.get("mitre_attack_id") or nested or []),
-        logic={"type": doc.get("type")},
+        logic={"type": doc.get("type"), "instance": doc.get("instance")},
         content=_json_safe(doc),
     )
 
