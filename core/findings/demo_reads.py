@@ -561,8 +561,17 @@ def case_queue(
             for case in matched
             if finding_ids.intersection(_ids(case.get("finding_ids")))
         ]
+    # A case id typed in the box names that case whatever the filters are.
+    typed = (query or "").strip().lower()
+    exact_case = next(
+        (c for c in cases if typed and (c.get("case_id") or "").lower() == typed),
+        None,
+    )
+    exact_id = exact_case.get("case_id") if exact_case else None
+    exact_listed = exact_case is not None and any(c is exact_case for c in matched)
     matched.sort(
         key=lambda case: (
+            0 if exact_listed and case is exact_case else 1,
             0 if (case.get("case_id") or "") in needs else 1,
             -_ord(
                 parse_utc(case.get("updated_at")) or parse_utc(case.get("created_at"))
@@ -571,8 +580,11 @@ def case_queue(
         )
     )
     page = matched[offset : offset + limit]
+    # The page's rows, plus the named case's when the filters leave it out.
+    first_page_hit = exact_listed and offset == 0
+    shown = page + ([exact_case] if exact_case and not first_page_hit else [])
     items = []
-    for case in page:
+    for case in shown:
         case_id = case.get("case_id") or ""
         created = parse_utc(case.get("created_at"))
         updated = parse_utc(case.get("updated_at")) or created
@@ -620,6 +632,9 @@ def case_queue(
                 )
             )
         )
+    exact = None
+    if exact_id:
+        exact = items[0] if first_page_hit else items.pop()
     if figure is not None:  # sample closes keep no trail, so nothing permitted them
         for item in items:
             item.update(
@@ -645,6 +660,8 @@ def case_queue(
             waiting += 1
     return {
         "cases": items,
+        "exact": exact,
+        "exact_in_list": exact_listed,
         "figure": None if figure is None else {"figure": figure},
         "total": len(matched),
         "limit": limit,

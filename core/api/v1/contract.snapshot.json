@@ -2310,6 +2310,14 @@
             ],
             "title": "Description"
           },
+          "disagreements": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseDisagreement"
+            },
+            "title": "Disagreements",
+            "type": "array"
+          },
           "finding_ids": {
             "items": {
               "type": "string"
@@ -2558,6 +2566,75 @@
           "restricted"
         ],
         "title": "CaseDetailResponse",
+        "type": "object"
+      },
+      "CaseDisagreement": {
+        "description": "A run on another case found this case's agent conclusion wrong (#7513):\nevidence for the next run to test, never a decision. A case the reader may\nnot open is ``from_case_hidden`` and nothing else.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "evidence": {
+            "default": "",
+            "title": "Evidence",
+            "type": "string"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "from_case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Case"
+          },
+          "from_case_hidden": {
+            "default": false,
+            "title": "From Case Hidden",
+            "type": "boolean"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "title": "CaseDisagreement",
         "type": "object"
       },
       "CaseEvidenceListResponse": {
@@ -3737,6 +3814,21 @@
             },
             "title": "Cases",
             "type": "array"
+          },
+          "exact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseQueueItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exact_in_list": {
+            "default": false,
+            "title": "Exact In List",
+            "type": "boolean"
           },
           "figure": {
             "anyOf": [

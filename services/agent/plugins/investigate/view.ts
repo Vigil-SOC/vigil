@@ -1,6 +1,6 @@
 import { agentProjection, agentReplay, dispositionOf, endedTrailing, heldOf, modelCallsByTurn, modelMs, modelRows, type AgentProjection, type AgentReplay, type ChildLedger, type Held, type ModelCall, type ModelRow } from "../../core/agent-view.js";
 import type { CallPayload, JoinKey } from "../../contracts/events.js";
-import { classOf, guideItems, recordOf, recordRows, type GuideItem, type RecordQuestion, type RecordStanding } from "../../core/record.js";
+import { classOf, gapItems, guideItems, recordOf, recordRows, type GapItem, type GuideItem, type RecordQuestion, type RecordStanding } from "../../core/record.js";
 import { callViews, recordedOf } from "../../core/call-view.js";
 import type { EvidenceView } from "../hunt/projection.js";
 import { toolWords } from "../hunt/words.js";
@@ -68,7 +68,7 @@ export function investigateView(
   runId: string,
   events: readonly Envelope[],
   children: readonly ChildLedger[] = [],
-): LeadProjection & InvestigateRecord & { guide?: GuideItem[]; engine: "plugin"; kernel: AgentProjection } {
+): LeadProjection & InvestigateRecord & { guide?: GuideItem[]; conclusion_gaps?: GapItem[]; engine: "plugin"; kernel: AgentProjection } {
   const kernel = agentProjection(runId, events);
   const byTurn = groupByTurn(kernel.calls);
   const models = modelsOf(events, kernel.conclusion !== null, children);
@@ -128,6 +128,7 @@ export function investigateView(
     ...recordView(events, kernel.calls, citationsOf(kernel)),
     held,
     ...guideOf(kernel),
+    ...conclusionGapsOf(kernel),
     engine: "plugin",
     kernel,
   };
@@ -139,6 +140,13 @@ export function investigateView(
 function guideOf(kernel: AgentProjection): { guide?: GuideItem[] } {
   const value = kernel.conclusion?.value;
   return value === undefined || !("guide" in value) ? {} : { guide: guideItems(value["guide"], kernel.calls) };
+}
+
+// The kernel's verdict on each conclusion gap (plugin.yaml open_questions_field: gaps),
+// handling both structured items and legacy plain strings.
+function conclusionGapsOf(kernel: AgentProjection): { conclusion_gaps?: GapItem[] } {
+  const value = kernel.conclusion?.value;
+  return value === undefined || !("gaps" in value) ? {} : { conclusion_gaps: gapItems(value["gaps"], kernel.calls) };
 }
 
 // Evidence is every call some link or join names, newest first as a hunt's is; neither

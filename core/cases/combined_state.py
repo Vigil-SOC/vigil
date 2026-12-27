@@ -63,6 +63,7 @@ def sla_clock(
     resolution_completed_at: datetime | None,
     is_paused: bool,
     response_recorded: bool = True,
+    excluded_seconds: float = 0,
 ) -> tuple[str | None, float | None]:
     """``(health_status, resolution seconds left)`` for one SLA row.
 
@@ -83,10 +84,11 @@ def sla_clock(
     def percent(due: datetime | None, completed: datetime | None) -> float:
         if completed is not None or due is None:
             return 0.0
-        total = (due - sla_created_at).total_seconds()
+        # Time on hold or closed is not time used.
+        total = (due - sla_created_at).total_seconds() - excluded_seconds
         if total <= 0:
             return 0.0
-        elapsed = (now - sla_created_at).total_seconds()
+        elapsed = (now - sla_created_at).total_seconds() - excluded_seconds
         return min(100.0, (elapsed / total) * 100.0)
 
     def past_due(due: datetime | None, completed: datetime | None) -> bool:
@@ -166,6 +168,7 @@ def queue_item(
         resolution_completed_at=row.resolution_completed_at,
         is_paused=row.is_paused,
         response_recorded=row.response_recorded,
+        excluded_seconds=row.excluded_seconds or 0,
     )
     return QueueItem(
         case_id=row.case_id,

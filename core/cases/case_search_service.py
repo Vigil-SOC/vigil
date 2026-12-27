@@ -52,7 +52,6 @@ class CaseSearchService:
         created_before: Optional[datetime] = None,
         updated_after: Optional[datetime] = None,
         updated_before: Optional[datetime] = None,
-        has_sla_breach: Optional[bool] = None,
         limit: int = 100,
         offset: int = 0,
         wide: bool = False,
@@ -72,7 +71,6 @@ class CaseSearchService:
             created_before: Created before date
             updated_after: Updated after date
             updated_before: Updated before date
-            has_sla_breach: Filter by SLA breach status
             limit: Maximum results to return
             offset: Results offset for pagination
             wide: Match the text with ``match_cases`` (title, description, case ID,
@@ -108,7 +106,6 @@ class CaseSearchService:
                 created_before=created_before,
                 updated_after=updated_after,
                 updated_before=updated_before,
-                has_sla_breach=has_sla_breach,
                 limit=limit,
                 offset=offset,
             )

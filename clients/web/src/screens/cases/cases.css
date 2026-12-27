@@ -1874,6 +1874,8 @@
 
 .cg-state { border-top: 1px solid var(--ln0); }
 .cg-head + [role='rowgroup'] > .cg-state:first-child { border-top: 0; }
+/* sticky so the line stays in view when a narrow screen scrolls the table sideways */
+.cg-outside { display: block; position: sticky; left: 0; box-sizing: border-box; width: max-content; max-width: min(100%, calc(100vw - 72px)); padding: 8px 16px; font-size: 12.5px; color: var(--tx1); background: var(--bg2); }
 
 .cg-check {
   appearance: none;
@@ -2676,9 +2678,9 @@ p.reader-pick-note { padding: 0; }
 .case-page .guide-items > li { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .case-page .guide-q { margin: 0; max-width: var(--text-max); font-size: 13px; line-height: 1.45; color: var(--tx0); overflow-wrap: anywhere; }
 .case-page .guide-why { margin: 0; max-width: var(--text-max); font-size: 12.5px; line-height: 1.45; color: var(--tx2); overflow-wrap: anywhere; }
-.case-page .guide-calls .checked-call { grid-template-columns: 40px 168px minmax(0, 1fr) 84px 14px; }
+.case-page .guide-calls .checked-call { grid-template-columns: 40px 168px minmax(0, 1fr) 108px 14px; }
 @container (max-width: 720px) {
-  .case-page .guide-calls .checked-call { grid-template-columns: 34px minmax(0, 1fr) 84px 14px; }
+  .case-page .guide-calls .checked-call { grid-template-columns: 34px minmax(0, 1fr) auto 14px; }
   .case-page .guide-calls .checked-call .tool { display: block; }
   .case-page .guide-calls .checked-call .query { display: none; }
 }

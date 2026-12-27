@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { PeriodControl } from '../../shared/PeriodControl'
@@ -512,7 +512,7 @@ function CasesTable({
   // A query carried in from a link is not sent for a role that hides identities: it is refused.
   const sent = useMemo(() => (clear || !filters.query ? filters : { ...filters, query: '' }), [clear, filters])
   // a figure's list is every case the figure counted, whatever team owns it
-  const { rows, total, hidden, figure: listed, strip, phase, error, reload } = useCases(sent, filters.view ? null : filters.figure ? NO_TEAMS : teamIds)
+  const { rows, total, hidden, exact, exactInList, figure: listed, strip, phase, error, reload } = useCases(sent, filters.view ? null : filters.figure ? NO_TEAMS : teamIds)
   // the menu badge and the Findings card count what this list opened on: read them again as it loads
   useEffect(() => {
     if (phase === 'ready') refreshOpenCases()
@@ -581,9 +581,13 @@ function CasesTable({
     (filters.zone ? 1 : 0) +
     (filters.figure ? 1 : 0)
   const showingSearch = search !== null
+  // A typed case id outside the filters is the first row of page 1; one the filters list is already first.
+  const exactOutside = !showingSearch && phase === 'ready' && filters.offset === 0 && exact !== null && !exactInList
   // A role that hides identities filters the loaded page by a typed pseudonym; nothing is sent (#7127).
   const display = clear ? rows : pseudonymFilter(rows, filters.query, (c) => [c.title, c.desc])
-  const visibleRows = search ? (search.phase === 'results' ? search.rows : []) : (phase === 'ready' ? display : [])
+  const visibleRows = search
+    ? (search.phase === 'results' ? search.rows : [])
+    : (phase === 'ready' ? (exact && exactOutside ? [exact, ...display] : display) : [])
   const visibleIds = visibleRows.map((c) => c.id)
   const visibleSelectedCount = visibleIds.filter((id) => selectedIds.has(id)).length
   const allVisibleSelected = visibleIds.length > 0 && visibleSelectedCount === visibleIds.length
@@ -663,6 +667,27 @@ function CasesTable({
     })
 
   // State: the needs-you, working and idle flags read as their own options; each makes its own call
+  // The list the box searches, in the words the State chip uses.
+  const listName = filters.needsYou ? 'Needs you' : filters.working ? 'Still working' : filters.idle ? 'Idle'
+    : filters.state === 'closed' || filters.closedBy ? 'closed'
+    : filters.state ? (STATE_WORDS.find((o) => o.value === filters.state)?.label ?? cap(filters.state.replace(/_/g, ' ')))
+    : filters.figure ? FIGURE_LABELS[filters.figure] : 'open'
+  const teamName = teamPick === 'mine' ? 'My teams' : teamChoices.find((t) => t.id === teamPick)?.name ?? 'the chosen team'
+  // filters beyond the state the list is named for
+  const otherFilters = panelFilters + (filters.kind ? 1 : 0) + (filters.sla ? 1 : 0) + (filters.zone ? 1 : 0) + (filters.alertsFrom ? 1 : 0) + (filters.alertsOrNewFrom ? 1 : 0)
+  const searched = `Searched ${listName} cases${!filters.figure && teamIds && teamIds.length > 0 ? ` on ${teamName}` : ''}${otherFilters > 0 ? ', with other filters on' : ''}.`
+
+  // A card opens its own list: the box, the state and every filter its number ignores are cleared, and
+  // the team shown now stays. It ends an advanced search, and with it any search reply still on its way.
+  const openCard = (own: Partial<CaseFilters>) => {
+    endSearch()
+    onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit, alertsFrom: filters.alertsFrom, alertsOrNewFrom: filters.alertsOrNewFrom, ...own }, teamPick)
+  }
+  // a selected card turns off; while advanced results show, none is selected
+  const toggleCard = (on: boolean, own: Partial<CaseFilters>, off: Partial<CaseFilters>) => {
+    if (!on || showingSearch) return openCard(own)
+    onFilters({ ...filters, ...off, offset: 0 }, teamPick)
+  }
   const allOpen: Partial<CaseFilters> = { state: '', needsYou: false, working: false, idle: false, closedBy: '', figure: '', model: '', like: '' }
   const stateValue = filters.needsYou ? NEEDS_YOU : filters.working ? WORKING : filters.idle ? IDLE : filters.state
   const pickState = (v: string) =>
@@ -723,7 +748,7 @@ function CasesTable({
                   <span><Icon name="search" /></span>
                   <UrlInput
                     aria-label="Search cases"
-                    placeholder="Search cases by title, ID, owner…"
+                    placeholder={`Search this list (${listName}): title, ID, owner…`}
                     value={filters.query}
                     onValue={(query) => setFilters({ query })}
                   />
@@ -784,22 +809,22 @@ function CasesTable({
             tone="var(--poor)"
             info={<InfoTip label="How needs you is counted" {...NEEDS_YOU_TIP} />}
             value={strip.needs_you.toLocaleString()}
-            onClick={() => pickState(filters.needsYou ? '' : NEEDS_YOU)}
-            pressed={filters.needsYou}
+            onClick={() => toggleCard(filters.needsYou, { needsYou: true }, { needsYou: false })}
+            pressed={!showingSearch && filters.needsYou}
           />
           <StatCard
             label="Still working"
             info={<InfoTip label="How still working is counted" {...WORKING_TIP} />}
             value={(strip.working ?? 0).toLocaleString()}
-            onClick={() => pickState(filters.working ? '' : WORKING)}
-            pressed={filters.working}
+            onClick={() => toggleCard(filters.working, { working: true }, { working: false })}
+            pressed={!showingSearch && filters.working}
           />
           <StatCard
             label={SLA_LABEL}
             info={<InfoTip label="How near or past SLA is counted" {...NEAR_SLA_TIP} />}
             value={strip.sla_at_risk.toLocaleString()}
-            onClick={() => setFilters({ sla: filters.sla === 'risk' ? '' : 'risk', ...noOwner })}
-            pressed={filters.sla === 'risk'}
+            onClick={() => toggleCard(filters.sla === 'risk', { sla: 'risk' }, { sla: '' })}
+            pressed={!showingSearch && filters.sla === 'risk'}
           />
           <StatCard
             label="Closed today"
@@ -811,8 +836,8 @@ function CasesTable({
                 {rateReady && <span>{falseCloseText(overall) ?? <NotMeasured label="30 days" />}</span>}
               </>
             }
-            onClick={() => setFilters(filters.figure === 'not_checked_yet' ? { ...allOpen } : { ...allOpen, figure: 'not_checked_yet', period: '30d', since: '', until: '' })}
-            pressed={filters.figure === 'not_checked_yet'}
+            onClick={() => toggleCard(filters.figure === 'not_checked_yet', { figure: 'not_checked_yet', period: '30d' }, allOpen)}
+            pressed={!showingSearch && filters.figure === 'not_checked_yet'}
           />
         </StatCards>}
         <div className="filter-row" role="group" aria-label="Filters">
@@ -1022,24 +1047,24 @@ function CasesTable({
                 <EmptyState error table icon="alert" title="Couldn’t load cases" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
               </StateRow>
             )}
-            {!search && phase === 'ready' && display.length === 0 && (
+            {!search && phase === 'ready' && display.length === 0 && !exactOutside && (
               <StateRow>
                 <EmptyState
                   table
                   icon={activeFilters || filters.query ? 'filter' : 'folder'}
                   title={activeFilters || filters.query ? 'No cases match these filters' : 'No cases yet'}
-                  body={activeFilters || filters.query ? 'Clear the search and filters to return to the open queue.' : 'Create a case manually or link findings from the dashboard to start an investigation record.'}
+                  body={activeFilters || filters.query ? `${searched} Advanced searches every state and team.` : 'Create a case manually or link findings from the dashboard to start an investigation record.'}
                   primary={activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { endSearch(); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }, pickedTeam) }, icon: 'close' } : canCreate ? { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' } : undefined}
                 />
               </StateRow>
             )}
             {(search ? search.phase === 'results' : phase === 'ready') &&
-              (search ? search.rows : display).map((c, i) => {
+              (search ? search.rows : exact && exactOutside ? [exact, ...display] : display).map((c, i) => {
                 const na = search ? c.unread : undefined // a search row says so for what it could not read
                 const why = search?.matchedOn[i] ?? []
                 return (
+                  <Fragment key={c.id}>
                   <div
-                    key={c.id}
                     data-case-id={c.id}
                     role="row"
                     className={`cg-row cg-case${c.needsYou ? ' needs' : ''}${selectedIds.has(c.id) ? ' selected' : ''}`}
@@ -1132,6 +1157,14 @@ function CasesTable({
                       {na?.comments ? <NotAvailable /> : c.comments ?? 0}
                     </span>
                   </div>
+                  {!search && exactOutside && i === 0 && (
+                    <StateRow>
+                      <span className="cg-outside" role="status">
+                        <b>{c.id}</b> is outside your current filters. {display.length ? 'The cases below are the list as filtered.' : 'No case in the list as filtered matches.'}
+                      </span>
+                    </StateRow>
+                  )}
+                  </Fragment>
                 )
               })}
           </div>

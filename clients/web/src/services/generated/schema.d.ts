@@ -15954,6 +15954,11 @@ export interface components {
             created_at?: string | null;
             /** Description */
             description?: string | null;
+            /**
+             * Disagreements
+             * @default []
+             */
+            disagreements: components["schemas"]["CaseDisagreement"][];
             /** Finding Ids */
             finding_ids?: string[];
             handoff?: components["schemas"]["CaseHandoffView"] | null;
@@ -16044,6 +16049,37 @@ export interface components {
             title?: string | null;
             /** Updated At */
             updated_at?: string | null;
+        };
+        /**
+         * CaseDisagreement
+         * @description A run on another case found this case's agent conclusion wrong (#7513):
+         *     evidence for the next run to test, never a decision. A case the reader may
+         *     not open is ``from_case_hidden`` and nothing else.
+         */
+        CaseDisagreement: {
+            /** At */
+            at?: string | null;
+            /** Conclusion */
+            conclusion?: string | null;
+            /**
+             * Evidence
+             * @default
+             */
+            evidence: string;
+            /**
+             * Finding Ids
+             * @default []
+             */
+            finding_ids: string[];
+            /** From Case */
+            from_case?: string | null;
+            /**
+             * From Case Hidden
+             * @default false
+             */
+            from_case_hidden: boolean;
+            /** Run Id */
+            run_id?: string | null;
         };
         /**
          * CaseEscalationSchema
@@ -16478,6 +16514,12 @@ export interface components {
         CaseListResponse: {
             /** Cases */
             cases: components["schemas"]["CaseQueueItem"][];
+            exact?: components["schemas"]["CaseQueueItem"] | null;
+            /**
+             * Exact In List
+             * @default false
+             */
+            exact_in_list: boolean;
             figure?: components["schemas"]["CaseFigureInfo"] | null;
             /** Has More */
             has_more: boolean;

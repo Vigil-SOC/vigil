@@ -37,7 +37,10 @@ type SlaPolicyUpdate = Partial<Omit<SlaPolicyCreate, 'policy_id' | 'priority_lev
 interface SlaUsage {
   total_cases: number
   breached_cases: number
-  compliance_rate: number
+  /** Cases that met both deadlines, or missed one with the response recorded */
+  measured_cases: number
+  /** Null when nothing was measured */
+  compliance_rate: number | null
   /** Restricted cases the caller can't read, across all policies and time (#4377) */
   restricted_not_counted?: number
 }

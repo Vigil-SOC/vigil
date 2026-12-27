@@ -16,8 +16,9 @@ import { cardsByFinding, ruleLine, type CaseRuleCard } from './caseRuleLine'
 import type { CaseInvestigationRef, CaseLinkedFinding } from './useCases'
 
 // Loading, no SLA, an SLA, or a read that failed: four things that must not look alike.
+// `running` is false while the resolution clock is stopped (held, or already recorded).
 // `missed` names each deadline that passed late; a response or resolution Vigil can't say was answered is "not recorded".
-export type Sla = 'loading' | 'none' | 'unreadable' | { due: string; health: string; missed: string[]; notRecorded: string[] }
+export type Sla = 'loading' | 'none' | 'unreadable' | { due: string; health: string; running: boolean; missed: string[]; notRecorded: string[] }
 
 const joined = (words: string[]) => words.join(' and ').replace(/^./, (c) => c.toUpperCase())
 
@@ -33,7 +34,7 @@ export function SlaValue({ sla, closed, onRetry, className }: { sla: Sla; closed
       </span>
     )
   }
-  const left = closed ? '' : timeLeft(sla.due) // a closed case's clock has stopped
+  const left = closed || !sla.running ? '' : timeLeft(sla.due) // a closed, held or recorded case's clock has stopped
   return (
     <span className={className}>
       {when(sla.due)}

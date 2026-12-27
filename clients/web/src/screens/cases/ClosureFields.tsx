@@ -613,3 +613,37 @@ export function CarriedChallengeCard({ carried }: { carried: Schema<'CarriedChal
     </section>
   )
 }
+
+/** A run on another case that disagrees with this case's agent conclusion (#7513): evidence for the
+ *  next run to test, never a decision, so nothing here to answer. A case the reader can't open is only named as one. */
+export function DisagreementCard({ item }: { item: Schema<'CaseDisagreement'> }) {
+  if (item.from_case_hidden) {
+    return (
+      <section className="case-closed case-challenge" aria-label="Another case disagrees">
+        <span className="case-closed-line">Another case disagrees</span>
+        <span className="challenge-meta">A run on a case you can’t open found this case’s conclusion wrong. Its evidence is not shown.</span>
+      </section>
+    )
+  }
+  return (
+    <section className="case-closed case-challenge" aria-label="Another case disagrees">
+      <span className="case-closed-line">
+        Another case disagrees · from{' '}
+        {item.from_case && <Link className="mono text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(item.from_case)}`}>{item.from_case}</Link>}
+      </span>
+      <p className="case-closed-verdict">A run there would conclude {categoryLabel(item.conclusion) || 'otherwise'}</p>
+      <p className="challenge-text">{item.evidence}</p>
+      <span className="challenge-meta">
+        <Cited ids={item.finding_ids} />
+        {item.run_id && (
+          <>
+            {item.finding_ids.length > 0 && ' · '}
+            Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>{shortId(item.run_id)}</Link>
+          </>
+        )}
+        {item.at && <>{(item.finding_ids.length > 0 || item.run_id) && ' · '}<UtcTime at={item.at} utc /></>}
+      </span>
+      <span className="challenge-meta">The next run on this case tests it. The conclusion, status and priority here are unchanged.</span>
+    </section>
+  )
+}

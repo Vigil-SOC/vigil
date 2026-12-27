@@ -4986,6 +4986,11 @@
       padding: 8px 16px 10px;
    }
 
+   /* the Met this month tip opens inside the scrolling wrap, so a short table must leave it room */
+   .sla-list .table-wrap {
+      min-height: 300px;
+   }
+
    :where(.settings-content) .sla-tbl thead th,
    :where(.settings-content) .sla-tbl tbody td {
       padding: 10px 2px;

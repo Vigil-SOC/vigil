@@ -584,6 +584,34 @@ def _replaced_named(session: Session, entries: List[dict]) -> List[dict]:
     ]
 
 
+def _disagreements_unnamed(session: Session, entries: List[dict]) -> List[dict]:
+    """Another case's disagreement (#7513) from a case the caller may not
+    open: neither that case's id nor its words."""
+    from core.cases.open_disagreements import hidden_from_caller
+
+    raised = {
+        p.get("from_case")
+        for e in entries
+        if (p := e.get("payload") or {}).get("action") == case_trail.JOURNAL
+    } - {None}
+    hidden = hidden_from_caller(session, raised)
+    if not hidden:
+        return entries
+    return [
+        (
+            {
+                **e,
+                "payload": {k: v for k, v in e["payload"].items() if k != "from_case"},
+                "operator_text": None,
+            }
+            if (e.get("payload") or {}).get("action") == case_trail.JOURNAL
+            and e["payload"].get("from_case") in hidden
+            else e
+        )
+        for e in entries
+    ]
+
+
 def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
     """This case's audit trail entries, oldest first; none when it is not in use.
 
@@ -597,6 +625,7 @@ def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
     entries = _replaced_named(
         session, trail.read_all(session, trail.make_query(object_ref=case_id))
     )
+    entries = _disagreements_unnamed(session, entries)
     linked = {
         (e.get("payload") or {}).get("related_case_id")
         for e in entries
