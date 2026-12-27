@@ -443,6 +443,7 @@ _HELD_BY = {
     "containment": "containment in force",
     "alerts": "unread alerts",
     "keep_open": "a person's Keep open",
+    "alarm": "an unclaimed confirmed attack",
     "unchecked": "what couldn't be checked",
 }
 

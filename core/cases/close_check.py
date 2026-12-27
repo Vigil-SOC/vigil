@@ -23,6 +23,7 @@ STEP = "step"
 FAILED_STEP = "failed_step"
 ALERTS = "alerts"
 KEEP_OPEN = "keep_open"
+ALARM = "alarm"
 CONTAINMENT = "containment"
 UNCHECKED = "unchecked"
 
@@ -59,6 +60,7 @@ def unsettled(
     ]
     if agent:
         parts.append(("Keep open", lambda: _kept_open(case_id)))
+        parts.append(("confirmed attack", lambda: _alarm(case_id)))
     for part, read in parts:
         try:
             items += read()
@@ -475,6 +477,33 @@ def _kept_open(case_id: str) -> List[Dict[str, Any]]:
             "kind": KEEP_OPEN,
             "reason": "a person chose Keep open, so an agent's close waits for a "
             "person until a new alert arrives",
+        }
+    ]
+
+
+def _alarm(case_id: str) -> List[Dict[str, Any]]:
+    """A confirmed attack nobody has claimed or acknowledged (#7442): an agent's
+    close waits for a person, as Needs you lists it."""
+    from core.cases import case_alarm
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case
+
+    with service_session() as session:
+        case = session.get(Case, case_id)
+        if case is None:
+            return []
+        state = case_alarm.alarm_state(
+            session, case.alarm, case.assignee, case.status, case.team_id
+        )
+        if not case_alarm.listed(state):
+            return []
+        runs = list(case.alarm.get("runs") or [])
+    return [
+        {
+            "kind": ALARM,
+            "run_ids": runs,
+            "reason": "a confirmed attack on the case has not been claimed or "
+            "acknowledged, so an agent's close waits for a person",
         }
     ]
 

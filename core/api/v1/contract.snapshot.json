@@ -8889,6 +8889,7 @@
               "containment",
               "alerts",
               "keep_open",
+              "alarm",
               "unchecked"
             ],
             "title": "Kind",
@@ -8941,6 +8942,20 @@
               }
             ],
             "title": "Run Id"
+          },
+          "run_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Ids"
           },
           "status": {
             "anyOf": [
