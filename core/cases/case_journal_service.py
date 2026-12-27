@@ -58,6 +58,7 @@ RESERVED_TYPES = frozenset(
         "containment_in_force_again",
         "containment_checks_failing",
         "containment_checks_working",
+        "containment_found_in_place",
     }
 )
 

@@ -291,10 +291,10 @@ def latest_run(
     return max(mine, key=lambda r: float(r.get("t") or 0), default=None)
 
 
-def service_of(config: Mapping[str, Any]) -> Any:
+def service_of(config: Mapping[str, Any], integration_id: str = SOURCE) -> Any:
     from core.integrations.splunk.client import service_from
 
-    return service_from(config)
+    return service_from(config, integration_id)
 
 
 def per_hour_of(config: Mapping[str, Any]) -> int:

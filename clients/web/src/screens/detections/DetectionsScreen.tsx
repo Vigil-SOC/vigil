@@ -960,6 +960,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
                 </div>
                 <div className="de-where-cell">
                   <span className="de-where">{SIEM_NAME[r.tool] ?? r.tool}</span>
+                  {r.instance && <span className="de-where de-instance" title={`Runs on Splunk instance ${r.instance}`}>{r.instance}</span>}
                   {r.where && <span className="de-source" title={r.where}>{r.where}</span>}
                 </div>
                 <div className="de-tech" title={r.techniques.length ? r.techniques.join(', ') : 'No technique declared'}>

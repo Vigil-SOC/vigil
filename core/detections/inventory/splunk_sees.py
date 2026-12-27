@@ -560,6 +560,7 @@ def _answers(
     run: Callable[[Any, Need, Any], Any],
     covers: Callable[[Any, Any], bool],
     report: SplunkSeesReport,
+    integration: str = splunk.SOURCE,
 ) -> Dict[str, Any]:
     """Budget key -> ``run``'s answer: held here (when ``covers(asked, held)``),
     else searched, least recently searched first, as far as the budget goes."""
@@ -575,12 +576,12 @@ def _answers(
         due.append(key)
         if fresh:
             failed.add((url, key))  # a field this process's answer lacks: search again
-    last = search_budget.last_spent(splunk.SOURCE, due)
+    last = search_budget.last_spent(integration, due)
     never = datetime.min.replace(tzinfo=timezone.utc)
     cutoff = datetime.now(timezone.utc) - HOLD
     due = [k for k in due if last.get(k, never) <= cutoff or (url, k) in failed]
     for n, key in enumerate(sorted(due, key=lambda k: last.get(k, never))):
-        if not search_budget.spend(splunk.SOURCE, per_hour, key):
+        if not search_budget.spend(integration, per_hour, key):
             report.deferred += len(due) - n
             break
         report.searched += 1
@@ -625,6 +626,7 @@ def _check(
     per_hour: int,
     report: SplunkSeesReport,
     prior: Optional[Mapping[RuleKey, Mapping[str, Any]]] = None,
+    integration: str = splunk.SOURCE,
 ) -> Dict[RuleKey, Dict[str, Any]]:
     prior = prior or {}
     needs, results, asked, reads = _needs(service, rules)
@@ -667,14 +669,14 @@ def _check(
             if stale:
                 failed.add((url, key))  # this process's own answer: search again
 
-    last = search_budget.last_spent(splunk.SOURCE, due)
+    last = search_budget.last_spent(integration, due)
     never = datetime.min.replace(tzinfo=timezone.utc)
     cutoff = datetime.now(timezone.utc) - HOLD
     # Searched within 24 h by a process whose answer this one doesn't hold: left as is.
     due = [k for k in due if last.get(k, never) <= cutoff or (url, k) in failed]
     for n, key in enumerate(sorted(due, key=lambda k: last.get(k, never))):
-        if not search_budget.spend(splunk.SOURCE, per_hour, key):
-            report.deferred = len(due) - n
+        if not search_budget.spend(integration, per_hour, key):
+            report.deferred += len(due) - n
             break
         report.searched += 1
         try:
@@ -723,6 +725,7 @@ def _check(
             _field_search,
             lambda ask, hold: set(ask) <= set(hold),
             report,
+            integration,
         )
         if wanted
         else {}
@@ -752,7 +755,14 @@ def _check(
     }
     seen_names = (
         _answers(
-            service, url, per_hour, lookups, _names_search, lambda a, h: True, report
+            service,
+            url,
+            per_hour,
+            lookups,
+            _names_search,
+            lambda a, h: True,
+            report,
+            integration,
         )
         if lookups
         else {}
@@ -802,13 +812,16 @@ def _check(
     return results
 
 
-def sweep(config: Mapping[str, Any]) -> SplunkSeesReport:
-    """Check Sees for the active Splunk saved searches and the stageful Splunk
-    overlay copies, as far as the hour's budget goes."""
+def sweep(config: Optional[Mapping[str, Any]]) -> SplunkSeesReport:
+    """Check Sees for the active Splunk saved searches (when ``config`` is set)
+    and the stageful Splunk overlay copies (each on its named instance, or the
+    base when it names none), as far as each hour's budget goes."""
+    from core.detections.inventory import rollout
+
     report = SplunkSeesReport()
     try:
         prior: Dict[RuleKey, Mapping[str, Any]] = {}
-        rules = _rules(prior)
+        rules = _rules(prior) if config is not None else []
         try:
             copies = sees.overlay_copies("splunk", splunk.SOURCE, prior)
         except Exception as exc:  # noqa: BLE001 -- the saved searches still get Sees
@@ -817,16 +830,62 @@ def sweep(config: Mapping[str, Any]) -> SplunkSeesReport:
             copies = []
         else:  # left-out copies close only when the selection was read
             report.closed = sees.close_unchecked("splunk", {k[0] for k, _ in copies})
-        report.rules = len(rules) + len(copies)
-        service = splunk.service_of(config)
-        results = _check(
-            service,
-            rules + copies,
-            service.server_url,
-            splunk.per_hour_of(config),
-            report,
-            prior,
-        )
+        by_instance: Dict[Optional[str], List[Tuple[RuleKey, Mapping[str, Any]]]] = {}
+        for item in copies:
+            by_instance.setdefault(rollout.splunk_instance(item[1]), []).append(item)
+        results: Dict[RuleKey, Dict[str, Any]] = {}
+        checked_copies = 0
+        if config is not None:
+            base_copies = by_instance.pop(None, [])
+            checked_copies += len(base_copies)
+            try:
+                service = splunk.service_of(config)
+                results.update(
+                    _check(
+                        service,
+                        rules + base_copies,
+                        service.server_url,
+                        splunk.per_hour_of(config),
+                        report,
+                        prior,
+                        splunk.SOURCE,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 -- named instances still get Sees
+                logger.warning("detection rules: Splunk Sees for base failed: %s", exc)
+                report.error = (
+                    report.error or f"{splunk.SOURCE}: {type(exc).__name__}: {exc}"
+                )
+        else:
+            by_instance.pop(None, None)
+        for instance, group in by_instance.items():
+            if not instance:
+                continue
+            inst_config = rollout._splunk_config(instance)
+            if inst_config is None:
+                continue  # unresolvable instance: its Runs already fail
+            checked_copies += len(group)
+            try:
+                inst_service = splunk.service_of(inst_config, instance)
+                results.update(
+                    _check(
+                        inst_service,
+                        group,
+                        inst_service.server_url,
+                        splunk.per_hour_of(inst_config),
+                        report,
+                        prior,
+                        instance,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 -- other instances still get Sees
+                logger.warning(
+                    "detection rules: Splunk Sees for %s failed: %s", instance, exc
+                )
+                report.error = (
+                    report.error or f"{instance}: {type(exc).__name__}: {exc}"
+                )
+        report.rules = len(rules) + checked_copies
         report.written = sees.write_check(
             "sees",
             {k: results[k] for k, _ in rules if k in results},

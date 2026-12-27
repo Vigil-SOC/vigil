@@ -26,9 +26,11 @@ from core.auth.permissions import (
     permission_gate,
 )
 from core.auth.tool_principal import Claims
+from core.cases.assignee import OwnerNotCurrent
 from core.cases.case_access import readable
 from core.cases.case_brief import case_values
 from core.deps import provide_approvals, provide_mcp_registry
+from core.exceptions import NotFoundError
 from core.findings.overview import alert_values
 from core.integrations.mcp.registry import MCPRegistry
 from core.response import containment
@@ -44,6 +46,7 @@ from core.response.approval_service import (
     AlreadyDecided,
     ApprovalService,
     CarrierMismatch,
+    ClosedAnswerRefused,
     FourEyesRefused,
     NotAFailedStep,
     NotOutside,
@@ -56,6 +59,7 @@ from core.response.approval_service import (
     deal_with_step,
     needs_you,
     proposal_case_ids,
+    reopen_before,
     screen_action,
     screen_actions,
     withdraw_review_answer,
@@ -111,6 +115,22 @@ class ApproveRequest(BaseModel):
             "when it does not match what was expected; the row stays pending."
         ),
     )
+    reopen_reason: Optional[str] = Field(
+        default=None,
+        max_length=2000,
+        description=(
+            "A person in the console running a step again on a closed case: why. The "
+            "case is reopened with it first. Left out, the call is as it was: it works "
+            "on the closed case and is marked as coming after the close."
+        ),
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "On an action whose every case is closed, a person's answer reopens one "
+            "with the answer's own reason. Which one, when it is on several."
+        ),
+    )
 
 
 class RejectRequest(BaseModel):
@@ -131,13 +151,37 @@ class UndoRequest(BaseModel):
             "network, or a tool block for every caller)."
         ),
     )
+    reopen_reason: Optional[str] = Field(
+        default=None,
+        max_length=2000,
+        description=(
+            "A person in the console releasing on a closed case: why. The case is "
+            "reopened with it first. Left out, the call is as it was: it works on the "
+            "closed case and is marked as coming after the close."
+        ),
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "On an action whose every case is closed, a person's answer reopens one "
+            "with the answer's own reason. Which one, when it is on several."
+        ),
+    )
 
 
 class DealtWithRequest(BaseModel):
     why: str = Field(
         min_length=1,
         max_length=2000,
-        description="Why the step is dealt with. Required, and kept with who and when.",
+        description="Why the step is dealt with. Required, and kept with who and when. "
+        "On a closed case it is also the reopen's reason.",
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "On an action whose every case is closed, a person's answer reopens one "
+            "with the answer's own reason. Which one, when it is on several."
+        ),
     )
 
 
@@ -165,7 +209,15 @@ class OutsideAnswerRequest(BaseModel):
     why: str = Field(
         default="",
         max_length=2000,
-        description="Kept with who and when. Required for leave_released.",
+        description="Kept with who and when. Required for leave_released, and for either "
+        "answer on a closed case, where it is also the reopen's reason.",
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "On an action whose every case is closed, a person's answer reopens one "
+            "with the answer's own reason. Which one, when it is on several."
+        ),
     )
 
 
@@ -243,6 +295,13 @@ class ApprovalAttempt(BaseModel):
         description=(
             "The attempt with no recorded answer timed out: the tool did not answer "
             "within the act timeout, so it may have acted."
+        ),
+    )
+    read_back: bool = Field(
+        default=False,
+        description=(
+            "The tool can be asked whether the attempt with no recorded answer took "
+            "effect, by the vendor ID it was sent with."
         ),
     )
 
@@ -380,7 +439,18 @@ class ReviewAnswerRequest(BaseModel):
     review_at: str = Field(
         description="The review being answered: the item's `review_at`, as shown."
     )
-    reason: str = Field(min_length=1, max_length=2000, description="Why. Required.")
+    reason: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Why. Required; on a closed case it is also the reopen's reason.",
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "On an action whose every case is closed, a person's answer reopens one "
+            "with the answer's own reason. Which one, when it is on several."
+        ),
+    )
     date: Optional[str] = Field(
         default=None,
         description=(
@@ -560,11 +630,11 @@ class NeedsYouContainmentReview(BaseModel):
         default=None, description="The case's current owner, as plain text."
     )
     case_closed: bool = Field(
-        description="Every case it is on is closed: answering there comes later."
+        description="Every case it is on is closed: an answer reopens one first, with its reason."
     )
     can_answer: bool = Field(
         default=False,
-        description="The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.",
+        description="The caller may answer it now: they hold the approve permission and demo mode is off.",
     )
 
 
@@ -749,11 +819,11 @@ class NeedsYouItem(BaseModel):
     )
     closed_case: bool = Field(
         default=False,
-        description="failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+        description="failed_step or released_outside: every case it is on is closed: an answer reopens one first, with the answer's reason.",
     )
     can_decide: Optional[bool] = Field(
         default=None,
-        description="failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.",
+        description="failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person).",
     )
     can_approve: Optional[bool] = Field(
         default=None,
@@ -798,6 +868,20 @@ class ContainmentRow(BaseModel):
         default=None, description="``in_force.at``: when Vigil last confirmed it."
     )
     until: Optional[str] = Field(default=None, description="``parameters.until``.")
+    review_at: Optional[str] = Field(
+        default=None,
+        description="``parameters.review_at``; none with an end time, unless a close left it for a person.",
+    )
+    review_due: bool = Field(
+        description="``approval_service.review_due``: Needs you's test, the same one."
+    )
+    review_answered: bool = Field(
+        description="The current review (``review_at``) has an answer."
+    )
+    review_answer: Optional[ReviewAnswer] = Field(
+        default=None,
+        description="The latest entry of ``parameters.review_answers``: a keep moved ``review_at`` on, so the current review reads unanswered.",
+    )
     run_by: Optional[str] = Field(
         default=None,
         description="``execution_result.run_by``, as a case page shows it.",
@@ -817,7 +901,7 @@ class ContainmentListResponse(BaseModel):
         description="Rows left out because the caller may not read their case."
     )
     counts: Dict[str, int] = Field(
-        description="in_force: in_force and cant_tell. alone: alone, person and unrecorded."
+        description="in_force: in_force, cant_tell, and due (overlapping them, not added to total). alone: alone, person and unrecorded."
     )
     since: Optional[datetime] = None
     until: Optional[datetime] = None
@@ -1035,9 +1119,9 @@ async def list_containments(
             "with no period. alone: containment carried out in the period."
         ),
     ),
-    state: Literal["in_force", "cant_tell"] = Query(
+    state: Literal["in_force", "cant_tell", "due"] = Query(
         default="in_force",
-        description="in_force list: those Vigil last confirmed, or those it can't tell.",
+        description="in_force list: those Vigil last confirmed, those it can't tell, or those due for review and unanswered (either of the first two).",
     ),
     who: Literal["alone", "person", "unrecorded"] = Query(
         default="alone",
@@ -1097,7 +1181,8 @@ async def list_containments(
         403: {
             "description": "Not a person in the console: an agent or MCP client cannot answer."
         },
-        409: {"description": "Not a step waiting on a person, or its case is closed."},
+        409: {"description": "Not a step waiting on a person."},
+        422: {"description": "No reason, or which closed case to reopen was not said."},
     },
 )
 async def mark_dealt_with(
@@ -1111,6 +1196,9 @@ async def mark_dealt_with(
     it was: a failed step still reads failed. The first answer stands: a second
     one is not recorded and returns the first, with ``recorded`` false. Only a
     person signed in to the console answers; an agent or MCP client reads the item.
+    When every case it is on is closed, the answer reopens one (``reopen_case_id``
+    when there are several) in the same request, through the one reopen path, with
+    the same reason; a refused answer leaves the case closed (#7353).
     """
     from core.cases.agent_closure import closer_is_person
 
@@ -1124,13 +1212,21 @@ async def mark_dealt_with(
         raise HTTPException(status_code=422, detail="Say why: an answer needs a reason")
     try:
         answer = await asyncio.to_thread(
-            deal_with_step, action_id, current_user.username, why
+            deal_with_step,
+            action_id,
+            current_user.username,
+            why,
+            request.reopen_case_id,
         )
     except StepAnswered as first:
         return {"answer": first.answer, "recorded": False}
     except ActionNotFound:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
     except NotAFailedStep as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ClosedAnswerRefused as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except OwnerNotCurrent as e:
         raise HTTPException(status_code=409, detail=str(e))
     return {"answer": answer, "recorded": True}
 
@@ -1144,8 +1240,9 @@ async def mark_dealt_with(
             "description": "Not a person in the console: an agent or MCP client cannot answer."
         },
         409: {
-            "description": "Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits."
+            "description": "Not a released-outside item waiting on a person, or a proposal to contain it again already waits."
         },
+        422: {"description": "No reason, or which closed case to reopen was not said."},
     },
 )
 async def answer_released_outside(
@@ -1159,7 +1256,9 @@ async def answer_released_outside(
     item and leaves the act no longer in force. ``contain_again`` proposes the same act
     on the same target as the person's own ask: it waits for approval like any
     proposal, and the item ends when the target is contained again. Only a person
-    signed in to the console answers.
+    signed in to the console answers. On a closed case either answer needs a reason
+    and reopens a case first (``reopen_case_id`` when its cases are several) with it,
+    in the same request (#7353).
     """
     from core.cases.agent_closure import closer_is_person
 
@@ -1182,12 +1281,17 @@ async def answer_released_outside(
             getattr(current_user, "principal_id", None) or current_user.user_id,
             kind,
             why,
+            request.reopen_case_id,
         )
     except StepAnswered as first:
         return {"answer": first.answer, "recorded": False}
     except ActionNotFound:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
     except NotOutside as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ClosedAnswerRefused as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except OwnerNotCurrent as e:
         raise HTTPException(status_code=409, detail=str(e))
     return {"answer": answer, "recorded": True}
 
@@ -1271,6 +1375,17 @@ async def approve_action(
                 call = containment.choose(action, request.candidate)
             except containment.Unapprovable as e:
                 raise HTTPException(status_code=409, detail=str(e))
+    # A person in the console who gave a reason on a closed case: the approval
+    # reopens it in its own transaction, so a refused one leaves it closed (#7353).
+    from core.cases.agent_closure import closer_is_person
+
+    reopen = (
+        reopen_before(
+            action_id, request.reopen_reason, approved_by, request.reopen_case_id
+        )
+        if request.reopen_reason is not None and closer_is_person()
+        else None
+    )
     # Checked again under the row lock: a carrier can be bound or lost between.
     try:
         updated = service.approve_action(
@@ -1279,7 +1394,12 @@ async def approve_action(
             approved_by_principal_id=principal_id,
             call=call,
             record_only=request.record_only,
+            before=reopen,
         )
+    except (ClosedAnswerRefused, NotAFailedStep) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except OwnerNotCurrent as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except (AlreadyDecided, CarrierMismatch) as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ActionNotFound:
@@ -1339,13 +1459,34 @@ async def undo_action(
     action = service.get_action(action_id)
     if action is None or screen_action(action).restricted:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    # A person in the console who gave a reason on a closed case: the release
+    # reopens it in its own transaction, so a refused release leaves it closed (#7353).
+    from core.cases.agent_closure import closer_is_person
+
+    again = (
+        reopen_before(
+            action_id,
+            request.reopen_reason,
+            current_user.username,
+            request.reopen_case_id,
+        )
+        if request is not None
+        and request.reopen_reason is not None
+        and closer_is_person()
+        else None
+    )
     try:
         undone = await containment.undo(
             action_id,
             _person(current_user),
             registry,
             request.reason if request else None,
+            again,
         )
+    except (ClosedAnswerRefused, NotAFailedStep) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except OwnerNotCurrent as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except NotUndoable as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ActionNotFound:
@@ -1370,7 +1511,10 @@ async def answer_containment_review(
     it through the undo path. A reason is required and kept, with who and when and the
     date it replaced, beside every earlier answer. The first answer to a review stands:
     a second returns it with ``answered`` false and changes nothing. 409 when the
-    containment is not waiting on this review or its case is closed."""
+    containment is not waiting on this review. On a closed case the answer reopens a case first (``reopen_case_id`` when its
+    cases are several) with the same reason, in the same request (#7353)."""
+    from core.cases.agent_closure import closer_is_person
+
     action = service.get_action(action_id)
     if action is None or screen_action(action).restricted:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
@@ -1407,11 +1551,23 @@ async def answer_containment_review(
         params["until"] = entry["set"] = until
     try:
         first = await asyncio.to_thread(
-            answer_review, action_id, request.review_at, entry, params
+            answer_review,
+            action_id,
+            request.review_at,
+            entry,
+            params,
+            request.reopen_case_id,
+            # A release reopens in its own undo's transaction, below.
+            request.answer != "release",
+            closer_is_person(),
         )
     except ActionNotFound:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
     except ReviewNotDue as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ClosedAnswerRefused as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except OwnerNotCurrent as e:
         raise HTTPException(status_code=409, detail=str(e))
     if first is not None:
         return {"answered": False, "answer": first}
@@ -1422,10 +1578,22 @@ async def answer_containment_review(
     if request.answer == "release":
         try:
             undone = await containment.undo(
-                action_id, _person(current_user), registry, reason
+                action_id,
+                _person(current_user),
+                registry,
+                reason,
+                reopen_before(
+                    action_id, reason, current_user.username, request.reopen_case_id
+                ),
             )
-        except (NotUndoable, ActionNotFound) as e:
-            # Nothing was released: the review stays open for another answer.
+        except (
+            NotUndoable,
+            ActionNotFound,
+            OwnerNotCurrent,
+            ClosedAnswerRefused,
+            NotFoundError,
+        ) as e:
+            # Nothing was released or reopened: the review stays open for another answer.
             await asyncio.to_thread(
                 withdraw_review_answer, action_id, request.review_at
             )
