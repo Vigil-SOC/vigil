@@ -8867,7 +8867,8 @@ export interface paths {
         };
         /**
          * List Investigations
-         * @description List all investigations with optional status filter.
+         * @description A page of the investigations the caller may read, newest first, with an
+         *     optional status filter. ``total`` counts every match; ``count`` this page.
          */
         get: operations["get_api_orchestrator_investigations"];
         put?: never;
@@ -44416,6 +44417,8 @@ export interface operations {
         parameters: {
             query?: {
                 status?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: {
                 authorization?: string | null;
