@@ -18173,6 +18173,12 @@ export interface components {
              */
             by: "alone" | "person" | "local_account" | "unrecorded";
             /**
+             * Can Change Responsible
+             * @description Whether someone may be named to answer for it: carried out, not an undo, no end time, in force or can't tell. The rule `POST /approvals/{action_id}/responsible` applies; the caller's permission is separate.
+             * @default false
+             */
+            can_change_responsible: boolean;
+            /**
              * Cases
              * @description Empty when the act has no case link.
              */
@@ -18191,6 +18197,16 @@ export interface components {
              * @description What permitted it; ``not recorded`` where absent.
              */
             permitted_by?: string | null;
+            /**
+             * Responsible
+             * @description Who answers for it, shown even when they no longer qualify. Null when nobody is named, and on a restricted placeholder.
+             */
+            responsible?: string | null;
+            /**
+             * Responsible State
+             * @description Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).
+             */
+            responsible_state?: ("current" | "inactive" | "lost_access") | null;
             /** @description The latest entry of ``parameters.review_answers``: a keep moved ``review_at`` on, so the current review reads unanswered. */
             review_answer?: components["schemas"]["ReviewAnswer"] | null;
             /**
@@ -22369,6 +22385,12 @@ export interface components {
              * @default false
              */
             can_answer: boolean;
+            /**
+             * Can Change Responsible
+             * @description Whether someone may be named to answer for it: false for a timed act a close left for a person.
+             * @default false
+             */
+            can_change_responsible: boolean;
             /** Carried Out At */
             carried_out_at?: string | null;
             /**
@@ -23388,6 +23410,12 @@ export interface components {
              */
             can_carry_out?: boolean | null;
             /**
+             * Can Change Responsible
+             * @description Whether someone may be named to answer for it: carried out, not an undo, no end time, in force or can't tell. The rule `POST /approvals/{action_id}/responsible` applies; the caller's permission is separate.
+             * @default false
+             */
+            can_change_responsible: boolean;
+            /**
              * Confidence
              * @description The step score's value (parameters.step_score.value) on a containment an investigation filed; null on a row without one.
              */
@@ -23430,8 +23458,23 @@ export interface components {
             reason?: string | null;
             /** Rejection Reason */
             rejection_reason?: string | null;
+            /**
+             * Reopen Cases
+             * @description When every case it is on is closed and `can_change_responsible`: the cases a change reopens one of (`reopen_case_id` picks, when there are several). Null otherwise.
+             */
+            reopen_cases?: string[] | null;
             /** Requires Approval */
             requires_approval?: boolean | null;
+            /**
+             * Responsible
+             * @description Who answers for it, shown even when they no longer qualify. Null when nobody is named, and on a restricted placeholder.
+             */
+            responsible?: string | null;
+            /**
+             * Responsible State
+             * @description Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).
+             */
+            responsible_state?: ("current" | "inactive" | "lost_access") | null;
             /**
              * Restricted
              * @description An action on a restricted case the caller can't read: only its id, state and times are shown.

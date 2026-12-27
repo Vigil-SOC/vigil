@@ -18,6 +18,8 @@ export function ReopenAnswer({ cases, label, busy, error, onCancel, onSubmit, ch
   const [pick, setPick] = useState(cases[0] ?? '')
   const [err, setErr] = useState('')
   const several = cases.length > 1
+  // `cases` can change after a refusal: never submit a pick that is no longer among them
+  const chosen = cases.includes(pick) ? pick : cases[0] ?? ''
   return (
     <ReopenPanel
       value={why}
@@ -26,12 +28,12 @@ export function ReopenAnswer({ cases, label, busy, error, onCancel, onSubmit, ch
       busy={busy}
       label={label}
       onCancel={onCancel}
-      onSubmit={() => (why.trim() ? onSubmit(why.trim(), pick) : setErr(REOPEN_REASON_REQUIRED))}
+      onSubmit={() => (why.trim() ? onSubmit(why.trim(), several ? chosen : '') : setErr(REOPEN_REASON_REQUIRED))}
     >
       {several && (
         <label className="mt-2 flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
           Which case to reopen
-          <select className="field-input normal-case tracking-normal font-normal" value={pick} disabled={busy} onChange={(event) => setPick(event.target.value)}>
+          <select className="field-input normal-case tracking-normal font-normal" value={chosen} disabled={busy} onChange={(event) => setPick(event.target.value)}>
             {cases.map((id) => <option key={id} value={id}>{id}</option>)}
           </select>
         </label>

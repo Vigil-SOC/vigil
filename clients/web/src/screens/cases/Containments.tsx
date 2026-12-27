@@ -1,6 +1,7 @@
 import { EmptyState } from '../../shared/ui'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
+import { responsibleWords } from '../../shared/Responsible'
 import { utcDay, utcDayClock } from '../../shared/utc'
 import type { Schema } from '../../services/apiTypes'
 import { useContainments, type CaseFilters } from './useCases'
@@ -9,7 +10,7 @@ type Row = Schema<'ContainmentRow'>
 
 const TIP = {
   source: 'The approval rows of every containment Vigil carried out (isolate, disable, block, quarantine, slow, revoke), read as the case page reads them. Nothing is stored for this list and no tool is asked.',
-  calculation: 'In force is the same answer the case page gives: Vigil last confirmed it, and no undo or outside release has been recorded since. Can’t tell is a containment Vigil cannot confirm, for example a block its tool cannot read back. Carried out alone goes by when the act ran: Vigil alone is the autonomy ceiling or a run’s own direct call; a person ran the rest. Dev mode’s local account counts as a person. A containment with no end time comes back for review a week on: Due for review lists those in force or can’t-tell whose review date has passed and nobody has answered, the same ones Needs you lists, so its number overlaps the other two. Answering a review (keep it to a later date, give it an end time, or release it) is done on the case page.',
+  calculation: 'In force is the same answer the case page gives: Vigil last confirmed it, and no undo or outside release has been recorded since. Can’t tell is a containment Vigil cannot confirm, for example a block its tool cannot read back. Carried out alone goes by when the act ran: Vigil alone is the autonomy ceiling or a run’s own direct call; a person ran the rest. Dev mode’s local account counts as a person. A containment with no end time comes back for review a week on: Due for review lists those in force or can’t-tell whose review date has passed and nobody has answered, the same ones Needs you lists, so its number overlaps the other two. Answering a review (keep it to a later date, give it an end time, or release it) and changing who answers for a containment are done on the case page.',
   limit: 'Complete for containment Vigil ran. A step Vigil only recorded, or an act done outside Vigil, is not listed. A containment on a case you can’t read is left out and counted. There is no figure by person.',
 }
 
@@ -111,6 +112,8 @@ function ContainmentItem({ r, alone, onSelect }: { r: Row; alone: boolean; onSel
         <span className="dg-muted">Last confirmed: {r.confirmed_at ? utcDayClock(r.confirmed_at) : 'not confirmed'}</span>
         <span className="dg-muted">Ends: {r.until ? utcDayClock(r.until) : 'no end time'}</span>
         <Review r={r} />
+        {(r.responsible || r.can_change_responsible) && <span className="dg-muted">{responsibleWords(r.responsible, r.responsible_state)}</span>}
+        {r.can_change_responsible && <span className="dg-muted">Change who answers on the case page</span>}
       </div>
     </li>
   )

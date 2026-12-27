@@ -9,6 +9,7 @@ import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, ve
 import { CallArgs } from '../../shared/CallArgs'
 import { ContainmentReview } from '../../shared/ContainmentReview'
 import { ReopenAnswer } from '../../shared/ReopenAnswer'
+import { ResponsibleLine } from '../../shared/Responsible'
 import { StepScore } from '../../shared/StepScore'
 import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle, rejectWords } from '../../shared/disposition'
 import { visibleText } from '../../shared/visibleText'
@@ -361,7 +362,19 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                 {a.disposition === 'accepted' && !a.restricted && (() => {
                   // Due for review (#7015): kept, given an end time or released, here beside the step.
                   const review = needs.find((item) => item.kind === 'containment_review' && item.source_id === id && !item.restricted)
-                  return review && <ContainmentReview item={review} onAnswered={onAnswered} buttonClass="btn neutral" onCase />
+                  // The review item shows who answers itself: one line a step, not two.
+                  return review ? <ContainmentReview item={review} onAnswered={onAnswered} buttonClass="btn neutral" onCase /> : (
+                    <ResponsibleLine
+                      actionId={id}
+                      responsible={a.responsible}
+                      state={a.responsible_state}
+                      can={a.can_change_responsible ?? false}
+                      closed={!!a.reopen_cases?.length}
+                      cases={a.reopen_cases ?? []}
+                      onChanged={() => { void load(); onAnswered() }}
+                      className="needs-row-reason"
+                    />
+                  )
                 })()}
                 {proposed && narrative && <p className="needs-row-reason">{narrative}</p>}
                 {proposed && rejecting === id && (
