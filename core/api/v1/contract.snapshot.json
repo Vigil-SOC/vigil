@@ -317,6 +317,12 @@
             "title": "Interrupted",
             "type": "boolean"
           },
+          "read_back": {
+            "default": false,
+            "description": "The tool can be asked whether the attempt with no recorded answer took effect, by the vendor ID it was sent with.",
+            "title": "Read Back",
+            "type": "boolean"
+          },
           "set_going_at": {
             "anyOf": [
               {
@@ -543,6 +549,31 @@
             "description": "False (the default) expects Vigil to carry the step out: a step with no carrier is refused with 409, as before. True records an acceptance only, for a step with no carrier: it is set to accepted, nothing runs, and four-eyes and holds do not apply. 409 naming the current carrier state when it does not match what was expected; the row stays pending.",
             "title": "Record Only",
             "type": "boolean"
+          },
+          "reopen_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.",
+            "title": "Reopen Case Id"
+          },
+          "reopen_reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A person in the console running a step again on a closed case: why. The case is reopened with it first. Left out, the call is as it was: it works on the closed case and is marked as coming after the close.",
+            "title": "Reopen Reason"
           }
         },
         "title": "ApproveRequest",
@@ -6292,8 +6323,20 @@
       },
       "DealtWithRequest": {
         "properties": {
+          "reopen_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.",
+            "title": "Reopen Case Id"
+          },
           "why": {
-            "description": "Why the step is dealt with. Required, and kept with who and when.",
+            "description": "Why the step is dealt with. Required, and kept with who and when. On a closed case it is also the reopen's reason.",
             "maxLength": 2000,
             "minLength": 1,
             "title": "Why",
@@ -7926,7 +7969,7 @@
           },
           "can_answer": {
             "default": false,
-            "description": "The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.",
+            "description": "The caller may answer it now: they hold the approve permission and demo mode is off.",
             "title": "Can Answer",
             "type": "boolean"
           },
@@ -7942,7 +7985,7 @@
             "title": "Carried Out At"
           },
           "case_closed": {
-            "description": "Every case it is on is closed: answering there comes later.",
+            "description": "Every case it is on is closed: an answer reopens one first, with its reason.",
             "title": "Case Closed",
             "type": "boolean"
           },
@@ -8111,7 +8154,7 @@
                 "type": "null"
               }
             ],
-            "description": "failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.",
+            "description": "failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person).",
             "title": "Can Decide"
           },
           "can_reject": {
@@ -8183,7 +8226,7 @@
           },
           "closed_case": {
             "default": false,
-            "description": "failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+            "description": "failed_step or released_outside: every case it is on is closed: an answer reopens one first, with the answer's reason.",
             "title": "Closed Case",
             "type": "boolean"
           },
@@ -9347,9 +9390,21 @@
             "title": "Answer",
             "type": "string"
           },
+          "reopen_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.",
+            "title": "Reopen Case Id"
+          },
           "why": {
             "default": "",
-            "description": "Kept with who and when. Required for leave_released.",
+            "description": "Kept with who and when. Required for leave_released, and for either answer on a closed case, where it is also the reopen's reason.",
             "maxLength": 2000,
             "title": "Why",
             "type": "string"
@@ -10416,11 +10471,23 @@
             "title": "Date"
           },
           "reason": {
-            "description": "Why. Required.",
+            "description": "Why. Required; on a closed case it is also the reopen's reason.",
             "maxLength": 2000,
             "minLength": 1,
             "title": "Reason",
             "type": "string"
+          },
+          "reopen_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.",
+            "title": "Reopen Case Id"
           },
           "review_at": {
             "description": "The review being answered: the item's `review_at`, as shown.",
@@ -11320,6 +11387,31 @@
             ],
             "description": "Why the containment is being undone. Later runs read it in an analyst note once the tool confirms the undo, on targets Vigil keeps notes on (not a network, or a tool block for every caller).",
             "title": "Reason"
+          },
+          "reopen_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.",
+            "title": "Reopen Case Id"
+          },
+          "reopen_reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A person in the console releasing on a closed case: why. The case is reopened with it first. Left out, the call is as it was: it works on the closed case and is marked as coming after the close.",
+            "title": "Reopen Reason"
           }
         },
         "title": "UndoRequest",
@@ -12681,17 +12773,10 @@
             "description": "Not a person in the console: an agent or MCP client cannot answer."
           },
           "409": {
-            "description": "Not a step waiting on a person, or its case is closed."
+            "description": "Not a step waiting on a person."
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+            "description": "No reason, or which closed case to reopen was not said."
           }
         },
         "summary": "Mark Dealt With",
@@ -12823,17 +12908,10 @@
             "description": "Not a person in the console: an agent or MCP client cannot answer."
           },
           "409": {
-            "description": "Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits."
+            "description": "Not a released-outside item waiting on a person, or a proposal to contain it again already waits."
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+            "description": "No reason, or which closed case to reopen was not said."
           }
         },
         "summary": "Answer Released Outside",

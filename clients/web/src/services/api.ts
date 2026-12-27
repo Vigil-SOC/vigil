@@ -162,6 +162,13 @@ function coalesce<T>(key: string, read: () => Promise<T>): Promise<T> {
 // a read already in flight when a write lands predates it: don't hand it to the next caller
 const afterWrite = <T>(key: string, write: Promise<T>) => write.finally(() => inflight.delete(key))
 
+/** The reason a person gives to reopen a closed case before running a step on it, and which case when it is on several (#7353). */
+export interface Reopen {
+  reason: string
+  caseId?: string
+}
+const reopenBody = (reopen?: Reopen) => (reopen ? { reopen_reason: reopen.reason, ...(reopen.caseId ? { reopen_case_id: reopen.caseId } : {}) } : {})
+
 export const approvalsApi = {
   list: (params?: {
     status?: string
@@ -185,19 +192,20 @@ export const approvalsApi = {
 
   /** An isolation or account disable names the resolved candidate it acts on when there are several.
    *  `recordOnly` records an acceptance Vigil will not carry out, and is sent only then. */
-  approve: (actionId: string, candidate?: string, recordOnly?: boolean) =>
+  approve: (actionId: string, candidate?: string, recordOnly?: boolean, reopen?: Reopen) =>
     afterWrite(
       'needs-you',
       api.post(`/approvals/${actionId}/approve`, {
         ...(candidate ? { candidate } : {}),
         ...(recordOnly ? { record_only: true } : {}),
+        ...reopenBody(reopen),
       }),
     ),
 
   /** Release an executed isolation or enable a disabled account (#5060): runs at once, as you.
    *  The reason goes into an analyst note later runs read, once the tool confirms the undo (#6884). */
-  undo: (actionId: string, reason?: string) =>
-    afterWrite('needs-you', api.post(`/approvals/${actionId}/undo`, reason ? { reason } : {})),
+  undo: (actionId: string, reason?: string, reopen?: Reopen) =>
+    afterWrite('needs-you', api.post(`/approvals/${actionId}/undo`, { ...(reason ? { reason } : {}), ...reopenBody(reopen) })),
 
   reject: (actionId: string, reason: string, rejected_by?: string) =>
     afterWrite('needs-you', api.post(`/approvals/${actionId}/reject`, { reason, rejected_by })),
@@ -208,13 +216,13 @@ export const approvalsApi = {
     afterWrite('needs-you', api.post<Schema<'ReviewAnswerResult'>>(`/approvals/${actionId}/review`, body)),
   /** A person marks a failed step dealt with, with a reason (#7013). The first answer stands:
    *  a second returns it with `recorded` false. */
-  dealtWith: (actionId: string, why: string) =>
-    afterWrite('needs-you', api.post<Schema<'DealtWithResponse'>>(`/approvals/${actionId}/dealt-with`, { why })),
+  dealtWith: (actionId: string, why: string, reopenCaseId?: string) =>
+    afterWrite('needs-you', api.post<Schema<'DealtWithResponse'>>(`/approvals/${actionId}/dealt-with`, { why, ...(reopenCaseId ? { reopen_case_id: reopenCaseId } : {}) })),
 
   /** A person answers a containment released outside Vigil (#7014): leave it released with a reason,
    *  or contain it again, which proposes it. The first leave-released stands. */
-  outside: (actionId: string, answer: 'leave_released' | 'contain_again', why?: string) =>
-    afterWrite('needs-you', api.post<Schema<'OutsideAnswerResponse'>>(`/approvals/${actionId}/released-outside`, { answer, ...(why ? { why } : {}) })),
+  outside: (actionId: string, answer: 'leave_released' | 'contain_again', why?: string, reopenCaseId?: string) =>
+    afterWrite('needs-you', api.post<Schema<'OutsideAnswerResponse'>>(`/approvals/${actionId}/released-outside`, { answer, ...(why ? { why } : {}), ...(reopenCaseId ? { reopen_case_id: reopenCaseId } : {}) })),
 }
 
 /** how a findings read treats findings naming an analyst-excluded IP */
@@ -3934,6 +3942,8 @@ export interface TriageRow {
   dismissal: TriageDismissal | null
   /** The alert's dismissal drawn for a check, kept after a rescue; null when none was. */
   dismissal_sample: DismissalSample | null
+  /** On the Overruled list: the agent's dismissal a person undid or rescued, read from the audit trail; null elsewhere. */
+  overruled: TriageOverruled | null
   /** The emulated step that explains this alert (#6773); null when none does. */
   emulation: FindingEmulation | null
   finding_id: string | null
@@ -3951,6 +3961,21 @@ export interface TriageDismissal {
   permitted: string | null
   /** set when the trail could not be read, instead of "not recorded" */
   permitted_error: string | null
+}
+
+export interface TriageOverruled {
+  how: 'undone' | 'rescued'
+  /** who overruled it; null when the entry does not say */
+  by: string | null
+  at: string
+  /** a rescue's reason; an undo has none */
+  reason: string | null
+  dismissed_by: 'agent' | 'triage'
+  /** null is "not recorded" */
+  dismissed_at: string | null
+  dismiss_reason: string | null
+  run_id: string | null
+  permitted: string | null
 }
 
 export interface DismissalSample {
@@ -4052,6 +4077,10 @@ export interface TriagePayload {
   dismissal_samples?: DismissalSamples
   sources: TriageSource[]
   range: CountRange
+  /** the span of a Dismissed by or Overruled list; null with neither on */
+  period?: { since: string; until: string } | null
+  /** set with the Overruled filter: `error` when the trail could not be read, else where its history begins */
+  overruled?: { error?: string; history_starts: string | null } | null
   window_start?: string
   window_end?: string
   arrival_info: string
@@ -4075,6 +4104,12 @@ export interface TriageQuery {
   by?: 'agents' | 'people'
   /** A declared site zone; an undeclared one answers 422. */
   zone?: string
+  /** alerts an agent dismissed that a person undid or rescued; the period then bounds when the person did */
+  overruled?: boolean
+  /** with `by` or `overruled`, replaces `range`: a span back from now, or `since` and `until` (YYYY-MM-DD, UTC) */
+  period?: '24h' | '7d' | '30d'
+  since?: string
+  until?: string
 }
 
 export const triageApi = {

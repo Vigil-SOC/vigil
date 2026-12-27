@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
+import { PeriodControl } from '../../shared/PeriodControl'
 import { utcDay, utcDayClock } from '../../shared/utc'
 import { analyticsApi, caseSearchApi, casesApi, workflowApi, type AgreementTally } from '../../services/api'
 import { mapQueueCase } from '../../data/mappers'
@@ -155,12 +156,6 @@ const CLOSED_BY_LABEL: Record<ClosedByFilter, string> = {
   local: 'Closed by the dev-mode account',
   unrecorded: 'Closed by an agent, closer not recorded',
 }
-const PERIODS = [
-  { value: '24h', label: 'Last 24 hours' },
-  { value: '7d', label: 'Last 7 days' },
-  { value: '30d', label: 'Last 30 days' },
-  { value: 'dates', label: 'Between dates' },
-]
 const STATE_WORDS = STATE_OPTIONS.filter((o) => o.value && o.value !== 'closed')
 const TONE_DOT: Record<PillTone, string> = {
   needs: 'var(--poor)',
@@ -806,20 +801,7 @@ function CasesTable({
               />
             )}
             {((filters.view && filters.view !== 'in_force') || filters.figure) && (
-              <>
-                <Select
-                  name="Period"
-                  value={filters.period}
-                  options={PERIODS}
-                  onSelect={(period) => setFilters({ period: period as CaseFilters['period'] })}
-                />
-                {filters.period === 'dates' && (
-                  <>
-                    <label className="dg-date">From <input type="date" aria-label="From date" value={filters.since} max={filters.until || undefined} onChange={(e) => setFilters({ since: e.target.value })} /></label>
-                    <label className="dg-date">To <input type="date" aria-label="To date" value={filters.until} min={filters.since || undefined} onChange={(e) => setFilters({ until: e.target.value })} /></label>
-                  </>
-                )}
-              </>
+              <PeriodControl period={filters.period} since={filters.since} until={filters.until} onChange={setFilters} />
             )}
             {!filters.view && !filters.figure && (myTeams.length > 0 || teamChoices.length > 0) && (
               <Select

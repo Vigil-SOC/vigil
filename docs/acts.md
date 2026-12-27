@@ -331,6 +331,36 @@ fix, and a containment Vigil does not send (no tool, or a run's checkpoint,
 - **Never started:** the act was approved or released and no call was marked.
   Only the missing call is certain.
 
+### Reading an act with no answer (#7355)
+
+The hourly check of confirmed containments (`check_confirmed`) and the 5-minute
+read when someone opens the case also read an approved, unheld act whose start has
+no recorded answer and that timed out (`timed_out`) or is Interrupted. A fresh
+running mark with no reason is never read: that call may still be out. The read is
+a lookup of the target through the carrier's own binding, matched **only by the
+vendor ID the act was sent with** (`parameters.containment.candidates`, stored
+before the call). It never matches by host name, never contains anything, and never
+reads an act as released.
+
+- **Shown in place:** the act becomes executed in its done state, with
+  `execution_result.found_in_place` (`at`) and a timeline entry
+  (`containment_found_in_place`). It reads In force with words saying a reading
+  found it and **Vigil can't tell whose call did it**. So Vigil never ends it: it is
+  not released at its end time, and it does not hold a close or count as carried
+  out by Vigil. The unanswered start is cleared, so it leaves Needs you. It then
+  follows the usual hourly check, and is found released outside if it later goes.
+- **Not in place, an unclear answer, or another record:** nothing changes. It stays
+  Interrupted with Run again.
+- **The tool can't be reached:** nothing changes, and the case says it couldn't be
+  checked since then, and why (`unreachable_since`, `unreachable_why`).
+- A Run again or a late answer that lands first wins: the reading is dropped.
+
+Which can be read this way (`attempt.read_back`): Microsoft Defender `mde_isolate`
+(`mde_find_machine`, `machine_id`), Carbon Black `cb_quarantine`
+(`cb_search_device`, `device_id`) and Entra `aad_disable_user` (`aad_get_account`,
+`id`). Not: agentgateway (its `hold` key arrives only in the answer), Cloudflare,
+Palo Alto and Entra `aad_revoke_grant` (keyless, no read). Those read can't tell.
+
 **Run again** is offered to whoever may decide the act. It goes through the
 approval route, so four-eyes, a stop's hold and the end-time check apply as for a
 failed act, and it sends the call to the target already approved. Two people
