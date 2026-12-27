@@ -29,7 +29,11 @@ from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
 from core.cases import slack_thread
 from core.cases.case_handoff import record_conclusion_response
-from core.cases.case_sla_service import case_title, open_case_holding
+from core.cases.case_sla_service import (
+    attach_default_sla,
+    case_title,
+    open_case_holding,
+)
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig
 from core.storage.case_insert import insert_case
@@ -3034,6 +3038,15 @@ class Orchestrator:
                 inv_id,
             )
             return None
+
+        if mint_case is not None:
+            # After the commit, so a failed attach cannot undo the case or the run; before the
+            # enqueue, so the SLA exists when a run records its response. The read gate needs a
+            # principal, or a restricted case reads as not found and nothing is attached.
+            from core.auth.permissions import builtin_reader
+
+            with builtin_reader():
+                await asyncio.to_thread(attach_default_sla, case_id)
 
         _reindex_case(case_id)
         self.stats["investigations_created"] += 1
