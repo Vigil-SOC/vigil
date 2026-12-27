@@ -194,10 +194,16 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
   const met = (p: SlaPolicy) => {
     const u = usage[p.policy_id]
     if (u === undefined) return <span className="muted">…</span>
-    // the server reports 0% for no cases, so the empty month is read off the count
     if (u === null) return <NotMeasured tip="Couldn’t read this policy’s cases." />
-    if (u.total_cases === 0) return <NotMeasured />
-    return <>{Math.round(u.compliance_rate)}%</>
+    // the server has no rate when nothing was measured
+    if (u.compliance_rate === null) return <NotMeasured />
+    // floored: 299 of 300 must not read 100%
+    return (
+      <>
+        {Math.floor(u.compliance_rate)}%
+        <div className="sla-cases">{u.measured_cases} of {u.total_cases} measured</div>
+      </>
+    )
   }
 
   const isNew = editing === 'new'
@@ -234,7 +240,8 @@ export default function SlaPoliciesSection({ notify }: SectionProps) {
                   Met this month
                   <InfoTip
                     label="How Met is calculated"
-                    calculation="Cases created since the 1st of this month, UTC, that did not breach this policy, over all cases created in that time."
+                    calculation="Cases that met both deadlines over cases measured. An open case counts only after it misses a deadline, never as met. The month is the one the case’s SLA began in, UTC."
+                    limit="Left out: cases with no SLA (most that Vigil opens from alerts); cases whose response or resolution wasn’t recorded, including those from before responses were recorded (one that missed its resolution is still in the breached count); cases merged away before missing a deadline."
                   />
                 </th>
                 <th className="col-act" aria-label="Edit" />

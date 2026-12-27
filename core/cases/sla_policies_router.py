@@ -9,11 +9,13 @@ from sqlalchemy.exc import IntegrityError
 
 from core.auth.current_user import get_current_user
 from core.auth.permissions import case_read_clause, permission_gate
+from core.cases.case_sla_service import missed_deadlines
 from core.cases.case_status import CLOSED
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.storage.case_merges import MERGED_INTO, naive
 from core.storage.case_repository import CaseRepository
-from core.storage.models import Case, CaseSLA, SLAPolicy, User
+from core.storage.models import Case, CaseRelationship, CaseSLA, SLAPolicy, User
 from core.storage.schemas import CaseSchema, SLAPolicySchema
 from core.time import utcnow
 
@@ -369,6 +371,43 @@ def set_default_policy(policy_id: str, session: UnitOfWorkSession):
     return SLAPolicySchema.dump(policy)
 
 
+def _judged(session, rows):
+    """``(case, sla, missed, met, measured)`` for each ``(case, sla)`` row, by the one breach rule.
+
+    ``missed`` is what ``missed_deadlines`` says. ``met``: closed, both deadlines
+    met. ``measured``: met, or missed with the response recorded. A case closed
+    by a merge (closed no earlier than its ``merged_into`` row) that missed
+    nothing is neither: merging says only that it is a duplicate.
+    """
+    merged = {}
+    ids = [case.case_id for case, _ in rows]
+    for case_id, made in session.query(
+        CaseRelationship.case_id, CaseRelationship.created_at
+    ).filter(
+        CaseRelationship.relationship_type == MERGED_INTO,
+        CaseRelationship.case_id.in_(ids),
+    ):
+        merged[case_id] = max(naive(made), merged.get(case_id, naive(made)))
+    now = utcnow()
+    judged = []
+    for case, sla in rows:
+        missed = missed_deadlines(sla, case.status, now)
+        closed = naive(sla.resolution_completed_at)
+        merged_away = case.case_id in merged and (
+            closed is not None and closed >= merged[case.case_id]
+        )
+        met = (
+            not missed
+            and not merged_away
+            and case.status == CLOSED
+            and sla.response_sla_met is True
+            and sla.resolution_sla_met is True
+        )
+        measured = sla.response_recorded and (met or bool(missed))
+        judged.append((case, sla, missed, met, measured))
+    return judged
+
+
 @router.get("/{policy_id}/usage")
 def get_policy_usage(
     policy_id: str, session: UnitOfWorkSession, since: Optional[datetime] = None
@@ -396,24 +435,22 @@ def get_policy_usage(
             since = since.astimezone(timezone.utc).replace(tzinfo=None)
         window.append(CaseSLA.created_at >= since)
 
-    readable = session.query(CaseSLA).join(Case).filter(*window)
-    total_cases = readable.count()
-    active_cases = readable.filter(Case.status != CLOSED).count()
-    breached_cases = readable.filter(CaseSLA.breached.is_(True)).count()
-
-    # Compliance rate
-    compliance_rate = 0.0
-    if total_cases > 0:
-        compliant_cases = total_cases - breached_cases
-        compliance_rate = (compliant_cases / total_cases) * 100
+    rows = session.query(Case, CaseSLA).join(CaseSLA).filter(*window).all()
+    judged = _judged(session, rows)
+    met = sum(1 for _, _, _, m, _ in judged if m)
+    measured = sum(1 for *_, m in judged if m)
+    # Floored to the hundredth: 299 of 300 must never read as 100%. Empty when
+    # nothing is measured, which is not 0% and not 100%.
+    compliance_rate = met * 10000 // measured / 100 if measured else None
 
     return {
         "policy_id": policy_id,
         "policy_name": policy.name,
-        "total_cases": total_cases,
-        "active_cases": active_cases,
-        "breached_cases": breached_cases,
-        "compliance_rate": round(compliance_rate, 2),
+        "total_cases": len(rows),
+        "active_cases": sum(1 for case, *_ in judged if case.status != CLOSED),
+        "breached_cases": sum(1 for _, _, missed, _, _ in judged if missed),
+        "measured_cases": measured,
+        "compliance_rate": compliance_rate,
         "is_active": policy.is_active,
         "is_default": policy.is_default,
         # Global like /cases below: never narrowed by policy or window, so it
@@ -448,7 +485,7 @@ def get_policy_cases(
         raise HTTPException(status_code=404, detail="SLA policy not found")
 
     query = (
-        session.query(Case)
+        session.query(Case, CaseSLA)
         .join(CaseSLA)
         .filter(CaseSLA.sla_policy_id == policy_id, case_read_clause())
     )
@@ -456,10 +493,10 @@ def get_policy_cases(
     if status:
         query = query.filter(Case.status == status)
 
-    if breached_only:
-        query = query.filter(CaseSLA.breached.is_(True))
-
-    cases = query.all()
+    rows = query.all()
+    if breached_only:  # the usage count's rule, not the stored flag
+        rows = [(c, s) for c, s, missed, *_ in _judged(session, rows) if missed]
+    cases = [case for case, _ in rows]
     reads = reads_run_content(current_user.user_id, session)
 
     return {
