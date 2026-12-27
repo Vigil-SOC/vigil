@@ -66,7 +66,7 @@ FAIL_BELOW = 0.10
 FINDING_SOURCES = ("elastic", "splunk")
 # What Accurate alone grades: the resolving tools plus the provider inventories
 # (Sentinel, Defender). Kept apart from catalog.RESOLVES and FINDING_SOURCES,
-# which Caught, coverage's by_layer and verdicts() also read.
+# which Caught and coverage's by_layer also read.
 GRADED = (*catalog.RESOLVES, *catalog.PROVIDER_SOURCES)
 GRADED_FINDINGS = (*FINDING_SOURCES, *catalog.PROVIDER_SOURCES)
 # Judged-false causes. not_given is a count, not a stored cause. The five add
@@ -308,12 +308,12 @@ def verdict_of(
 
 
 def verdicts(session: Any, *where: Any) -> Dict[str, Optional[Tuple[bool, bool]]]:
-    """Each elastic or splunk finding matching ``where``: its verdict_of."""
-    closes = _closes(session, *where)
+    """Each finding matching ``where`` (any data_source): its verdict_of."""
+    closes = _closes(session, *where, sources=None)
     rows = session.execute(
         select(
             Finding.finding_id, Finding.noise_marked_at, Finding.noise_marked_by_kind
-        ).where(Finding.data_source.in_(FINDING_SOURCES), *where)
+        ).where(*where)
     )
     return {
         fid: verdict_of(closes.get(fid, []), marked, kind) for fid, marked, kind in rows
