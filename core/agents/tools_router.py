@@ -589,6 +589,77 @@ def _closed_before(
     return RunBeforeClose(case_id, when, tool)
 
 
+class ClosedCase(CaseClosed):
+    """A run's direct containment or release refused: its case is closed. The
+    message says how to go on, by whose conclusion stands."""
+
+    def __init__(self, case_id: str, closed_at: Optional[str], message: str):
+        super().__init__(case_id, closed_at=closed_at)
+        self.message = message
+
+
+def _closed_for_direct(claims: Claims, tool: str, args: Dict[str, Any]):
+    """The refusal for a run no person started that calls a containment or
+    release tool on a closed case, else None. Nothing is written but a note on
+    the case: no action row, no Not taken. Every case the call's row would be
+    written on must be closed, read under the case lock."""
+    from core.cases.close_stop import last_close
+    from core.cases.closure import (
+        CHALLENGE_TOOL,
+        api_category,
+        conclusion_author,
+        person_concluded,
+    )
+    from core.response.approval_service import _cases_closed, _lock_case_statuses
+    from core.storage.models import CaseClosureInfo
+
+    run = containment.unattended(claims)
+    found = containment.direct_cases(tool, args, run) if run else None
+    if found is None:
+        return None
+    cases, target = found
+    with unit_of_work() as session:
+        if not _cases_closed(_lock_case_statuses(session, cases), cases):
+            return None
+        closure = session.get(CaseClosureInfo, cases[0])
+        concluded = person_concluded(session, closure)
+        stands = (
+            f"{api_category(closure.closure_category)}, by {conclusion_author(closure)}"
+            if concluded
+            else None
+        )
+    case_id = cases[0]
+    closed = last_close(case_id)
+    when = closed.isoformat() + "Z" if closed else None
+    head = f"{tool} was not called: case {case_id} is closed"
+    if stands:
+        how = (
+            f", and a person's conclusion stands on it ({stands}). If your evidence "
+            f"says it is wrong, call {CHALLENGE_TOOL} on the case with the conclusion "
+            f"you would reach and that evidence, then call {tool} again. If you "
+            "agree with the conclusion, a person has to reopen the case."
+        )
+    else:
+        how = (
+            f". Call update_case with status open and a reason, then call {tool} again."
+        )
+    try:
+        from core.storage.service import OPEN
+        from core.workflows.run_bridge_router import _add_activity
+
+        _add_activity(
+            case_id,
+            "agent_act_on_closed_case",
+            f"Run {claims.run_id} tried {tool} on {target}, but the case is closed; "
+            "it was refused.",
+            {"run_id": claims.run_id, "tool": tool, "target": target},
+            write=OPEN,  # Vigil's note about the close: never sealed (#6967)
+        )
+    except Exception:  # noqa: BLE001 — the act is refused either way
+        logger.exception("refusal of %s not noted on case %s", tool, case_id)
+    return ClosedCase(case_id, when, head + how + " Nothing was changed.")
+
+
 class Denied(Exception):
     """Not allowed for whom the call runs as. A run parks on the reason."""
 
@@ -736,6 +807,20 @@ async def _run(
         and tool in await asyncio.to_thread(gated_tools, [tool])
     ):
         closed = await asyncio.to_thread(_closed_before, body, claims, tool, raw)
+        if closed is not None:
+            if attributed(claims) or _recording(tool, body) is not None:
+                await asyncio.to_thread(_outcome, claims, tool, raw, "denied")
+            raise closed
+    # A run no person started acts on a closed case only once it is reopened.
+    if (
+        claims is not None
+        and claims.run_id
+        and claims is not SYSTEM_UNDO
+        and body.action_id is None
+        and not body.checkpoint_id
+        and containment._direct_carrier(tool) is not None
+    ):
+        closed = await asyncio.to_thread(_closed_for_direct, claims, tool, raw)
         if closed is not None:
             if attributed(claims) or _recording(tool, body) is not None:
                 await asyncio.to_thread(_outcome, claims, tool, raw, "denied")
