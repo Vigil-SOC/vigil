@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
+import { PeriodControl } from '../../shared/PeriodControl'
 import { utcDay, utcDayClock } from '../../shared/utc'
 import { analyticsApi, caseSearchApi, casesApi, workflowApi, type AgreementTally } from '../../services/api'
 import { mapQueueCase } from '../../data/mappers'
@@ -155,12 +156,6 @@ const CLOSED_BY_LABEL: Record<ClosedByFilter, string> = {
   local: 'Closed by the dev-mode account',
   unrecorded: 'Closed by an agent, closer not recorded',
 }
-const PERIODS = [
-  { value: '24h', label: 'Last 24 hours' },
-  { value: '7d', label: 'Last 7 days' },
-  { value: '30d', label: 'Last 30 days' },
-  { value: 'dates', label: 'Between dates' },
-]
 const STATE_WORDS = STATE_OPTIONS.filter((o) => o.value && o.value !== 'closed')
 const TONE_DOT: Record<PillTone, string> = {
   needs: 'var(--poor)',
@@ -336,7 +331,7 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     model: isFigure(figure) ? get('model') : '',
     like: figure === 'same_way' ? get('like') : '',
     view: (['disagreements', 'in_force', 'alone'] as const).find((v) => v === get('view')) ?? '',
-    sub: (['cant_tell', 'person', 'unrecorded'] as const).find((v) => v === get('sub')) ?? '',
+    sub: (['cant_tell', 'due', 'person', 'unrecorded'] as const).find((v) => v === get('sub')) ?? '',
     period: (['24h', '30d', 'dates'] as const).find((p) => p === get('period')) ?? (oldDraw ? 'dates' : '7d'),
     since: DATE.test(get('since')) ? get('since') : '',
     until: DATE.test(get('until')) ? get('until') : '',
@@ -808,20 +803,7 @@ function CasesTable({
               />
             )}
             {((filters.view && filters.view !== 'in_force') || filters.figure) && (
-              <>
-                <Select
-                  name="Period"
-                  value={filters.period}
-                  options={PERIODS}
-                  onSelect={(period) => setFilters({ period: period as CaseFilters['period'] })}
-                />
-                {filters.period === 'dates' && (
-                  <>
-                    <label className="dg-date">From <input type="date" aria-label="From date" value={filters.since.slice(0, 10)} max={filters.until.slice(0, 10) || undefined} onChange={(e) => setFilters({ since: e.target.value })} /></label>
-                    <label className="dg-date">To <input type="date" aria-label="To date" value={filters.until.slice(0, 10)} min={filters.since.slice(0, 10) || undefined} onChange={(e) => setFilters({ until: e.target.value })} /></label>
-                  </>
-                )}
-              </>
+              <PeriodControl period={filters.period} since={filters.since} until={filters.until} onChange={setFilters} />
             )}
             {!filters.view && !filters.figure && (myTeams.length > 0 || teamChoices.length > 0) && (
               <Select

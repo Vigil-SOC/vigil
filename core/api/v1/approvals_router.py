@@ -868,6 +868,20 @@ class ContainmentRow(BaseModel):
         default=None, description="``in_force.at``: when Vigil last confirmed it."
     )
     until: Optional[str] = Field(default=None, description="``parameters.until``.")
+    review_at: Optional[str] = Field(
+        default=None,
+        description="``parameters.review_at``; none with an end time, unless a close left it for a person.",
+    )
+    review_due: bool = Field(
+        description="``approval_service.review_due``: Needs you's test, the same one."
+    )
+    review_answered: bool = Field(
+        description="The current review (``review_at``) has an answer."
+    )
+    review_answer: Optional[ReviewAnswer] = Field(
+        default=None,
+        description="The latest entry of ``parameters.review_answers``: a keep moved ``review_at`` on, so the current review reads unanswered.",
+    )
     run_by: Optional[str] = Field(
         default=None,
         description="``execution_result.run_by``, as a case page shows it.",
@@ -887,7 +901,7 @@ class ContainmentListResponse(BaseModel):
         description="Rows left out because the caller may not read their case."
     )
     counts: Dict[str, int] = Field(
-        description="in_force: in_force and cant_tell. alone: alone, person and unrecorded."
+        description="in_force: in_force, cant_tell, and due (overlapping them, not added to total). alone: alone, person and unrecorded."
     )
     since: Optional[datetime] = None
     until: Optional[datetime] = None
@@ -1105,9 +1119,9 @@ async def list_containments(
             "with no period. alone: containment carried out in the period."
         ),
     ),
-    state: Literal["in_force", "cant_tell"] = Query(
+    state: Literal["in_force", "cant_tell", "due"] = Query(
         default="in_force",
-        description="in_force list: those Vigil last confirmed, or those it can't tell.",
+        description="in_force list: those Vigil last confirmed, those it can't tell, or those due for review and unanswered (either of the first two).",
     ),
     who: Literal["alone", "person", "unrecorded"] = Query(
         default="alone",
