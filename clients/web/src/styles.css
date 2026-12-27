@@ -8059,6 +8059,32 @@
       color: var(--tx-2);
    }
 
+   /* An overruled alert's two sides in the Alert cell: the agent's dismissal, then the person's word */
+   .tq-overruled {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-top: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      color: var(--tx0);
+   }
+
+   .tq-overruled .tq-muted {
+      color: var(--tx2);
+   }
+
+   /* The Alert column scrolls out of view in a narrow card: there the open row carries the block instead */
+   @container (max-width: 700px) {
+      .tq-overruled-cell { display: none; }
+   }
+
+   @container (min-width: 701px) {
+      .tq-overruled-panel { display: none; }
+   }
+
    /* the check of agents' dismissals, under the filters */
    .tq-sample {
       margin: 0;

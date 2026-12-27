@@ -47763,10 +47763,16 @@ export interface operations {
                 range?: "today" | "24h" | "all";
                 /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). Not bounded by when the alert arrived. */
                 drawn?: string | null;
-                /** @description Only alerts now dismissed by agents (a run, or triage itself) or by people. `range` then bounds when they were dismissed, not when the alert arrived. */
+                /** @description Only alerts now dismissed by agents (a run, or triage itself) or by people. `period` (or `range`, when no period is named) then bounds when they were dismissed, not when the alert arrived. */
                 by?: ("agents" | "people") | null;
                 /** @description Only alerts the declared site places in this zone (#7207). An undeclared zone answers 422. */
                 zone?: string | null;
+                /** @description Only alerts an agent dismissed (a run's noise mark, or triage itself) that a person then undid or rescued, read from the audit trail and kept whatever became of the alert since. Where the trail cannot say whose dismissal it was, there is no row; `overruled.history_starts` says where it begins. `period` then bounds when the person overruled it. */
+                overruled?: boolean;
+                /** @description With `by` or `overruled`: back from now, replacing `range` for that list. `since` and `until` (UTC dates) name two dates instead. None named: `range` bounds it as before. */
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
             };
             header?: {
                 authorization?: string | null;
