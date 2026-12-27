@@ -369,10 +369,11 @@ def splunk_refusal(text: str) -> Optional[str]:
     query = doc.get("search")
     if not isinstance(query, str) or "`" not in query:
         return None
-    config = rollout._splunk_config()
+    instance = rollout.splunk_instance(doc)  # its macros are that Splunk's
+    config = rollout._splunk_config(instance)
     if config is None:
         return None
-    macros = splunk.service_of(config)._macro_entries()
+    macros = splunk.service_of(config, instance or splunk.SOURCE)._macro_entries()
     if macros is None:
         return None
     if why := side_effect_refusal(query, macros):

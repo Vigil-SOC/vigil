@@ -2503,8 +2503,16 @@ def deploy_overlay_only(
     row say it was not shadow-tested."""
     from core.detections.detection_rules_service import deploy_host_refused
 
-    live = _deployable(_copies())
+    copies = _copies()
+    live = _deployable(copies)
     gone = handed_off([c.rule_id for c in live])
+    # A copy naming a Splunk instance runs only in Vigil, so it is never deployed.
+    elsewhere = {
+        c.rule_id: f"it runs on the Splunk instance {splunk_instance(c.rule)}: "
+        "only Vigil runs it, so it is never deployed"
+        for c in copies
+        if c.language == "splunk" and splunk_instance(c.rule)
+    }
     wanted = [
         c
         for c in live
@@ -2518,7 +2526,7 @@ def deploy_overlay_only(
         found = {c.rule_id for c in wanted}
         skipped.update(
             {
-                r: "not a live rule only Vigil runs, nor a Wazuh copy"
+                r: elsewhere.get(r, "not a live rule only Vigil runs, nor a Wazuh copy")
                 for r in rule_ids
                 if r not in found
             }
