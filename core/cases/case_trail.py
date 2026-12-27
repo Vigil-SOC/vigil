@@ -104,6 +104,9 @@ ADDED = {COMMENT, EVIDENCE, CUSTODY, IOC, IOC_BULK, WATCHER_ADD, TASK, LINK}
 
 # The journal activity a run leaves when it delivers to a closed case (#6966).
 LATE_RUN_NOTE = "agent_run_after_close"
+# Another case's run disagrees with this case's agent conclusion (#7513); the
+# same string as core.cases.open_disagreements.ACTIVITY.
+DISAGREEMENT = "agent_run_disagreement"
 
 # What a write of one field alone is. More than one field is an EDIT.
 _ALONE = {
@@ -387,6 +390,10 @@ def append_update(
                     details = item.get("details") or {}
                     fields["late_run"] = details.get("run_id")
                     fields["disposition"] = details.get("disposition")
+                # The case that disagrees (#7513): audit reads narrow on it.
+                elif item.get("activity_type") == DISAGREEMENT:
+                    details = item.get("details") or {}
+                    fields["from_case"] = details.get("from_case")
             texts.append(str(item.get("description") or ""))
         else:
             action = EDIT
