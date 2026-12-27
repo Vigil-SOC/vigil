@@ -9092,6 +9092,18 @@
               }
             ],
             "title": "Step"
+          },
+          "timed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The containment has an end time.",
+            "title": "Timed"
           }
         },
         "required": [

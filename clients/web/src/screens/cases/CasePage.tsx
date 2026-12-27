@@ -677,7 +677,7 @@ function unsettledRow(term: string, items: Schema<'NeedsYouUnsettled'>[], onChan
               {(one.finding_ids ?? []).length > 0 && <>: <span className="mono">{(one.finding_ids ?? []).join(', ')}</span></>}
               {one.kind === 'containment' && one.action_id && onChanged && (
                 <div className="needs-actions">
-                  <ContainmentAnswer actionId={one.action_id} timed={!!(one as { timed?: boolean }).timed} onChanged={onChanged} />
+                  <ContainmentAnswer actionId={one.action_id} timed={!!one.timed} onChanged={onChanged} />
                 </div>
               )}
             </li>
