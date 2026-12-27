@@ -87,6 +87,10 @@ _STAGE = re.compile(r"\|\s*([^\s|\[\]]*)|\[\s*([A-Za-z_]\w*)(?![\w=!<>:*.])")
 _SAVED = re.compile(r"savedsearch[\"'\s]*:", re.IGNORECASE)
 _MACRO = re.compile(r"`([^`]*)`")
 _COMMENT = re.compile(r"```.*?```", re.S)
+# A double-quoted string, reading \" and \\ inside as escapes as Splunk does; or a
+# backslash escape outside any string.
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
+_QUOTED_OR_ESCAPE = re.compile(r'"(?:[^"\\]|\\.)*"|\\.', re.S)
 _MACRO_DEPTH = 10
 
 
@@ -101,7 +105,7 @@ def _quote_comment_overlap(spl: str) -> bool:
         if '"' in match.group(0):
             return True
     rest = _COMMENT.sub(" ", spl)
-    if any("```" in m.group(0) for m in re.finditer(r'"[^"]*"', rest)):
+    if any("```" in m.group(0) for m in _QUOTED.finditer(rest)):
         return True
     # A lone ``` with quotes left: bounds are uncertain on both sides.
     return "```" in rest and '"' in rest
@@ -117,17 +121,23 @@ def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
             "SPL that hides code can't be checked"
         )
     # Quoted strings hold rex patterns and values, not commands. Where an escaped
-    # quote, a single quote inside or an odd count leaves their bounds uncertain,
-    # every "|" and "[" counts. A string holding a backtick is left alone too:
-    # blanking it could hide a macro call or comment marker.
-    quoted = re.findall(r'"[^"]*"', spl)
+    # quote outside a string, a quote left unclosed or a single quote inside leaves
+    # their bounds uncertain, every "|" and "[" counts. A string holding a backtick
+    # is left alone too: blanking it could hide a macro call or comment marker.
+    strings = [
+        m.group(0) for m in _QUOTED_OR_ESCAPE.finditer(spl) if m.group(0)[0] == '"'
+    ]
+    outside = _QUOTED_OR_ESCAPE.sub(
+        lambda m: "" if m.group(0)[0] == '"' else m.group(0), spl
+    )
     if (
-        '\\"' not in spl
-        and spl.count('"') % 2 == 0
-        and not any("'" in q for q in quoted)
-        and not any("`" in q for q in quoted)
+        '"' not in outside
+        and not any("'" in q for q in strings)
+        and not any("`" in q for q in strings)
     ):
-        spl = re.sub(r'"[^"]*"', '""', spl)
+        spl = _QUOTED_OR_ESCAPE.sub(
+            lambda m: '""' if m.group(0)[0] == '"' else m.group(0), spl
+        )
     for found in _STAGE.finditer(spl):
         command = (found.group(1) or found.group(2) or "").lower()
         if command in _READ_COMMANDS or (macro_calls and command.startswith("`")):
