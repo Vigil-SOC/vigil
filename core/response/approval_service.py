@@ -1078,8 +1078,11 @@ class ApprovalService:
         call: Optional[tuple[str, str]] = None,
         record_only: bool = False,
         permitted: Optional[Dict[str, Any]] = None,
+        before: Optional[Callable[[Any], None]] = None,
     ) -> Optional[PendingAction]:
         """Approve a pending action. Raises ``AlreadyDecided`` if it is not pending.
+        ``before(session)`` runs in the approval's own transaction, only once nothing
+        refuses it (a reopen, #7353).
 
         The carrier state is checked under the row lock. A pending step Vigil
         cannot carry out is refused (``CarrierMismatch``) unless ``record_only``,
@@ -1171,6 +1174,8 @@ class ApprovalService:
                     refused = True
                     _trail_refusal(session, action_id, approved_by_principal_id)
                 else:
+                    if before is not None:
+                        before(session)
                     row.status = ActionStatus.APPROVED.value
                     row.approved_at = utcnow()
                     row.approved_by = approved_by
@@ -1512,9 +1517,12 @@ class ApprovalService:
         approved_by: str,
         approved_by_principal_id: Optional[str],
         reason: Optional[str] = None,
+        before: Optional[Callable[[Any], None]] = None,
     ) -> PendingAction:
         """Insert the row that undoes an executed containment, approved by the
-        caller (#5060), with their ``reason`` on it. The note waits for the tool's confirmation
+        caller (#5060), with their ``reason`` on it. ``before(session)`` runs in the
+        same transaction once nothing refuses it, so a refused undo leaves what it
+        wrote undone (a reopen, #7353). The note waits for the tool's confirmation
         (``confirm_undo``, #6884). ``build`` turns the original into the row's title and
         parameters, or says why it can't. No proposal is involved, so four-eyes
         does not apply.
@@ -1560,6 +1568,8 @@ class ApprovalService:
                     refusal = built
             if refusal is None and isinstance(built, tuple):
                 title, parameters = built
+                if before is not None:
+                    before(session)
                 now = utcnow()
                 undo = ApprovalActionRow(
                     action_id=f"action-{now.strftime('%Y%m%d-%H%M%S-%f')}",
@@ -4601,13 +4611,22 @@ class ReviewNotDue(Exception):
 
 
 def answer_review(
-    action_id: str, review_at: str, answer: Dict[str, Any], params: Dict[str, Any]
+    action_id: str,
+    review_at: str,
+    answer: Dict[str, Any],
+    params: Dict[str, Any],
+    pick: Optional[str] = None,
+    reopen: bool = True,
+    person: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Append ``answer`` to the act's answers and merge ``params`` (a new review
     time or end time), under the row's lock. The first answer to this review when
     one is already there, and nothing changes; None when this one was recorded.
-    Raises ``ActionNotFound``, or ``ReviewNotDue`` (not executed, not in force or
-    not due, its review moved on, or its case closed: answering there comes later)."""
+    On a closed case a person's answer reopens it first, in this transaction, with
+    the answer's reason (``pick``: which case, when it is on several that are
+    closed; ``reopen`` false only checks it, for a release that reopens in its own
+    undo's transaction; ``person`` false, an API token or MCP client, never reopens). Raises ``ActionNotFound``, ``ClosedAnswerRefused``, or
+    ``ReviewNotDue`` (not executed, not in force or not due, or its review moved on)."""
     from core.response.containment import CANT_TELL, IN_FORCE
 
     with get_db_manager().session_scope() as session:
@@ -4620,10 +4639,6 @@ def answer_review(
             return first
         due = _review_time(review_at)
         action = _row_to_pending(row)
-        cases = _resolved_cases(session, action)
-        statuses = dict(
-            session.query(Case.case_id, Case.status).filter(Case.case_id.in_(cases))
-        )
         if (
             row.status != ActionStatus.EXECUTED.value
             or current.get("review_at") != review_at
@@ -4632,8 +4647,18 @@ def answer_review(
             or action.in_force["state"] not in (IN_FORCE, CANT_TELL)
         ):
             raise ReviewNotDue(f"{action_id} is not waiting on a review")
-        if cases and all(statuses.get(one) == CLOSED for one in cases):
-            raise ReviewNotDue("Its case is closed: answering there comes later")
+        closed = _reopen_to_answer(
+            session,
+            action,
+            answer.get("reason", ""),
+            answer.get("who", ""),
+            pick,
+            reopen=reopen and person,
+        )
+        if closed and not person:
+            raise ReviewNotDue(
+                "Its case is closed: only a person in the console answers there"
+            )
         # A new dict: an in-place change to a JSON column is not flushed.
         row.parameters = {
             **current,
@@ -5003,6 +5028,23 @@ def _failed_steps(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]
     return items, unreadable
 
 
+def reopen_before(
+    action_id: str, why: str, by: str, pick: Optional[str] = None
+) -> Callable[[Any], None]:
+    """What a person's Release or Run again of a containment runs before it writes,
+    in its own transaction: the reopen an answer to ``action_id`` on a closed case
+    makes (#7353), so a refused one leaves the case closed. Raises ``NotAFailedStep``
+    (not a containment) or ``ClosedAnswerRefused`` when called."""
+
+    def reopen(session) -> None:
+        row = session.get(ApprovalActionRow, action_id)
+        if row is None or row.action_type not in CONTAINMENT_TYPES:
+            raise NotAFailedStep(f"{action_id} is not a containment")
+        _reopen_to_answer(session, _row_to_pending(row), why, by, pick)
+
+    return reopen
+
+
 class StepAnswered(Exception):
     """The step already has a person's answer: ``answer`` is the one that stands."""
 
@@ -5015,11 +5057,14 @@ class NotAFailedStep(Exception):
     """The row is not a failed step a person may answer now."""
 
 
-def deal_with_step(action_id: str, by: str, why: str) -> Dict[str, Any]:
+def deal_with_step(
+    action_id: str, by: str, why: str, pick: Optional[str] = None
+) -> Dict[str, Any]:
     """Append ``{by, at, why}`` to the row's answers, under its lock. The first
-    answer to a step stands: a second raises ``StepAnswered`` with it. Raises
-    ``ActionNotFound``, ``NotAFailedStep`` (it is not listed, or its case is
-    closed: answering there comes later)."""
+    answer to a step stands: a second raises ``StepAnswered`` with it. On a closed
+    case the answer reopens it first, in this transaction, with the same reason
+    (``pick``: which case, when it is on several that are closed). Raises
+    ``ActionNotFound``, ``ClosedAnswerRefused``, ``NotAFailedStep`` (not listed)."""
     now = utcnow()
     with get_db_manager().session_scope() as session:
         row = session.get(ApprovalActionRow, action_id, with_for_update=True)
@@ -5031,12 +5076,7 @@ def deal_with_step(action_id: str, by: str, why: str) -> Dict[str, Any]:
             raise NotAFailedStep(f"{action_id} is not a step waiting on a person")
         if trigger["answer"] is not None:
             raise StepAnswered(trigger["answer"])
-        action = _row_to_pending(row)
-        cases = _resolved_cases(session, action)
-        if _cases_closed(_lock_case_statuses(session, cases), cases):
-            raise NotAFailedStep(
-                "Its case is closed: answering a step there comes later"
-            )
+        _reopen_to_answer(session, _row_to_pending(row), why, by, pick)
         answer = {"by": by, "at": now.isoformat(), "why": why}
         row.parameters = {
             **(row.parameters or {}),
@@ -5187,13 +5227,17 @@ def answer_outside(
     principal_id: Optional[str],
     kind: str,
     why: str,
+    pick: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Append ``{kind, by, at, why}`` to the row's answers, under its lock: leave it
     released, or contain it again, which proposes the act through ``_put_action`` as a
     person's own ask, so every gate on a proposal still applies. The first
     leave-released stands: a second raises ``StepAnswered`` with it. Raises
-    ``ActionNotFound``, ``NotOutside`` (not listed, a proposal already open, or its
-    case is closed: answering there comes later)."""
+    ``ActionNotFound``, ``ClosedAnswerRefused``, ``NotOutside`` (not listed, or a
+    proposal already open). On a closed case either answer reopens it first with the
+    same reason (``pick``: which case, when it is on several that are closed); a
+    contain-again's reopen is its own transaction, before the proposal, which a
+    closed case would settle at once."""
     now = utcnow()
     proposal: Optional[PendingAction] = None
     if kind == CONTAIN_AGAIN:
@@ -5215,9 +5259,12 @@ def answer_outside(
             )
             action = _row_to_pending(row)
             cases = _resolved_cases(session, action)
-            statuses = _case_lookups([action], session)[4]
-            if _cases_closed(statuses, cases):
-                raise NotOutside("Its case is closed: answering there comes later")
+            # The reopen asks again what a close settled, a proposal of this one too.
+            if _reopen_to_answer(session, action, why, by, pick):
+                session.flush()
+                trigger = outside_trigger(session, row, now)
+                if trigger is not None and trigger["proposed"]:
+                    raise NotOutside(f"{trigger['proposed']} already proposes it")
         proposal, _ = ApprovalService()._put_action(
             action_type=ActionType(action.action_type),
             title=f"Contain again: {action.title}",
@@ -5244,10 +5291,7 @@ def answer_outside(
         if kind == LEFT_RELEASED:
             if trigger["answer"] is not None:
                 raise StepAnswered(trigger["answer"])
-            action = _row_to_pending(row)
-            cases = _resolved_cases(session, action)
-            if _cases_closed(_lock_case_statuses(session, cases), cases):
-                raise NotOutside("Its case is closed: answering there comes later")
+            _reopen_to_answer(session, _row_to_pending(row), why, by, pick)
         answer = {"kind": kind, "by": by, "at": now.isoformat(), "why": why}
         if proposal is not None:
             answer["action_id"] = proposal.action_id
@@ -5611,7 +5655,6 @@ def add_decision_answers(
         for item in items
         if item["kind"] in ("failed_step", "released_outside")
         and not item.get("restricted")
-        and not item.get("closed_case")
         and not str(item["source_id"]).startswith("demo-")  # no row behind it
     ]
     asked = [
@@ -5644,11 +5687,9 @@ def add_decision_answers(
             item["can_reject"] = allowed
             item["blocked"] = blocked
             if item["kind"] == REVIEW_KIND:
-                # No answer on a closed case (it comes later) or in demo mode.
+                # On a closed case an answer reopens it first (#7353); none in demo mode.
                 review = item["containment_review"]
-                review["can_answer"] = (
-                    allowed and not review["case_closed"] and not demo
-                )
+                review["can_answer"] = allowed and not demo
 
 
 def needs_you_case_ids() -> set[str]:
@@ -5809,6 +5850,62 @@ def _resolved_cases(session, action: PendingAction) -> List[str]:
     """The action's cases, as ``needs_you`` resolves them, in this session."""
     runs, investigations, evidence_cases = _case_lookups([action], session)[:3]
     return _case_ids_for_action(action, runs, investigations, evidence_cases)
+
+
+class ClosedAnswerRefused(Exception):
+    """An answer on a closed case was refused before anything changed. ``code`` is
+    ``reason_required`` or ``pick_case`` (``cases``: the ones to pick from)."""
+
+    def __init__(self, message: str, code: str, cases: Iterable[str] = ()):
+        super().__init__(message)
+        self.code, self.cases = code, list(cases)
+
+
+def _reopen_to_answer(
+    session,
+    action: PendingAction,
+    why: str,
+    by: str,
+    pick: Optional[str],
+    *,
+    reopen: bool = True,
+) -> Optional[str]:
+    """When every case ``action`` is on is closed (a merged-away case is its
+    survivor), reopen one in this transaction through ``reopen_case`` with the
+    answer's own reason (#7353) and return it. None when one is open. The reason
+    and, over several closed cases, the pick are checked before anything is
+    written. ``reopen`` false only checks."""
+    homes = merges.homes(merges.edges(session))
+    named = _resolved_cases(session, action)
+    # A merged-away case is answered on its survivor; one reopened since is its own.
+    seen = _lock_case_statuses(session, named)
+    cases = list(
+        dict.fromkeys(
+            homes.get(one, one) if seen.get(one) == CLOSED else one for one in named
+        )
+    )
+    if not _cases_closed(_lock_case_statuses(session, cases), cases):
+        return None
+    if not (why or "").strip():
+        raise ClosedAnswerRefused(
+            "Its case is closed: say why, and it is reopened with that reason",
+            "reason_required",
+        )
+    if len(cases) == 1:
+        target = cases[0]
+    elif pick in cases:
+        target = pick
+    else:
+        raise ClosedAnswerRefused(
+            "Every case it is on is closed: say which one to reopen",
+            "pick_case",
+            cases,
+        )
+    if reopen:
+        from core.cases.case_workflow_service import CaseWorkflowService
+
+        CaseWorkflowService().reopen_for_answer(session, target, why.strip(), by)
+    return target
 
 
 def _late_on_closed(session, row: ApprovalActionRow) -> Optional[List[str]]:
@@ -6178,7 +6275,7 @@ def reopen_settled(session, case_id: str) -> int:
     """Return to pending what closing ``case_id`` made Not taken (or, in rows
     stored before that, rejected by the system), unless a live ask for the same
     action and target covers it or it is past the expiry window; the case's trail
-    says which stayed Not taken. An expiry's rows are not restored. In the
+    says which stayed Not taken and which were asked again. An expiry's rows are not restored. In the
     caller's transaction; returns how many."""
     from core.config import get_settings
     from core.response.proposal_targets import undone
@@ -6246,6 +6343,17 @@ def reopen_settled(session, case_id: str) -> int:
         row.approved_by = None
         row.approved_by_principal_id = None
         row.approved_at = None
+        # The Record says which steps the reopen asked again, as it does the ones that stay.
+        case_trail.append_approval(
+            session,
+            action=case_trail.ASKED_AGAIN,
+            principal_id=None,
+            action_id=row.action_id,
+            username=None,
+            operator_text="asked again on reopen: back to pending",
+            case_id=case_id,
+            action_type=row.action_type,
+        )
         restored += 1
     session.flush()
     if restored:

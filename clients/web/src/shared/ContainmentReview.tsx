@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { approvalsApi, type NeedsYouItem } from '../services/api'
 import { errorText } from './errorText'
+import { ReopenAnswer } from './ReopenAnswer'
 import { UtcTime } from './UtcTime'
 import { visibleText } from './visibleText'
 import './kit.css'
@@ -25,7 +26,7 @@ function givenWords(one: Given, verb: string): string {
 /**
  * A containment left in force with no end time, due for review (#7015): what holds it, who
  * permitted it and who owns the case, and the three answers. Each needs a reason. On a closed
- * case, or without the permission, it shows the facts and no control. `onCase`: the step beside it
+ * case the answer reopens it with that one reason (#7353). Without the permission it shows the facts and no control. `onCase`: the step beside it
  * already says whether it holds and who permitted it.
  */
 export function ContainmentReview({ item, onAnswered, buttonClass, onCase = false }: { item: NeedsYouItem; onAnswered: () => void; buttonClass: string; onCase?: boolean }) {
@@ -47,7 +48,7 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
     setDate(next === 'keep' ? localInput(new Date(Date.now() + WEEK_MS)) : '')
   }
 
-  const submit = async () => {
+  const submit = async (closedReason?: string, caseId?: string) => {
     if (!mode || busy) return
     const when = date ? new Date(date) : null
     if (mode !== 'release' && (!when || Number.isNaN(when.getTime()))) {
@@ -60,8 +61,9 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
       const res = await approvalsApi.review(item.source_id, {
         answer: mode,
         review_at: review.review_at,
-        reason: reason.trim(),
+        reason: closedReason ?? reason.trim(),
         date: mode === 'release' ? undefined : when?.toISOString(),
+        ...(caseId ? { reopen_case_id: caseId } : {}),
       })
       if (res.data.answered) onAnswered()
       else {
@@ -84,7 +86,7 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
         Review was due <UtcTime at={review.review_at} utc />
         {!onCase && <> · Permitted by: {visibleText(review.approver)}</>} · Case owner: {review.owner ? visibleText(review.owner) : 'Unassigned'}
       </p>
-      {review.case_closed && <p className="review-line">This case is closed. Answering a review on a closed case comes later.</p>}
+      {review.case_closed && <p className="review-line">This case is closed. Answering reopens it with your reason.</p>}
       {first && (
         <p className="review-line" role="status">
           Already answered by {first.who ?? 'someone'} · <UtcTime at={first.at} utc />: {givenWords(first, verb)}
@@ -99,6 +101,21 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
               <button type="button" className={buttonClass} onClick={() => open('end_time')}>Give an end time</button>
               <button type="button" className={buttonClass} onClick={() => open('release')}>{verb}</button>
             </>
+          ) : review.case_closed ? (
+            <ReopenAnswer
+              cases={item.case_ids ?? []}
+              busy={busy}
+              label={mode === 'keep' ? 'Reopen and keep it' : mode === 'end_time' ? 'Reopen and set the end time' : `Reopen and ${verb.toLowerCase()}`}
+              onCancel={() => setMode(null)}
+              onSubmit={(why, caseId) => void submit(why, caseId)}
+            >
+              {mode !== 'release' && (
+                <label className="mt-2 flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
+                  {mode === 'keep' ? 'Review again on (7 days offered)' : 'Ends at'}
+                  <input type="datetime-local" className="field-input normal-case tracking-normal font-normal" value={date} disabled={busy} onChange={(event) => setDate(event.target.value)} />
+                </label>
+              )}
+            </ReopenAnswer>
           ) : (
             <form
               className="review-form"

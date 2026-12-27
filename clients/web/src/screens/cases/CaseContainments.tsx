@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { approvalsApi, type ApprovalAction, type NeedsYouItem } from '../../services/api'
+import { approvalsApi, type ApprovalAction, type NeedsYouItem, type Reopen } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
 import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { HoldButton } from '../../shared/HoldButton'
@@ -8,6 +8,7 @@ import { PRACTICE, PRACTICE_WORDS } from '../../shared/practice'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
 import { CallArgs } from '../../shared/CallArgs'
 import { ContainmentReview } from '../../shared/ContainmentReview'
+import { ReopenAnswer } from '../../shared/ReopenAnswer'
 import { StepScore } from '../../shared/StepScore'
 import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle, rejectWords } from '../../shared/disposition'
 import { visibleText } from '../../shared/visibleText'
@@ -73,7 +74,7 @@ const FAIL = 'Could not update that decision'
  * The case's asks, one list, each by its disposition. Execution, undo and run-again
  * sit on the accepted row; an undo is a lift on that act, not a row of its own.
  */
-export function CaseRecommendations({ caseId, needs, refreshKey, onRefused, onAnswered }: { caseId: string; needs: NeedsYouItem[]; refreshKey: number; onRefused: () => void; onAnswered: () => void }) {
+export function CaseRecommendations({ caseId, closed = false, needs, refreshKey, onRefused, onAnswered }: { caseId: string; /** this case is closed: Release and Run again reopen it first, with a reason (#7353) */ closed?: boolean; needs: NeedsYouItem[]; refreshKey: number; onRefused: () => void; onAnswered: () => void }) {
   const { can } = useAuth()
   const canDecide = can('post /api/approvals/{action_id}/undo')
   const offerOf = useDecisionOffer()
@@ -84,6 +85,8 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused, onAn
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ id: string; text: string } | null>(null)
   const [confirming, setConfirming] = useState<ApprovalAction | null>(null)
+  // a Release or Run again on a closed case, waiting for the reason that reopens it
+  const [asking, setAsking] = useState<{ id: string; label: string; call: (reopen: Reopen) => Promise<unknown> } | null>(null)
   const [rejecting, setRejecting] = useState<string | null>(null)
   const [reason, setReason] = useState('')
   const [picked, setPicked] = useState<Record<string, string | null>>({})
@@ -115,7 +118,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused, onAn
     void load()
     const timer = window.setInterval(() => void load(), POLL_MS)
     return () => window.clearInterval(timer)
-  }, [load, refreshKey])
+  }, [load, refreshKey, closed])
 
   useEffect(() => {
     if (seenSettled.current === settled) return
@@ -324,12 +327,33 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused, onAn
                     why={why[id] ?? ''}
                     own={own}
                     onWhy={(text) => setWhy((all) => ({ ...all, [id]: text }))}
-                    onUndo={(undoWhy) => void act(id, () => approvalsApi.undo(id, undoWhy))}
+                    onUndo={(undoWhy) => {
+                      if (closed) setAsking({ id, label: 'Reopen and release', call: (reopen: Reopen) => approvalsApi.undo(id, undoWhy, reopen) })
+                      else void act(id, () => approvalsApi.undo(id, undoWhy))
+                    }}
                     onAgain={() => {
                       const result = resultOf(a)
                       // An interrupted act is sent to the target already approved.
                       const target = !a.attempt?.interrupted && result.vendor && result.vendor_id !== undefined ? `${result.vendor}:${result.vendor_id}` : undefined
-                      void act(id, () => approvalsApi.approve(id, target))
+                      if (closed) setAsking({ id, label: 'Reopen and run again', call: (reopen: Reopen) => approvalsApi.approve(id, target, undefined, reopen) })
+                      else void act(id, () => approvalsApi.approve(id, target))
+                    }}
+                  />
+                )}
+                {asking?.id === id && (
+                  <ReopenAnswer
+                    cases={[caseId]}
+                    busy={busy !== null}
+                    label={asking.label}
+                    onCancel={() => setAsking(null)}
+                    onSubmit={(reason, pick) => {
+                      const { call } = asking
+                      setAsking(null)
+                      void act(id, async () => {
+                        await call({ reason, caseId: pick })
+                        // the case is open now: its page reads it again
+                        onAnswered()
+                      })
                     }}
                   />
                 )}

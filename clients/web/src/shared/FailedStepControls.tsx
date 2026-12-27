@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useAuth } from '../contexts/AuthContext'
-import { approvalsApi, type NeedsYouItem } from '../services/api'
+import { approvalsApi, type NeedsYouItem, type Reopen } from '../services/api'
 import { errorText } from './errorText'
+import { ReopenAnswer } from './ReopenAnswer'
 
 /** A failed step's two answers: Run again, and Mark dealt with, with the reason it needs (#7013).
- *  Only people who may decide see them. A closed case's item says answering there comes later. */
+ *  Only people who may decide see them. On a closed case either one asks once for the reason that reopens it (#7353). */
 export function FailedStepControls({
   item,
   variant,
@@ -18,6 +19,8 @@ export function FailedStepControls({
   const { can } = useAuth()
   const [busy, setBusy] = useState(false)
   const [dealing, setDealing] = useState(false)
+  // a closed case: which answer is asking for the reopen's reason
+  const [reopening, setReopening] = useState<'again' | 'deal' | null>(null)
   const [why, setWhy] = useState('')
   const [said, setSaid] = useState('')
   const home = variant === 'home'
@@ -26,9 +29,6 @@ export function FailedStepControls({
   const noteClass = home ? 'home-card-note' : 'needs-blocked'
   const id = item.source_id
 
-  if (item.closed_case) {
-    return <p className={noteClass}>Its case is closed: answering a step there comes later.</p>
-  }
   // the answers go to routes a hidden-identity person is refused: not offered
   if (!item.can_decide || !can('post /api/approvals/{action_id}/dealt-with')) return null
 
@@ -45,29 +45,53 @@ export function FailedStepControls({
       setBusy(false)
     }
   }
-  const again = async () => {
+  const closed = item.closed_case
+  const cases = item.case_ids ?? []
+  const again = async (reopen?: Reopen) => {
     if (!item.run_again_id) return
-    const res = await (item.run_again_via === 'undo' ? approvalsApi.undo(item.run_again_id) : approvalsApi.approve(item.run_again_id))
+    const res = await (item.run_again_via === 'undo' ? approvalsApi.undo(item.run_again_id, undefined, reopen) : approvalsApi.approve(item.run_again_id, undefined, undefined, reopen))
     const state = (res.data as { action?: { status?: string; execution_result?: { state?: string } } }).action
     return `Ran again: ${state?.execution_result?.state ?? state?.status ?? 'sent'}`
   }
-  const deal = async () => {
-    const res = await approvalsApi.dealtWith(id, why.trim())
+  const deal = async (reason = why.trim(), caseId?: string) => {
+    const res = await approvalsApi.dealtWith(id, reason, caseId)
     setDealing(false)
+    setReopening(null)
     setWhy('')
     const { answer, recorded } = res.data
     // Someone answered first: theirs stands, and this person is told what it was.
     if (!recorded) return `Already dealt with by ${answer.by}: ${answer.why}`
   }
 
+  if (closed && reopening) {
+    return (
+      <>
+        <ReopenAnswer
+          cases={cases}
+          busy={busy}
+          label={reopening === 'again' ? 'Reopen and run again' : 'Reopen and mark dealt with'}
+          onCancel={() => setReopening(null)}
+          onSubmit={(reason, caseId) =>
+            void run(reopening === 'again' ? () => again({ reason, caseId }).finally(() => setReopening(null)) : () => deal(reason, caseId))
+          }
+        />
+        {said && <span className={noteClass} role="status">{said}</span>}
+      </>
+    )
+  }
+
   return (
     <>
       {item.run_again_id && (
-        <button type="button" className={`${button} primary`} disabled={busy} onClick={() => void run(again)}>
+        <button type="button" className={`${button} primary`} disabled={busy} onClick={() => (closed ? setReopening('again') : void run(() => again()))}>
           Run again
         </button>
       )}
-      {dealing ? (
+      {closed ? (
+        <button type="button" className={`${button} ${quiet}`} disabled={busy} onClick={() => setReopening('deal')}>
+          Mark dealt with
+        </button>
+      ) : dealing ? (
         <form
           className={home ? 'home-reject' : 'needs-reject'}
           onSubmit={(event) => {
