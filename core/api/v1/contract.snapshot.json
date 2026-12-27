@@ -7876,6 +7876,35 @@
             "description": "The case's current owner, as plain text.",
             "title": "Owner"
           },
+          "responsible": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Username named responsible for the containment, kept visible even if inactive or without access.",
+            "title": "Responsible"
+          },
+          "responsible_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "inactive",
+                  "lost_access"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the responsible account still satisfies eligibility: current, inactive, or lost_access.",
+            "title": "Responsible State"
+          },
           "review_at": {
             "description": "When the review fell due; sent back to answer it.",
             "title": "Review At",
@@ -9863,6 +9892,66 @@
         "title": "ReleasedAct",
         "type": "object"
       },
+      "ResponsibleListResponse": {
+        "properties": {
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/ResponsiblePerson"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "title": "ResponsibleListResponse",
+        "type": "object"
+      },
+      "ResponsiblePerson": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "ResponsiblePerson",
+        "type": "object"
+      },
+      "ResponsibleRecord": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "set_by": {
+            "title": "Set By",
+            "type": "string"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "who",
+          "set_by",
+          "at"
+        ],
+        "title": "ResponsibleRecord",
+        "type": "object"
+      },
       "RestartedRun": {
         "properties": {
           "case_id": {
@@ -10519,6 +10608,58 @@
           }
         },
         "title": "SearchRequest",
+        "type": "object"
+      },
+      "SetResponsibleRequest": {
+        "properties": {
+          "review_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Future UTC ISO-8601 review timestamp. Defaults to 7 days from now.",
+            "title": "Review At"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Username to name responsible. Defaults to the signed-in person.",
+            "title": "Username"
+          }
+        },
+        "title": "SetResponsibleRequest",
+        "type": "object"
+      },
+      "SetResponsibleResponse": {
+        "properties": {
+          "action_id": {
+            "title": "Action Id",
+            "type": "string"
+          },
+          "responsible": {
+            "$ref": "#/components/schemas/ResponsibleRecord"
+          },
+          "review_at": {
+            "title": "Review At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_id",
+          "responsible",
+          "review_at"
+        ],
+        "title": "SetResponsibleResponse",
         "type": "object"
       },
       "SourceEvidence": {
@@ -12603,6 +12744,142 @@
           }
         },
         "summary": "Answer Released Outside",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/responsible": {
+      "get": {
+        "operationId": "get_api_v1_approvals_action_id_responsible",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibleListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Approval not found or on a restricted case."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Responsible",
+        "tags": [
+          "approvals"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_responsible",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SetResponsibleRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetResponsibleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a person signed in to the console."
+          },
+          "404": {
+            "description": "Approval not found or on a restricted case."
+          },
+          "409": {
+            "description": "Not an untimed executed containment in force, or its case is closed."
+          },
+          "422": {
+            "description": "Ineligible account or invalid/past review_at."
+          }
+        },
+        "summary": "Set Responsible",
         "tags": [
           "approvals"
         ]

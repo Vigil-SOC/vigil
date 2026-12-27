@@ -8,9 +8,10 @@ own ID at once (#5059); Release or Enable on an executed one undoes it (#5060).
 """
 
 import asyncio
+import contextvars
 import logging
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -41,6 +42,7 @@ from core.response.approval_decisions import (
 )
 from core.response.approval_service import (
     CONTAINMENT_TYPES,
+    REVIEW_DAYS,
     AlreadyDecided,
     ApprovalService,
     CarrierMismatch,
@@ -48,16 +50,20 @@ from core.response.approval_service import (
     NotAFailedStep,
     NotOutside,
     NotUndoable,
+    ResponsibleConflict,
+    ResponsibleIneligible,
     ReviewNotDue,
     StepAnswered,
     add_decision_answers,
     answer_outside,
     answer_review,
     deal_with_step,
+    eligible_responsible,
     needs_you,
     proposal_case_ids,
     screen_action,
     screen_actions,
+    set_action_responsible,
     withdraw_review_answer,
 )
 from core.response.proposal_targets import check_until
@@ -411,6 +417,38 @@ class ReviewAnswerResult(BaseModel):
     )
 
 
+class ResponsiblePerson(BaseModel):
+    username: str
+    display_name: Optional[str] = None
+
+
+class ResponsibleListResponse(BaseModel):
+    people: List[ResponsiblePerson] = Field(default_factory=list)
+
+
+class SetResponsibleRequest(BaseModel):
+    username: Optional[str] = Field(
+        default=None,
+        description="Username to name responsible. Defaults to the signed-in person.",
+    )
+    review_at: Optional[str] = Field(
+        default=None,
+        description="Future UTC ISO-8601 review timestamp. Defaults to 7 days from now.",
+    )
+
+
+class ResponsibleRecord(BaseModel):
+    who: str
+    set_by: str
+    at: str
+
+
+class SetResponsibleResponse(BaseModel):
+    action_id: str
+    responsible: ResponsibleRecord
+    review_at: str
+
+
 class NeedsYouHypothesis(BaseModel):
     hypothesis_id: str = ""
     statement: str
@@ -557,6 +595,14 @@ class NeedsYouContainmentReview(BaseModel):
     can_answer: bool = Field(
         default=False,
         description="The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.",
+    )
+    responsible: Optional[str] = Field(
+        default=None,
+        description="Username named responsible for the containment, kept visible even if inactive or without access.",
+    )
+    responsible_state: Optional[Literal["current", "inactive", "lost_access"]] = Field(
+        default=None,
+        description="Whether the responsible account still satisfies eligibility: current, inactive, or lost_access.",
     )
 
 
@@ -837,6 +883,20 @@ def _person(user: User) -> Claims:
     )
 
 
+async def _settle_waiting(action: Any) -> None:
+    """Re-evaluate waiting closes in a fresh context so the HTTP caller's channel
+    does not leak into the settling close; swallows errors."""
+    try:
+        from core.workflows.run_bridge_router import settle_on_receipt
+
+        await asyncio.to_thread(contextvars.Context().run, settle_on_receipt, action)
+    except Exception:  # noqa: BLE001 - the daemon's tick looks again
+        logger.exception(
+            "waiting closes of %s not looked at again",
+            getattr(action, "action_id", action),
+        )
+
+
 async def _know_approvals(request: Request, rows: List[Dict[str, Any]]) -> None:
     """A hidden reader's titles, targets and parameters name hosts with no field
     beside them: the values are those of each row's run ledger, its cases and its
@@ -1095,6 +1155,7 @@ async def list_containments(
 async def mark_dealt_with(
     action_id: str,
     request: DealtWithRequest,
+    service: ApprovalService = Depends(provide_approvals),
     current_user: User = Depends(get_current_user),
 ):
     """A person marks a failed step dealt with, with a reason (#7013).
@@ -1124,6 +1185,9 @@ async def mark_dealt_with(
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
     except NotAFailedStep as e:
         raise HTTPException(status_code=409, detail=str(e))
+    updated = await asyncio.to_thread(service.get_action, action_id)
+    if updated is not None:
+        await _settle_waiting(updated)
     return {"answer": answer, "recorded": True}
 
 
@@ -1182,6 +1246,108 @@ async def answer_released_outside(
     except NotOutside as e:
         raise HTTPException(status_code=409, detail=str(e))
     return {"answer": answer, "recorded": True}
+
+
+@router.get(
+    "/approvals/{action_id}/responsible",
+    dependencies=_DECIDE,
+    response_model=ResponsibleListResponse,
+    responses={404: {"description": "Approval not found or on a restricted case."}},
+)
+async def list_responsible(
+    action_id: str,
+    service: ApprovalService = Depends(provide_approvals),
+    current_user: User = Depends(get_current_user),
+):
+    """Accounts eligible to answer for this containment (D13), caller first if eligible."""
+    action = service.get_action(action_id)
+    if action is None or screen_action(action).restricted:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    try:
+        people = await asyncio.to_thread(
+            eligible_responsible, action_id, current_user.username
+        )
+    except ActionNotFound:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    return {"people": people}
+
+
+@router.post(
+    "/approvals/{action_id}/responsible",
+    dependencies=_DECIDE,
+    response_model=SetResponsibleResponse,
+    responses={
+        403: {"description": "Not a person signed in to the console."},
+        404: {"description": "Approval not found or on a restricted case."},
+        409: {
+            "description": "Not an untimed executed containment in force, or its case is closed."
+        },
+        422: {"description": "Ineligible account or invalid/past review_at."},
+    },
+)
+async def set_responsible(
+    action_id: str,
+    request: Optional[SetResponsibleRequest] = Body(default=None),
+    service: ApprovalService = Depends(provide_approvals),
+    current_user: User = Depends(get_current_user),
+):
+    """Name who answers for an untimed containment in force and set its review date."""
+    from core.cases.agent_closure import closer_is_person
+
+    if not closer_is_person():
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person signed in to the console can name who answers for containment",
+        )
+    action = service.get_action(action_id)
+    if action is None or screen_action(action).restricted:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    now = datetime.now(timezone.utc)
+    raw_review = request.review_at if request is not None else None
+    if raw_review is None:
+        review_stamp = (now + timedelta(days=REVIEW_DAYS)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    else:
+        try:
+            later = datetime.fromisoformat(
+                str(raw_review).strip().replace("Z", "+00:00")
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail="review_at must be a valid ISO-8601 timestamp"
+            )
+        later = later if later.tzinfo else later.replace(tzinfo=timezone.utc)
+        if later <= now:
+            raise HTTPException(
+                status_code=422, detail="The review date must be in the future"
+            )
+        review_stamp = later.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    target_username = (
+        (request.username if request is not None else None) or ""
+    ).strip() or current_user.username
+    principal_id = getattr(current_user, "principal_id", None) or current_user.user_id
+    try:
+        updated, responsible, review_stamp = await asyncio.to_thread(
+            set_action_responsible,
+            action_id,
+            target_username=target_username,
+            actor_username=current_user.username,
+            actor_principal_id=principal_id,
+            review_at=review_stamp,
+        )
+    except ActionNotFound:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    except ResponsibleConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ResponsibleIneligible as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _settle_waiting(updated)
+    return {
+        "action_id": action_id,
+        "responsible": responsible,
+        "review_at": review_stamp,
+    }
 
 
 @router.get("/approvals/{action_id}", response_model=PendingActionResponse)
@@ -1430,6 +1596,8 @@ async def answer_containment_review(
             said = (undone.execution_result or {}).get("error") or "the tool refused it"
             raise HTTPException(status_code=409, detail=f"The release failed: {said}")
         result["action"] = asdict(undone)
+    updated = await asyncio.to_thread(service.get_action, action_id) or action
+    await _settle_waiting(updated)
     return result
 
 
@@ -1466,12 +1634,5 @@ async def reject_action(
         raise HTTPException(status_code=500, detail="Failed to reject action")
     updated, resume_result = decided
     # A waiting close may have stood on this step alone (#7152): looked at again now.
-    try:
-        import contextvars
-
-        from core.workflows.run_bridge_router import settle_on_receipt
-
-        await asyncio.to_thread(contextvars.Context().run, settle_on_receipt, updated)
-    except Exception:  # noqa: BLE001 - the daemon's tick looks again
-        logger.exception("waiting closes of %s not looked at again", action_id)
+    await _settle_waiting(updated)
     return {"action": asdict(updated), "resume_result": resume_result}

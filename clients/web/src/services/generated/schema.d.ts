@@ -1081,6 +1081,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{action_id}/responsible": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Responsible
+         * @description Accounts eligible to answer for this containment (D13), caller first if eligible.
+         */
+        get: operations["get_api_approvals_action_id_responsible"];
+        put?: never;
+        /**
+         * Set Responsible
+         * @description Name who answers for an untimed containment in force and set its review date.
+         */
+        post: operations["post_api_approvals_action_id_responsible"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{action_id}/review": {
         parameters: {
             query?: never;
@@ -11908,6 +11932,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{action_id}/responsible": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Responsible
+         * @description Accounts eligible to answer for this containment (D13), caller first if eligible.
+         */
+        get: operations["get_api_v1_approvals_action_id_responsible"];
+        put?: never;
+        /**
+         * Set Responsible
+         * @description Name who answers for an untimed containment in force and set its review date.
+         */
+        post: operations["post_api_v1_approvals_action_id_responsible"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/{action_id}/review": {
         parameters: {
             query?: never;
@@ -22225,6 +22273,16 @@ export interface components {
              */
             owner?: string | null;
             /**
+             * Responsible
+             * @description Username named responsible for the containment, kept visible even if inactive or without access.
+             */
+            responsible?: string | null;
+            /**
+             * Responsible State
+             * @description Whether the responsible account still satisfies eligibility: current, inactive, or lost_access.
+             */
+            responsible_state?: ("current" | "inactive" | "lost_access") | null;
+            /**
              * Review At
              * @description When the review fell due; sent back to answer it.
              */
@@ -24334,6 +24392,27 @@ export interface components {
             /** Playbook */
             playbook: string;
         };
+        /** ResponsibleListResponse */
+        ResponsibleListResponse: {
+            /** People */
+            people?: components["schemas"]["ResponsiblePerson"][];
+        };
+        /** ResponsiblePerson */
+        ResponsiblePerson: {
+            /** Display Name */
+            display_name?: string | null;
+            /** Username */
+            username: string;
+        };
+        /** ResponsibleRecord */
+        ResponsibleRecord: {
+            /** At */
+            at: string;
+            /** Set By */
+            set_by: string;
+            /** Who */
+            who: string;
+        };
         /** RestartedRun */
         RestartedRun: {
             /** Case Id */
@@ -25318,6 +25397,27 @@ export interface components {
              * @default 45
              */
             token_unused_days: number | null;
+        };
+        /** SetResponsibleRequest */
+        SetResponsibleRequest: {
+            /**
+             * Review At
+             * @description Future UTC ISO-8601 review timestamp. Defaults to 7 days from now.
+             */
+            review_at?: string | null;
+            /**
+             * Username
+             * @description Username to name responsible. Defaults to the signed-in person.
+             */
+            username?: string | null;
+        };
+        /** SetResponsibleResponse */
+        SetResponsibleResponse: {
+            /** Action Id */
+            action_id: string;
+            responsible: components["schemas"]["ResponsibleRecord"];
+            /** Review At */
+            review_at: string;
         };
         /** SetupMilestone */
         SetupMilestone: {
@@ -30543,6 +30643,102 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    get_api_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibleListResponse"];
+                };
+            };
+            /** @description Approval not found or on a restricted case. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SetResponsibleRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetResponsibleResponse"];
+                };
+            };
+            /** @description Not a person signed in to the console. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Approval not found or on a restricted case. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an untimed executed containment in force, or its case is closed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Ineligible account or invalid/past review_at. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -49962,6 +50158,102 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    get_api_v1_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibleListResponse"];
+                };
+            };
+            /** @description Approval not found or on a restricted case. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SetResponsibleRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetResponsibleResponse"];
+                };
+            };
+            /** @description Not a person signed in to the console. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Approval not found or on a restricted case. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an untimed executed containment in force, or its case is closed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Ineligible account or invalid/past review_at. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -301,6 +301,9 @@ def _containment(
     from core.response.approval_service import (
         REVIEW_ANSWERS,
         ActionStatus,
+        _case_ids_for_action,
+        _case_lookups,
+        _case_rows,
         _may_name_case,
         _row_to_pending,
         answered_for,
@@ -311,6 +314,7 @@ def _containment(
     from core.time import utcnow
 
     now = utcnow()
+    items = []
     with service_session() as session:
         acts = [
             a
@@ -326,32 +330,44 @@ def _containment(
             if a.in_force["state"] in (IN_FORCE, CANT_TELL)
         ]
         acts = _own(session, acts, case_id) if acts else []
-    items = []
-    for a in acts:
-        params = a.parameters or {}
-        until = params.get("until")
-        if until:
-            ends = _time(until)
-            if attack or params.get("ended") or (ends and ends <= now):
-                continue
-            if since is not None and any(
-                (at := _time(one.get("at"))) and at > _naive(since)
-                for one in params.get(REVIEW_ANSWERS) or []
+        named: Dict[str, List[str]] = {}
+        case_map: Dict[str, Any] = {}
+        if acts:
+            lookups = _case_lookups(acts, session)[:3]
+            named = {a.action_id: _case_ids_for_action(a, *lookups) for a in acts}
+            all_ids = {c for ids in named.values() for c in ids}
+            case_map = {c.case_id: c for c in _case_rows(session, all_ids)}
+        for a in acts:
+            params = a.parameters or {}
+            until = params.get("until")
+            if until:
+                ends = _time(until)
+                if attack or params.get("ended") or (ends and ends <= now):
+                    continue
+                if since is not None and any(
+                    (at := _time(one.get("at"))) and at > _naive(since)
+                    for one in params.get(REVIEW_ANSWERS) or []
+                ):
+                    continue
+                why = f"{a.title} is in force until {until}"
+            elif answered_for(
+                params,
+                session=session,
+                cases=[case_map[c] for c in named[a.action_id] if c in case_map],
             ):
                 continue
-            why = f"{a.title} is in force until {until}"
-        elif answered_for(params):
-            continue
-        else:
-            why = f"{a.title} is in force with no end time and nobody answers for it"
-        items.append(
-            {
-                "kind": CONTAINMENT,
-                "action_id": a.action_id,
-                "timed": bool(until),
-                "reason": why,
-            }
-        )
+            else:
+                why = (
+                    f"{a.title} is in force with no end time and nobody answers for it"
+                )
+            items.append(
+                {
+                    "kind": CONTAINMENT,
+                    "action_id": a.action_id,
+                    "timed": bool(until),
+                    "reason": why,
+                }
+            )
     return items
 
 

@@ -17,7 +17,7 @@ other existing callers) keep working.
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import (
     Any,
@@ -25,11 +25,13 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Literal,
     Optional,
     Sequence,
     Tuple,
     Union,
 )
+from urllib.parse import quote
 
 from opentelemetry.metrics import Observation
 from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
@@ -4526,6 +4528,19 @@ REVIEW_DAYS = 7
 REVIEW_KIND = "containment_review"
 REVIEW_ANSWERS = "review_answers"
 
+RESPONSIBLE_CURRENT = "current"
+RESPONSIBLE_INACTIVE = "inactive"
+RESPONSIBLE_LOST_ACCESS = "lost_access"
+ResponsibleState = Literal["current", "inactive", "lost_access"]
+
+
+class ResponsibleConflict(Exception):
+    """The act cannot be assigned a responsible person right now."""
+
+
+class ResponsibleIneligible(Exception):
+    """The chosen account does not qualify to answer for this containment."""
+
 
 def _review_stamp(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -4533,9 +4548,12 @@ def _review_stamp(when: datetime) -> str:
 
 def _review_time(value: Any) -> Optional[datetime]:
     try:
-        return datetime.fromisoformat(str(value).replace("Z", ""))
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 def _first_review_answer(params: Dict[str, Any], review_at: Any) -> Optional[Dict]:
@@ -4550,18 +4568,105 @@ def _first_review_answer(params: Dict[str, Any], review_at: Any) -> Optional[Dic
     )
 
 
-def answered_for(params: Dict[str, Any]) -> Optional[str]:
-    """Who answers for a carried-out act, or None (#7194): the person named in
-    ``responsible`` (set by a person, with a review date), or whoever last said
-    ``keep`` to its review. The ``review_at`` ``mark_executed`` stamps never counts."""
+def _case_rows(session, case_ids: Iterable[str]) -> List[Case]:
+    ids = {cid for cid in case_ids if cid}
+    if not ids:
+        return []
+    return list(session.execute(select(Case).where(Case.case_id.in_(ids))).scalars())
+
+
+def _check_responsible(
+    session,
+    user: Any,
+    deleted_at: Optional[datetime],
+    cases: Sequence[Case],
+    username: str,
+    *,
+    perm_cache: Optional[Dict[str, bool]] = None,
+) -> Tuple[ResponsibleState, Optional[str]]:
+    """Single D13 eligibility rule for who may answer for a containment."""
+    from core.auth.permissions import missing_permission
+    from core.cases.assignee import owner_reads_case
+
+    if user is None:
+        return RESPONSIBLE_INACTIVE, f"{username} is not an active account"
+    if bool(user.service_account):
+        return (
+            RESPONSIBLE_INACTIVE,
+            f"{username} is a service account and cannot answer for containment",
+        )
+    if not user.is_active or deleted_at is not None:
+        return RESPONSIBLE_INACTIVE, f"{username} is not an active account"
+    if perm_cache is not None and user.user_id in perm_cache:
+        allowed = perm_cache[user.user_id]
+    else:
+        allowed = missing_permission(user.user_id, DECIDE_PERMISSION, session) is None
+        if perm_cache is not None:
+            perm_cache[user.user_id] = allowed
+    if not allowed:
+        return RESPONSIBLE_LOST_ACCESS, f"{username} does not hold {DECIDE_PERMISSION}"
+    if any(not owner_reads_case(session, case, user.username) for case in cases):
+        return (
+            RESPONSIBLE_LOST_ACCESS,
+            f"{username} cannot read every case this containment is on",
+        )
+    return RESPONSIBLE_CURRENT, None
+
+
+def _responsible_state(
+    session, username: str, cases: Sequence[Case]
+) -> Tuple[ResponsibleState, Optional[str]]:
+    from core.storage.models import Principal, User
+
+    row = session.execute(
+        select(User, Principal.deleted_at)
+        .join(Principal, Principal.principal_id == User.principal_id)
+        .where(User.username == username)
+    ).one_or_none()
+    user, deleted_at = row if row is not None else (None, None)
+    return _check_responsible(session, user, deleted_at, cases, username)
+
+
+def answered_for(
+    params: Dict[str, Any],
+    *,
+    session: Any = None,
+    cases: Optional[Sequence[Case]] = None,
+) -> Optional[str]:
+    """Who answers for a carried-out act, or None (#7194): the newer of the person
+    named in ``responsible`` (set by a person, with a review date) and whoever last
+    said ``keep`` to its review (ties favor ``responsible``). The ``review_at``
+    ``mark_executed`` stamps never counts. When ``session`` is given, the named
+    person must still satisfy the D13 eligibility rule against ``cases``."""
+    resp_who: Optional[str] = None
+    resp_at: Optional[datetime] = None
     one = params.get("responsible")
     if isinstance(one, dict) and one.get("who") and one.get("set_by"):
         if params.get("review_at"):
-            return str(one["who"])
+            resp_who = str(one["who"])
+            resp_at = _review_time(one.get("at"))
+    keep_who: Optional[str] = None
+    keep_at: Optional[datetime] = None
     for answer in reversed(params.get(REVIEW_ANSWERS) or []):
-        if answer.get("answer") == "keep" and answer.get("who"):
-            return str(answer["who"])
-    return None
+        if (
+            isinstance(answer, dict)
+            and answer.get("answer") == "keep"
+            and answer.get("who")
+        ):
+            keep_who = str(answer["who"])
+            keep_at = _review_time(answer.get("at"))
+            break
+    if resp_who and keep_who:
+        if keep_at is not None and (resp_at is None or keep_at > resp_at):
+            who = keep_who
+        else:
+            who = resp_who
+    else:
+        who = resp_who or keep_who
+    if who is None or session is None:
+        return who
+    state, _why = _responsible_state(session, who, cases or ())
+    return who if state == RESPONSIBLE_CURRENT else None
 
 
 def put_before_person(
@@ -4570,12 +4675,16 @@ def put_before_person(
     """Put each carried-out act no one answers for in front of a person, under its
     row lock, in the caller's transaction (#7194): the person closing is written as
     ``responsible`` with the review a week out, else the review is due now and
-    nobody is named. Returns how many acts."""
+    any existing ``responsible`` entry is left intact so Needs you shows its state.
+    Returns how many acts."""
     now = utcnow()
     put = 0
     for row in _locked(session, action_ids):
         params = row.parameters or {}
-        if row.status != ActionStatus.EXECUTED.value or answered_for(params):
+        if row.status != ActionStatus.EXECUTED.value:
+            continue
+        cases = _case_rows(session, _resolved_cases(session, _row_to_pending(row)))
+        if answered_for(params, session=session, cases=cases):
             continue
         # A new dict: an in-place change to a JSON column is not flushed.
         if responsible:
@@ -4593,6 +4702,150 @@ def put_before_person(
         put += 1
     session.flush()
     return put
+
+
+def eligible_responsible(
+    action_id: str, current_username: Optional[str] = None
+) -> List[Dict[str, Optional[str]]]:
+    """Accounts satisfying D13 for ``action_id``, with ``current_username`` first."""
+    from core.storage.models import Principal, User
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id)
+        if row is None:
+            raise ActionNotFound(action_id)
+        _refuse_unreadable(row)
+        cases = _case_rows(session, _resolved_cases(session, _row_to_pending(row)))
+        candidates = session.execute(
+            select(User, Principal.deleted_at)
+            .join(Principal, Principal.principal_id == User.principal_id)
+            .where(
+                User.is_active.is_(True),
+                User.service_account.is_not(True),
+                Principal.deleted_at.is_(None),
+            )
+            .order_by(
+                func.lower(
+                    func.coalesce(func.nullif(User.full_name, ""), User.username)
+                ),
+                User.username,
+            )
+        ).all()
+        people: List[Dict[str, Optional[str]]] = []
+        for user, deleted_at in candidates:
+            state, _why = _check_responsible(
+                session, user, deleted_at, cases, user.username
+            )
+            if state == RESPONSIBLE_CURRENT:
+                people.append(
+                    {
+                        "username": user.username,
+                        "display_name": (user.full_name or "").strip() or None,
+                    }
+                )
+    if current_username:
+        people.sort(key=lambda p: 0 if p["username"] == current_username else 1)
+    return people
+
+
+def set_action_responsible(
+    action_id: str,
+    *,
+    target_username: str,
+    actor_username: str,
+    actor_principal_id: Optional[str],
+    review_at: str,
+) -> Tuple[PendingAction, Dict[str, str], str]:
+    """Name who answers for an untimed executed containment in force, under lock."""
+    from core.auth.deactivation import when_committed
+    from core.auth.permissions import case_restricted
+    from core.platform.notices import notify
+    from core.response.containment import CANT_TELL, IN_FORCE
+    from core.storage.models import Principal, User
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            raise ActionNotFound(action_id)
+        _refuse_unreadable(row)
+        params = row.parameters or {}
+        if (
+            row.status != ActionStatus.EXECUTED.value
+            or row.action_type not in CONTAINMENT_TYPES
+            or params.get("undoes") is not None
+        ):
+            raise ResponsibleConflict(
+                f"{action_id} is not an executed containment action"
+            )
+        if params.get("until") is not None:
+            raise ResponsibleConflict(
+                f"{action_id} has an end time; only untimed containments take a responsible person"
+            )
+        action = _row_to_pending(row)
+        if action.in_force["state"] not in (IN_FORCE, CANT_TELL):
+            raise ResponsibleConflict(f"{action_id} is not in force")
+        case_ids = _resolved_cases(session, action)
+        statuses = _lock_case_statuses(session, case_ids)
+        if _cases_closed(statuses, case_ids):
+            raise ResponsibleConflict("Its case is closed: answering there comes later")
+        case_rows = _case_rows(session, case_ids)
+        found = session.execute(
+            select(User, Principal.deleted_at)
+            .join(Principal, Principal.principal_id == User.principal_id)
+            .where(User.username == target_username)
+        ).one_or_none()
+        target_user, deleted_at = found if found is not None else (None, None)
+        state, why = _check_responsible(
+            session, target_user, deleted_at, case_rows, target_username
+        )
+        if state != RESPONSIBLE_CURRENT or target_user is None:
+            raise ResponsibleIneligible(
+                why or f"{target_username} cannot answer for this containment"
+            )
+        responsible = {
+            "who": target_user.username,
+            "set_by": actor_username,
+            "at": _review_stamp(utcnow()),
+        }
+        # A new dict: an in-place change to a JSON column is not flushed.
+        row.parameters = {
+            **params,
+            "responsible": responsible,
+            "review_at": review_at,
+        }
+        session.flush()
+        updated = _row_to_pending(row)
+        if target_user.username != actor_username:
+            target_principal_id = target_user.principal_id
+            restricted_case = next(
+                (c.case_id for c in case_rows if case_restricted(c)), None
+            )
+            about_case = restricted_case or (case_ids[0] if case_ids else None)
+            link = f"/cases?case={quote(case_ids[0], safe='')}" if case_ids else None
+            # Never include a case title in the notice title.
+            title = f"Case {case_ids[0]}" if case_ids else "Containment responsibility"
+            message = (
+                f"{actor_username} named you responsible for {action.title} "
+                f"(review due {review_at})."
+            )
+            meta: Dict[str, Any] = {"action_id": action_id}
+            if case_ids:
+                meta["case_id"] = case_ids[0]
+
+            def send() -> None:
+                notify(
+                    target_principal_id,
+                    "containment_responsible",
+                    title,
+                    message,
+                    link=link,
+                    metadata=meta,
+                    about_case=about_case,
+                    about=actor_principal_id,
+                )
+
+            when_committed(session, send)
+    return updated, responsible, review_at
 
 
 class ReviewNotDue(Exception):
@@ -4702,12 +4955,38 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
     hidden, _readers = _restricted_cases(
         {c for a in due for c in resolved[a.action_id]}
     )
+    visible = [a for a in due if not any(c in hidden for c in resolved[a.action_id])]
+    named = {a.action_id: answered_for(a.parameters or {}) for a in visible}
+    responsible_states: Dict[str, Optional[ResponsibleState]] = {}
     with get_db_manager().session_scope() as session:
-        owners = dict(
-            session.query(Case.case_id, Case.assignee).filter(
-                Case.case_id.in_({c for a in due for c in resolved[a.action_id]})
+        from core.storage.models import Principal, User
+
+        visible_case_ids = {c for a in visible for c in resolved[a.action_id]}
+        case_map = {c.case_id: c for c in _case_rows(session, visible_case_ids)}
+        owners = {cid: c.assignee for cid, c in case_map.items()}
+        usernames = {w for w in named.values() if w}
+        users: Dict[str, Tuple[Any, Optional[datetime]]] = {}
+        if usernames:
+            for user, deleted_at in session.execute(
+                select(User, Principal.deleted_at)
+                .join(Principal, Principal.principal_id == User.principal_id)
+                .where(User.username.in_(usernames))
+            ).all():
+                users[user.username] = (user, deleted_at)
+        perm_cache: Dict[str, bool] = {}
+        for action in visible:
+            who = named[action.action_id]
+            if who is None:
+                responsible_states[action.action_id] = None
+                continue
+            user, deleted_at = users.get(who, (None, None))
+            action_cases = [
+                case_map[c] for c in resolved[action.action_id] if c in case_map
+            ]
+            state, _why = _check_responsible(
+                session, user, deleted_at, action_cases, who, perm_cache=perm_cache
             )
-        )
+            responsible_states[action.action_id] = state
     items: List[Dict[str, Any]] = []
     hidden_ids: set[str] = set()
     for action in due:
@@ -4761,6 +5040,8 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
                     "owner": owner,
                     "case_closed": bool(cases)
                     and all(statuses.get(c) == CLOSED for c in cases),
+                    "responsible": named.get(action.action_id),
+                    "responsible_state": responsible_states.get(action.action_id),
                 },
                 "_ord": order,
             }
