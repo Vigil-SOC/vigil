@@ -5,7 +5,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { utcDay } from '../../shared/utc'
 import { ago } from '../supervisory/words'
 import { LevelBadge } from '../../shared/LevelBadge'
-import { EmptyState, Popup, Select, TextInput, Toggle, activateOnKey } from '../../shared/ui'
+import { EmptyState, Popup, Select, TextInput, Toggle, activateOnKey, useOverlayFocus } from '../../shared/ui'
 import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
@@ -847,7 +847,7 @@ function InsiderLeadsPanel() {
   )
 }
 
-const INPUT_CLS = 'w-full bg-bg border border-line rounded-[7px] px-2.5 py-2 text-[13px] text-tx outline-hidden focus:border-accent-line'
+const INPUT_CLS = 'w-full bg-bg border border-line rounded-[7px] px-2.5 py-2 text-[13px] text-tx outline-hidden focus:border-accent focus:outline-solid focus:outline-2 focus:outline-accent focus:-outline-offset-1'
 
 function Field({ label, value, onChange, placeholder, textarea, mono, hint, rows = 3 }: {
   label: string
@@ -908,30 +908,37 @@ function ComboField({ label, value, onChange, placeholder, options, hint }: {
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDoc = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false) }
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
-  }, [open])
+  const inputRef = useRef<HTMLInputElement>(null)
 
   const q = value.trim().toLowerCase()
   const filtered = options
     .filter((o) => !q || o.id.toLowerCase().includes(q) || (o.label || '').toLowerCase().includes(q))
     .slice(0, 50)
 
+  useOverlayFocus({
+    open: open && filtered.length > 0,
+    onClose: () => setOpen(false),
+    returnFocusRef: inputRef,
+    restoreFocus: 'escape',
+    containsTarget: (t) => Boolean(ref.current?.contains(t)),
+    label: 'combo-field',
+  })
+
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">{label}</span>
       <div className="drop field-drop" ref={ref}>
         <input
+          ref={inputRef}
           className={`${INPUT_CLS} font-mono`}
           value={value}
           placeholder={placeholder}
           onChange={(e) => { onChange(e.target.value); setOpen(true) }}
           onFocus={() => setOpen(true)}
+          onBlur={(e) => {
+            const next = e.relatedTarget as Node | null
+            if (open && next && !ref.current?.contains(next)) setOpen(false)
+          }}
         />
         {open && filtered.length > 0 && (
           <div className="drop-menu field-menu" role="listbox">
@@ -952,10 +959,13 @@ function ComboField({ label, value, onChange, placeholder, options, hint }: {
  *  becoming a second live view of it. */
 function StartedRun({ runId, onView, onClose }: { runId: string; onView: () => void; onClose: () => void }) {
   const { detail, load } = useRunDetail(runId, true, 'running')
+  const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => { void load() }, [load])
+  // Move focus into the confirmation view when the form unmounts so focus does not drop to <body>.
+  useEffect(() => { rootRef.current?.focus({ preventScroll: true }) }, [])
 
   return (
-    <div className="flex flex-col items-center gap-3.5 text-center">
+    <div ref={rootRef} tabIndex={-1} className="flex flex-col items-center gap-3.5 text-center outline-hidden">
       <div className="w-11 h-11 rounded-full grid place-items-center bg-ok-dim" style={{ color: 'var(--ok)' }}>
         <Icon name="check" size={22} />
       </div>
