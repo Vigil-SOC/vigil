@@ -1187,7 +1187,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
     setBusy(true)
     setErr('')
     try {
-      const res = await caseSearchApi.search({ ...filters, unassigned: filters.unassigned ?? false, limit: 50, offset: 0 })
+      const res = await caseSearchApi.search({ ...filters, unassigned: filters.unassigned ?? false, wide: false, limit: 50, offset: 0 })
       onResults(res.data.results.map((c) => mapQueueCase(c)))
     } catch (e) {
       setErr(errorDetail(e, 'Search failed'))
