@@ -196,6 +196,13 @@ def generate_initial_context(
             ]
         )
 
+    if case_id:
+        from core.cases.open_disagreements import disagreements_brief_section
+
+        disagreements = disagreements_brief_section(case_id, check_caller=False)
+        if disagreements:
+            lines.extend([disagreements, ""])
+
     lines.append("## Progress Notes")
     lines.append("")
 

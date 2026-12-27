@@ -15795,6 +15795,11 @@ export interface components {
             created_at?: string | null;
             /** Description */
             description?: string | null;
+            /**
+             * Disagreements
+             * @default []
+             */
+            disagreements: components["schemas"]["CaseDisagreementView"][];
             /** Finding Ids */
             finding_ids?: string[];
             handoff?: components["schemas"]["CaseHandoffView"] | null;
@@ -15885,6 +15890,38 @@ export interface components {
             title?: string | null;
             /** Updated At */
             updated_at?: string | null;
+        };
+        /**
+         * CaseDisagreementView
+         * @description Another open case's run disagreeing with this case's agent conclusion (#7513).
+         *
+         *     Evidence to test, never a decision. When the reader cannot open the raising
+         *     case (or it was deleted), ``from_case_hidden`` is True and all details are omitted.
+         */
+        CaseDisagreementView: {
+            /** At */
+            at?: string | null;
+            /** Conclusion */
+            conclusion?: string | null;
+            /**
+             * Evidence
+             * @default
+             */
+            evidence: string;
+            /**
+             * Finding Ids
+             * @default []
+             */
+            finding_ids: string[];
+            /** From Case */
+            from_case?: string | null;
+            /**
+             * From Case Hidden
+             * @default false
+             */
+            from_case_hidden: boolean;
+            /** Run Id */
+            run_id?: string | null;
         };
         /**
          * CaseEscalationSchema

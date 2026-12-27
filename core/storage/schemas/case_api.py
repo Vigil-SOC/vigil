@@ -231,6 +231,22 @@ class CarriedChallenge(BaseModel):
     followup: Optional[ChallengeFollowupView] = None
 
 
+class CaseDisagreementView(BaseModel):
+    """Another open case's run disagreeing with this case's agent conclusion (#7513).
+
+    Evidence to test, never a decision. When the reader cannot open the raising
+    case (or it was deleted), ``from_case_hidden`` is True and all details are omitted.
+    """
+
+    from_case: Optional[str] = None
+    from_case_hidden: bool = False
+    run_id: Optional[str] = None
+    conclusion: Optional[str] = None
+    evidence: str = ""
+    finding_ids: List[str] = []
+    at: Optional[str] = None
+
+
 class ChallengeAnswerResponse(BaseModel):
     success: bool
     answer: ChallengeAnswerView
@@ -751,6 +767,8 @@ class CaseDetailResponse(CaseSchema):
     alarm: Optional[CaseAlarmView] = None
     # Open challenges on cases merged into this one, each answered there (#7006).
     carried_challenges: List[CarriedChallenge] = []
+    # Cross-case disagreements on this open case's agent conclusion (#7513).
+    disagreements: List[CaseDisagreementView] = []
     # The conclusions merges brought to this case, newest first (#7168).
     merged_conclusions: List[MergedConclusion] = []
     # The case's Jira issues; empty when it has none.

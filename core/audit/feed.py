@@ -226,6 +226,8 @@ _REASON_MAX = 500
 # A challenge's evidence and its answer's reason are never forwarded (#7309):
 # a sent copy can't be erased. Same string as core.cases.case_trail.CHALLENGE.
 _CHALLENGE = "case.challenge"
+# A journal entry carrying a cross-case disagreement keeps its text off feeds (#7513).
+_JOURNAL = "case.journal"
 
 
 def forwarded_text(row: dict) -> Optional[str]:
@@ -235,7 +237,7 @@ def forwarded_text(row: dict) -> Optional[str]:
         return said
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
     action = payload.get(trail.ACTION)
-    if action == _CHALLENGE:
+    if action == _CHALLENGE or (action == _JOURNAL and payload.get("from_case")):
         return None
     said = str(said)
     # A close's or reopen's reason goes shortened (#7003). A restricted

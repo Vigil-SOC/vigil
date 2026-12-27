@@ -1556,21 +1556,64 @@ def challenge_conclusion(
     }
 
 
+def _has_agent_conclusion(session: Any, case: Any) -> bool:
+    """Whether an open case already carries an agent's conclusion (#7513)."""
+    if any(
+        isinstance(a, dict) and a.get("activity_type") == "agent_run_report"
+        for a in case.activities or []
+    ):
+        return True
+    from core.cases import case_records_service
+
+    found = case_records_service.case_runs(session, case.case_id)
+    return any(
+        (run.outcome or run.status) == "completed"
+        and isinstance(run.ending, dict)
+        and bool(run.ending.get("disposition"))
+        for run in found.runs
+    )
+
+
 def _held_challenge(
     run_id: str, case_id: str, conclusion: str, evidence: str, ids: list
 ) -> Optional[Args]:
-    """The answer to a challenge of another, closed case (#7170), or None while
-    the case is open: that one takes #7005's path."""
+    """The answer to a challenge of another case: closed (#7170) or open with
+    an agent's conclusion (#7513), or None so it takes #7005's path or refuses."""
     from core.cases import held_challenges
-    from core.cases.closure import closure_says_real
+    from core.cases.closure import closure_says_real, open_challenge, person_concluded
     from core.storage.models import Case, CaseClosureInfo
 
     with service_session() as session:
         case = session.get(Case, case_id)
-        if case is None or case.status != "closed":
+        if case is None:
             return None
         closure = session.get(CaseClosureInfo, case_id)
-        standing = closure.closure_category if closure else None
+        is_open = case.status != "closed"
+        if is_open:
+            if (
+                person_concluded(session, closure)
+                or open_challenge(closure) is not None
+                or not _has_agent_conclusion(session, case)
+            ):
+                return None
+        else:
+            standing = closure.closure_category if closure else None
+    if is_open:
+        held_challenges.hold(
+            run_id,
+            held_challenges.held_call(
+                case_id, conclusion, evidence, ids, None, kind="open"
+            ),
+        )
+        return {
+            "success": True,
+            "case_id": case_id,
+            "held": True,
+            "message": f"Held on this run; {case_id} was not changed and stays "
+            "open. Your evidence will be recorded on it only once this run "
+            "ends with an answer that stands — as evidence to test, not as a "
+            "decision.",
+        }
     if closure_says_real(conclusion) is not True:
         return {
             "error": f"{case_id} is closed and not this run's case: a challenge to "
@@ -1852,7 +1895,7 @@ async def _read_case_shell(args: Args) -> Args:
         raise MCPFailure(
             "unavailable", "no case shell is configured on this deployment"
         )
-    view = await render_case_view(case_id)
+    view = await render_case_view(case_id, own_case=own_case)
     if view is None:
         # An id that exists is always honoured; a wrong one names the run's case.
         hint = f"; this run's case is {own_case}" if own_case else ""

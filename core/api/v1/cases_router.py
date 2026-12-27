@@ -108,6 +108,10 @@ from core.cases.figure_lists import (
     figure_list,
 )
 from core.cases.linked_entities import finding_entities
+from core.cases.open_disagreements import (
+    disagreement_views,
+    redact_disagreement_activities,
+)
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
 from core.detections.inventory import catalog
@@ -949,7 +953,7 @@ def _load_case(case_id: str) -> Optional[dict]:
 
 def _for(user: User, case: Optional[dict], session=None) -> Optional[dict]:
     """``case`` as ``user`` may read it: a run's report is run content."""
-    return case_for_reader(case, reads_run_content(user.user_id, session))
+    return case_for_reader(case, reads_run_content(user.user_id, session), session)
 
 
 @router.get("/{case_id}", response_model=CaseDetailResponse)
@@ -1057,6 +1061,8 @@ def get_case(
     else:
         case["recheck"] = None
         case["reviewers_differ"] = False
+    case["disagreements"] = disagreement_views(session, case.get("activities"))
+    case["activities"] = redact_disagreement_activities(session, case.get("activities"))
     return _for(current_user, case, session)
 
 

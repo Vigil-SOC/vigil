@@ -39,13 +39,44 @@ def withhold_reports(activities: Any) -> list:
     ]
 
 
-def case_for_reader(case: Optional[dict], reads: bool) -> Optional[dict]:
-    """A copy of ``case`` with reports withheld unless ``reads``."""
-    if reads or not case:
+def case_for_reader(
+    case: Optional[dict],
+    reads: bool,
+    session: Any = None,
+    *,
+    target_case_id: Optional[str] = None,
+) -> Optional[dict]:
+    """A copy of ``case`` with reports withheld unless ``reads`` and hidden
+    cross-case disagreements redacted (#7513)."""
+    if not case:
         return case
-    return {**case, "activities": withhold_reports(case.get("activities"))}
+    from core.cases.open_disagreements import (
+        has_disagreements,
+        redact_disagreement_activities,
+    )
+
+    activities = case.get("activities")
+    changed = False
+    if not reads:
+        activities = withhold_reports(activities)
+        changed = True
+    if has_disagreements(activities):
+        activities = redact_disagreement_activities(
+            session, activities, target_case_id=target_case_id
+        )
+        changed = True
+    return {**case, "activities": activities} if changed else case
 
 
 def case_for_caller(case: Optional[dict]) -> Optional[dict]:
     """``case_for_reader`` for the bound caller (agent and MCP tool calls)."""
-    return case_for_reader(case, run_content_refusal() is None)
+    from core.auth.tool_principal import current_claims
+    from core.memory.recall import _run_case
+
+    claims = current_claims()
+    is_run = claims is not None and bool(claims.run_id)
+    own_case = _run_case(claims) if is_run else None
+    target_case_id = own_case or (case.get("case_id") if is_run and case else None)
+    return case_for_reader(
+        case, run_content_refusal() is None, target_case_id=target_case_id
+    )

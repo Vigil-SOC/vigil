@@ -613,3 +613,53 @@ export function CarriedChallengeCard({ carried }: { carried: Schema<'CarriedChal
     </section>
   )
 }
+
+/** Cross-case disagreements on an open case's agent conclusion: evidence to test, never a decision (#7513). */
+export function DisagreementsCard({ items }: { items: Schema<'CaseDisagreementView'>[] }) {
+  if (!items.length) return null
+  const label = items.length === 1 ? 'Disagreement from another case' : 'Disagreements from other cases'
+  return (
+    <section className="case-closed case-challenge" aria-label="Disagreements from other cases">
+      <span className="case-closed-line">{label} · evidence to test, not a decision</span>
+      <ul className="challenge-evidence">
+        {items.map((item, i) => (
+          <li key={`${item.from_case ?? 'hidden'}-${item.run_id ?? i}-${item.at ?? i}`}>
+            {item.from_case_hidden ? (
+              <p className="challenge-meta">Another case you can’t open disagrees with this case’s conclusion.</p>
+            ) : (
+              <>
+                <p className="case-closed-verdict">Would conclude {categoryLabel(item.conclusion) || 'otherwise'}</p>
+                {item.evidence && <p className="challenge-text">{item.evidence}</p>}
+                <span className="challenge-meta">
+                  {item.from_case && (
+                    <>
+                      From <Link className="mono text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(item.from_case)}`}>{item.from_case}</Link>
+                    </>
+                  )}
+                  {item.run_id && (
+                    <>
+                      {item.from_case && ' · '}
+                      Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>{shortId(item.run_id)}</Link>
+                    </>
+                  )}
+                  {(item.finding_ids?.length ?? 0) > 0 && (
+                    <>
+                      {(item.from_case || item.run_id) && ' · '}
+                      <Cited ids={item.finding_ids ?? []} />
+                    </>
+                  )}
+                  {item.at && (
+                    <>
+                      {(item.from_case || item.run_id || (item.finding_ids?.length ?? 0) > 0) && ' · '}
+                      <UtcTime at={item.at} utc />
+                    </>
+                  )}
+                </span>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

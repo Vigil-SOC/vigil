@@ -1091,6 +1091,14 @@ class WorkflowsService:
 - Priority: {case.get('priority')}
 - Description: {case.get('description', 'N/A')}
 - Finding Count: {len(case.get('finding_ids', []))}""")
+                    from core.cases.open_disagreements import (
+                        disagreements_brief_section,
+                    )
+
+                    if disagreements := disagreements_brief_section(
+                        case_id, check_caller=True
+                    ):
+                        parts.append(disagreements)
                 else:
                     parts.append(
                         f"**Target Case ID:** {case_id} (details will be retrieved during execution)"

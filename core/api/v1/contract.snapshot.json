@@ -2310,6 +2310,14 @@
             ],
             "title": "Description"
           },
+          "disagreements": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseDisagreementView"
+            },
+            "title": "Disagreements",
+            "type": "array"
+          },
           "finding_ids": {
             "items": {
               "type": "string"
@@ -2558,6 +2566,75 @@
           "restricted"
         ],
         "title": "CaseDetailResponse",
+        "type": "object"
+      },
+      "CaseDisagreementView": {
+        "description": "Another open case's run disagreeing with this case's agent conclusion (#7513).\n\nEvidence to test, never a decision. When the reader cannot open the raising\ncase (or it was deleted), ``from_case_hidden`` is True and all details are omitted.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "evidence": {
+            "default": "",
+            "title": "Evidence",
+            "type": "string"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "from_case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Case"
+          },
+          "from_case_hidden": {
+            "default": false,
+            "title": "From Case Hidden",
+            "type": "boolean"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "title": "CaseDisagreementView",
         "type": "object"
       },
       "CaseEvidenceListResponse": {

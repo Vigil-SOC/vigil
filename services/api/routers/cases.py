@@ -43,6 +43,7 @@ from core.cases.case_notification_service import WATCHER_NOTIFICATION_TYPES
 from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
+from core.cases.open_disagreements import redact_disagreement_activities
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
 from core.exceptions import CaseBusy, CaseClosed, NotFoundError
@@ -883,7 +884,7 @@ async def get_case_record(
         "rows": merge_record(
             runs,
             audits,
-            case.get("activities") or [],
+            redact_disagreement_activities(session, case.get("activities") or []),
             unread,
             case_id=case_id,
             trail=entries,

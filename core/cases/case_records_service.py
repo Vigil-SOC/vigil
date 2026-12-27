@@ -602,24 +602,58 @@ def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
         for e in entries
         if (e.get("payload") or {}).get("action") == case_trail.LINK
     } - {None}
-    if not linked:
+    from_cases = {
+        fc
+        for e in entries
+        if (e.get("payload") or {}).get("action") == case_trail.JOURNAL
+        and isinstance(fc := (e.get("payload") or {}).get("from_case"), str)
+        and fc
+    }
+    if not linked and not from_cases:
         return entries
-    hidden = set(
-        session.scalars(
-            select(Case.case_id).where(Case.case_id.in_(linked), ~case_read_clause())
+    hidden = (
+        set(
+            session.scalars(
+                select(Case.case_id).where(Case.case_id.in_(linked), ~case_read_clause())
+            )
         )
+        if linked
+        else set()
     )
+    from core.cases.open_disagreements import hidden_from_cases
+
+    hidden_from = hidden_from_cases(session, from_cases) if from_cases else set()
+    if not hidden and not hidden_from:
+        return entries
     from core.audit.words import sentence
 
     # Only the sentence: the payload keeps the id, so the record still pairs
     # the entry with the activity noting the same link and shows neither.
-    def unnamed(e: dict) -> dict:
+    def unnamed_link(e: dict) -> dict:
         return {**e, "sentence": sentence({**e["payload"], "related_case_id": None})}
 
-    return [
-        unnamed(e) if (e.get("payload") or {}).get("related_case_id") in hidden else e
-        for e in entries
-    ]
+    # Strip from_case and operator_text while keeping activity index for pairing (#7513).
+    def unnamed_disagreement(e: dict) -> dict:
+        payload = {k: v for k, v in e["payload"].items() if k != "from_case"}
+        return {
+            **e,
+            "payload": payload,
+            "operator_text": None,
+            "sentence": sentence({**e["payload"], "from_case": None}),
+        }
+
+    redacted: List[dict] = []
+    for e in entries:
+        payload = e.get("payload") or {}
+        if payload.get("related_case_id") in hidden:
+            e = unnamed_link(e)
+        if (
+            payload.get("action") == case_trail.JOURNAL
+            and payload.get("from_case") in hidden_from
+        ):
+            e = unnamed_disagreement(e)
+        redacted.append(e)
+    return redacted
 
 
 def add_task(

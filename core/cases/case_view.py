@@ -312,13 +312,17 @@ def withheld(hold: Any) -> Args:
 
 
 def _records(
-    case_id: str, full: bool = True, hold: Any = None
+    case_id: str,
+    full: bool = True,
+    hold: Any = None,
+    own_case: Optional[str] = None,
 ) -> Tuple[Optional[Args], Args, List[Args], List[Any], Set[str], Args]:
     """The case, its side records, its findings (in full when ``full``), its
     evidence rows, the cases whose evidence directories it may read, and what
     comments.json holds."""
     from core.cases.assignee import with_owner_state
     from core.cases.case_evidence_service import CaseEvidenceService, case_dirs
+    from core.cases.open_disagreements import redact_disagreement_activities
     from core.cases.run_reports import withhold_reports
     from core.storage.database_data_service import get_database_data_service
     from core.storage.schemas import FindingSchema
@@ -339,6 +343,9 @@ def _records(
             records.pop("flows", None)
             # A run's report is run content (RUN_CONTENT_READ).
             case["activities"] = withhold_reports(case.get("activities"))
+        case["activities"] = redact_disagreement_activities(
+            session, case.get("activities"), target_case_id=own_case
+        )
         with_owner_state(session, [case, *records["tasks"]])
         evidence = [
             (evidence_summary(row), row.file_path)
@@ -456,15 +463,27 @@ def _caller() -> Tuple[str, str]:
     return str(claims.username or claims.person_id or ""), str(claims.agent_id or "")
 
 
-async def render_case_view(case_id: str) -> Optional[bytes]:
+async def render_case_view(
+    case_id: str, *, own_case: Optional[str] = None
+) -> Optional[bytes]:
     """The case as a tar, or None when there is no such case.
 
     Findings in full and recalled history are run content: a reader holding only
     cases.read gets the case page's finding summaries and no history.
     """
+    from core.auth.tool_principal import current_claims
+    from core.cases.open_disagreements import has_disagreements
+    from core.memory.recall import _run_case
+
+    claims = current_claims()
+    is_run = claims is not None and bool(claims.run_id)
+    if own_case is None and is_run:
+        own_case = await asyncio.to_thread(_run_case, claims)
+    # Any live run (even caseless) must not read restricted raisers via an unrestricted case.
+    target_case_id = own_case or (case_id if is_run else None)
     full, recall = await asyncio.to_thread(_grants)
-    # The grants are part of the key, so a render is never served past a role change.
-    key = (case_id, *_caller(), full, recall)
+    # The grants and target case are part of the key, so a render is never served across them.
+    key = (case_id, *_caller(), full, recall, target_case_id or "")
     held = _renders.get(key)
     stamp = None
     # What a Parallel Run holds out of the history (#5466) is part of the render:
@@ -484,7 +503,7 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
         stamp = await asyncio.to_thread(_stamp, case_id)
 
     case, records, findings, evidence, owners, comments = await asyncio.to_thread(
-        _records, case_id, full, hold
+        _records, case_id, full, hold, target_case_id
     )
     if case is None:
         return None
@@ -523,7 +542,8 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
         files["entities/history.json"] = _json(history)
 
     view = _tar(files)
-    if stamp is None:
+    # Skip caching when disagreements are present so restricting/deleting case B applies immediately.
+    if stamp is None or has_disagreements(case.get("activities")):
         _renders.pop(key, None)
         return view
     _renders[key] = (time.monotonic() + RENDER_TTL_S, (stamp, hold), view)

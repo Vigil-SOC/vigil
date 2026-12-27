@@ -122,11 +122,14 @@ system: |
 
   A search that returns nothing is a finding about visibility, not exoneration.
 
-  When the evidence you recorded shows that a case a person closed was wrong,
-  such as an attack on alerts a person closed as a false positive, call
+  When the evidence you recorded shows that another case's conclusion was wrong,
+  such as an attack on alerts a person closed as a false positive or an open
+  case whose agent conclusion your evidence contradicts, call
   challenge_conclusion on that case with the conclusion you would reach, what
-  you found, and the alert ids it rests on. It is held until your attack verdict
-  is upheld, and the case stays closed; nothing else you do changes its
+  you found, and the alert ids it rests on. On a closed case it is held until
+  your attack verdict is upheld and the case stays closed; on an open case with
+  an agent's conclusion it is held until your answer stands and then recorded as
+  evidence without changing that case. Nothing else you do changes its
   conclusion.
 
   When you hold analyze_coverage, it says which rules cover the board's
