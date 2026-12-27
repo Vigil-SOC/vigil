@@ -452,7 +452,12 @@ def _alerts_item(ids: List[str]) -> List[Dict[str, Any]]:
 def demo_unsettled(case: Dict[str, Any]) -> List[Dict[str, Any]]:
     """A sample case's list: demo data keeps no runs or steps, so no run has
     read its alerts. The case with a held close also lists a sample failed step."""
-    from core.findings.demo_reads import demo_failed_step, held_case_id, load_demo
+    from core.findings.demo_reads import (
+        demo_containment,
+        demo_failed_step,
+        held_case_id,
+        load_demo,
+    )
 
     items = _alerts_item(list(case.get("finding_ids") or []))
     if case.get("status") != "closed" and held_case_id(load_demo()[1]) == case.get(
@@ -460,6 +465,7 @@ def demo_unsettled(case: Dict[str, Any]) -> List[Dict[str, Any]]:
     ):
         step = demo_failed_step(case["case_id"])
         items.insert(0, {**step, "reason": f"{step['title']}: {step['reason']}"})
+        items.insert(1, demo_containment(case["case_id"]))
     return items
 
 

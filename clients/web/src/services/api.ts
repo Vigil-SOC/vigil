@@ -214,6 +214,13 @@ export const approvalsApi = {
    *  A second answer to the same review changes nothing and comes back with the first. */
   review: (actionId: string, body: Schema<'ReviewAnswerRequest'>) =>
     afterWrite('needs-you', api.post<Schema<'ReviewAnswerResult'>>(`/approvals/${actionId}/review`, body)),
+  /** Who may answer for a containment with no end time: the caller first (#7462). */
+  responsibleChoices: (actionId: string) =>
+    api.get<Schema<'ResponsibleChoices'>>(`/approvals/${actionId}/responsible`),
+  /** Name who answers for it and when it comes back for review; no body names the caller, a week on.
+   *  A close held only on it goes ahead on the server. */
+  nameResponsible: (actionId: string, body: Schema<'ResponsibleRequest'> = {}) =>
+    afterWrite('needs-you', api.post<Schema<'ResponsibleResult'>>(`/approvals/${actionId}/responsible`, body)),
   /** A person marks a failed step dealt with, with a reason (#7013). The first answer stands:
    *  a second returns it with `recorded` false. */
   dealtWith: (actionId: string, why: string, reopenCaseId?: string) =>

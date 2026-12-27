@@ -68,6 +68,8 @@ function CaseDesc({ text }: { text?: string }) {
     </div>
   )
 }
+import { ContainmentAnswer } from '../../shared/ContainmentAnswer'
+import { ContainmentReview } from '../../shared/ContainmentReview'
 import { FailedStepControls } from '../../shared/FailedStepControls'
 import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
@@ -433,11 +435,17 @@ function CaseNeeds({
   const stepCard = (item: NeedsYouItem) =>
     item.kind === 'failed_step' || item.kind === 'released_outside' ? (
       <FailedStepNeed key={item.source_id} item={item} onChanged={onChanged} />
+    ) : item.kind === 'containment_review' ? (
+      // a containment held in the waiting close: answered here, with who answers for it
+      <article key={item.source_id}>
+        <h3>{visibleText(item.title)}</h3>
+        <ContainmentReview item={item} onAnswered={onChanged} buttonClass="btn neutral" onCase />
+      </article>
     ) : (
       <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
     )
   const openBlock = openCases.map((item) => (
-    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} onJiraClose={onJiraClose} onKeepOpen={onKeepOpen} onReadyClose={onReadyClose} onReadyKeepOpen={onReadyKeepOpen} stepCard={stepCard} />
+    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} onJiraClose={onJiraClose} onKeepOpen={onKeepOpen} onReadyClose={onReadyClose} onReadyKeepOpen={onReadyKeepOpen} stepCard={stepCard} onChanged={onChanged} />
   ))
   const decisionBlock = lead.map((item) => (
     <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
@@ -656,7 +664,7 @@ const waitingScore = (score?: Record<string, unknown> | null): score is Record<s
   !!score && score.check === 'held' && (score.awaiting === 'close' || (score.awaiting === 'response' && score.step === 'blocked_attempt'))
 
 /** One list of what a waiting close waits for, as a facts row. */
-function unsettledRow(term: string, items: Schema<'NeedsYouUnsettled'>[]) {
+function unsettledRow(term: string, items: Schema<'NeedsYouUnsettled'>[], onChanged?: () => void) {
   if (items.length === 0) return null
   return (
     <>
@@ -667,6 +675,11 @@ function unsettledRow(term: string, items: Schema<'NeedsYouUnsettled'>[]) {
             <li key={`${one.kind}-${i}`}>
               {one.reason.charAt(0).toUpperCase() + one.reason.slice(1)}
               {(one.finding_ids ?? []).length > 0 && <>: <span className="mono">{(one.finding_ids ?? []).join(', ')}</span></>}
+              {one.kind === 'containment' && one.action_id && onChanged && (
+                <div className="needs-actions">
+                  <ContainmentAnswer actionId={one.action_id} timed={!!(one as { timed?: boolean }).timed} onChanged={onChanged} />
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -676,8 +689,10 @@ function unsettledRow(term: string, items: Schema<'NeedsYouUnsettled'>[]) {
 }
 
 /** An agent's waiting close (#7152): its conclusion, what only a person can settle, what Vigil still is, and Close or Keep open. */
-function ReadyNeed({ ready, onClose, onKeepOpen, stepCard }: {
+function ReadyNeed({ ready, onClose, onKeepOpen, stepCard, onChanged }: {
   ready: Schema<'NeedsYouReadyToClose'>
+  /** Re-reads Needs you and the case after a containment is answered: the server then closes the case. */
+  onChanged?: () => void
   onClose?: () => Promise<void>
   onKeepOpen?: () => Promise<void>
   /** A held step's own card, answered here rather than listed on its own. */
@@ -703,7 +718,7 @@ function ReadyNeed({ ready, onClose, onKeepOpen, stepCard }: {
             <dd className="clamp2" title={ready.summary}>{ready.summary}</dd>
           </>
         )}
-        {unsettledRow('Only you can settle', ready.person ?? [])}
+        {unsettledRow('Only you can settle', ready.person ?? [], onChanged)}
         {unsettledRow('Vigil is settling', ready.vigil ?? [])}
       </dl>
       {stepCard && (ready.steps ?? []).length > 0 && <div className="needs-ready-steps">{(ready.steps ?? []).map(stepCard)}</div>}
@@ -718,8 +733,9 @@ function ReadyNeed({ ready, onClose, onKeepOpen, stepCard }: {
 }
 
 /** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
-function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen, onReadyClose, onReadyKeepOpen, stepCard }: {
+function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen, onReadyClose, onReadyKeepOpen, stepCard, onChanged }: {
   item: NeedsYouItem
+  onChanged?: () => void
   action?: ReactNode
   onJiraClose?: (prepared: Schema<'NeedsYouJiraClose'>) => void
   onKeepOpen?: () => Promise<void>
@@ -772,6 +788,7 @@ function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen, onReadyClose, onR
           onClose={onReadyClose && can('post /api/v1/cases/{case_id}/close') ? () => onReadyClose(ready) : undefined}
           onKeepOpen={ready.can_keep_open !== false && can('post /api/v1/cases/{case_id}/close/keep-open') ? onReadyKeepOpen : undefined}
           stepCard={stepCard}
+          onChanged={onChanged}
         />
       )}
       {(action || canAgain) && (

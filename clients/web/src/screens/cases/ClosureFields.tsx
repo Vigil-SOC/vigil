@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { casesApi, type NeedsYouItem } from '../../services/api'
 import { FALSE_POSITIVE_CAUSES, type FalsePositiveCause } from '../../shared/falsePositiveCause'
 import { Popup, Select } from '../../shared/ui'
+import { ContainmentAnswer } from '../../shared/ContainmentAnswer'
 import { FailedStepControls } from '../../shared/FailedStepControls'
 import { inputCls } from './CaseSections'
 import type { Schema } from '../../services/apiTypes'
@@ -76,7 +77,7 @@ function DispositionText({ text }: { text: string }) {
   return <div className="closure-dispositions">{parts}</div>
 }
 
-type Unsettled = Schema<'UnsettledItem'> & { run_id?: string; action_id?: string; run_again_id?: string | null; run_again_via?: string | null }
+type Unsettled = Schema<'UnsettledItem'> & { run_id?: string; action_id?: string; run_again_id?: string | null; run_again_via?: string | null; timed?: boolean }
 
 /** What a close now would record and go over, from one read (#7151): the disposition text,
  *  the open work (`close_check.unsettled` on the server) and its fingerprint, which a person's
@@ -155,6 +156,11 @@ export function UnsettledList({ preview, caseId, moved = false, onChanged }: { p
             {item.kind === 'failed_step' && item.action_id && !item.action_id.startsWith('demo-') && (
               <div className="mt-1.5 mb-1.5 flex min-w-0 flex-wrap items-start gap-2 empty:hidden [&_form]:flex [&_form]:w-full [&_form]:flex-col [&_form]:items-start [&_form]:gap-1.5 [&_label]:text-[12px] [&_textarea]:w-full">
                 <FailedStepControls item={failedStepItem(item)} variant="case" onChanged={onChanged} />
+              </div>
+            )}
+            {item.kind === 'containment' && item.action_id && (
+              <div className="mt-1.5 mb-1.5 flex min-w-0 flex-wrap items-center gap-2 empty:hidden [&_form]:w-full [&_label]:text-[12px]">
+                <ContainmentAnswer actionId={item.action_id} timed={!!item.timed} onChanged={onChanged} />
               </div>
             )}
           </li>

@@ -752,6 +752,16 @@ def demo_failed_step(case_id: str) -> dict:
     }
 
 
+def demo_containment(case_id: str) -> dict:
+    """The sample containment (#7195) a close would leave: untimed, nobody answers for it."""
+    return {
+        "kind": "containment",
+        "action_id": f"demo-containment-{case_id}",
+        "timed": False,
+        "reason": "Isolate host WS-0142 is in force with no end time and nobody answers for it",
+    }
+
+
 def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
     """Non-closed demo cases, oldest first. Home opens the case; nothing is approved."""
     wanted = _text(case_id)
@@ -844,6 +854,7 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "person": [
                         {"kind": "step", "status": "pending", "reason": step},
                         {**failed, "reason": f"{failed['title']}: {failed['reason']}"},
+                        demo_containment(item["case_id"]),
                     ],
                     "vigil": [
                         {
