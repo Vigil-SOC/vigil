@@ -31,9 +31,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.integrations import bindings
 from core.response.approval_service import (
     CONTAINMENT_TYPES,
+    FOUND_IN_PLACE,
     PRACTICE,
     PRACTICE_WORDS,
-    FOUND_IN_PLACE,
     TIMED_OUT,
     ActionStatus,
     ApprovalService,
