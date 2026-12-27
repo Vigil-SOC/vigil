@@ -8,25 +8,29 @@ import logging
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from sqlalchemy import Text, cast, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from core.auth.permissions import case_read_clause
 from core.cases.assignee import with_owner_state
+from core.cases.case_matcher import match_cases
 from core.storage.case_repository import CaseRepository
-from core.storage.ip_address import normalize_ip
-from core.storage.models import (
-    Case,
-    CaseComment,
-    CaseEvidence,
-    CaseIOC,
-    Finding,
-    case_findings,
-)
+from core.storage.models import Case, CaseComment, CaseEvidence
 from core.storage.schemas import CaseSchema
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
+
+
+def _matched_cases(session: Session, case_ids, limit: int) -> List[Case]:
+    """The readable cases among ``case_ids``, most recently updated first."""
+    return (
+        session.query(Case)
+        .filter(Case.case_id.in_(list(case_ids)), case_read_clause())
+        .order_by(Case.updated_at.desc(), Case.case_id)
+        .limit(limit)
+        .all()
+    )
 
 
 class CaseSearchService:
@@ -125,7 +129,6 @@ class CaseSearchService:
             the reader may not read, never filtered by the query (#4356)
         """
         with unit_of_work(session) as session:
-            search_pattern = f"%{query_text}%"
             # A comment or evidence hit counts only inside a case the reader reads.
             readable = select(Case.case_id).where(case_read_clause())
             results = {
@@ -135,19 +138,11 @@ class CaseSearchService:
                 "restricted_not_counted": CaseRepository(session).hidden_count(),
             }
 
-            # Search cases
-            cases = (
-                session.query(Case)
-                .filter(
-                    case_read_clause(),
-                    or_(
-                        Case.title.ilike(search_pattern),
-                        Case.description.ilike(search_pattern),
-                        Case.case_id.ilike(search_pattern),
-                    ),
-                )
-                .limit(limit)
-                .all()
+            # Search cases: indicators are search_by_ioc's, not this branch's.
+            cases = _matched_cases(
+                session,
+                match_cases(session, query_text, indicators=False).reasons,
+                limit,
             )
 
             results["cases"] = [
@@ -165,7 +160,7 @@ class CaseSearchService:
                 comments = (
                     session.query(CaseComment)
                     .filter(
-                        CaseComment.content.ilike(search_pattern),
+                        CaseComment.content.icontains(query_text, autoescape=True),
                         CaseComment.case_id.in_(readable),
                     )
                     .limit(limit)
@@ -189,8 +184,10 @@ class CaseSearchService:
                     session.query(CaseEvidence)
                     .filter(
                         or_(
-                            CaseEvidence.name.ilike(search_pattern),
-                            CaseEvidence.description.ilike(search_pattern),
+                            CaseEvidence.name.icontains(query_text, autoescape=True),
+                            CaseEvidence.description.icontains(
+                                query_text, autoescape=True
+                            ),
                         ),
                         CaseEvidence.case_id.in_(readable),
                     )
@@ -219,7 +216,8 @@ class CaseSearchService:
         session: Optional[Session] = None,
     ) -> List[Dict]:
         """
-        Find cases containing a specific IOC, or linked to an alert naming it.
+        Find cases by a typed value: their title, description, ID, recorded
+        indicators, or the indicators their linked alerts name (``match_cases``).
 
         Args:
             ioc_value: IOC value to search for
@@ -231,42 +229,10 @@ class CaseSearchService:
             List of cases containing the IOC, each once; restricted cases the
             reader may not read are left out
         """
-        pattern = f"%{ioc_value}%"
-        address = normalize_ip(ioc_value)
         with unit_of_work(session) as session:
-            query = session.query(CaseIOC.case_id).filter(CaseIOC.value.ilike(pattern))
-
-            if ioc_type:
-                query = query.filter(CaseIOC.ioc_type == ioc_type)
-
-            ioc_ids = {row.case_id for row in query.all()}
-            case_ids = set(ioc_ids)
-
-            # Hosts, users and IPs mostly live on the linked findings, not in
-            # CaseIOC rows; match them as the findings list search does.
-            if not ioc_type:
-                linked = session.execute(
-                    select(case_findings.c.case_id)
-                    .join(Finding, Finding.finding_id == case_findings.c.finding_id)
-                    .where(
-                        Finding.ip_addresses.contains([address])
-                        if address
-                        else cast(Finding.entity_context, Text).ilike(pattern)
-                    )
-                    .distinct()
-                )
-                case_ids.update(linked.scalars())
-
-            cases = (
-                session.query(Case)
-                .filter(Case.case_id.in_(case_ids), case_read_clause())
-                .order_by(Case.updated_at.desc(), Case.case_id)
-                .limit(limit)
-                .all()
-            )
-
-            results = CaseSchema.dump_many(cases)
+            matches = match_cases(session, ioc_value, ioc_type=ioc_type).reasons
+            results = CaseSchema.dump_many(_matched_cases(session, matches, limit))
             for row in results:
-                if row["case_id"] not in ioc_ids:
+                if matches[row["case_id"]] == {"alert"}:
                     row["match_type"] = "alert"
             return results
