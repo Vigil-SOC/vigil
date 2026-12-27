@@ -22594,7 +22594,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "unchecked";
+            kind: "run" | "step" | "failed_step" | "containment" | "alerts" | "keep_open" | "alarm" | "unchecked";
             /** Part */
             part?: string | null;
             /** Reason */
@@ -22605,6 +22605,8 @@ export interface components {
             run_again_via?: string | null;
             /** Run Id */
             run_id?: string | null;
+            /** Run Ids */
+            run_ids?: string[] | null;
             /** Status */
             status?: string | null;
             /** Step */
