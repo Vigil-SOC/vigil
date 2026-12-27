@@ -1277,6 +1277,7 @@ class CaseWorkflowService:
         no_longer_holds: bool = False,
         challenge: bool = False,
         reopened_by: Optional[str] = None,
+        answers_containment: bool = False,
     ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
@@ -1356,7 +1357,12 @@ class CaseWorkflowService:
             closure.false_positive_cause = None
         # One entry, with the reason beside the hash and any archived-team move.
         record_reopen(
-            session, case_id, reason, kept=kept if stands else None, cleared=cleared
+            session,
+            case_id,
+            reason,
+            kept=kept if stands else None,
+            cleared=cleared,
+            answers_containment=answers_containment,
         )
         from core.response.approval_service import reopen_settled
 
@@ -1385,6 +1391,7 @@ class CaseWorkflowService:
             StatusChange.REOPEN,
             closed_by=reopened_by,
             reason=reason,
+            answers_containment=True,
         )
 
     def challenge(

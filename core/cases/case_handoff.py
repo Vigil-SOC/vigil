@@ -873,6 +873,7 @@ def record_reopen(
     *,
     kept: Optional[bool] = None,
     cleared: Optional[dict] = None,
+    answers_containment: bool = False,
 ) -> None:
     """The reopen's one ``case.reopen`` entry, naming the reopener (#7003).
 
@@ -882,7 +883,9 @@ def record_reopen(
     team change nobody chose. ``kept`` is whether a person's conclusion that
     stood was kept through the reopen (#7004); None when none stood. ``cleared``
     is the text the reopen cleared, by field: the payload names the fields, the
-    text sits beside the hash in ``personal``.
+    text sits beside the hash in ``personal``. ``answers_containment`` marks a
+    reopen made to answer a containment item, which is not a disagreement with
+    the close it reopens; set only when true.
     """
     from core.auth.hidden_author import hidden_flag
 
@@ -919,6 +922,7 @@ def record_reopen(
         channel=close_channel(),
         **hidden_flag(session),
         **({"conclusion_kept": kept} if kept is not None else {}),
+        **({"answers_containment": True} if answers_containment else {}),
         **moved,
     )
 

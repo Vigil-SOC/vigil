@@ -39,6 +39,7 @@ def record_status_change(
     no_longer_holds: bool = False,
     answers: Optional[str] = None,
     closed_over: Optional[list] = None,
+    answers_containment: bool = False,
 ) -> None:
     """Record a status edit's close with no category stated, or its reopen.
 
@@ -47,7 +48,8 @@ def record_status_change(
     ``reason`` goes beside the hash on the close's or the reopen's entry.
     ``no_longer_holds`` is a person's reopen withdrawing their conclusion (#7004).
     ``answers`` names the challenge a person's close answers (#7006).
-    ``closed_over`` is the open work the close went over (#7151)."""
+    ``closed_over`` is the open work the close went over (#7151).
+    ``answers_containment`` marks a reopen made to answer a containment item."""
     from core.cases.case_workflow_service import CaseWorkflowService
 
     workflow = CaseWorkflowService()
@@ -72,6 +74,7 @@ def record_status_change(
             reason,
             no_longer_holds=no_longer_holds,
             reopened_by=closed_by,
+            answers_containment=answers_containment,
         )
 
 

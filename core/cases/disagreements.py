@@ -99,6 +99,11 @@ class Entry:
         return self.payload.get("channel") in PERSON_CHANNELS
 
     @property
+    def answers_containment(self) -> bool:
+        """A reopen made to answer a containment item: not a disagreement."""
+        return self.payload.get("answers_containment") is True
+
+    @property
     def side(self) -> Optional[bool]:
         return closure_says_real(self.payload.get("category"))
 
@@ -248,6 +253,9 @@ def reopened_agent_close(walk: Walk) -> Iterable[Row]:
                 row = None
             standing = e
         elif e.action == REOPEN and e.by_person and standing is not None:
+            if e.answers_containment:
+                standing = None  # reopened, but no one disagreed
+                continue
             if standing.kind == KIND_RUN:
                 reopened = standing
                 row = Row(
@@ -279,6 +287,8 @@ def concluded_over_agent(walk: Walk) -> Iterable[Row]:
         if e.action == LATE:
             continue  # a late run's note is late_run_over_person's
         if e.action == REOPEN:
+            if e.answers_containment:
+                continue  # not the person's reopen: the agent's close stands
             after_reopen = after_reopen or (
                 e.by_person and standing is not None and standing.kind == KIND_RUN
             )
@@ -353,7 +363,7 @@ def late_run_over_person(walk: Walk) -> Iterable[Row]:
                 )
         elif e.action == REOPEN:
             for row in rows:
-                if row.stage == STANDS and e.by_person:
+                if row.stage == STANDS and e.by_person and not e.answers_containment:
                     row.stage, row.reopened_at, row.latest_at = REOPENED, e.at, e.at
             standing = None
         elif e.action == CLOSE:
