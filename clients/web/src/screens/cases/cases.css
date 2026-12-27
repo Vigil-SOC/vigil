@@ -2564,8 +2564,6 @@ p.reader-pick-note { padding: 0; }
 .dg-stage { margin-top: 2px; font-weight: 650; color: var(--tx0); }
 .dg-open { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--ac); cursor: pointer; text-align: left; }
 .dg-open:hover { text-decoration: underline; }
-.dg-date { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx2); }
-.dg-date input { height: 30px; box-sizing: border-box; padding: 0 8px; border-radius: 8px; border: 1px solid var(--ln1); background: var(--bg2); color: var(--tx0); font: inherit; }
 @container main (max-width: 699px) {
   .dg-list { padding: 12px 16px 20px; }
   .dg-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }

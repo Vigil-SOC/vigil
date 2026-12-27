@@ -10,12 +10,14 @@ import { EmptyState, Select } from '../../shared/ui'
 import { StatCard, StatCards } from '../../shared/StatCard'
 import { spanText } from '../../shared/duration'
 import { UtcTime } from '../../shared/UtcTime'
+import { utcDay, utcDayClock } from '../../shared/utc'
+import { PeriodControl, type Period } from '../../shared/PeriodControl'
 import { fmtPercent } from '../../shared/percent'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
 import { EmulationMark } from '../../shared/EmulationMark'
-import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent, type TriageDismissal, type DismissalSample, type DismissalSamples } from '../../services/api'
+import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent, type TriageDismissal, type TriageOverruled, type DismissalSample, type DismissalSamples } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
 import { PracticeMark } from '../../shared/PracticeMark'
@@ -42,7 +44,7 @@ const PAGE_DESC_OFF =
   'Every incoming alert and what triage did with it. Agents pick alerts up only while AutoOps is on; check that grouping looks right.'
 
 type Phase = 'loading' | 'error' | 'ready'
-type FilterKey = 'kind' | 'source' | 'state' | 'by' | 'drawn' | 'zone'
+type FilterKey = 'kind' | 'source' | 'state' | 'by' | 'drawn' | 'zone' | 'overruled' | 'period' | 'since' | 'until'
 
 const DETECTION = 'detection'
 const QUEUED = 'queued'
@@ -70,7 +72,9 @@ const DISMISSED_BY = [
   { value: 'agents', label: 'Agents' },
   { value: 'people', label: 'People' },
 ]
+const OVERRULED = [{ value: '1', label: 'Agent dismissals a person overruled' }]
 const DRAWN_DAYS = 7
+const DATE = /^\d{4}-\d{2}-\d{2}$/
 
 // "Today", "Yesterday", then "12 Dec": the UTC days a dismissal can have been drawn on, newest first, plus a day the URL names
 function drawnOptions(selected: string) {
@@ -172,7 +176,7 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
 }
 
 function Filters({
-  data, kind, source, state, by, drawn, zone, setFilter, clear, autoOpsOff,
+  data, kind, source, state, by, drawn, zone, overruled, setFilter, clear, autoOpsOff,
 }: {
   data: TriagePayload
   autoOpsOff: boolean | null
@@ -182,6 +186,7 @@ function Filters({
   by: string
   drawn: string
   zone: string
+  overruled: string
   setFilter: (key: FilterKey, value: string) => void
   clear: () => void
 }) {
@@ -192,7 +197,7 @@ function Filters({
   const sourceNames = Object.keys(counts.source)
   if (source && !sourceNames.includes(source)) sourceNames.push(source)
   sourceNames.sort()
-  const filtered = Boolean(kind || source || state || by || drawn || zone)
+  const filtered = Boolean(kind || source || state || by || drawn || zone || overruled)
 
   // the first option is All; each option carries its count, zeros stay selectable
   const menu = (key: 'kind' | 'source' | 'state', options: { value: string; label: string; dot?: string; title?: string }[]) => [
@@ -220,6 +225,7 @@ function Filters({
         </span>
         <Select name="What happened" value={state} options={menu('state', states)} onSelect={(v) => setFilter('state', v)} />
         <Select name="Dismissed by" value={by} options={[{ value: '', label: 'Anyone' }, ...DISMISSED_BY]} onSelect={(v) => setFilter('by', v)} />
+        <Select name="Overruled" value={overruled} options={[{ value: '', label: 'Any' }, ...OVERRULED]} onSelect={(v) => setFilter('overruled', v)} />
         <Select name="Drawn for a check" value={drawn} options={drawnOptions(drawn)} onSelect={(v) => setFilter('drawn', v)} />
         {/* set by a Site map link */}
         {zone && (
@@ -233,7 +239,7 @@ function Filters({
           />
         )}
       </div>
-      {filtered ? (
+      {data.overruled?.error ? null : filtered ? (
         <span className="filter-row-summary">
           Showing {data.rows.length.toLocaleString()} of {data.matched.toLocaleString()} ·{' '}
           <button type="button" onClick={clear}>Clear</button>
@@ -266,15 +272,28 @@ function SampleCounts({ samples, drawn }: { samples: DismissalSamples; drawn: st
   )
 }
 
-/** Says what the period means while a drawn or dismissed-by filter is on. */
-function ScopeNote({ by, drawn, range }: { by: string; drawn: string; range: TriagePayload['range'] }) {
-  if (!by && !drawn) return null
+/** Says what the period means while a drawn, dismissed-by or overruled filter is on. */
+function ScopeNote({ by, drawn, overruled, data }: { by: string; drawn: string; overruled: string; data: TriagePayload }) {
+  if (!by && !drawn && !overruled) return null
+  const span = data.period ? ` (${utcDay(data.period.since)} to ${utcDay(new Date(Date.parse(data.period.until) - 1).toISOString())})` : ''
   const parts = [
     drawn && 'A drawn dismissal is listed whenever its alert arrived, whatever the period.',
-    by && `With Dismissed by on, the period is when the alert was dismissed, not when it arrived${range === 'all' ? '' : ` (${rangeWhen(range)})`}.`,
-    'The cards and counts above still count by arrival.',
+    by && `With Dismissed by on, the period is when the alert was dismissed, not when it arrived${span}.`,
+    overruled && `With Overruled on, the period is when a person overruled the dismissal${by ? '' : span}, whatever the alert’s state now.`,
+    `The cards and counts above still count by arrival${by || overruled ? ` ${rangeWhen(data.range)}` : ''}.`,
   ].filter(Boolean)
   return <p className="tq-sample">{parts.join(' ')}</p>
+}
+
+/** Where the Overruled list starts: an undo or rescue that does not name whose dismissal it was makes no row. */
+function OverruledNote({ note }: { note: NonNullable<TriagePayload['overruled']> }) {
+  if (note.error) return null
+  return (
+    <p className="tq-sample" aria-label="Where the overruled list starts">
+      {note.history_starts ? `History starts ${utcDayClock(note.history_starts)}, so nothing earlier can be established.` : 'The audit trail holds no history yet.'}{' '}
+      An undo or rescue that does not say whose dismissal it was makes no row, and a person’s own dismissal is not listed.
+    </p>
+  )
 }
 
 function SourceName({ source }: { source: string }) {
@@ -580,6 +599,24 @@ function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; auto
   )
 }
 
+/** One overruled alert: the agent's dismissal, then the person's undo or rescue, each with its date. Nothing is filled in: an absent part says so. */
+function OverruledBlock({ one, where }: { one: TriageOverruled; where: 'cell' | 'panel' }) {
+  return (
+    <div className={`tq-overruled tq-overruled-${where}`}>
+      <span>
+        <b>{one.dismissed_by === 'triage' ? 'Triage' : 'An agent'} dismissed it</b> · {utcDayClock(one.dismissed_at) ?? 'time not recorded'}
+        {one.run_id && <> · run <Link className="mono" to={`/workflows?run=${encodeURIComponent(one.run_id)}`} onClick={(event) => event.stopPropagation()}>{one.run_id}</Link></>}
+      </span>
+      <span className="tq-muted">Permitted by: {one.permitted ?? 'not recorded'}</span>
+      <span className="tq-muted">Reason: {one.dismiss_reason ?? 'not recorded'}</span>
+      <span>
+        <b>{one.by ?? 'A person'} {one.how === 'rescued' ? 'rescued it' : 'undid it'}</b> · {utcDayClock(one.at)}
+      </span>
+      <span className="tq-muted">Their reason: {one.reason ?? 'none given'}</span>
+    </div>
+  )
+}
+
 const DISMISSERS: Record<TriageDismissal['by'], string> = { agent: 'An agent', triage: 'Triage', person: 'A person' }
 
 /** Says an agent's dismissal drawn for a check was right. It is not a noise mark: it answers the sample only. */
@@ -656,6 +693,7 @@ function Expanded({ row, data, autoOpsOff, openCase, onRescued }: { row: TriageR
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
       {row.emulation && <BreakdownRow label="Explained by"><EmulationMark mark={row.emulation} /></BreakdownRow>}
       {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
+      {row.overruled && <OverruledBlock one={row.overruled} where="panel" />}
       <DismissalPanel dismissal={row.dismissal} sample={row.dismissal_sample} shownReason={row.reason} />
       <WorkDone row={row} openCase={openCase} />
       {row.triage && <VerdictPanel verdict={row.triage} findingId={row.finding_id} />}
@@ -695,6 +733,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const by = searchParams.get('by') ?? ''
   const drawn = searchParams.get('drawn') ?? ''
   const zone = searchParams.get('zone') ?? ''
+  const overruled = searchParams.get('overruled') === '1' ? '1' : ''
+  // the period of a Dismissed by or Overruled list, as Cases keeps it in its URL: 7 days is the default
+  const listed = Boolean(by || overruled)
+  const period: Period = (['24h', '30d', 'dates'] as const).find((p) => p === searchParams.get('period')) ?? '7d'
+  const since = DATE.test(searchParams.get('since') ?? '') ? searchParams.get('since') ?? '' : ''
+  const until = DATE.test(searchParams.get('until') ?? '') ? searchParams.get('until') ?? '' : ''
   const [range, setRange] = useCountRange()
   const [phase, setPhase] = useState<Phase>('loading')
   const [refused, setRefused] = useState(false)
@@ -717,15 +761,24 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
       if (value) next.set(key, value)
       else next.delete(key)
     }
+    // the period belongs to those two lists only
+    if (!next.get('by') && !next.get('overruled')) for (const key of ['period', 'since', 'until']) next.delete(key)
     setSearchParams(next, { replace: true })
   }
   const setFilter = (key: FilterKey, value: string) => setFilters({ [key]: value })
   const waitingOn = kind === DETECTION && state === QUEUED
+  // only what changed is written; a named span clears the two dates
+  const changePeriod = (next: { period?: Period; since?: string; until?: string }) =>
+    setFilters({
+      ...(next.period !== undefined && { period: next.period === '7d' ? '' : next.period, ...(next.period !== 'dates' && { since: '', until: '' }) }),
+      ...(next.since !== undefined && { since: next.since }),
+      ...(next.until !== undefined && { until: next.until }),
+    })
   const toggleWaiting = () => setFilters(waitingOn ? { kind: '', state: '' } : { kind: DETECTION, state: QUEUED })
 
   const load = useCallback(() => {
     // only a filter change supersedes an in-flight request; a poll must not starve a slow one
-    const filter = [kind, source, state, by, drawn, zone, range].join('|')
+    const filter = [kind, source, state, by, drawn, zone, overruled, listed && [period, since, until], range].join('|')
     if (filter !== loadedFilter.current) {
       loadedFilter.current = filter
       loadTicket.current++
@@ -739,6 +792,14 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     if (by === 'agents' || by === 'people') params.by = by
     if (/^\d{4}-\d{2}-\d{2}$/.test(drawn)) params.drawn = drawn
     if (zone) params.zone = zone
+    if (overruled) params.overruled = true
+    if (listed) {
+      // two dates with neither chosen yet read as the default week, as on Cases
+      if (period === 'dates' && (since || until)) {
+        if (since) params.since = since
+        if (until) params.until = until
+      } else params.period = period === 'dates' ? '7d' : period
+    }
     triageApi
       .get(params)
       .then((res) => {
@@ -757,7 +818,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
-  }, [kind, source, state, by, drawn, zone, range])
+  }, [kind, source, state, by, drawn, zone, overruled, listed, period, since, until, range])
 
   useEffect(() => {
     load()
@@ -789,6 +850,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
             <span className="tq-alert" title={full === BLANK ? undefined : full}>{text}</span>
             {row.kind === 'detection' && isPracticeSource(row.source) && <PracticeMark />}
             {row.emulation && <EmulationMark mark={row.emulation} />}
+            {row.overruled && <OverruledBlock one={row.overruled} where="cell" />}
           </>
         )
       },
@@ -852,7 +914,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     },
   ], [openCase, openId, data, autoOpsOff])
 
-  const filtered = Boolean(kind || source || state || by || drawn)
+  const filtered = Boolean(kind || source || state || by || drawn || overruled)
 
   return (
     <div className="tq-page">
@@ -863,7 +925,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
           <p>{autoOpsOff ? PAGE_DESC_OFF : PAGE_DESC}</p>
         </div>
         <div className="tq-head-r">
-          <RangeToggle range={range} onChange={setRange} />
+          {/* while Dismissed by or Overruled is on, the period bounds that list instead */}
+          {listed ? (
+            <PeriodControl period={period} since={since} until={until} onChange={changePeriod} />
+          ) : (
+            <RangeToggle range={range} onChange={setRange} />
+          )}
           <button type="button" className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={load}>
             <Icon name="refresh" />
           </button>
@@ -887,13 +954,18 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
             by={by}
             drawn={drawn}
             zone={zone}
+            overruled={overruled}
             setFilter={setFilter}
             // clearing the filters keeps the range
             clear={() => setSearchParams(range === '24h' ? {} : { range }, { replace: true })}
             autoOpsOff={autoOpsOff}
           />
           {data.dismissal_samples && <SampleCounts samples={data.dismissal_samples} drawn={drawn} />}
-          <ScopeNote by={by} drawn={drawn} range={data.range} />
+          <ScopeNote by={by} drawn={drawn} overruled={overruled} data={data} />
+          {data.overruled && <OverruledNote note={data.overruled} />}
+          {data.overruled?.error ? (
+            <EmptyState error icon="alert" title="Couldn’t read the overruled dismissals" body={`${data.overruled.error}. This is not an empty list.`} primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />
+          ) : (
           <div className="tq-card" data-testid="triage-scroll">
             <DataTable
               className="tbl tq-table"
@@ -914,9 +986,10 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
                   }}
                 />
               )}
-              emptyMessage={filtered ? 'Nothing in the queue matches these filters.' : 'Nothing in intake.'}
+              emptyMessage={overruled ? 'No agent dismissal was overruled in this period. Try a longer one.' : filtered ? 'Nothing in the queue matches these filters.' : 'Nothing in intake.'}
             />
           </div>
+          )}
         </>
       )}
     </div>

@@ -3934,6 +3934,8 @@ export interface TriageRow {
   dismissal: TriageDismissal | null
   /** The alert's dismissal drawn for a check, kept after a rescue; null when none was. */
   dismissal_sample: DismissalSample | null
+  /** On the Overruled list: the agent's dismissal a person undid or rescued, read from the audit trail; null elsewhere. */
+  overruled: TriageOverruled | null
   /** The emulated step that explains this alert (#6773); null when none does. */
   emulation: FindingEmulation | null
   finding_id: string | null
@@ -3951,6 +3953,21 @@ export interface TriageDismissal {
   permitted: string | null
   /** set when the trail could not be read, instead of "not recorded" */
   permitted_error: string | null
+}
+
+export interface TriageOverruled {
+  how: 'undone' | 'rescued'
+  /** who overruled it; null when the entry does not say */
+  by: string | null
+  at: string
+  /** a rescue's reason; an undo has none */
+  reason: string | null
+  dismissed_by: 'agent' | 'triage'
+  /** null is "not recorded" */
+  dismissed_at: string | null
+  dismiss_reason: string | null
+  run_id: string | null
+  permitted: string | null
 }
 
 export interface DismissalSample {
@@ -4052,6 +4069,10 @@ export interface TriagePayload {
   dismissal_samples?: DismissalSamples
   sources: TriageSource[]
   range: CountRange
+  /** the span of a Dismissed by or Overruled list; null with neither on */
+  period?: { since: string; until: string } | null
+  /** set with the Overruled filter: `error` when the trail could not be read, else where its history begins */
+  overruled?: { error?: string; history_starts: string | null } | null
   window_start?: string
   window_end?: string
   arrival_info: string
@@ -4075,6 +4096,12 @@ export interface TriageQuery {
   by?: 'agents' | 'people'
   /** A declared site zone; an undeclared one answers 422. */
   zone?: string
+  /** alerts an agent dismissed that a person undid or rescued; the period then bounds when the person did */
+  overruled?: boolean
+  /** with `by` or `overruled`, replaces `range`: a span back from now, or `since` and `until` (YYYY-MM-DD, UTC) */
+  period?: '24h' | '7d' | '30d'
+  since?: string
+  until?: string
 }
 
 export const triageApi = {

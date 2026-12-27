@@ -39,6 +39,8 @@ from sqlalchemy.orm import aliased, noload
 from core.agents.projections import run_id_for
 from core.audit import trail
 from core.auth.permissions import case_read_clause
+from core.cases.agent_closure import CALLER_UNAUTHENTICATED
+from core.cases.disagreements import history_start, period_bounds
 from core.daemon_config import OrchestratorConfig
 from core.federation.lag import source_collection_lag
 from core.findings import dismissal_samples
@@ -504,6 +506,7 @@ def _page_keys(
     by: Optional[str] = None,
     window: Window = None,
     finding_ids: Optional[set[str]] = None,
+    overruled_at: Optional[dict[str, datetime]] = None,
 ) -> tuple[list[RowKey], int]:
     """``(intake_id, finding_id, state)`` of the rows shown, in order, and how many rows match."""
     # The filters are equalities on the grouped columns, so the grouped counts
@@ -516,7 +519,7 @@ def _page_keys(
         and (not source or row_source == source)
     ]
     matched = sum(n for _, n in matching)
-    scoped = drawn is not None or bool(by)
+    scoped = drawn is not None or bool(by) or overruled_at is not None
     if scoped or finding_ids is not None:
         # The sample, who dismissed it and the zone are not grouped columns, so count directly.
         matched = _filtered(
@@ -530,6 +533,25 @@ def _page_keys(
             window,
             finding_ids,
         ).scalar()
+    if overruled_at is not None:
+        # Newest overruling first, whatever became of the alert since; the trail's
+        # dates are not a column here, so sort the keys (one per overruled alert).
+        keys = [
+            tuple(row)
+            for row in _filtered(
+                session.query(rows.c.intake_id, rows.c.finding_id, rows.c.state),
+                rows,
+                kind,
+                source,
+                state,
+                drawn,
+                by,
+                window,
+                finding_ids,
+            )
+        ]
+        keys.sort(key=lambda k: (overruled_at[k[1]], k[1]), reverse=True)
+        return keys[:ROW_CAP], matched
     if drawn is not None:
         # Few rows: one query, the unchecked dismissals first, then newest first.
         unchecked = exists().where(
@@ -1012,6 +1034,18 @@ def _dismissal(row: dict, finding: Optional[dict]) -> Optional[dict]:
     return None
 
 
+def _overruled(finding: Optional[dict]) -> Optional[dict]:
+    """The agent's dismissal a person overruled, as the Overruled list read it; None otherwise."""
+    one = (finding or {}).get("overruled")
+    if not one:
+        return None
+    return {
+        **{k: v for k, v in one.items() if k not in ("at", "dismissed_at", "finding_id")},
+        "at": _iso(one["at"]),
+        "dismissed_at": _iso(one["dismissed_at"]),
+    }
+
+
 def _threat_intel_check(finding: Optional[dict]) -> Optional[dict]:
     """The daemon's threat-intel outcome as stored; None when none was recorded."""
     enrichment = ((finding or {}).get("ai_enrichment") or {}).get("enrichment")
@@ -1091,6 +1125,7 @@ def _present(
         "rescue": _rescue(finding) if kind == "detection" else None,
         "dismissal": _dismissal(row, finding) if kind == "detection" else None,
         "dismissal_sample": _sample(finding) if kind == "detection" else None,
+        "overruled": _overruled(finding),
         "threat_intel_check": (
             _threat_intel_check(finding) if kind == "detection" else None
         ),
@@ -1215,13 +1250,16 @@ def _demo_triage(
     now: datetime,
     drawn: Optional[date] = None,
     by: Optional[str] = None,
+    by_window: Window = None,
+    overruled: bool = False,
     finding_ids: Optional[set[str]] = None,
 ) -> dict:
     """One detection row per demo finding, in Overview's groups: dismissed, a linked case counts as launched, else not picked up.
 
     With ``window`` set only findings that arrived in it are rows, as the live read
     does; ``drawn`` and ``by`` read as live: not bounded by arrival, ``by`` bounded
-    by when the alert was dismissed.
+    by when the alert was dismissed (``by_window``). The demo keeps no audit trail, so
+    ``overruled`` has no rows.
     """
     from core.findings.demo_reads import (
         _noise,
@@ -1312,12 +1350,14 @@ def _demo_triage(
     for row in built:
         arrivals[row["source"]] = arrivals.get(row["source"], 0) + 1
 
-    scoped = drawn is not None or bool(by)
+    scoped = drawn is not None or bool(by) or overruled
 
     def _demo_kept(row: dict) -> bool:
         view = row["_finding"]
         sample = view["sample"]
         if drawn is not None and not (sample and sample["drawn_at"].date() == drawn):
+            return False
+        if overruled:
             return False
         if by:
             person = "agent" if by == "agents" else "analyst"
@@ -1326,7 +1366,7 @@ def _demo_triage(
                 row["state"] == NOISE_STATE
                 and view["noise_marked_by_kind"] == person
                 and marked is not None
-                and in_window(marked, window)
+                and in_window(marked, by_window)
             )
         return True
 
@@ -1512,6 +1552,184 @@ def _dismiss_entries(session, findings: dict[str, dict]) -> None:
             findings[fid]["dismiss_entry_error"] = "The audit trail could not be read"
 
 
+_OVERRULES = text(
+    "SELECT payload->>'finding_id', payload->>'action', seq, occurred_at, actor_text,"
+    " operator_text, payload->>'undone_by_kind', payload->>'undone_run'"
+    " FROM public.audit_trail"
+    " WHERE payload->>'action' IN (:clear, :rescue) AND payload->>'finding_id' IS NOT NULL"
+    " AND occurred_at >= :since AND occurred_at < :until ORDER BY seq"
+)
+_DISMISSALS = text(
+    "SELECT payload->>'finding_id', seq, occurred_at, operator_text, payload->>'run_id',"
+    " payload->'permitted'->>'text'"
+    " FROM public.audit_trail"
+    " WHERE payload->>'action' = :action AND occurred_at >= :since AND occurred_at < :until"
+    " AND payload->>'finding_id' IN :ids ORDER BY seq"
+).bindparams(bindparam("ids", expanding=True))
+# An undo's and a rescue's entries share one transaction. The queued row a rescue
+# inserts is stamped by the app, so allow for a clock that differs from the database's.
+_CLOCK_MARGIN = timedelta(seconds=5)
+NOT_RECORDED = "not recorded"
+
+
+def _utc_naive(value: datetime) -> datetime:
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _overrulings(session, start: datetime, end: datetime) -> dict[str, dict]:
+    """The alerts an agent dismissed and a person undid or rescued in ``[start, end)``.
+
+    One entry per alert, its latest overruling in the period, read from the audit
+    trail (undo ``finding.noise.clear``, rescue ``finding.rescue``), whatever became of
+    the alert since. Whose dismissal it was comes from the entry's ``undone_by_kind``
+    (#7202); an entry without one makes no row, except a rescue of triage's own
+    dismissal, which writes no noise mark: that is a rescue with no undo beside it and
+    triage's not-offered row as the alert's latest intake row. Nothing is guessed.
+    Raises when the trail or the samples cannot be read.
+    """
+    events: dict[tuple[str, datetime], dict] = {}
+    for fid, action, seq, at, who, said, kind, run in session.execute(
+        _OVERRULES,
+        {
+            "clear": trail.ACTION_FINDING_NOISE_CLEAR,
+            "rescue": trail.ACTION_FINDING_RESCUE,
+            "since": start.replace(tzinfo=timezone.utc),
+            "until": end.replace(tzinfo=timezone.utc),
+        },
+    ):
+        at = _utc_naive(at)
+        event = events.setdefault(
+            (fid, at),
+            {"finding_id": fid, "at": at, "seq": seq, "cleared": False, "rescued": False,
+             "kind": None, "run": None, "by": None, "reason": None},
+        )
+        event["seq"] = max(event["seq"], seq)
+        event["cleared"] |= action == trail.ACTION_FINDING_NOISE_CLEAR
+        event["rescued"] |= action == trail.ACTION_FINDING_RESCUE
+        event["kind"] = event["kind"] or kind
+        event["run"] = event["run"] or run
+        who = (who or "").strip()
+        event["by"] = event["by"] or (who if who and who != CALLER_UNAUTHENTICATED else None)
+        if action == trail.ACTION_FINDING_RESCUE:
+            event["reason"] = (said or "").strip() or None
+    # a rescue with no noise mark beside it may be a rescue of triage's own dismissal
+    triage_ids = {
+        e["finding_id"]
+        for e in events.values()
+        if e["rescued"] and not e["cleared"] and not e["kind"]
+    }
+    intakes: dict[str, list] = {}
+    if triage_ids:
+        for row in (
+            session.query(
+                IntakeTrigger.finding_id,
+                IntakeTrigger.state,
+                IntakeTrigger.reason,
+                IntakeTrigger.created_at,
+                IntakeTrigger.decided_at,
+            )
+            .filter(IntakeTrigger.finding_id.in_(triage_ids))
+            .order_by(IntakeTrigger.id)
+        ):
+            intakes.setdefault(row[0], []).append(row)
+    found: dict[str, dict] = {}
+    for event in sorted(events.values(), key=lambda e: (e["at"], e["seq"])):
+        if event["kind"] == "agent":
+            dismissed_by, dismissed_at, reason = "agent", None, None
+        elif not event["kind"] and event["finding_id"] in triage_ids and not event["cleared"]:
+            # the alert's latest intake row before the rescue must be triage's dismissal
+            before = [
+                r for r in intakes.get(event["finding_id"], [])
+                if r[3] is not None and r[3] < event["at"] - _CLOCK_MARGIN
+            ]
+            if not before or not (
+                before[-1][1] == "not_offered"
+                and (before[-1][2] or "").startswith(dismissal_samples.TRIAGE_DISMISS_PREFIX)
+            ):
+                continue
+            dismissed_by = "triage"
+            dismissed_at, reason = before[-1][4] or before[-1][3], before[-1][2]
+        else:
+            continue  # a person's dismissal, or one the trail cannot name
+        found[event["finding_id"]] = {
+            "finding_id": event["finding_id"],
+            "how": "rescued" if event["rescued"] else "undone",
+            "by": event["by"],
+            "at": event["at"],
+            "reason": event["reason"],
+            "dismissed_by": dismissed_by,
+            "dismissed_at": dismissed_at,
+            "dismiss_reason": reason,
+            "run_id": None if event["run"] in (None, NOT_RECORDED) else event["run"],
+            "permitted": None,
+        }
+    agents = [f for f in found.values() if f["dismissed_by"] == "agent"]
+    if agents:
+        ids = sorted(f["finding_id"] for f in agents)
+        # a dismissal is later than its alert; the entry is before the overruling
+        since = (
+            session.query(func.min(Finding.created_at))
+            .filter(Finding.finding_id.in_(ids))
+            .scalar()
+        )
+        entries: dict[str, list] = {}
+        for fid, _seq, at, said, run, permitted in session.execute(
+            _DISMISSALS,
+            {
+                "action": trail.ACTION_FINDING_DISMISS,
+                "since": (_naive(since) or start).replace(tzinfo=timezone.utc) - timedelta(hours=1),
+                "until": max(f["at"] for f in agents).replace(tzinfo=timezone.utc),
+                "ids": ids,
+            },
+        ):
+            entries.setdefault(fid, []).append((_utc_naive(at), said, run, permitted))
+        samples = {
+            row.finding_id: row
+            for row in session.query(DismissalSample).filter(
+                DismissalSample.finding_id.in_(ids)
+            )
+        }
+        for f in agents:
+            # the latest entry before the overruling is the dismissal that was overruled
+            entry = next(
+                (e for e in reversed(entries.get(f["finding_id"], [])) if e[0] < f["at"]),
+                None,
+            )
+            sample = samples.get(f["finding_id"])
+            if entry:
+                f["dismissed_at"] = entry[0]
+                f["permitted"] = entry[3]
+            f["dismiss_reason"] = (
+                (entry and (entry[1] or "").strip())
+                or (sample and sample.reason)
+                or None
+            )
+            f["run_id"] = (
+                (entry and entry[2]) or f["run_id"] or (sample and sample.run_id) or None
+            )
+    return found
+
+
+def _overruled_read(
+    session, start: datetime, end: datetime
+) -> tuple[dict[str, dict], dict]:
+    """The overruled alerts and what to say about the list. A failed read is said,
+    in its own savepoint, never read as none."""
+    try:
+        with session.begin_nested():
+            if not session.execute(text("SELECT to_regclass('audit_trail')")).scalar():
+                return {}, {"history_starts": None}
+            started = history_start(session)
+            return _overrulings(session, start, end), {
+                "history_starts": _iso(_utc_naive(started)) if started else None
+            }
+    except Exception as exc:  # noqa: BLE001
+        logger.error("could not read the overruled dismissals: %s", exc)
+        return {}, {"error": "The audit trail could not be read", "history_starts": None}
+
+
 def _sample_stats(session, drawn: Optional[date]) -> dict:
     """The check of agents' dismissals, or ``error`` when it could not be read: a
     failed read never reads as zero. Its own savepoint, so a failure leaves the
@@ -1530,6 +1748,10 @@ def _sample_stats(session, drawn: Optional[date]) -> dict:
         }
 
 
+def _midnight(day: Optional[date]) -> Optional[datetime]:
+    return day and datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
 def triage_payload(
     *,
     kind: Optional[str] = None,
@@ -1541,6 +1763,10 @@ def triage_payload(
     drawn: Optional[date] = None,
     by: Optional[str] = None,
     zone: Optional[str] = None,
+    overruled: bool = False,
+    period: Optional[str] = None,
+    since: Optional[date] = None,
+    until: Optional[date] = None,
 ) -> dict:
     """Queued rows by ``rank_intake_row``, then decided rows newest first.
 
@@ -1557,6 +1783,13 @@ def triage_payload(
     ``zone`` keeps the alerts whose finding the declared site places in that
     zone (``core.site.place``, #7207), narrowing the rows as kind, source and
     state do; ``core.site.UnknownZone`` when no zone has that name.
+
+    ``overruled`` keeps the alerts an agent dismissed (a run's noise mark, or triage
+    itself) that a person then undid or rescued, read from the audit trail and listed
+    whatever became of the alert since, newest overruling first. ``period`` (``24h``,
+    ``7d``, ``30d``) or ``since``..``until`` (UTC dates) bounds when the person overruled
+    it and, for ``by``, when the alert was dismissed; named, it replaces ``range`` for
+    those two lists. The strip and counts keep counting by arrival over ``range``.
     """
     if now is None:
         now = utcnow()
@@ -1565,6 +1798,15 @@ def triage_payload(
     if day is None:
         day = now.date()
     window = utc_day_bounds(day) if range == "today" else range_window(range, now)
+    # The period of a dismissed-by or overruled list; the range when none is named.
+    dismissed_window = window
+    if (by or overruled) and (period or since or until):
+        dismissed_window = tuple(
+            _naive(t)
+            for t in period_bounds(
+                period, _midnight(since), _midnight(until), now.replace(tzinfo=timezone.utc)
+            )
+        )
     from core.config import is_demo_mode
 
     if is_demo_mode():
@@ -1582,6 +1824,8 @@ def triage_payload(
             now=now,
             drawn=drawn,
             by=by,
+            by_window=dismissed_window,
+            overruled=overruled,
             finding_ids=(
                 None
                 if zone is None
@@ -1603,7 +1847,7 @@ def triage_payload(
         counts = _counts(groups)
         strip = _strip(session, groups, counts, window)
         # The list a drawn or by filter asks for is not bounded by arrival.
-        scoped = drawn is not None or bool(by)
+        scoped = drawn is not None or bool(by) or overruled
         only = None
         if drawn is not None:
             start, end = dismissal_samples.day_bounds(drawn)
@@ -1611,6 +1855,19 @@ def triage_payload(
                 select(DismissalSample.finding_id).where(
                     DismissalSample.drawn_at >= start, DismissalSample.drawn_at < end
                 )
+            )
+        overrulings: dict[str, dict] = {}
+        overruled_note: Optional[dict] = None
+        if overruled:
+            # Built from the trail first; its alerts then go through the row machinery.
+            overrulings, overruled_note = _overruled_read(
+                session,
+                *(dismissed_window or (datetime(1970, 1, 1), now + timedelta(seconds=1))),
+            )
+            only = (
+                Finding.finding_id.in_(sorted(overrulings))
+                if only is None
+                else and_(only, Finding.finding_id.in_(sorted(overrulings)))
             )
         scoped_rows = _rows(session, None, only) if scoped else rows
         zone_ids = (
@@ -1634,13 +1891,17 @@ def triage_payload(
             groups,
             drawn,
             by,
-            window,
-            zone_ids,
+            dismissed_window,
+            zone_ids if zone is not None or not overruled else set(overrulings),
+            {fid: one["at"] for fid, one in overrulings.items()} if overruled else None,
         )
         shown, findings, workflows, case_ids = _load(session, keys)
         for fid, sample in _samples(session, set(findings)).items():
             findings[fid]["sample"] = sample
         _dismiss_entries(session, findings)
+        for fid, one in overrulings.items():
+            if fid in findings:
+                findings[fid]["overruled"] = one
         samples = _sample_stats(session, drawn)
     link_configs: dict[str, dict[str, str]] = {}
     presented = []
@@ -1662,6 +1923,13 @@ def triage_payload(
         "dismissal_samples": samples,
         "sources": _sources(window, now),
         "range": range,
+        # the period of a dismissed-by or overruled list, as read
+        "period": (
+            {"since": _iso(dismissed_window[0]), "until": _iso(dismissed_window[1])}
+            if (by or overruled) and dismissed_window
+            else None
+        ),
+        "overruled": overruled_note,
         **window_fields(range, window),
         "arrival_info": _ARRIVAL_INFOS[range],
         "strip_info": _STRIP_INFOS[range],
