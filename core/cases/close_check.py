@@ -304,8 +304,10 @@ def _containment(
         REVIEW_ANSWERS,
         ActionStatus,
         _may_name_case,
+        _resolved_cases,
         _row_to_pending,
         answered_for,
+        case_rows,
     )
     from core.response.containment import CANT_TELL, IN_FORCE
     from core.response.proposal_targets import UNDONE_STATE
@@ -331,6 +333,17 @@ def _containment(
             and not (a.execution_result or {}).get("found_in_place")
         ]
         acts = _own(session, acts, case_id) if acts else []
+        # Whoever answers must still qualify on the act's cases (#7462).
+        answered = {
+            a.action_id
+            for a in acts
+            if not (a.parameters or {}).get("until")
+            and answered_for(
+                a.parameters or {},
+                session,
+                case_rows(session, _resolved_cases(session, a)),
+            )
+        }
     items = []
     for a in acts:
         params = a.parameters or {}
@@ -345,7 +358,7 @@ def _containment(
             ):
                 continue
             why = f"{a.title} is in force until {until}"
-        elif answered_for(params):
+        elif a.action_id in answered:
             continue
         else:
             why = f"{a.title} is in force with no end time and nobody answers for it"
