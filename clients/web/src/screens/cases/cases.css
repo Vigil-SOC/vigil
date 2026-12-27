@@ -133,6 +133,9 @@
 .case-page .case-sla.good { color: var(--good); }
 .case-page .case-sla.fair { color: var(--fair); }
 .case-page .case-sla.poor { color: var(--poor); }
+/* A missed deadline, and a clock Vigil can't speak for: named, not coloured as time left. */
+.case-sla-missed { color: var(--poor); }
+.case-sla-unknown { color: var(--tx3); font-style: italic; }
 
 /* A handover awaiting the new owner's acknowledgment (#6751) */
 .case-page .case-handoff { margin: 0; font-size: 12px; color: var(--tx1); overflow-wrap: anywhere; }

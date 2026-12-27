@@ -252,6 +252,7 @@ def _latest_slas():
             CaseSLA.resolution_due.label("resolution_due"),
             CaseSLA.response_due.label("response_due"),
             CaseSLA.response_completed_at.label("response_completed_at"),
+            CaseSLA.response_recorded.label("response_recorded"),
             CaseSLA.resolution_completed_at.label("resolution_completed_at"),
             CaseSLA.is_paused.label("is_paused"),
             CaseSLA.created_at.label("sla_created_at"),
@@ -296,8 +297,10 @@ def _combined_sql(live):
     )
 
 
-def _open_clock_at_risk(due, completed, created, now):
+def _open_clock_at_risk(due, completed, created, now, recorded=None):
     """True when an open clock has elapsed at least the warning cut.
+
+    A response whose ``recorded`` is false is no running clock.
 
     ``elapsed / total >= 0.75`` written as a product so a zero-length clock
     (the ``total > 0`` guard) stays out, matching ``get_sla_status``.
@@ -306,6 +309,7 @@ def _open_clock_at_risk(due, completed, created, now):
     elapsed = func.extract("epoch", now - created)
     return and_(
         completed.is_(None),
+        True if recorded is None else recorded.is_(True),
         total > 0,
         elapsed >= total * _SLA_AT_RISK,
     )
@@ -317,7 +321,11 @@ def _sla_at_risk(sla, now):
     A paused SLA is healthy. A case with no SLA row is not at risk.
     """
     past_due = or_(
-        and_(sla.c.response_completed_at.is_(None), now > sla.c.response_due),
+        and_(
+            sla.c.response_recorded.is_(True),
+            sla.c.response_completed_at.is_(None),
+            now > sla.c.response_due,
+        ),
         and_(
             sla.c.resolution_completed_at.is_(None),
             now > sla.c.resolution_due,
@@ -329,6 +337,7 @@ def _sla_at_risk(sla, now):
             sla.c.response_completed_at,
             sla.c.sla_created_at,
             now,
+            sla.c.response_recorded,
         ),
         _open_clock_at_risk(
             sla.c.resolution_due,
@@ -468,6 +477,7 @@ class CaseQueueRow:
     response_completed_at: Optional[datetime]
     resolution_completed_at: Optional[datetime]
     is_paused: bool
+    response_recorded: bool = False
     description: Optional[str] = None
     team_id: Optional[str] = None
     team_name: Optional[str] = None
@@ -915,6 +925,7 @@ class CaseRepository:
                 sla.c.resolution_due,
                 sla.c.response_due,
                 sla.c.response_completed_at,
+                sla.c.response_recorded,
                 sla.c.resolution_completed_at,
                 sla.c.is_paused,
                 sla.c.sla_created_at,
@@ -1040,6 +1051,7 @@ class CaseRepository:
                     response_completed_at=record["response_completed_at"],
                     resolution_completed_at=record["resolution_completed_at"],
                     is_paused=bool(record["is_paused"]),
+                    response_recorded=bool(record["response_recorded"]),
                     description=record["description"],
                     team_id=record["team_id"],
                     team_name=record["team_name"],
