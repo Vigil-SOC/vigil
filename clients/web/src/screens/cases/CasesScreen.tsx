@@ -335,7 +335,7 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     model: isFigure(figure) ? get('model') : '',
     like: figure === 'same_way' ? get('like') : '',
     view: (['disagreements', 'in_force', 'alone'] as const).find((v) => v === get('view')) ?? '',
-    sub: (['cant_tell', 'person', 'unrecorded'] as const).find((v) => v === get('sub')) ?? '',
+    sub: (['cant_tell', 'due', 'person', 'unrecorded'] as const).find((v) => v === get('sub')) ?? '',
     period: (['24h', '30d', 'dates'] as const).find((p) => p === get('period')) ?? (oldDraw ? 'dates' : '7d'),
     since: DATE.test(get('since')) ? get('since') : '',
     until: DATE.test(get('until')) ? get('until') : '',

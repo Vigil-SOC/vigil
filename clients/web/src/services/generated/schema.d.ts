@@ -18057,7 +18057,7 @@ export interface components {
         ContainmentListResponse: {
             /**
              * Counts
-             * @description in_force: in_force and cant_tell. alone: alone, person and unrecorded.
+             * @description in_force: in_force, cant_tell, and due (overlapping them, not added to total). alone: alone, person and unrecorded.
              */
             counts: {
                 [key: string]: number;
@@ -18111,6 +18111,23 @@ export interface components {
              * @description What permitted it; ``not recorded`` where absent.
              */
             permitted_by?: string | null;
+            /** @description The latest entry of ``parameters.review_answers``: a keep moved ``review_at`` on, so the current review reads unanswered. */
+            review_answer?: components["schemas"]["ReviewAnswer"] | null;
+            /**
+             * Review Answered
+             * @description The current review (``review_at``) has an answer.
+             */
+            review_answered: boolean;
+            /**
+             * Review At
+             * @description ``parameters.review_at``; none with an end time, unless a close left it for a person.
+             */
+            review_at?: string | null;
+            /**
+             * Review Due
+             * @description ``approval_service.review_due``: Needs you's test, the same one.
+             */
+            review_due: boolean;
             /**
              * Run By
              * @description ``execution_result.run_by``, as a case page shows it.
@@ -30316,8 +30333,8 @@ export interface operations {
             query?: {
                 /** @description in_force: containment in force across cases, closed cases included, with no period. alone: containment carried out in the period. */
                 list?: "in_force" | "alone";
-                /** @description in_force list: those Vigil last confirmed, or those it can't tell. */
-                state?: "in_force" | "cant_tell";
+                /** @description in_force list: those Vigil last confirmed, those it can't tell, or those due for review and unanswered (either of the first two). */
+                state?: "in_force" | "cant_tell" | "due";
                 /** @description alone list: Vigil alone (the ceiling or a run's direct call), a person ran it (dev mode's local account included), or the row does not say. */
                 who?: "alone" | "person" | "unrecorded";
                 /** @description alone list: back from now, default 7 days. */
@@ -49733,8 +49750,8 @@ export interface operations {
             query?: {
                 /** @description in_force: containment in force across cases, closed cases included, with no period. alone: containment carried out in the period. */
                 list?: "in_force" | "alone";
-                /** @description in_force list: those Vigil last confirmed, or those it can't tell. */
-                state?: "in_force" | "cant_tell";
+                /** @description in_force list: those Vigil last confirmed, those it can't tell, or those due for review and unanswered (either of the first two). */
+                state?: "in_force" | "cant_tell" | "due";
                 /** @description alone list: Vigil alone (the ceiling or a run's direct call), a person ran it (dev mode's local account included), or the row does not say. */
                 who?: "alone" | "person" | "unrecorded";
                 /** @description alone list: back from now, default 7 days. */

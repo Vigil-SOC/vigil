@@ -20,8 +20,10 @@ from core.response.approval_service import (
     ActionStatus,
     _case_ids_for_action,
     _case_lookups,
+    _first_review_answer,
     _restricted_cases,
     _row_to_pending,
+    review_due,
 )
 from core.response.containment import CANT_TELL, IN_FORCE, PRACTICE
 from core.response.proposal_targets import DONE_STATE
@@ -29,10 +31,28 @@ from core.response.reversals import by_person
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as Row
 from core.storage.models import Case
+from core.time import utcnow
 
 # Who ran an act: Vigil alone (the ceiling, or a run's direct call), a person, dev
 # mode's local account (a person), or a row that does not say.
 ALONE, PERSON, LOCAL, UNRECORDED = "alone", "person", "local_account", "unrecorded"
+DUE = "due"  # in force or can't tell, with a review due and unanswered
+
+
+def _review(action, now) -> Dict[str, Any]:
+    """The review as a row shows it: its date (none with an end time, unless a close
+    left that for a person), whether the current one is answered, and the latest
+    answer given, if any."""
+    params = action.parameters or {}
+    at = params.get("review_at")
+    answers = params.get("review_answers") or []
+    due = review_due(action, now)
+    return {
+        "review_at": at if at and (not params.get("until") or due) else None,
+        "review_due": due,
+        "review_answered": bool(at) and _first_review_answer(params, at) is not None,
+        "review_answer": answers[-1] if answers else None,
+    }
 
 
 def _who(by: Optional[str]) -> str:
@@ -62,7 +82,8 @@ def listing(
     limit: int,
     offset: int,
 ) -> Dict[str, Any]:
-    """``which`` is ``in_force`` (``state``: in force or can't tell, no period) or
+    """``which`` is ``in_force`` (``state``: in force, can't tell or ``due``, those
+    whose review is due and unanswered, either way; no period) or
     ``alone`` (``who``: Vigil alone or a person ran it, by ``executed_at`` in
     ``start``..``end``). Rows of restricted cases are left out and counted."""
     stmt = select(Row).where(
@@ -117,13 +138,20 @@ def listing(
     # Per group: what the caller may read (listed and counted) and what is left out.
     shown: Dict[str, list] = {}
     left: Dict[str, int] = {}
+    now = utcnow()
     for a in actions:
-        g = group(a)
-        if hidden.intersection(resolved[a.action_id]):
-            left[g] = left.get(g, 0) + 1
-        else:
-            shown.setdefault(g, []).append(a)
-    kinds = (ALONE, PERSON, UNRECORDED) if which == "alone" else (IN_FORCE, CANT_TELL)
+        # Due overlaps the other groups; it is Needs you's own test.
+        groups = [group(a)]
+        if which == "in_force" and review_due(a, now):
+            groups.append(DUE)
+        for g in groups:
+            if hidden.intersection(resolved[a.action_id]):
+                left[g] = left.get(g, 0) + 1
+            else:
+                shown.setdefault(g, []).append(a)
+    kinds = (
+        (ALONE, PERSON, UNRECORDED) if which == "alone" else (IN_FORCE, CANT_TELL, DUE)
+    )
     counts = {g: len(shown.get(g, [])) for g in kinds}
     chosen = who if which == "alone" else state
     picked = shown.get(chosen, [])
@@ -153,6 +181,7 @@ def listing(
                 "words": standing["words"],
                 "confirmed_at": str(standing["at"]) if standing.get("at") else None,
                 "until": a.parameters.get("until"),
+                **_review(a, now),
                 "run_by": result.get("run_by"),
                 "by": _who(result.get("run_by")),
             }

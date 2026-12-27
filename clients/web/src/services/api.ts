@@ -181,7 +181,7 @@ export const approvalsApi = {
 
   /** Containment across cases (#7184): in force (no period), or carried out alone in a named period or two UTC dates. */
   containments: (
-    params: { list: 'in_force' | 'alone'; state?: 'in_force' | 'cant_tell'; who?: 'alone' | 'person' | 'unrecorded'; period?: '24h' | '7d' | '30d'; since?: string; until?: string; limit?: number; offset?: number },
+    params: { list: 'in_force' | 'alone'; state?: 'in_force' | 'cant_tell' | 'due'; who?: 'alone' | 'person' | 'unrecorded'; period?: '24h' | '7d' | '30d'; since?: string; until?: string; limit?: number; offset?: number },
     signal?: AbortSignal,
   ) => api.get<Schema<'ContainmentListResponse'>>('/approvals/containments', { params, signal }),
 
