@@ -21,9 +21,9 @@ from core.response.approval_service import (
     _case_ids_for_action,
     _case_lookups,
     _first_review_answer,
-    attach_answerers,
     _restricted_cases,
     _row_to_pending,
+    attach_answerers,
     review_due,
 )
 from core.response.containment import CANT_TELL, IN_FORCE, PRACTICE
