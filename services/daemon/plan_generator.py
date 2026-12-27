@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Dict, List, Optional
 
+from core.cases.case_sla_service import case_title
 from core.documents.fence import FINDING_NOTE, fenced, fenced_document
 from core.llm.security import redact_credentials
 from core.threat_intel.mitre_lookup import iter_techniques, top_technique
@@ -51,11 +52,18 @@ def _infer_title(finding: Dict[str, Any], workflow_id: str) -> str:
     if src_ips and not subject_parts:
         subject_parts.append(src_ips[0])
 
-    subject = subject_parts[0] if subject_parts else "Unknown Entity"
-
     top = top_technique(iter_techniques(finding))
+    tid = (top.get("technique_id") or top.get("id")) if top else None
+
+    # The alert's own title leads; cut it first so host and technique survive callers' [:200].
+    title = case_title(str(finding.get("title") or ""), 150)
+    if title:
+        if subject_parts:
+            title += f" on {subject_parts[0]}"
+        return f"{title} ({tid})" if tid else title
+
+    subject = subject_parts[0] if subject_parts else "Unknown Entity"
     if top:
-        tid = top.get("technique_id") or top.get("id")
         return f"Suspicious Activity on {subject} ({tid})"
 
     if desc:
