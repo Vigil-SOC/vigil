@@ -141,6 +141,7 @@ export const FIGURE_LABELS = {
   not_checked_yet: 'Sampled closes not checked yet',
   answered: 'Sampled closes answered',
   false_closes: 'False closes',
+  overruled_or_false_closes: 'Overruled, or a false close',
   draws: 'Sampled closes',
   scored: 'Closed by a person after an agent concluded',
   agreed: 'Person agreed with the agent',
@@ -193,7 +194,7 @@ export interface CaseFilters {
   // the containment views (#7184): in force opens on those confirmed, 'cant_tell' lists the rest; alone opens on Vigil's own, 'person' on those a person ran
   sub: '' | 'cant_tell' | 'person' | 'unrecorded'
   period: '24h' | '7d' | '30d' | 'dates'
-  // the two UTC dates (YYYY-MM-DD) of period 'dates'; either may be empty
+  // the two bounds of period 'dates', UTC: a date (YYYY-MM-DD) or an exact instant (ISO datetime); either may be empty
   since: string
   until: string
   limit: number

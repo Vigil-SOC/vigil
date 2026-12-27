@@ -10,12 +10,14 @@ ceiling's own, from ``agent_agreement``.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from core.auth import principals
 from core.auth.permissions import case_reader_for, may_read_case
 from core.platform.notices import notify
+from core.response.ceiling import AGREEMENT_WINDOW
 from core.storage.models import Case
 from core.storage.unit_of_work import unit_of_work
 
@@ -51,6 +53,31 @@ def _why(entry: Mapping[str, Any]) -> str:
     return f"{entry.get('reason') or 'Agreement fell below the floor'}."
 
 
+def _list_link(wid: str, entry: Mapping[str, Any], readable: dict[str, list]) -> str:
+    """The Cases list of what the lowering counted: its figure, workflow, model and
+    exact 30-day window (the end is the instant the tally was read), so the list's
+    total is the notice's number. Without a usable window, every closed case of the
+    workflow."""
+    try:
+        end = datetime.fromisoformat(entry["evidence"]["window_end"])
+    except (KeyError, TypeError, ValueError):
+        return f"/cases?workflow={quote(wid, safe='')}&state=closed"
+    figure = (
+        "overruled_or_false_closes"
+        if readable["disagreed"] and readable["false_closed"]
+        else "disagreed" if readable["disagreed"] else "false_closes"
+    )
+    query = {"figure": figure, "workflow": wid}
+    if entry.get("model"):
+        query["model"] = entry["model"]
+    query.update(
+        period="dates",
+        since=(end - AGREEMENT_WINDOW).isoformat(),
+        until=end.isoformat(),
+    )
+    return f"/cases?{urlencode(query, quote_via=quote)}"
+
+
 def _text(
     wid: str,
     entry: Mapping[str, Any],
@@ -81,7 +108,7 @@ def _text(
     if len(ids) == 1:
         link = f"/cases?case={quote(ids[0], safe='')}"
     elif ids:
-        link = f"/cases?workflow={quote(wid, safe='')}&state=closed"
+        link = _list_link(wid, entry, readable)
     else:
         link = None
     return " ".join(parts), link

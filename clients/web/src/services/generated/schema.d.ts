@@ -2714,9 +2714,10 @@ export interface paths {
          *     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
          *     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
          *     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
-         *     ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
-         *     is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
-         *     model's no-attack closes 7 days either side of it unless a window is given, ones
+         *     ``30d``) or ``since`` and ``until`` is its window, all time when none is given. A
+         *     date is a UTC day (``until`` to its end); a datetime is that exact instant.
+         *     ``same_way`` takes ``like``, an agent's close: the same workflow's and model's
+         *     no-attack closes 7 days either side of it unless a window is given, ones
          *     no person has checked first. Its rows carry ``permitted_by`` and the close.
          *     Figure lists skip the ``team`` and ``workflow`` filters.
          *     And ``alerts_from=today|24h|all`` keeps cases holding an
@@ -12278,9 +12279,10 @@ export interface paths {
          *     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
          *     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
          *     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
-         *     ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
-         *     is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
-         *     model's no-attack closes 7 days either side of it unless a window is given, ones
+         *     ``30d``) or ``since`` and ``until`` is its window, all time when none is given. A
+         *     date is a UTC day (``until`` to its end); a datetime is that exact instant.
+         *     ``same_way`` takes ``like``, an agent's close: the same workflow's and model's
+         *     no-attack closes 7 days either side of it unless a window is given, ones
          *     no person has checked first. Its rows carry ``permitted_by`` and the close.
          *     Figure lists skip the ``team`` and ``workflow`` filters.
          *     And ``alerts_from=today|24h|all`` keeps cases holding an
@@ -33291,7 +33293,7 @@ export interface operations {
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 zone?: string | null;
-                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "unattributed" | "same_way") | null;
+                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "overruled_or_false_closes" | "unattributed" | "same_way") | null;
                 model?: string | null;
                 like?: string | null;
                 period?: ("24h" | "7d" | "30d") | null;
@@ -50601,7 +50603,7 @@ export interface operations {
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 zone?: string | null;
-                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "unattributed" | "same_way") | null;
+                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "overruled_or_false_closes" | "unattributed" | "same_way") | null;
                 model?: string | null;
                 like?: string | null;
                 period?: ("24h" | "7d" | "30d") | null;
