@@ -2645,7 +2645,13 @@ export function CasePage({
   const verdict = caseVerdict(
     [...runs]
       .sort((a, b) => (b.ref.created_at ?? '').localeCompare(a.ref.created_at ?? ''))
-      .map((one) => ({ fold: one.fold, label: runLabel(one.ref, workflowNames), phase: one.phase })),
+      // The run row's word, as the Cases list reads it; the ledger's only for a finished run whose row kept none (before 0174).
+      .map((one) => ({
+        disposition: one.ref.disposition ?? (one.ref.live ? null : one.fold?.disposition ?? null),
+        fold: one.fold,
+        label: runLabel(one.ref, workflowNames),
+        phase: one.phase,
+      })),
   )
   // A case with several runs can ask where they part ways; the brief carries every run.
   const started = howStarted(runs)
