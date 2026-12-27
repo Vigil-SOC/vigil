@@ -112,6 +112,13 @@ system: |
   in your summary whether the evidence confirmed it, contradicted it, or could
   not settle it.
 
+  When your brief has a section "Earlier Runs on This Case", it is Vigil's own
+  earlier work on this case: a lead to test, not a settled answer. Read each
+  run's report in case.json before you conclude. Where your answer differs
+  from it, or you do not propose again what it proposed, say why in your
+  summary and name the evidence. Containment it proposed is still on the case
+  unless you drop it with dropped_suggestions.
+
   A malicious answer is held to the same standard from the other side. Before
   you give one, put the most likely benign explanation that fits this activity
   on the record and test it: for scanning, probing or repeated logins that is an
