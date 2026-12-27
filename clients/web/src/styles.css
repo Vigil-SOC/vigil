@@ -340,6 +340,12 @@
       color: var(--tx-3);
    }
 
+   /* the input inside drops its own outline, so the box shows keyboard focus (3:1 on --bg-2) */
+   .search:has(input:focus-visible) {
+      outline: 2px solid var(--ac);
+      outline-offset: -1px;
+   }
+
    .search svg {
       width: 15px;
       height: 15px;

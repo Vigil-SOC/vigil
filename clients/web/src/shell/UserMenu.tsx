@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { configApi } from '../services/api'
 import { refusalOf } from '../shared/decisionOffer'
 import { Icon } from '../shared/icons'
+import { useOverlayFocus } from '../shared/ui'
 import { HOME_SETUP_HREF } from '../screens/home/setupHidden'
 import { ENTITIES_CLEAR } from './landing'
 import { useColorScheme } from '../contexts/ColorSchemeContext'
@@ -82,20 +83,43 @@ export default function UserMenu({
       if (ref.current?.contains(t) || menuRef.current?.contains(t)) return
       setOpen(false)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
     document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
       document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
   }, [open, place])
+
+  const items = () => [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+  // the menu opens on its first item; Escape, or an item that closes it, returns to the avatar
+  useOverlayFocus(open, {
+    onEscape: () => setOpen(false),
+    focusIn: () => items()[0],
+    returnTo: () => avatarRef.current,
+  })
+
+  // the menu-button keys: arrows, Home and End move between items; Tab out closes it
+  const onMenuKey = (e: KeyboardEvent) => {
+    if (e.key === 'Tab') {
+      avatarRef.current?.focus() // Tab carries on from the avatar, not from the end of the page
+      setOpen(false)
+      return
+    }
+    const all = items()
+    const at = all.indexOf(document.activeElement as HTMLElement)
+    const next =
+      e.key === 'ArrowDown' ? (at + 1) % all.length
+      : e.key === 'ArrowUp' ? (at - 1 + all.length) % all.length
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? all.length - 1
+      : -1
+    if (next < 0) return
+    e.preventDefault()
+    all[next]?.focus()
+  }
 
   if (!user) return null
 
@@ -176,6 +200,7 @@ export default function UserMenu({
         className="user-pop"
         role="menu"
         aria-label="Account"
+        onKeyDown={onMenuKey}
         style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 80 }}
       >
         <div className="user-pop-head">
@@ -275,7 +300,11 @@ export default function UserMenu({
       <button
         ref={avatarRef}
         className={`vg-avatar${open ? ' active' : ''}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          // placed now, so the menu and its first item are there when focus moves in
+          if (!open) place()
+          setOpen((o) => !o)
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Account menu"

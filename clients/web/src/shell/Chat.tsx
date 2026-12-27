@@ -1557,6 +1557,8 @@ function ChatPanel({
       role="dialog"
       aria-label="Ask Vigil"
       aria-hidden={!open}
+      // off screen when closed: inert keeps its buttons out of the Tab order
+      inert={!open}
       onKeyDown={onPanelKeyDown}
     >
       {size?.resizable && open && (

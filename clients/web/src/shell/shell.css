@@ -1612,6 +1612,7 @@
   background: var(--bg);
   box-shadow: -16px 0 40px var(--shadow);
 }
+.vg-case-drawer:focus { outline: none; } /* focused on open as the dialog itself, like .modal */
 
 /* Right-hand drawers (skill, agent) */
 .vg-side-scrim {

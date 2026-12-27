@@ -78,7 +78,7 @@ import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
 import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
-import { EmptyState } from '../../shared/ui'
+import { EmptyState, useOverlayFocus } from '../../shared/ui'
 import { errorText } from '../../shared/errorText'
 import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
@@ -1623,19 +1623,12 @@ function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit?: () => void; onMerge?
     const onDoc = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault() // the drawer's own Escape handler skips handled keys
-      setOpen(false)
-    }
     // capture: the drawer stops mousedown from bubbling to the document
     document.addEventListener('mousedown', onDoc, true)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDoc, true)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDoc, true)
   }, [open])
+  // a layer above the drawer, so Escape closes only the menu; focus goes back to ⋯
+  useOverlayFocus(open, { onEscape: () => setOpen(false), returnTo: () => triggerRef.current })
 
   const pick = (fn: () => void) => () => {
     setOpen(false)

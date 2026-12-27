@@ -46,6 +46,87 @@ function isTopEscapeLayer(layer: symbol) {
   return escapeLayers[escapeLayers.length - 1] === layer
 }
 
+/** One overlay's keyboard focus (Popup, the case drawer, menus): joins the Escape stack, so only the
+    top layer takes Escape; focuses into it on open; and when it closes with focus lost to <body>, puts
+    focus back on its opener — found again by data-focus-key if a re-render replaced it, else the nearest
+    focusable ancestor still on the page. */
+export function useOverlayFocus(
+  open: boolean,
+  opts: {
+    /** Escape while this is the top layer; return false to leave the key alone */
+    onEscape?: (e: KeyboardEvent) => boolean | void
+    /** where focus goes on open */
+    focusIn?: () => HTMLElement | null | undefined
+    /** while open, focus dropped to <body> (its control unmounted) goes back here */
+    keepIn?: () => HTMLElement | null | undefined
+    /** the element to return to on close; defaults to what had focus on open */
+    returnTo?: () => HTMLElement | null | undefined
+    /** listen on window, after the document's own Escape handlers, and skip keys they handled */
+    late?: boolean
+  },
+) {
+  const optsRef = useRef(opts)
+  optsRef.current = opts
+  const layerRef = useRef(Symbol('overlay'))
+  // read at render: by the effect, a child's autoFocus (or StrictMode's first run) has moved focus in
+  const openedFrom = useMemo(() => (open ? document.activeElement : null), [open])
+  // resolved once per opening: StrictMode's second run finds focus already moved in
+  const resolved = useRef<{ from: Element | null; opener: HTMLElement | null } | null>(null)
+  if (!open) resolved.current = null
+
+  useEffect(() => {
+    if (!open) return
+    const layer = layerRef.current
+    addEscapeLayer(layer)
+    // opened from a dialog that just closed (Run → History): whatever that dialog handed focus back to
+    if (resolved.current?.from !== openedFrom) {
+      const now = document.activeElement
+      const from = openedFrom?.isConnected ? openedFrom : optsRef.current.keepIn?.()?.contains(now) ? null : now
+      resolved.current = { from: openedFrom, opener: from instanceof HTMLElement && from !== document.body ? from : null }
+    }
+    const opener = resolved.current.opener
+    const key = opener?.closest<HTMLElement>('[data-focus-key]')?.dataset.focusKey
+    const ancestors: HTMLElement[] = []
+    for (let el = opener?.parentElement; el; el = el.parentElement) ancestors.push(el)
+    const lost = () => !document.activeElement || document.activeElement === document.body
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !isTopEscapeLayer(layer) || !optsRef.current.onEscape) return
+      if (optsRef.current.late && e.defaultPrevented) return
+      if (optsRef.current.onEscape(e) === false) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+    // a control removed while it had focus leaves focus on <body>; put it back in the overlay
+    const home = optsRef.current.keepIn?.()
+    let inside = true
+    // a click on something unfocusable outside leaves focus on <body> without a focusin
+    const onFocusIn = (e: Event) => { inside = !!home?.contains(e.target as Node) }
+    const watch = home ? new MutationObserver(() => { if (inside && lost()) home.focus() }) : null
+    if (home) watch?.observe(home, { childList: true, subtree: true })
+    const keys: Window | Document = optsRef.current.late ? window : document
+    keys.addEventListener('keydown', onKey as EventListener)
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('mousedown', onFocusIn, true)
+    // a child that focused itself on mount (autoFocus) keeps it
+    if (!home?.contains(document.activeElement)) optsRef.current.focusIn?.()?.focus()
+    return () => {
+      keys.removeEventListener('keydown', onKey as EventListener)
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('mousedown', onFocusIn, true)
+      watch?.disconnect()
+      removeEscapeLayer(layer)
+      // focus moved on by itself (a click elsewhere, Tab out): leave it there
+      if (!lost()) return
+      const target =
+        optsRef.current.returnTo?.() ??
+        (opener?.isConnected ? opener : null) ??
+        (key ? document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`) : null) ??
+        ancestors.find((el) => el.isConnected && (el.tabIndex >= 0 || el.hasAttribute('tabindex')))
+      target?.focus()
+    }
+  }, [open, openedFrom])
+}
+
 /** keeps non-button elements given role="button"/"switch" keyboard-operable */
 export function activateOnKey(fn: () => void) {
   return (e: ReactKeyboardEvent) => {
@@ -132,34 +213,13 @@ export function Popup({
   centered?: boolean
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
-  const escapeLayerRef = useRef(Symbol('popup'))
   const titleId = useId()
-  // onClose is usually a fresh inline arrow each render; depending on it would
-  // re-run the focus effect on every keystroke and steal focus back to the panel,
-  // so inputs inside the modal would accept only one character.
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = dismissible ? onClose : () => {}
-
-  useEffect(() => {
-    if (!open) return
-    const escapeLayer = escapeLayerRef.current
-    addEscapeLayer(escapeLayer)
-    const opener = document.activeElement as HTMLElement | null
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isTopEscapeLayer(escapeLayer)) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        onCloseRef.current()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    panelRef.current?.focus()
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      removeEscapeLayer(escapeLayer)
-      opener?.focus?.()
-    }
-  }, [open])
+  useOverlayFocus(open, {
+    onEscape: () => { if (dismissible) onClose() },
+    focusIn: () => panelRef.current,
+    // the control that had focus can unmount while the dialog stays (Run window → Started)
+    keepIn: () => panelRef.current,
+  })
 
   if (!open) return null
   return (
@@ -210,6 +270,7 @@ export function FilterButton({
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -219,21 +280,16 @@ export function FilterButton({
       if (t.closest?.('.field-menu')) return
       if (ref.current && !ref.current.contains(t)) setOpen(false)
     }
-    const onKey = (e: KeyboardEvent) => {
-      // Escape closes an open Select menu first
-      if (e.key === 'Escape' && !document.querySelector('.field-menu')) setOpen(false)
-    }
     document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDoc)
   }, [open])
+  // an open Select inside is a layer above, so Escape closes its menu first
+  useOverlayFocus(open, { onEscape: () => setOpen(false), returnTo: () => triggerRef.current })
 
   return (
     <div className="drop" ref={ref}>
       <button
+        ref={triggerRef}
         type="button"
         className={`btn ghost${activeCount > 0 ? ' has-filters' : ''}`}
         aria-haspopup="dialog"

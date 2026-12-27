@@ -847,7 +847,7 @@ function InsiderLeadsPanel() {
   )
 }
 
-const INPUT_CLS = 'w-full bg-bg border border-line rounded-[7px] px-2.5 py-2 text-[13px] text-tx outline-hidden focus:border-accent-line'
+const INPUT_CLS = 'w-full bg-bg border border-line rounded-[7px] px-2.5 py-2 text-[13px] text-tx outline-none focus:border-accent-line focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-1'
 
 function Field({ label, value, onChange, placeholder, textarea, mono, hint, rows = 3 }: {
   label: string

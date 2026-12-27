@@ -946,6 +946,7 @@ function CasesTable({
                   <div
                     key={c.id}
                     role="row"
+                    data-focus-key={`case-row:${c.id}`}
                     className={`cg-row cg-case${c.needsYou ? ' needs' : ''}`}
                     tabIndex={0}
                     onClick={() => onSelect(c.id)}
