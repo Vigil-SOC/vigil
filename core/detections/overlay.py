@@ -358,8 +358,8 @@ def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
 
 
 def splunk_refusal(text: str) -> Optional[str]:
-    """Why a Splunk copy's ``search`` is refused against Splunk's macro
-    definitions, or None when it has no macro call or Splunk can't be read.
+    """Why a Splunk copy's ``search`` is refused against its Splunk instance's
+    macro definitions, or None when it has no macro call or Splunk can't be read.
     Called before locks because reading macros may make a Splunk HTTP call."""
     if not text or not text.strip():
         return None
@@ -370,6 +370,8 @@ def splunk_refusal(text: str) -> Optional[str]:
     if not isinstance(query, str) or "`" not in query:
         return None
     instance = rollout.splunk_instance(doc)  # its macros are that Splunk's
+    if "instance" in doc and instance is None:
+        return None
     config = rollout._splunk_config(instance)
     if config is None:
         return None
