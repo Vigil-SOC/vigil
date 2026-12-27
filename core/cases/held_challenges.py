@@ -6,6 +6,10 @@ nothing on that case: the call waits under ``HELD_KEY`` on the run's
 the run completed malicious and its review upheld it, and drops them on any
 other ending. An agent's conclusion the autonomy setting lets this run close
 is corrected in one ``case.close`` entry; anything else is put in question.
+
+A call on another open case whose conclusion is an agent's (``kind`` open,
+#7513) is decided when the run completed and its answer stands (upheld, or
+nothing to review): it lands there as ``open_disagreements``' activity.
 """
 
 import logging
@@ -13,18 +17,11 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import text
 
-from core.cases.agent_closure import (
-    CLOSE_ACTION,
-    CLOSED_AS_MODEL,
-    activity_actor,
-    service_session,
-)
-from core.cases.case_trail import DISAGREEMENT_ACTIVITY
+from core.cases.agent_closure import CLOSE_ACTION, CLOSED_AS_MODEL, service_session
 from core.cases.closure import (
     CHANNEL_AGENT,
     ChallengeRefused,
     ClosureCategory,
-    open_challenge,
     person_concluded,
 )
 from core.storage.models import Case, CaseClosureInfo, WorkflowRun
@@ -74,7 +71,7 @@ def _take(session, run_id: str, case_id: Optional[str] = None) -> None:
 
 
 def drop(run_id: str) -> None:
-    """Any ending but an upheld attack: the held calls go, nothing is written."""
+    """Whatever the ending left undecided goes; nothing is written on those cases."""
     with service_session() as session:
         _take(session, run_id)
 
@@ -112,21 +109,26 @@ def _note_dropped(run_id: str, case_id: str, reason: str) -> None:
 
 
 def decide(run_id: str, from_case: str) -> None:
-    """An upheld attack verdict: correct or question each held closed-case call."""
+    """An upheld attack verdict: correct or question each held call's closed case."""
     for call in held(run_id):
-        if call.get("kind", "closed") != "open":
+        if call.get("kind", "closed") == "closed":
             _decide(run_id, from_case, call)
 
 
 def decide_open(run_id: str, from_case: str) -> None:
-    """A standing answer: record held disagreements on other open cases (#7513)."""
+    """An answer that stands: each held call on an open case lands there as
+    evidence (#7513)."""
     for call in held(run_id):
         if call.get("kind") == "open":
-            _decide_open(run_id, from_case, call)
+            _disagree(run_id, from_case, call)
 
 
-def _decide_open(run_id: str, from_case: str, call: Dict[str, Any]) -> bool:
-    """Record one held open-case disagreement; False when dropped."""
+def _disagree(run_id: str, from_case: str, call: Dict[str, Any]) -> bool:
+    """One ``agent_run_disagreement`` on the case, read again under its lock;
+    dropped when it was closed, or a person's conclusion or a challenge now
+    stands there. The case's own fields are never written."""
+    from core.cases import open_disagreements
+    from core.cases.closure import open_challenge
     from core.storage.service import OPEN, append_to_case, case_for_write
 
     case_id = call["case_id"]
@@ -134,58 +136,25 @@ def _decide_open(run_id: str, from_case: str, call: Dict[str, Any]) -> bool:
     with service_session() as session:
         case = case_for_write(session, case_id, write=OPEN)
         closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
-        if not from_case:
-            dropped = "the run has no case"
-        elif not isinstance(case, Case):
+        if not isinstance(case, Case):
             dropped = "the case is gone"
         elif case.status == "closed":
             dropped = "the case was closed since the call"
-        elif person_concluded(session, closure) or open_challenge(closure) is not None:
-            dropped = "a person's conclusion or challenge now stands on the case"
+        elif person_concluded(session, closure) or open_challenge(closure):
+            dropped = "a person's conclusion or a challenge stands on it now"
         else:
-            already = any(
-                isinstance(a, dict)
-                and a.get("activity_type") == DISAGREEMENT_ACTIVITY
-                and isinstance(a.get("details"), dict)
-                and a["details"].get("from_case") == from_case
-                and a["details"].get("run_id") == run_id
-                for a in case.activities or []
+            # Once per run: a retried delivery finds it there already.
+            append_to_case(
+                session,
+                case_id,
+                {"activities": open_disagreements.entry(from_case, run_id, call)},
+                once=True,
+                write=OPEN,
             )
-            if not already:
-                now = utcnow().isoformat() + "Z"
-                conclusion = str(call.get("conclusion") or "")
-                what = conclusion.replace("_", " ") or "otherwise"
-                evidence = str(call.get("evidence") or "")
-                finding_ids = list(call.get("finding_ids") or [])
-                cites = (
-                    f" (cites {len(finding_ids)} alert"
-                    f"{'' if len(finding_ids) == 1 else 's'})"
-                    if finding_ids
-                    else ""
-                )
-                entry = {
-                    "timestamp": now,
-                    "activity_type": DISAGREEMENT_ACTIVITY,
-                    "description": (
-                        f"Run {run_id} on {from_case} disagreed: "
-                        f"would conclude {what}{cites}. {evidence}"
-                    ).strip(),
-                    "details": {
-                        "from_case": from_case,
-                        "run_id": run_id,
-                        "conclusion": conclusion,
-                        "evidence": evidence,
-                        "finding_ids": finding_ids,
-                        "at": call.get("at") or now,
-                    },
-                    **activity_actor(session=session),
-                }
-                append_to_case(session, case_id, {"activities": entry}, write=OPEN)
         _take(session, run_id, case_id)
     if dropped:
         _note_dropped(run_id, case_id, dropped)
-        return False
-    return True
+    return dropped is None
 
 
 def _decide(run_id: str, from_case: str, call: Dict[str, Any]) -> Optional[str]:
@@ -266,17 +235,17 @@ def held_call(
     conclusion: str,
     evidence: str,
     finding_ids: List[str],
-    standing: Optional[str] = None,
-    *,
+    standing: Optional[str],
     kind: str = "closed",
 ) -> Dict[str, Any]:
-    """What the tool keeps on the run's row."""
+    """What the tool keeps on the run's row; ``kind`` open is a disagreement
+    with an open case's agent conclusion (#7513)."""
     return {
         "case_id": case_id,
+        "kind": kind,
         "conclusion": conclusion,
         "evidence": evidence,
         "finding_ids": finding_ids,
         "standing": standing,
-        "kind": kind,
         "at": utcnow().isoformat() + "Z",
     }

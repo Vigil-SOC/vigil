@@ -2313,7 +2313,7 @@
           "disagreements": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/CaseDisagreementView"
+              "$ref": "#/components/schemas/CaseDisagreement"
             },
             "title": "Disagreements",
             "type": "array"
@@ -2568,8 +2568,8 @@
         "title": "CaseDetailResponse",
         "type": "object"
       },
-      "CaseDisagreementView": {
-        "description": "Another open case's run disagreeing with this case's agent conclusion (#7513).\n\nEvidence to test, never a decision. When the reader cannot open the raising\ncase (or it was deleted), ``from_case_hidden`` is True and all details are omitted.",
+      "CaseDisagreement": {
+        "description": "A run on another case found this case's agent conclusion wrong (#7513):\nevidence for the next run to test, never a decision. A case the reader may\nnot open is ``from_case_hidden`` and nothing else.",
         "properties": {
           "at": {
             "anyOf": [
@@ -2634,7 +2634,7 @@
             "title": "Run Id"
           }
         },
-        "title": "CaseDisagreementView",
+        "title": "CaseDisagreement",
         "type": "object"
       },
       "CaseEvidenceListResponse": {
@@ -3814,6 +3814,21 @@
             },
             "title": "Cases",
             "type": "array"
+          },
+          "exact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseQueueItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exact_in_list": {
+            "default": false,
+            "title": "Exact In List",
+            "type": "boolean"
           },
           "figure": {
             "anyOf": [

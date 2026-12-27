@@ -47,6 +47,7 @@ from core.cases import (
     elastic_alert_sync,
     jira_readback,
     merge_refusal,
+    open_disagreements,
     opencti_send,
 )
 from core.cases.agent_closure import title_edited_activity
@@ -108,10 +109,6 @@ from core.cases.figure_lists import (
     figure_list,
 )
 from core.cases.linked_entities import finding_entities
-from core.cases.open_disagreements import (
-    disagreement_views,
-    redact_disagreement_activities,
-)
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
 from core.detections.inventory import catalog
@@ -510,6 +507,8 @@ def _empty_queue(limit: int, offset: int) -> dict:
         "limit": limit,
         "offset": offset,
         "has_more": False,
+        "exact": None,
+        "exact_in_list": False,
         "strip": {
             "by_state": {},
             "sla_at_risk": 0,
@@ -560,12 +559,13 @@ def _queue_cases(
     needs_you_detail: dict,
     **filters,
 ):
-    """The list's rows for one ``repo.queue`` read: ``(cases, rows, total, hidden)``.
+    """The list's rows for one ``repo.queue`` read:
+    ``(cases, rows, total, hidden, exact_listed)``.
 
     The one place a row is built (the list and the wide search both call it): the
     queue item, its owner state and handoff, and its runs (#7436).
     """
-    rows, total, hidden = repo.queue(
+    rows, total, hidden, exact_listed = repo.queue(
         now=now,
         needs_you_ids=needs_you_ids,
         practice_sql=practice_case_sql("cases.case_id"),
@@ -590,7 +590,7 @@ def _queue_cases(
     with_handoff(session, cases, now)
     # Each row's runs and their words, for the row's verdict (#7436).
     case_records_service.with_runs(session, cases)
-    return cases, rows, total, hidden
+    return cases, rows, total, hidden, exact_listed
 
 
 # Case routes a hidden-identity reader reaches are @covered(hides=True): the reply
@@ -754,12 +754,15 @@ def get_cases(
                 )
             except FigureError as exc:
                 raise HTTPException(status_code=exc.status, detail=exc.message)
-        cases, rows, total, hidden = _queue_cases(
+        # A case id typed in the box, if the reader may read that case.
+        exact_id = None if listed else repo.readable_case_id(query)
+        cases, rows, total, hidden, exact_listed = _queue_cases(
             session,
             repo,
             now,
             needs_you_ids,
             needs_you_detail,
+            exact_case_id=exact_id,
             limit=limit,
             offset=offset,
             query_text=_blank(query),
@@ -791,12 +794,32 @@ def get_cases(
             team_ids=team_ids,
             run_closed=closure_is(KIND_RUN),
         )
+        # The named case's row: the page's first row when the filters keep it
+        # (page 1), else its own read, closed or open, outside the filters.
+        exact = None
+        if exact_id and exact_listed and offset == 0:
+            exact = cases[0]
+        elif exact_id:
+            exact = _queue_cases(
+                session,
+                repo,
+                now,
+                needs_you_ids,
+                needs_you_detail,
+                listed_ids=[exact_id],
+                limit=1,
+                offset=0,
+            )[0][0]
         if listed:
             found = close_details(session, [c["case_id"] for c in cases])
             for c in cases:
                 c.update(found.get(c["case_id"], {}))
-    _know_cases(request, [c["case_id"] for c in cases])
+    _know_cases(
+        request, [c["case_id"] for c in cases] + ([exact["case_id"]] if exact else [])
+    )
     return {
+        "exact": exact,
+        "exact_in_list": exact_listed,
         "figure": listed
         and {
             "figure": figure,
@@ -953,7 +976,7 @@ def _load_case(case_id: str) -> Optional[dict]:
 
 def _for(user: User, case: Optional[dict], session=None) -> Optional[dict]:
     """``case`` as ``user`` may read it: a run's report is run content."""
-    return case_for_reader(case, reads_run_content(user.user_id, session), session)
+    return case_for_reader(case, reads_run_content(user.user_id, session))
 
 
 @router.get("/{case_id}", response_model=CaseDetailResponse)
@@ -986,7 +1009,10 @@ def get_case(
     if session is None and not data_service.is_demo_mode():
         raise HTTPException(status_code=503, detail="Database not initialized")
     # Copy: a demo-mode case is the stored dict, and this read must not write it.
-    case = dict(loaded)
+    # Another case's disagreement shows only that it disagrees to a reader who
+    # may not open that case (#7513).
+    case = open_disagreements.for_caller(session, dict(loaded))
+    case["disagreements"] = open_disagreements.views(case.get("activities"))
     if session is None:
         investigations, closure, runs, steps, facts = [], None, [], {}, {}
         found = None
@@ -1061,8 +1087,6 @@ def get_case(
     else:
         case["recheck"] = None
         case["reviewers_differ"] = False
-    case["disagreements"] = disagreement_views(session, case.get("activities"))
-    case["activities"] = redact_disagreement_activities(session, case.get("activities"))
     return _for(current_user, case, session)
 
 

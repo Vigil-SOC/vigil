@@ -27,7 +27,7 @@ from core.auth.permissions import (
     missing_permission,
     permission_gate,
 )
-from core.cases import case_journal_service, case_records_service
+from core.cases import case_journal_service, case_records_service, open_disagreements
 from core.cases.assignee import (
     require_current_owner,
     resolve_assignee,
@@ -43,7 +43,6 @@ from core.cases.case_notification_service import WATCHER_NOTIFICATION_TYPES
 from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
-from core.cases.open_disagreements import redact_disagreement_activities
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
 from core.exceptions import CaseBusy, CaseClosed, NotFoundError
@@ -842,6 +841,8 @@ async def get_case_record(
     case = data_service.get_case(case_id)
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
+    # Before the merge reads an activity's words (#7513).
+    case = open_disagreements.for_caller(session, case)
 
     found = case_records_service.case_runs(session, case_id)
     investigations, case_runs = found.investigations, found.runs
@@ -884,7 +885,7 @@ async def get_case_record(
         "rows": merge_record(
             runs,
             audits,
-            redact_disagreement_activities(session, case.get("activities") or []),
+            case.get("activities") or [],
             unread,
             case_id=case_id,
             trail=entries,

@@ -627,12 +627,13 @@ def _deliver(
             )
             # The run's held challenges to other, closed cases are decided (#7170).
             step("held_challenges", held_challenges.decide, run_id, origin)
-        # Held disagreements with other open cases land once this run's answer stands (#7513).
+        # An answer that stands: its disagreements with other open cases land
+        # there as evidence (#7513). A held or unread one leaves them to drop.
         if update.outcome == "completed" and review_of_run_id(run_id) in (
             "upheld",
             "none",
         ):
-            step("held_open_challenges", held_challenges.decide_open, run_id, origin)
+            step("held_disagreements", held_challenges.decide_open, run_id, origin)
         # A lesser alarm, or a proven hypothesis, tells its case's owner or team once.
         if update.outcome == "completed":
             step("need", _tell_need, origin, run_id)
@@ -666,7 +667,7 @@ def _deliver(
     # so re-sending them here is a safety net rather than a second of either.
     # Any other ending drops them, writing nothing on those cases (#7170). Kept
     # for a retry when the case was unread or a decision failed.
-    if not {"case", "held_challenges", "held_open_challenges"} & set(failed):
+    if not {"case", "held_challenges", "held_disagreements"} & set(failed):
         step("held_dropped", held_challenges.drop, run_id)
     step("trail", note_terminal, run_id, update.outcome, update.summary or "")
 

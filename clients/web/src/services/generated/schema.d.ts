@@ -15799,7 +15799,7 @@ export interface components {
              * Disagreements
              * @default []
              */
-            disagreements: components["schemas"]["CaseDisagreementView"][];
+            disagreements: components["schemas"]["CaseDisagreement"][];
             /** Finding Ids */
             finding_ids?: string[];
             handoff?: components["schemas"]["CaseHandoffView"] | null;
@@ -15892,13 +15892,12 @@ export interface components {
             updated_at?: string | null;
         };
         /**
-         * CaseDisagreementView
-         * @description Another open case's run disagreeing with this case's agent conclusion (#7513).
-         *
-         *     Evidence to test, never a decision. When the reader cannot open the raising
-         *     case (or it was deleted), ``from_case_hidden`` is True and all details are omitted.
+         * CaseDisagreement
+         * @description A run on another case found this case's agent conclusion wrong (#7513):
+         *     evidence for the next run to test, never a decision. A case the reader may
+         *     not open is ``from_case_hidden`` and nothing else.
          */
-        CaseDisagreementView: {
+        CaseDisagreement: {
             /** At */
             at?: string | null;
             /** Conclusion */
@@ -16356,6 +16355,12 @@ export interface components {
         CaseListResponse: {
             /** Cases */
             cases: components["schemas"]["CaseQueueItem"][];
+            exact?: components["schemas"]["CaseQueueItem"] | null;
+            /**
+             * Exact In List
+             * @default false
+             */
+            exact_in_list: boolean;
             figure?: components["schemas"]["CaseFigureInfo"] | null;
             /** Has More */
             has_more: boolean;

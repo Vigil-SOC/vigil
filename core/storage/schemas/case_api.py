@@ -231,22 +231,6 @@ class CarriedChallenge(BaseModel):
     followup: Optional[ChallengeFollowupView] = None
 
 
-class CaseDisagreementView(BaseModel):
-    """Another open case's run disagreeing with this case's agent conclusion (#7513).
-
-    Evidence to test, never a decision. When the reader cannot open the raising
-    case (or it was deleted), ``from_case_hidden`` is True and all details are omitted.
-    """
-
-    from_case: Optional[str] = None
-    from_case_hidden: bool = False
-    run_id: Optional[str] = None
-    conclusion: Optional[str] = None
-    evidence: str = ""
-    finding_ids: List[str] = []
-    at: Optional[str] = None
-
-
 class ChallengeAnswerResponse(BaseModel):
     success: bool
     answer: ChallengeAnswerView
@@ -508,6 +492,10 @@ class CaseListResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    # The case the box text names as an id the caller may read, in any state or
+    # team, and whether the current filters already list it. Not part of ``total``.
+    exact: Optional[CaseQueueItem] = None
+    exact_in_list: bool = False
     # Restricted cases the caller may not read, never filtered (#4356).
     restricted_not_counted: int = 0
     strip: CaseQueueStrip
@@ -743,6 +731,20 @@ class CaseCloseKeepOpenResponse(BaseModel):
     run_ids: list[str]
 
 
+class CaseDisagreement(BaseModel):
+    """A run on another case found this case's agent conclusion wrong (#7513):
+    evidence for the next run to test, never a decision. A case the reader may
+    not open is ``from_case_hidden`` and nothing else."""
+
+    at: Optional[str] = None
+    conclusion: Optional[str] = None
+    evidence: str = ""
+    finding_ids: list[str] = []
+    from_case: Optional[str] = None
+    run_id: Optional[str] = None
+    from_case_hidden: bool = False
+
+
 class CaseDetailResponse(CaseSchema):
     """``GET /cases/{id}`` — the case, its combined state, and the runs on it."""
 
@@ -767,10 +769,10 @@ class CaseDetailResponse(CaseSchema):
     alarm: Optional[CaseAlarmView] = None
     # Open challenges on cases merged into this one, each answered there (#7006).
     carried_challenges: List[CarriedChallenge] = []
-    # Cross-case disagreements on this open case's agent conclusion (#7513).
-    disagreements: List[CaseDisagreementView] = []
     # The conclusions merges brought to this case, newest first (#7168).
     merged_conclusions: List[MergedConclusion] = []
+    # Runs on other cases that disagree with its agent conclusion, newest first (#7513).
+    disagreements: List[CaseDisagreement] = []
     # The case's Jira issues; empty when it has none.
     jira: list[CaseJiraTicket] = []
     opencti: CaseOpenCTI = CaseOpenCTI()

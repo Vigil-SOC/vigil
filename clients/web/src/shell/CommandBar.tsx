@@ -35,11 +35,21 @@ import {
   type HuntAttachment,
   type PaletteRow,
   type RefLookup,
-  type SearchHits,
+  type TextSearch,
   useAgentCommands,
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
+
+interface SearchRound {
+  query: string
+  hidden: boolean
+  controller: AbortController
+  timer: ReturnType<typeof setTimeout> | null
+  started: boolean
+  live: boolean
+  start: () => void
+}
 
 // A disabled button gets no hover, so the tooltip sits on a wrapper.
 function LaterTip({ later, children }: { later: boolean; children: ReactNode }) {
@@ -87,8 +97,18 @@ export default function CommandBar({
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState<number | null>(null)
   const [recents, setRecents] = useState<string[]>([])
-  const [hits, setHits] = useState<SearchHits | null>(null)
+  const [search, setSearch] = useState<TextSearch | null>(null)
   const [answer, setAnswer] = useState<RefLookup | null>(null)
+  const searchRoundRef = useRef<SearchRound | null>(null)
+  const pendingEnterRef = useRef<string | null>(null)
+  const latestRef = useRef({
+    query,
+    recents,
+    boards,
+    can,
+    hidden,
+    choose: (() => {}) as (row: PaletteRow) => void,
+  })
   const jira = useJiraReadiness()
   // Read again as the bar opens and closes, so a command saved since shows up.
   useAgentCommands(open)
@@ -121,45 +141,127 @@ export default function CommandBar({
   useEffect(() => {
     if (!fill || fill.seq === seenFill.current) return // a remount must not replay an old fill
     seenFill.current = fill.seq
+    pendingEnterRef.current = null
     setQuery(fill.text)
-    setHits(null)
+    setSearch(null)
     setActive(null)
     setOpen(true)
+    // Restart immediately when fill repeats the current open plain-text query, since the search effect won't re-run.
+    const nextLine = parseLine(fill.text, latestRef.current.can)
+    const nextPlain = !nextLine && fill.text.trim() ? fill.text.trim() : null
+    if (open && nextPlain && nextPlain === plainQuery && !searchRoundRef.current?.live) {
+      startPlainSearch(nextPlain, 150)
+    }
     inputRef.current?.focus()
   }, [fill?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return
     const onDoc = (event: MouseEvent) => {
-      if (!slotRef.current?.contains(event.target as Node)) setOpen(false)
+      if (!slotRef.current?.contains(event.target as Node)) {
+        pendingEnterRef.current = null
+        setOpen(false)
+      }
     }
     document.addEventListener('mousedown', onDoc)
     return () => document.removeEventListener('mousedown', onDoc)
   }, [open])
 
-  useEffect(() => {
-    const q = query.trim()
-    if (!open || !q || q.startsWith('/')) {
-      setHits(null)
+  const cancelPlainSearch = useCallback(() => {
+    pendingEnterRef.current = null
+    const current = searchRoundRef.current
+    if (!current) return
+    current.live = false
+    if (current.timer !== null) clearTimeout(current.timer)
+    current.controller.abort()
+    searchRoundRef.current = null
+  }, [])
+
+  const startPlainSearch = useCallback((q: string, delayMs: number) => {
+    // Supersede any older round without clearing pendingEnterRef: flushPlainSearch may have just set it.
+    const previous = searchRoundRef.current
+    if (previous) {
+      previous.live = false
+      if (previous.timer !== null) clearTimeout(previous.timer)
+      previous.controller.abort()
+      searchRoundRef.current = null
+    }
+    const { hidden: isHidden } = latestRef.current
+    const controller = new AbortController()
+    const round: SearchRound = {
+      query: q,
+      hidden: isHidden,
+      controller,
+      timer: null,
+      started: false,
+      live: true,
+      start: () => {
+        if (!round.live || round.started) return
+        round.started = true
+        round.timer = null
+        const settle = (result: TextSearch) => {
+          if (!round.live) return
+          round.live = false
+          if (searchRoundRef.current === round) searchRoundRef.current = null
+          setSearch(result)
+          if (pendingEnterRef.current === q) {
+            pendingEnterRef.current = null
+            const latest = latestRef.current
+            if (latest.query.trim() !== q) return
+            const first = buildRows(latest.query, result.hits, latest.recents, latest.boards, latest.can)
+              .find((row) => !row.disabled && !row.echo)
+            if (first) latest.choose(first)
+            return
+          }
+          setActive(null)
+        }
+        const request = isHidden
+          ? exactHits(q, latestRef.current.can, controller.signal)
+          : searchApi.query(q, controller.signal).then((res) => res.data)
+        void request.then(
+          (found) => settle({ query: q, failed: false, hits: found }),
+          () => settle({ query: q, failed: true, hits: null }),
+        )
+      },
+    }
+    searchRoundRef.current = round
+    if (delayMs > 0) round.timer = setTimeout(round.start, delayMs)
+    else round.start()
+  }, [])
+
+  const flushPlainSearch = useCallback((q: string) => {
+    const current = searchRoundRef.current
+    if (current?.live && current.query === q && current.hidden === latestRef.current.hidden) {
+      if (!current.started) {
+        if (current.timer !== null) clearTimeout(current.timer)
+        current.start()
+      }
       return
     }
-    let live = true
-    const round = new AbortController()
-    const timer = setTimeout(() => {
-      void (hidden ? exactHits(q, can, round.signal) : searchApi.query(q, round.signal).then((res) => res.data)).then((found) => {
-        if (!live) return
-        setHits(found)
-        setActive(null)
-      }).catch(() => {})
-    }, 150)
-    return () => {
-      live = false
-      round.abort()
-      clearTimeout(timer)
-    }
-  }, [open, query, hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- can is read when the round starts
+    startPlainSearch(q, 0)
+  }, [startPlainSearch])
 
   const line = parseLine(query, can)
+  const plainQuery = !line && query.trim() ? query.trim() : null
+  const settledSearch = plainQuery && search?.query === plainQuery ? search : null
+  const searchingText = Boolean(plainQuery) && !settledSearch
+  const shownHits = settledSearch?.hits ?? null
+
+  useEffect(() => {
+    if (!open || !plainQuery) {
+      cancelPlainSearch()
+      setSearch(null)
+      return
+    }
+    const current = searchRoundRef.current
+    if (current?.live && current.query === plainQuery && current.hidden === hidden) return
+    pendingEnterRef.current = null
+    setSearch(null)
+    startPlainSearch(plainQuery, 150)
+  }, [open, plainQuery, hidden, cancelPlainSearch, startPlainSearch])
+
+  useEffect(() => cancelPlainSearch, [cancelPlainSearch])
+
   const commandLine = line?.kind === 'command' ? line : null
   const want = lookupWanted(line)
   const wantKind = want?.kind
@@ -192,8 +294,8 @@ export default function CommandBar({
   const env = { openCaseId, jira, attachment, can }
   const binding = commandLine ? bindLine(commandLine, lookup, env) : null
   const argRows = commandLine && binding ? argumentRows(commandLine, binding, shownAnswer) : []
-  const rows = [...buildRows(query, hits, recents, boards, can), ...argRows]
-  const view: BarView = { query, line, binding, rows, active, running, canChat }
+  const rows = [...buildRows(query, shownHits, recents, boards, can), ...argRows]
+  const view: BarView = { query, line, binding, rows, active, running, searching: searchingText, canChat }
   const highlighted = targetRow(view)
   const enterAction = keyAction('Enter', view)
   const tabAction = keyAction('Tab', view)
@@ -321,11 +423,13 @@ export default function CommandBar({
   }, [userId])
 
   const forget = useCallback((text: string) => {
+    pendingEnterRef.current = null
     if (userId) setRecents(removeRecent(userId, text))
     inputRef.current?.focus()
   }, [userId])
 
   const follow = useCallback((row: PaletteRow) => {
+    pendingEnterRef.current = null
     if (row.dest === 'Recent' && row.recent) {
       setQuery(row.recent)
       setOpen(true)
@@ -352,6 +456,7 @@ export default function CommandBar({
   }, [ask, onGo, onOpenCase, query, remember])
 
   const choose = useCallback((row: PaletteRow) => {
+    pendingEnterRef.current = null
     if (row.disabled) return
     if (row.fill !== undefined) {
       setQuery(row.fill)
@@ -362,6 +467,8 @@ export default function CommandBar({
     }
     follow(row)
   }, [follow])
+
+  latestRef.current = { query, recents, boards, can, hidden, choose }
 
   const run = async () => {
     if (binding?.state !== 'bound' || !commandLine || running) return
@@ -395,6 +502,7 @@ export default function CommandBar({
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
+      pendingEnterRef.current = null
       setOpen(true)
       setActive(moveEnabled(rows, highlighted, event.key === 'ArrowDown' ? 1 : -1))
       return
@@ -403,6 +511,13 @@ export default function CommandBar({
     const action = event.key === 'Enter' ? enterAction : tabAction
     if (action.kind === 'default') return
     event.preventDefault()
+    if (action.kind === 'search' && plainQuery) {
+      pendingEnterRef.current = plainQuery
+      setOpen(true)
+      flushPlainSearch(plainQuery)
+      return
+    }
+    pendingEnterRef.current = null
     if (action.kind === 'run') void run()
     else if (action.kind === 'row') choose(rows[action.index])
     else if (action.kind === 'ask' && ask(query.trim())) setOpen(false)
@@ -415,7 +530,7 @@ export default function CommandBar({
     else groups.push({ section: row.section, items: [{ row, index }] })
   })
   // Restricted cases the person may not read: counted, never listed, whatever matched.
-  const casesHidden = !line && query.trim() ? hits?.cases_hidden ?? 0 : 0
+  const casesHidden = !line && query.trim() ? shownHits?.cases_hidden ?? 0 : 0
   const hiddenNote = casesHidden > 0 ? ` · ${casesHidden.toLocaleString()} hidden` : ''
 
   return (
@@ -433,12 +548,16 @@ export default function CommandBar({
         if (event.key === 'Escape') {
           event.stopPropagation()
           event.preventDefault()
+          cancelPlainSearch()
           setOpen(false)
         }
       }}
       // Tabbing out closes it, as a click outside does; a click's blur has no relatedTarget
       onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false)
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) {
+          pendingEnterRef.current = null
+          setOpen(false)
+        }
       }}
       onDragOver={(event) => {
         if (!carriesFile(event)) return
@@ -496,12 +615,15 @@ export default function CommandBar({
           placeholder={canChat ? 'Ask Vigil, search, or type / for a command' : 'Search, or type / for a command'}
           value={query}
           onChange={(event) => {
+            pendingEnterRef.current = null
             setQuery(event.target.value)
-            setHits(null)
             setOpen(true)
             setActive(null)
           }}
           onFocus={() => setOpen(true)}
+          onBlur={() => {
+            pendingEnterRef.current = null
+          }}
           onKeyDown={onInputKeyDown}
           onPaste={onPaste}
         />
@@ -511,9 +633,10 @@ export default function CommandBar({
             className="vg-command-clear"
             aria-label="Clear search"
             onClick={() => {
+              pendingEnterRef.current = null
               setQuery('')
               removeAttachment()
-              setHits(null)
+              setSearch(null)
               setActive(null)
               inputRef.current?.focus()
             }}
@@ -529,6 +652,7 @@ export default function CommandBar({
             type="button"
             className="vg-command-ask"
             onClick={() => {
+              pendingEnterRef.current = null
               if (ask()) setOpen(false)
             }}
           >

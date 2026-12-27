@@ -584,6 +584,34 @@ def _replaced_named(session: Session, entries: List[dict]) -> List[dict]:
     ]
 
 
+def _disagreements_unnamed(session: Session, entries: List[dict]) -> List[dict]:
+    """Another case's disagreement (#7513) from a case the caller may not
+    open: neither that case's id nor its words."""
+    from core.cases.open_disagreements import hidden_from_caller
+
+    raised = {
+        p.get("from_case")
+        for e in entries
+        if (p := e.get("payload") or {}).get("action") == case_trail.JOURNAL
+    } - {None}
+    hidden = hidden_from_caller(session, raised)
+    if not hidden:
+        return entries
+    return [
+        (
+            {
+                **e,
+                "payload": {k: v for k, v in e["payload"].items() if k != "from_case"},
+                "operator_text": None,
+            }
+            if (e.get("payload") or {}).get("action") == case_trail.JOURNAL
+            and e["payload"].get("from_case") in hidden
+            else e
+        )
+        for e in entries
+    ]
+
+
 def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
     """This case's audit trail entries, oldest first; none when it is not in use.
 
@@ -597,65 +625,30 @@ def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
     entries = _replaced_named(
         session, trail.read_all(session, trail.make_query(object_ref=case_id))
     )
+    entries = _disagreements_unnamed(session, entries)
     linked = {
         (e.get("payload") or {}).get("related_case_id")
         for e in entries
         if (e.get("payload") or {}).get("action") == case_trail.LINK
     } - {None}
-    from_cases = {
-        fc
-        for e in entries
-        if (e.get("payload") or {}).get("action") == case_trail.JOURNAL
-        and isinstance(fc := (e.get("payload") or {}).get("from_case"), str)
-        and fc
-    }
-    if not linked and not from_cases:
+    if not linked:
         return entries
-    hidden = (
-        set(
-            session.scalars(
-                select(Case.case_id).where(
-                    Case.case_id.in_(linked), ~case_read_clause()
-                )
-            )
+    hidden = set(
+        session.scalars(
+            select(Case.case_id).where(Case.case_id.in_(linked), ~case_read_clause())
         )
-        if linked
-        else set()
     )
-    from core.cases.open_disagreements import hidden_from_cases
-
-    hidden_from = hidden_from_cases(session, from_cases) if from_cases else set()
-    if not hidden and not hidden_from:
-        return entries
     from core.audit.words import sentence
 
     # Only the sentence: the payload keeps the id, so the record still pairs
     # the entry with the activity noting the same link and shows neither.
-    def unnamed_link(e: dict) -> dict:
+    def unnamed(e: dict) -> dict:
         return {**e, "sentence": sentence({**e["payload"], "related_case_id": None})}
 
-    # Strip from_case and operator_text while keeping activity index for pairing (#7513).
-    def unnamed_disagreement(e: dict) -> dict:
-        payload = {k: v for k, v in e["payload"].items() if k != "from_case"}
-        return {
-            **e,
-            "payload": payload,
-            "operator_text": None,
-            "sentence": sentence({**e["payload"], "from_case": None}),
-        }
-
-    redacted: List[dict] = []
-    for e in entries:
-        payload = e.get("payload") or {}
-        if payload.get("related_case_id") in hidden:
-            e = unnamed_link(e)
-        if (
-            payload.get("action") == case_trail.JOURNAL
-            and payload.get("from_case") in hidden_from
-        ):
-            e = unnamed_disagreement(e)
-        redacted.append(e)
-    return redacted
+    return [
+        unnamed(e) if (e.get("payload") or {}).get("related_case_id") in hidden else e
+        for e in entries
+    ]
 
 
 def add_task(

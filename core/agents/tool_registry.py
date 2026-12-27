@@ -1518,9 +1518,13 @@ def challenge_conclusion(
     ids = list(
         dict.fromkeys(str(i).strip()[:100] for i in finding_ids or [] if str(i).strip())
     )[:50]
-    # Another case, closed: held on this run until its attack is upheld (#7170).
-    if case_id != _own_case() and (
-        held := _held_challenge(claims.run_id, case_id, conclusion, evidence, ids)
+    # Another case, closed: held on this run until its attack is upheld (#7170);
+    # open with an agent's conclusion, until this run's answer stands (#7513).
+    own = _own_case()
+    if case_id != own and (
+        held := _held_challenge(
+            claims.run_id, case_id, conclusion, evidence, ids, has_case=bool(own)
+        )
     ):
         return held
     from core.cases.case_workflow_service import CaseWorkflowService
@@ -1556,31 +1560,20 @@ def challenge_conclusion(
     }
 
 
-def _has_agent_conclusion(session: Any, case: Any) -> bool:
-    """Whether an open case already carries an agent's conclusion (#7513)."""
-    if any(
-        isinstance(a, dict) and a.get("activity_type") == "agent_run_report"
-        for a in case.activities or []
-    ):
-        return True
-    from core.cases import case_records_service
-
-    found = case_records_service.case_runs(session, case.case_id)
-    return any(
-        (run.outcome or run.status) == "completed"
-        and isinstance(run.ending, dict)
-        and bool(run.ending.get("disposition"))
-        for run in found.runs
-    )
-
-
 def _held_challenge(
-    run_id: str, case_id: str, conclusion: str, evidence: str, ids: list
+    run_id: str,
+    case_id: str,
+    conclusion: str,
+    evidence: str,
+    ids: list,
+    has_case: bool = True,
 ) -> Optional[Args]:
-    """The answer to a challenge of another case: closed (#7170) or open with
-    an agent's conclusion (#7513), or None so it takes #7005's path or refuses."""
+    """The answer to a challenge of another, closed case (#7170), or of another
+    open case whose conclusion is an agent's (#7513); None where #7005's path
+    answers: a person's conclusion or an open challenge, or no conclusion."""
     from core.cases import held_challenges
     from core.cases.closure import closure_says_real, open_challenge, person_concluded
+    from core.cases.open_disagreements import has_agent_conclusion
     from core.storage.models import Case, CaseClosureInfo
 
     with service_session() as session:
@@ -1588,31 +1581,33 @@ def _held_challenge(
         if case is None:
             return None
         closure = session.get(CaseClosureInfo, case_id)
+        standing = closure.closure_category if closure else None
         is_open = case.status != "closed"
-        if is_open:
-            if (
-                person_concluded(session, closure)
-                or open_challenge(closure) is not None
-                or not _has_agent_conclusion(session, case)
-            ):
-                return None
-        else:
-            standing = closure.closure_category if closure else None
+        # Open: #7005's path unless the conclusion standing is an agent's, and
+        # this run has a case of its own: only a case's run delivers held calls.
+        if is_open and (
+            not has_case
+            or person_concluded(session, closure)
+            or open_challenge(closure)
+            or not has_agent_conclusion(session, case_id)
+        ):
+            return None
     if is_open:
+        # Any conclusion: this one is evidence for the case, not a decision.
         held_challenges.hold(
             run_id,
             held_challenges.held_call(
-                case_id, conclusion, evidence, ids, None, kind="open"
+                case_id, conclusion, evidence, ids, standing, kind="open"
             ),
         )
         return {
             "success": True,
             "case_id": case_id,
             "held": True,
-            "message": f"Held on this run; {case_id} was not changed and stays "
-            "open. Your evidence will be recorded on it only once this run "
-            "ends with an answer that stands — as evidence to test, not as a "
-            "decision.",
+            "message": f"Held on this run; {case_id} was not changed. Once this "
+            "run ends with an answer that stands, your evidence is shown on "
+            f"{case_id} as another case's disagreement, for its next run to "
+            "test. Its conclusion, status and priority stay as they are.",
         }
     if closure_says_real(conclusion) is not True:
         return {

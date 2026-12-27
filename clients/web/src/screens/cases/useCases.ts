@@ -375,6 +375,9 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
   const [total, setTotal] = useState(0)
   // restricted cases matching the filters that this reader can't see
   const [hidden, setHidden] = useState(0)
+  // the case a typed id names, in any state or team, and whether the filters already list it
+  const [exact, setExact] = useState<CaseRow | null>(null)
+  const [exactInList, setExactInList] = useState(false)
   // what a figure's list was read for; the close's own workflow and model for what else went the same way
   const [figure, setFigure] = useState<Schema<'CaseFigureInfo'> | null>(null)
   const [strip, setStrip] = useState<CaseStrip>(EMPTY_STRIP)
@@ -403,6 +406,8 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
           restricted_not_counted?: number
         }
         const cases = data.cases ?? []
+        setExact(data.exact ? mapQueueCase(data.exact) : null)
+        setExactInList(data.exact_in_list ?? false)
         setRows(cases.map((c) => mapQueueCase(c)))
         setTotal(data.total ?? cases.length)
         setHidden(data.restricted_not_counted ?? 0)
@@ -419,7 +424,7 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
     return () => controller.abort()
   }, [filters, teamIds, reloadKey])
 
-  return { rows, total, hidden, figure, strip, phase, error, reload }
+  return { rows, total, hidden, exact, exactInList, figure, strip, phase, error, reload }
 }
 
 function asInvestigations(raw: unknown): CaseInvestigationRef[] {

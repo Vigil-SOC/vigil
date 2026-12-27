@@ -96,12 +96,13 @@ import { RunNotes, RunTag } from './RunTag'
 import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
-import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, DisagreementsCard, closurePayload, type ClosureCategory } from './ClosureFields'
+import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, DisagreementCard, closurePayload, type ClosureCategory } from './ClosureFields'
 import { MergedConclusionsCard } from './MergeConclusions'
 import { OpenCTISendDialog } from './OpenCTISendDialog'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
+import { GapsCard } from './GapsCard'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
@@ -2166,6 +2167,7 @@ export function CasePage({
             ? {
                 due,
                 health: d?.health_status || '',
+                running: d?.resolution_remaining_seconds != null,
                 missed: d?.missed_deadlines ?? [],
                 notRecorded: [d?.response_not_recorded && 'response', d?.resolution_not_recorded && 'resolution'].filter(
                   (w): w is string => !!w,
@@ -2463,9 +2465,9 @@ export function CasePage({
   ) : null
   const carriedCards = (
     <>
-      <DisagreementsCard items={c?.disagreements ?? []} />
       <MergedConclusionsCard items={c?.mergedConclusions ?? []} ownStands={!!closure && storedCategory(closure) !== 'unspecified'} />
       {(c?.carriedChallenges ?? []).map((one) => <CarriedChallengeCard key={one.case_id} carried={one} />)}
+      {(c?.disagreements ?? []).map((one, i) => <DisagreementCard key={`${one.run_id ?? 'hidden'}-${i}`} item={one} />)}
     </>
   )
 
@@ -2988,6 +2990,7 @@ export function CasePage({
                 {carriedCards}
                 {report && <ReportCard key={runId} report={report} />}
                 <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
+                <GapsCard fold={fold} runId={runId} />
                 {startedCard}
                 {disagree}
                 {doors}
@@ -3030,6 +3033,7 @@ export function CasePage({
                 )}
                 {report && <ReportCard key={runId} report={report} />}
                 <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
+                <GapsCard fold={fold} runId={runId} />
                 {rootCauseNotStarted && (
                   <section className="case-stopped" aria-label="Root cause">
                     <div className="stopped-line">

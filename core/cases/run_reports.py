@@ -39,44 +39,20 @@ def withhold_reports(activities: Any) -> list:
     ]
 
 
-def case_for_reader(
-    case: Optional[dict],
-    reads: bool,
-    session: Any = None,
-    *,
-    target_case_id: Optional[str] = None,
-) -> Optional[dict]:
-    """A copy of ``case`` with reports withheld unless ``reads`` and hidden
-    cross-case disagreements redacted (#7513)."""
-    if not case:
-        return case
-    from core.cases.open_disagreements import (
-        has_disagreements,
-        redact_disagreement_activities,
-    )
+def case_for_reader(case: Optional[dict], reads: bool) -> Optional[dict]:
+    """A copy of ``case`` with reports withheld unless ``reads``, and another
+    case's disagreement only named to a caller who may open it (#7513)."""
+    from core.cases.open_disagreements import for_caller
 
-    activities = case.get("activities")
-    changed = False
-    if not reads:
-        activities = withhold_reports(activities)
-        changed = True
-    if has_disagreements(activities):
-        activities = redact_disagreement_activities(
-            session, activities, target_case_id=target_case_id
-        )
-        changed = True
-    return {**case, "activities": activities} if changed else case
+    case = for_caller(None, case)
+    if reads or not case:
+        return case
+    return {**case, "activities": withhold_reports(case.get("activities"))}
 
 
 def case_for_caller(case: Optional[dict]) -> Optional[dict]:
-    """``case_for_reader`` for the bound caller (agent and MCP tool calls)."""
-    from core.auth.tool_principal import current_claims
-    from core.memory.recall import _run_case
+    """``case_for_reader`` for the bound caller (agent and MCP tool calls); a
+    run on the case reads what every reader of it may (#7513)."""
+    from core.cases.open_disagreements import for_run
 
-    claims = current_claims()
-    is_run = claims is not None and bool(claims.run_id)
-    own_case = _run_case(claims) if is_run else None
-    target_case_id = own_case or (case.get("case_id") if is_run and case else None)
-    return case_for_reader(
-        case, run_content_refusal() is None, target_case_id=target_case_id
-    )
+    return case_for_reader(for_run(case), run_content_refusal() is None)

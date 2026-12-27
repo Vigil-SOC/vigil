@@ -113,7 +113,7 @@ interface QueueCase {
   handoff?: Schema<'CaseHandoffView'> | null
   alarm?: Schema<'CaseAlarmView'> | null
   carried_challenges?: Schema<'CarriedChallenge'>[] | null
-  disagreements?: Schema<'CaseDisagreementView'>[] | null
+  disagreements?: Schema<'CaseDisagreement'>[] | null
   merged_conclusions?: Schema<'MergedConclusion'>[] | null
   owner_cannot_read?: boolean | null
   readers?: string[] | null

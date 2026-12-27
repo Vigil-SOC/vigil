@@ -657,6 +657,13 @@ export interface RefLookup {
   hits: Hit[]
 }
 
+/** The plain-text search answer for one trimmed query, or whether it failed. */
+export interface TextSearch {
+  query: string
+  failed: boolean
+  hits: SearchHits | null
+}
+
 export function lookupWanted(line: Line | null): { kind: RefKind; word: string } | null {
   if (line?.kind !== 'command') return null
   const { args } = line.command
@@ -667,12 +674,19 @@ export function lookupWanted(line: Line | null): { kind: RefKind; word: string }
 /** The bar's line for a hidden-identity person typing text: GET /search is closed to them (#6998). */
 export const SEARCH_OFF = 'Search by name or value is off for hidden-identity roles: a match would confirm a real name. A case or alert ID still finds it.'
 
+/** A 403/404 is an expected miss (never leaks existence); other failures propagate. */
+const missOrThrow = (error: unknown): null => {
+  const status = (error as { response?: { status?: number } })?.response?.status
+  if (status === 404 || status === 403) return null
+  throw error
+}
+
 /** A hidden-identity person's free text: only an exact case or alert id, read from the covered single reads. */
 export async function exactHits(word: string, can: Can, signal: AbortSignal): Promise<SearchHits> {
   const id = encodeURIComponent(word)
   const [kase, finding] = await Promise.all([
-    can('get /api/cases/{case_id}') ? casesApi.getById(id, signal).then((r) => r.data, () => null) : null,
-    can('get /api/findings/{finding_id}') ? findingsApi.getById(id, signal).then((r) => r.data as { finding_id?: string; title?: string | null; data_source?: string | null; severity?: string | null }, () => null) : null,
+    can('get /api/cases/{case_id}') ? casesApi.getById(id, signal).then((r) => r.data, missOrThrow) : null,
+    can('get /api/findings/{finding_id}') ? findingsApi.getById(id, signal).then((r) => r.data as { finding_id?: string; title?: string | null; data_source?: string | null; severity?: string | null }, missOrThrow) : null,
   ])
   return {
     cases_hidden: 0,
@@ -741,6 +755,8 @@ export interface BarView {
   rows: PaletteRow[]
   active: number | null
   running: boolean
+  /** Plain-text search for the current trimmed query has not settled yet. */
+  searching?: boolean
   /** Without chat access Tab asks nothing. */
   canChat: boolean
 }
@@ -750,6 +766,7 @@ export type KeyAction =
   | { kind: 'default' }
   | { kind: 'run' }
   | { kind: 'ask' }
+  | { kind: 'search' }
   | { kind: 'row'; index: number; label: 'open' | 'use' | 'complete' }
 
 const selectable = (row: PaletteRow) => !row.disabled && !row.echo
@@ -760,22 +777,23 @@ function rowAction(rows: PaletteRow[], index: number): KeyAction {
 }
 
 /** First matching row wins, unless the person moved to one. */
-export function targetRow({ binding, rows, active }: BarView): number {
+export function targetRow({ binding, rows, active, searching }: BarView): number {
   // Rows still showing for an older word are not an answer, even under the cursor.
   if (binding?.state === 'searching') return -1
   if (active !== null && rows[active] && selectable(rows[active])) return active
-  // A bound line runs on Enter.
-  if (binding?.state === 'bound') return -1
+  // A bound line runs on Enter; a pending plain-text search holds Enter until it settles.
+  if (binding?.state === 'bound' || searching) return -1
   return rows.findIndex(selectable)
 }
 
 export function keyAction(key: 'Enter' | 'Tab', view: BarView): KeyAction {
-  const { query, line, binding, rows, running, canChat } = view
+  const { query, line, binding, rows, running, searching, canChat } = view
   const fallback: KeyAction = key === 'Enter' ? { kind: 'none' } : { kind: 'default' }
   if (running) return fallback
   const index = targetRow(view)
   if (!line && key === 'Tab') return query.trim() && canChat ? { kind: 'ask' } : { kind: 'default' }
   if (index >= 0) return rowAction(rows, index)
+  if (searching && key === 'Enter') return { kind: 'search' }
   // A pasted /var/log/x is a real question. Nothing listed means nothing here claims it.
   if (line?.kind === 'unknown' && rows.length === 0 && key === 'Tab' && canChat) return { kind: 'ask' }
   if (binding?.state === 'bound' && key === 'Enter') return { kind: 'run' }

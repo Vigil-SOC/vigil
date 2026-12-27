@@ -28,6 +28,8 @@ export const JOIN_TOOL = "join_evidence";
 export const RECORD_TOOLS = [PROPOSE_TOOL, LINK_TOOL, QUESTION_TOOL, JOIN_TOOL] as const;
 // The playbook loader: what it returns is the plugin's own text, never the estate's.
 export const SKILL_TOOL = "load_skill";
+// The tool that ends a run with finish_with: tool.
+export const CONCLUDE_TOOL = "conclude";
 
 export type Stance = LinkPayload["relation"];
 
@@ -189,6 +191,52 @@ export function guideItems(value: unknown, calls: readonly CallPayload[]): Guide
     const cited = Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === "string") : [];
     return { question, answered, refs: cited, ...(typeof why === "string" && why.trim() !== "" ? { open_because: why } : {}) };
   });
+}
+
+// A conclusion gap (open_questions_field): tried when at least one ref matches a non-local call
+// of this run, failed estate calls included. Legacy plain strings pass through with plain: true.
+export interface GapItem {
+  question: string;
+  tried: boolean;
+  refs: string[];
+  open_because?: string;
+  plain?: true;
+}
+
+const LOCAL_BOOKKEEPING = new Set<string>([CONCLUDE_TOOL, SKILL_TOOL, ...RECORD_TOOLS]);
+
+export function gapItems(
+  value: unknown,
+  calls: readonly CallPayload[],
+  local: ReadonlySet<string> = LOCAL_BOOKKEEPING,
+): GapItem[] {
+  if (!Array.isArray(value)) return [];
+  const valid = new Set(calls.filter((call) => !local.has(call.tool)).map((call) => call.ref));
+  const out: GapItem[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      const question = item.trim();
+      if (question !== "") out.push({ question, tried: false, refs: [], plain: true });
+      continue;
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const question = typeof raw["question"] === "string" && raw["question"].trim() !== "" ? raw["question"].trim() : "(no question stated)";
+    const cited = Array.isArray(raw["refs"])
+      ? [...new Set(raw["refs"].filter((ref): ref is string => typeof ref === "string").map((ref) => ref.trim()).filter((ref) => valid.has(ref)))]
+      : [];
+    const why = raw["open_because"];
+    const open_because = typeof why === "string" && why.trim() !== "" ? why.trim() : undefined;
+    out.push({ question, tried: cited.length > 0, refs: cited, ...(open_because === undefined ? {} : { open_because }) });
+  }
+  return out;
+}
+
+// Readable line for declared_gaps.declared (string[]), leaving legacy plain strings untouched.
+export function formatGap(item: GapItem): string {
+  if (item.plain) return item.question;
+  if (item.tried) return `${item.question} — tried (${item.refs.join(", ")})${item.open_because ? `; ${item.open_because}` : ""}`;
+  return `${item.question} — ${item.open_because ?? "not tried"}`;
 }
 
 // --- the fold ----------------------------------------------------------------

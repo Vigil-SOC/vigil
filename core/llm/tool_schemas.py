@@ -868,15 +868,14 @@ DEEPTEMPO_FINDING_TOOLS = [
     {
         "name": "challenge_conclusion",
         "description": (
-            "Dispute a conclusion on any case you can read when your evidence says "
-            "it is wrong. Against a person's conclusion: reopens your own closed "
-            "case for a person to answer (a second call adds evidence); only a "
-            "person changes it. On another closed case: takes an attack over a "
-            "no-attack conclusion, held until your attack verdict is upheld "
-            "(corrects an agent's or puts it in question; case stays closed). On "
-            "another open case with an agent's conclusion: takes any conclusion, "
-            "held until your answer stands, then recorded as evidence to test "
-            "without changing the case."
+            "Dispute a case's conclusion when your evidence says it is wrong. A "
+            "person's conclusion gets a challenge a person answers; a second call "
+            "adds evidence. Another closed case takes only an attack over a "
+            "no-attack conclusion, held until your attack verdict is upheld, "
+            "then corrected or put in question. Another open case whose "
+            "conclusion is an agent's takes any conclusion, held until your "
+            "answer stands, then shown there as evidence for its next run; its "
+            "conclusion, status and priority don't change."
         ),
         "input_schema": {
             "type": "object",

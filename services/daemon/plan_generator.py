@@ -4,6 +4,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from core.cases.case_sla_service import case_title
+from core.cases.open_disagreements import brief_section as disagreements_section
 from core.documents.fence import FINDING_NOTE, fenced, fenced_document
 from core.llm.security import redact_credentials
 from core.threat_intel.mitre_lookup import iter_techniques, top_technique
@@ -196,12 +197,9 @@ def generate_initial_context(
             ]
         )
 
-    if case_id:
-        from core.cases.open_disagreements import disagreements_brief_section
-
-        disagreements = disagreements_brief_section(case_id, check_caller=False)
-        if disagreements:
-            lines.extend([disagreements, ""])
+    # Another case's run found this one's conclusion wrong: a claim to test (#7513).
+    if case_id and (section := disagreements_section(case_id)):
+        lines.extend([section, ""])
 
     lines.append("## Progress Notes")
     lines.append("")
