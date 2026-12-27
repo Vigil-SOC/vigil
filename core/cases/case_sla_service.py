@@ -593,7 +593,7 @@ class CaseSLAService:
 
         One conditional UPDATE, so the first response wins under concurrent writes and a
         later one changes nothing. A case with no SLA, or one already answered, is a
-        quiet False. Not gated on reading the case: a background caller may have no reader.
+        quiet False. A case the caller may not read records nothing, and never raises.
         """
         now = utcnow()
         # A hold stops the clock: ``response_due`` is only pushed out on resume.
@@ -603,6 +603,12 @@ class CaseSLAService:
             else_=CaseSLA.response_due >= now,
         )
         with unit_of_work(session) as session:
+            # Through the gate, as every write to a case's records is; a missing
+            # or unreadable case records nothing, and an OPEN write is never sealed.
+            if not isinstance(
+                case_for_write(session, case_id, wait=True, write=OPEN), Case
+            ):
+                return False
             done = session.execute(
                 update(CaseSLA)
                 .where(
