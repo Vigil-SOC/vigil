@@ -288,7 +288,8 @@ function originOf(state: unknown): { pathname: string; search: string } | null {
 
 // a stable empty list: a new one each render would reload the list each render
 const NO_TEAMS: string[] = []
-const DATE = /^\d{4}-\d\d-\d\d$/
+// a UTC day, or an exact instant (a lowered workflow's notice links its window to the second)
+const DATE = /^\d{4}-\d\d-\d\d(T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$/
 const SPANS = ['24h', 'today', 'all'] as const
 const span = (v: string | null) => (SPANS as readonly (string | null)[]).includes(v) ? (v as (typeof SPANS)[number]) : ''
 // URL param per filter; the first nine are linked to from Overview and notices, so their names are fixed
@@ -358,9 +359,10 @@ function writeCaseFilters(prev: URLSearchParams, filters: CaseFilters, team: str
 }
 
 
-/** " · Jun 1, 2026 to Jun 30, 2026" for the window a figure's list was read for; "up to" with no start. */
-function figureWindow(listed: { since?: string | null; until?: string | null } | null): string {
+/** " · Jun 1, 2026 to Jun 30, 2026" for the window a figure's list was read for; "up to" with no start. An exact window (a notice's link) shows its clock times. */
+function figureWindow(listed: { since?: string | null; until?: string | null } | null, exact = false): string {
   if (!listed?.since || !listed.until) return ''
+  if (exact) return ` · ${utcDayClock(listed.since)} to ${utcDayClock(listed.until)} UTC`
   const to = utcDay(new Date(Date.parse(listed.until) - 1).toISOString())
   return Date.parse(listed.since) < Date.UTC(2000, 0, 1) ? ` · up to ${to}` : ` · ${utcDay(listed.since)} to ${to}`
 }
@@ -801,7 +803,7 @@ function CasesTable({
               />
             )}
             {((filters.view && filters.view !== 'in_force') || filters.figure) && (
-              <PeriodControl period={filters.period} since={filters.since} until={filters.until} onChange={setFilters} />
+              <PeriodControl period={filters.period} since={filters.since.slice(0, 10)} until={filters.until.slice(0, 10)} onChange={setFilters} />
             )}
             {!filters.view && !filters.figure && (myTeams.length > 0 || teamChoices.length > 0) && (
               <Select
@@ -894,7 +896,7 @@ function CasesTable({
           {!filters.view && phase === 'ready' && (
             <span className="filter-row-summary" role={filters.figure ? 'status' : undefined}>
               {filters.figure
-                ? `${total.toLocaleString()} ${total === 1 ? 'case' : 'cases'} · ${FIGURE_LABELS[filters.figure]}${figureWindow(listed)}`
+                ? `${total.toLocaleString()} ${total === 1 ? 'case' : 'cases'} · ${FIGURE_LABELS[filters.figure]}${figureWindow(listed, filters.period === 'dates' && (filters.since.includes('T') || filters.until.includes('T')))}`
                 : activeFilters || filters.query
                 ? `Showing ${total.toLocaleString()} ${filters.state === 'closed' ? `closed case${total === 1 ? '' : 's'}` : `of ${openCount.toLocaleString()}`}`
                 : `${openCount.toLocaleString()} open case${openCount === 1 ? '' : 's'}`}

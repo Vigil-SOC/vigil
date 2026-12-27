@@ -14525,6 +14525,7 @@
                     "answered",
                     "not_checked_yet",
                     "false_closes",
+                    "overruled_or_false_closes",
                     "unattributed",
                     "same_way"
                   ],
@@ -14601,6 +14602,10 @@
                   "type": "string"
                 },
                 {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
                   "type": "null"
                 }
               ],
@@ -14615,6 +14620,10 @@
               "anyOf": [
                 {
                   "format": "date",
+                  "type": "string"
+                },
+                {
+                  "format": "date-time",
                   "type": "string"
                 },
                 {

@@ -10,8 +10,8 @@ inside that query.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Literal, Optional, get_args
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Literal, Optional, Union, get_args
 
 from sqlalchemy import select, text
 
@@ -32,6 +32,7 @@ Figure = Literal[
     "answered",
     "not_checked_yet",
     "false_closes",
+    "overruled_or_false_closes",
     "unattributed",
     "same_way",
 ]
@@ -63,23 +64,36 @@ class FigureList:
     model: Optional[str]
 
 
+def _instant(value: datetime) -> datetime:
+    """A datetime as naive UTC."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def bounds(
     period: Optional[str],
-    since: Optional[date],
-    until: Optional[date],
+    since: Union[date, datetime, None],
+    until: Union[date, datetime, None],
     now: datetime,
 ) -> Optional[tuple[datetime, datetime]]:
     """The window as naive UTC, the agreement query's own clock: a named period back
-    from now, or two dates (``until`` is the end of its day). None when none is given.
+    from now, or two bounds. A date opens at its day's start (``until``: ends at its
+    day's end); a datetime is that exact instant. None when none is given.
     """
     if since is not None or until is not None:
-        start = datetime(since.year, since.month, since.day) if since else _EPOCH
-        end = (
-            datetime(until.year, until.month, until.day)
-            + timedelta(days=1, microseconds=-1)
-            if until
-            else now
-        )
+        if isinstance(since, datetime):
+            start = _instant(since)
+        else:
+            start = datetime(since.year, since.month, since.day) if since else _EPOCH
+        if isinstance(until, datetime):
+            end = _instant(until)
+        elif until:
+            end = datetime(until.year, until.month, until.day) + timedelta(
+                days=1, microseconds=-1
+            )
+        else:
+            end = now
         return start, end
     return (now - PERIODS[period], now) if period else None
 
@@ -156,6 +170,12 @@ def figure_list(
     caller: closures of cases they may not read are not in it, as in the figure."""
     start, end = window or (_EPOCH, utcnow())
     key = {"false_closes": "false_closed"}.get(figure, figure)
+    # What a lowering counts (#7451): both kinds, each case once.
+    keys = (
+        ("disagreed", "false_closed")
+        if figure == "overruled_or_false_closes"
+        else (key,)
+    )
     if figure == "unattributed":
         model = UNKNOWN_MODEL  # the rows under no single model, once per case
     if figure == "same_way":
@@ -177,7 +197,7 @@ def figure_list(
             i for i in _ids_of(scopes, ("same_way", "same_way_checked")) if i != like
         ]
     else:
-        ids = _ids_of(scopes, (key,))
+        ids = _ids_of(scopes, keys)
     return FigureList(ids, start, end, workflow, model)
 
 

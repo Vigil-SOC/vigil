@@ -574,8 +574,8 @@ def get_cases(
     model: Optional[str] = None,
     like: Optional[str] = None,
     period: Optional[Literal["24h", "7d", "30d"]] = None,
-    since: Optional[date] = None,
-    until: Optional[date] = None,
+    since: Union[date, datetime, None] = None,
+    until: Union[date, datetime, None] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     workflows: WorkflowsService = Depends(provide_workflows),
@@ -605,9 +605,10 @@ def get_cases(
     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
-    ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
-    is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
-    model's no-attack closes 7 days either side of it unless a window is given, ones
+    ``30d``) or ``since`` and ``until`` is its window, all time when none is given. A
+    date is a UTC day (``until`` to its end); a datetime is that exact instant.
+    ``same_way`` takes ``like``, an agent's close: the same workflow's and model's
+    no-attack closes 7 days either side of it unless a window is given, ones
     no person has checked first. Its rows carry ``permitted_by`` and the close.
     Figure lists skip the ``team`` and ``workflow`` filters.
     And ``alerts_from=today|24h|all`` keeps cases holding an
