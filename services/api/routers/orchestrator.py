@@ -89,7 +89,10 @@ def _readable_investigations(
         if status:
             query = query.filter_by(status=status)
         total = query.count()
-        query = query.order_by(Investigation.created_at.desc()).offset(offset)
+        # The id breaks ties so pages neither repeat nor skip rows.
+        query = query.order_by(
+            Investigation.created_at.desc(), Investigation.investigation_id
+        ).offset(offset)
         if limit is not None:
             query = query.limit(limit)
         return InvestigationSchema.dump_many(query.all()), total
