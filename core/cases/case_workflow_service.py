@@ -726,6 +726,7 @@ class CaseWorkflowService:
         reopens: bool = False,
         closed_over: Optional[list] = None,
         from_case: Optional[str] = None,
+        bulk_close: bool = False,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -1192,6 +1193,7 @@ class CaseWorkflowService:
                 closed_over=closed_over,
                 from_case=from_case,
                 replaced_text=replaced_text,
+                bulk_close=bulk_close,
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)

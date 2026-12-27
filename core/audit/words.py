@@ -309,6 +309,8 @@ def _close(p: Mapping[str, Any]) -> str:
     over = held_words(p.get("closed_over") or [], CLOSED_OVER)
     if over:
         line += f", over {over}"
+    if p.get("bulk_close"):
+        line += ", closed together with other cases"
     return line + (" (local account)" if p.get("local_account") else "")
 
 
