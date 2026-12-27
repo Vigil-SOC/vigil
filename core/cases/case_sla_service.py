@@ -709,18 +709,23 @@ def open_case(
     )
     if not case:
         return None
+    attach_default_sla(case["case_id"])
+    return case
+
+
+def attach_default_sla(case_id: str) -> None:
+    """Give a just-opened case the default SLA for its priority. Logs any failure; never raises."""
     try:
         assignment = CaseSLAService().assign_sla_to_case(
-            case["case_id"], wait=True, response_recorded=True
+            case_id, wait=True, response_recorded=True
         )
     except Exception:
-        logger.exception("Could not assign an SLA to case %s", case["case_id"])
-        return case
+        logger.exception("Could not assign an SLA to case %s", case_id)
+        return
     if not assignment:
         logger.warning(
-            "Case %s opened with no SLA: %s", case["case_id"], assignment.outcome.value
+            "Case %s opened with no SLA: %s", case_id, assignment.outcome.value
         )
-    return case
 
 
 def open_case_holding(finding_id: str) -> Optional[str]:
