@@ -40,7 +40,7 @@ import { conform, hardStop, streamTurn, type StreamEvent } from "./stream.js";
 import type { Blocker } from "./brief.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
-import { citedBy, claimCount, classify, measuredBy, LINK_TOOL, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
+import { citedBy, claimCount, classify, CONCLUDE_TOOL, measuredBy, LINK_TOOL, classOf, servedBy, declaredGaps, formatGap, gapItems, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
 import { RunEnded } from "../ledger/repository.js";
 import { firstTerminal } from "../ledger/terminal.js";
@@ -50,10 +50,7 @@ import { firstTerminal } from "../ledger/terminal.js";
 
 export const AGENT_ROLE = "agent";
 export const REVIEW_ROLE = "reviewer";
-export { SKILL_TOOL };
-// How an agent gives a structured answer in the turn it decides, for a plugin that
-// finishes with a tool rather than being asked.
-export const CONCLUDE_TOOL = "conclude";
+export { CONCLUDE_TOOL, SKILL_TOOL };
 // Results are cited as r1, r2, ...: position alone, so a resume numbers them the same.
 export const CALL_REF = "r";
 // A conversation's tool results open with their ledger ref, so an answer can name the call behind it.
@@ -470,9 +467,11 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
           const cited = structured.citations_field === undefined ? [] : citedRefs(args[structured.citations_field]);
           const failed = failedAsk(cited, callsIn(held));
           if (failed !== null) return refuse(failed);
-          // Last, so what it lists never repeats the failed-citation ask.
+          // After the failed-citation ask, so what it lists never repeats it.
           const dismissal = guard === undefined ? null : dismissalAsk(ctx, guard, cited, held, left);
           if (dismissal?.kind === "ask") return refuse(dismissalText(ctx, guard!, dismissal, callsIn(held), cited));
+          const gaps = structured.open_questions_field === undefined ? null : gapsAsk(args[structured.open_questions_field], callsIn(held), local, left);
+          if (gaps !== null) return refuse(gaps);
           return { ok: true, rows: [{ concluded: true }], rowCount: 1, capped: false, sourceSystem: "kernel" };
         },
       },
@@ -488,6 +487,17 @@ const resultsRead = (calls: readonly CallPayload[], local: ReadonlySet<string>):
 // Said once at conclude to an answer whose guard wants more than one claim on the record
 // first, so the other readings are checked before the answer rather than missing from the review.
 const ALTERNATIVES_ASK = "put the other explanations on the record first";
+
+// Said once at conclude when a gap names neither a call of this run nor why no tool can answer it.
+const GAPS_ASK = "try each gap with a tool you hold or say why none can answer it";
+
+function gapsAsk(value: unknown, calls: readonly CallPayload[], local: ReadonlySet<string>, left: number): string | null {
+  if (left < 2 || calls.some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(GAPS_ASK))) return null;
+  const untried = gapItems(value, calls, local).filter((item) => !item.plain && !item.tried && item.open_because === undefined);
+  if (untried.length === 0) return null;
+  const listed = untried.map((item) => `- ${item.question}`).join("\n");
+  return `Not yet: ${GAPS_ASK}. ${untried.length === 1 ? "This gap names" : "These gaps name"} no call of this run and no open_because reason:\n${listed}`;
+}
 
 // Said once at conclude to an answer citing calls that failed: they support nothing.
 const FAILED_ASK = "cite the results you used";
@@ -1415,7 +1425,7 @@ async function withGaps(ctx: PluginContext, conclusion: ConclusionPayload): Prom
   const said = field === undefined ? [] : conclusion.value[field];
   const guide = structured?.guide_field === undefined ? [] : guideItems(conclusion.value[structured.guide_field], calls);
   const declared = [
-    ...(Array.isArray(said) ? said.filter((one): one is string => typeof one === "string" && one.trim() !== "") : []),
+    ...gapItems(said, calls, localTools(ctx)).map(formatGap),
     ...guide.filter((item) => !item.answered).map((item) => `Rule guide: ${item.question} — ${item.open_because ?? "cited no result the run holds"}`),
     ...(ctx.options.plugin.missing_skills ?? []).map((name) => `Skill ${name} could not be read: it is missing or held, so the run went without it`),
   ];

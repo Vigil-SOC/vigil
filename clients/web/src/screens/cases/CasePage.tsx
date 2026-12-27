@@ -102,6 +102,7 @@ import { OpenCTISendDialog } from './OpenCTISendDialog'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
+import { GapsCard } from './GapsCard'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
@@ -2987,6 +2988,7 @@ export function CasePage({
                 {carriedCards}
                 {report && <ReportCard key={runId} report={report} />}
                 <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
+                <GapsCard fold={fold} runId={runId} />
                 {startedCard}
                 {disagree}
                 {doors}
@@ -3029,6 +3031,7 @@ export function CasePage({
                 )}
                 {report && <ReportCard key={runId} report={report} />}
                 <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
+                <GapsCard fold={fold} runId={runId} />
                 {rootCauseNotStarted && (
                   <section className="case-stopped" aria-label="Root cause">
                     <div className="stopped-line">

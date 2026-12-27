@@ -292,10 +292,21 @@ export interface GuideRow {
   open_because?: string
 }
 
+/** One conclusion gap as the kernel evaluated it: tried when a ref names a non-local call of this run; plain on older ledgers. */
+export interface ConclusionGapRow {
+  question: string
+  tried: boolean
+  refs: string[]
+  open_because?: string
+  plain?: true
+}
+
 interface LeadFold {
   kind: 'lead'
   /** The kernel's verdict on each rule guide question; null on a run whose conclusion carries no guide. */
   guide: GuideRow[] | null
+  /** The kernel's verdict on each conclusion gap; null when the conclusion carries no gaps. */
+  conclusionGaps: ConclusionGapRow[] | null
   /** As a hunt's: the answering turn's reasoning, '' for none, null before a conclusion. */
   answerReasoning: string | null
   /** A kernel investigation's record; null for a run that keeps none. */
@@ -602,6 +613,28 @@ function guideOf(raw: unknown): GuideRow[] | null {
       answered: o.answered === true,
       refs: Array.isArray(o.refs) ? o.refs.filter((ref): ref is string => typeof ref === 'string') : [],
       ...(typeof o.open_because === 'string' && o.open_because ? { open_because: o.open_because } : {}),
+    }]
+  })
+}
+
+/** The projection's conclusion gaps, as the kernel evaluated them; handles both structured items and legacy plain strings. */
+function conclusionGapsOf(raw: unknown): ConclusionGapRow[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw.flatMap((item) => {
+    if (typeof item === 'string') {
+      const question = item.trim()
+      return question ? [{ question, tried: false, refs: [], plain: true as const }] : []
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+    const o = item as Record<string, unknown>
+    const why = typeof o.open_because === 'string' ? o.open_because.trim() : ''
+    const refs = Array.isArray(o.refs) ? [...new Set(o.refs.filter((ref): ref is string => typeof ref === 'string'))] : []
+    return [{
+      question: str(o.question),
+      tried: o.tried === true,
+      refs,
+      ...(why ? { open_because: why } : {}),
+      ...(o.plain === true ? { plain: true as const } : {}),
     }]
   })
 }
@@ -987,6 +1020,7 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
     calls: callsOf(raw.calls),
     answerReasoning: answerReasoningOf(raw),
     guide: guideOf(raw.guide),
+    conclusionGaps: conclusionGapsOf(raw.conclusion_gaps),
     gaps,
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
