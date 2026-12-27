@@ -255,6 +255,7 @@ def _latest_slas():
             CaseSLA.response_recorded.label("response_recorded"),
             CaseSLA.resolution_completed_at.label("resolution_completed_at"),
             CaseSLA.is_paused.label("is_paused"),
+            CaseSLA.total_pause_duration.label("excluded_seconds"),
             CaseSLA.created_at.label("sla_created_at"),
             func.row_number()
             .over(
@@ -297,7 +298,7 @@ def _combined_sql(live):
     )
 
 
-def _open_clock_at_risk(due, completed, created, now, recorded=None):
+def _open_clock_at_risk(due, completed, created, now, excluded, recorded=None):
     """True when an open clock has elapsed at least the warning cut.
 
     A response whose ``recorded`` is false is no running clock.
@@ -305,8 +306,9 @@ def _open_clock_at_risk(due, completed, created, now, recorded=None):
     ``elapsed / total >= 0.75`` written as a product so a zero-length clock
     (the ``total > 0`` guard) stays out, matching ``get_sla_status``.
     """
-    total = func.extract("epoch", due - created)
-    elapsed = func.extract("epoch", now - created)
+    # Time on hold or closed is not time used.
+    total = func.extract("epoch", due - created) - excluded
+    elapsed = func.extract("epoch", now - created) - excluded
     return and_(
         completed.is_(None),
         True if recorded is None else recorded.is_(True),
@@ -337,6 +339,7 @@ def _sla_at_risk(sla, now):
             sla.c.response_completed_at,
             sla.c.sla_created_at,
             now,
+            sla.c.excluded_seconds,
             sla.c.response_recorded,
         ),
         _open_clock_at_risk(
@@ -344,6 +347,7 @@ def _sla_at_risk(sla, now):
             sla.c.resolution_completed_at,
             sla.c.sla_created_at,
             now,
+            sla.c.excluded_seconds,
         ),
     )
     return and_(
@@ -478,6 +482,7 @@ class CaseQueueRow:
     resolution_completed_at: Optional[datetime]
     is_paused: bool
     response_recorded: bool = False
+    excluded_seconds: float = 0
     description: Optional[str] = None
     team_id: Optional[str] = None
     team_name: Optional[str] = None
@@ -928,6 +933,7 @@ class CaseRepository:
                 sla.c.response_recorded,
                 sla.c.resolution_completed_at,
                 sla.c.is_paused,
+                sla.c.excluded_seconds,
                 sla.c.sla_created_at,
                 last_activity.label("last_activity"),
                 Case.reader_principal_ids,
@@ -1051,6 +1057,7 @@ class CaseRepository:
                     response_completed_at=record["response_completed_at"],
                     resolution_completed_at=record["resolution_completed_at"],
                     is_paused=bool(record["is_paused"]),
+                    excluded_seconds=float(record["excluded_seconds"] or 0),
                     response_recorded=bool(record["response_recorded"]),
                     description=record["description"],
                     team_id=record["team_id"],

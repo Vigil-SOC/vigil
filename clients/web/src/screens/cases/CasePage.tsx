@@ -2166,6 +2166,7 @@ export function CasePage({
             ? {
                 due,
                 health: d?.health_status || '',
+                running: d?.resolution_remaining_seconds != null,
                 missed: d?.missed_deadlines ?? [],
                 notRecorded: [d?.response_not_recorded && 'response', d?.resolution_not_recorded && 'resolution'].filter(
                   (w): w is string => !!w,
