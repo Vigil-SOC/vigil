@@ -45,11 +45,21 @@ def _norm(text: Optional[str]) -> str:
     return defang(trim_edges(text or "")).lower()
 
 
+def _narrow_run(run: str) -> str:
+    """What of a run SQL may look for. A stored ``hxxp`` refangs into ``http``, so a run
+    that is or holds ``http``, or is a piece of it, is no use; one that starts inside
+    the word (``ttps``, ``powershell`` after ``hxxp``) keeps only what follows."""
+    if run in "http" or "http" in run:
+        return ""
+    for tail in ("ttp", "tp", "p"):
+        if run.startswith(tail):
+            return run[len(tail) :]
+    return run
+
+
 def _skeleton(needle: str) -> str:
-    """The longest letters-and-digits run, leaving out any that is or holds ``http``
-    (``hxxp`` refangs into it, so a stored ``hxxp`` would not contain the run)."""
-    runs = [run for run in _RUN.findall(needle) if "http" not in run]
-    return max(runs, key=len, default="")
+    """The longest letters-and-digits run SQL can look for; no defang spelling splits it."""
+    return max(map(_narrow_run, _RUN.findall(needle)), key=len, default="")
 
 
 def _whole_address(address: str, stored: str) -> bool:
@@ -82,8 +92,9 @@ def match_cases(
     needle = _norm(text)
     if not needle:
         return result
-    result.indicators_searched = (
-        indicators and len(trim_edges(text)) >= MIN_INDICATOR_CHARS
+    # A type narrows recorded indicators enough to search any length.
+    result.indicators_searched = indicators and (
+        bool(ioc_type) or len(trim_edges(text)) >= MIN_INDICATOR_CHARS
     )
     skeleton = _skeleton(needle)
     address = normalize_ip(needle)
