@@ -1257,6 +1257,7 @@ class ApprovalService:
                 )
                 raise FourEyesRefused(action_id)
             logger.info("Action %s approved by %s", action_id, approved_by)
+            record_response(pending)  # committed above: a person's answer, or a release
             return pending
         except SQLAlchemyError as e:
             logger.error("DB error approving action %s: %s", action_id, e)
@@ -1720,6 +1721,7 @@ class ApprovalService:
                 pending = _row_to_pending(row)
         if pending is None:
             raise NotUndoable(refusal or "the action could not be recorded")
+        record_response(pending)  # released under the ceiling without asking
         return pending
 
     def confirm_undo(
@@ -2365,6 +2367,32 @@ def case_ids_for(action: PendingAction) -> List[str]:
     """One action's cases, resolved as ``needs_you`` resolves them."""
     lookups = _case_lookups([action])
     return _case_ids_for_action(action, *lookups[:3])
+
+
+def record_response(action: PendingAction) -> None:
+    """A decision on ``action`` is the first response of each case it is on now (#7488).
+
+    Called once the decision has committed, each case in its own transaction, so no
+    case lock is taken under the row's and a failure never undoes the decision. Only
+    a person's or agent's decision or a release under the ceiling calls this, never
+    Vigil's own endings (expiry, a withdrawal with its run, a settlement by close).
+    """
+    from core.cases.case_sla_service import CaseSLAService
+
+    try:
+        case_ids = case_ids_for(action)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not resolve the cases of %s", action.action_id)
+        return
+    for case_id in case_ids:
+        try:
+            CaseSLAService().mark_response_complete(case_id)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "could not record the response of case %s for %s",
+                case_id,
+                action.action_id,
+            )
 
 
 def practice_action(action: PendingAction, session: Any = None) -> bool:
