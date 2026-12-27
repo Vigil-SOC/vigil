@@ -28,6 +28,7 @@ from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
 from core.cases import slack_thread
+from core.cases.case_handoff import record_conclusion_response
 from core.cases.case_sla_service import case_title, open_case_holding
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig
@@ -4455,6 +4456,15 @@ class Orchestrator:
         self.workdir.append_log(inv_id, {"event": "investigation_completed"})
 
         logger.info(f"Investigation {inv_id} COMPLETED")
+
+        # An accepted conclusion answers the case. The worker's ending may land after
+        # this: then it reads unreadable and records nothing, and the terminal path
+        # records it. Never raises.
+        if state.get("case_id"):
+            try:
+                await asyncio.to_thread(record_conclusion_response, run_id_for(inv_id))
+            except Exception:
+                logger.exception("Recording the response of %s failed", inv_id)
 
         # After the claim, which is the only chance to send it: no failure here costs
         # the notice, it says the result couldn't be read.

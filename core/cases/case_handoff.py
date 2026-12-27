@@ -169,6 +169,31 @@ def record_response(
     return CaseSLAService().mark_response_complete(case_id, session)
 
 
+def record_conclusion_response(run_id: str) -> bool:
+    """Record the case's first response when this run's conclusion is one Vigil accepts.
+
+    An investigate run of a case that ended ``completed`` and whose conclusion stands
+    (upheld, or none to review): a held conclusion, a live or unreadable run, a hunt or
+    any other kind records nothing. A held close stands too, it is no mark on the
+    conclusion. The first response wins, so a second call is a quiet False.
+    """
+    from core.cases.case_access import run_case_id
+    from core.response.approval_service import review_of_run
+    from core.storage.connection import get_db_manager
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    row = WorkflowRunService().get_run(run_id)
+    if row is None or (row.get("outcome") or row.get("status")) != "completed":
+        return False
+    if (row.get("trigger_context") or {}).get("run_kind") != "investigate":
+        return False
+    if review_of_run(row) not in ("upheld", "none"):
+        return False
+    with get_db_manager().session_scope() as session:
+        case_id = run_case_id(session, run_id)
+    return bool(case_id) and CaseSLAService().mark_response_complete(case_id)
+
+
 def require_owner_can_write(session: Session, username: str) -> None:
     """The person being given the case holds ``cases.write`` right now."""
     user = session.scalar(select(User).where(User.username == username))

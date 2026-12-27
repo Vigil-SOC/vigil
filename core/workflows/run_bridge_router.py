@@ -23,6 +23,7 @@ from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
 from core.cases import case_alarm, held_challenges, merge_refusal, ticket_resolution
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
+from core.cases.case_handoff import record_conclusion_response
 from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
@@ -583,6 +584,13 @@ def _deliver(
                 filed_cases(run_id, keys, origin),
             ),
         )
+        # A conclusion Vigil accepts answers the case. Not a step: a failure here is
+        # logged and never leaves the delivery pending.
+        if update.outcome == "completed":
+            try:
+                record_conclusion_response(run_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("run %s: could not record the case's response", run_id)
         # After the withdrawal above, and never linked to the run, so nothing that
         # cleans up after the run takes them back: they are what it leaves to decide.
         if update.outcome == "completed" and update.proposed_actions:
