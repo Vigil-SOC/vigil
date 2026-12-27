@@ -245,6 +245,13 @@ class ApprovalAttempt(BaseModel):
             "within the act timeout, so it may have acted."
         ),
     )
+    read_back: bool = Field(
+        default=False,
+        description=(
+            "The tool can be asked whether the attempt with no recorded answer took "
+            "effect, by the vendor ID it was sent with."
+        ),
+    )
 
 
 class ApprovalInForce(BaseModel):

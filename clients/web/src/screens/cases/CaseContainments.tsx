@@ -560,12 +560,14 @@ function AttemptLine({ action, state }: { action: ApprovalAction; state: string 
     return (
       <p className="needs-row-reason">
         {at.started
-          ? <>Set going {going}. {unanswered}, so Vigil cannot tell whether it took effect. Running it again may repeat it.</>
+          ? <>Set going {going}. {unanswered}, so Vigil cannot tell whether it took effect.{' '}
+              {at.read_back ? 'The tool is being asked, and a host it shows contained is recorded as found in place.' : "The tool can't be read back for this act."}{' '}
+              Running it again may repeat it.</>
           : <>Approved or released {going}; it was never sent.</>}
       </p>
     )
   }
-  if (state === 'running' && at.started) return <p className="needs-row-reason">Set going {going}; {at.timed_out ? "the tool didn't answer in time, so Vigil can't tell yet whether it took effect" : 'no answer yet'}.</p>
+  if (state === 'running' && at.started) return <p className="needs-row-reason">Set going {going}; {at.timed_out ? `the tool didn't answer in time, so Vigil can't tell yet whether it took effect${at.read_back ? '. The tool is being asked' : ''}` : 'no answer yet'}.</p>
   // After a refused or failed rerun, or a request not yet read done: the earlier start stands.
   if (at.started && at.unanswered_at) return <p className="needs-row-reason">{earlier('An')} and {state === 'rejected' ? 'may have reached the tool' : 'may be in force'}.</p>
   return null

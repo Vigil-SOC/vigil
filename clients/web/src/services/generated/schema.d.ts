@@ -14724,6 +14724,12 @@ export interface components {
              */
             interrupted: boolean;
             /**
+             * Read Back
+             * @description The tool can be asked whether the attempt with no recorded answer took effect, by the vendor ID it was sent with.
+             * @default false
+             */
+            read_back: boolean;
+            /**
              * Set Going At
              * @description The latest of its start, its release from a stop and its approval.
              */

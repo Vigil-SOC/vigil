@@ -324,6 +324,9 @@ def _containment(
                 )
             )
             if a.in_force["state"] in (IN_FORCE, CANT_TELL)
+            # Found in place by a reading: perhaps someone else's call, so Vigil
+            # does not hold a close for it (#7355).
+            and not (a.execution_result or {}).get("found_in_place")
         ]
         acts = _own(session, acts, case_id) if acts else []
     items = []
