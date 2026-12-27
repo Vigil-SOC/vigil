@@ -519,6 +519,8 @@ class CaseSLAService:
         already missed stays missed. The next close records a new result.
         """
         now = now or utcnow()
+        # The reopen calling this holds the case already: its own write.
+        case_to_write(session, case_id, wait=True, write=OPEN)
         sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
         if not sla:
             return
