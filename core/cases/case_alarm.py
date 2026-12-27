@@ -1341,6 +1341,15 @@ def _challenge_people(
     return list(dict.fromkeys([*author, *team, *found])), bool(found), name
 
 
+def _followup_owed(state: dict) -> bool:
+    """A live run's own challenge (a piece with no ``from_case``) is on it: a
+    question from another case alone is told once and never followed up."""
+    return any(
+        isinstance(p, dict) and not p.get("from_case")
+        for p in state.get("evidence") or []
+    )
+
+
 def _send_challenge(
     session: Session,
     case: Case,
@@ -1373,6 +1382,14 @@ def _send_challenge(
             f"Nobody has answered an agent's challenge to {author}'s {was} within "
             f"{followup['minutes']} minutes. It would conclude {would}. Open the "
             "case to read its evidence and keep or change the conclusion."
+        )
+    elif state.get("from_case") and not _followup_owed(state):
+        # A question from another case: its id only, never a title or evidence.
+        message = (
+            f"An investigation of case {state['from_case']} found evidence that "
+            f"{author}'s {was} on case {case_id}{where} was wrong: it would "
+            f"conclude {would}. Open the case to read its evidence and keep or "
+            "change the conclusion."
         )
     else:
         message = (
@@ -1458,6 +1475,15 @@ def on_challenge(
                     )
             except Exception:  # noqa: BLE001 - the evidence is kept either way
                 logger.exception("challenge notice on %s not joined", case_id)
+        # A live run joining a question starts the follow-up, once.
+        if (
+            _followup_owed(state)
+            and not state.get("timer_at")
+            and not state.get("waiting")
+        ):
+            _start_timer(session, state)
+            if state.get("timer_at"):
+                _challenge_entry(session, case_id, "timer_started")
         return state
     if isinstance(prior, dict):
         # An answered or ended one's page is still owed its resolve.
@@ -1467,7 +1493,8 @@ def on_challenge(
             ).get("resolves")
             or []
         )
-    _start_timer(session, state)
+    if _followup_owed(state):
+        _start_timer(session, state)
     sent = _send_challenge(session, case, closure, state, None, run_id=run_id)
     if sent:
         when_committed(session, lambda: send_notices(sent))
@@ -1527,6 +1554,8 @@ def _tick_challenge(
     if due is None:
         if state.get("waiting"):
             return None  # followed up: nothing new until it is answered
+        if not _followup_owed(state):
+            return None  # a question from another case: told once, no timer
         _start_timer(session, state)  # the setting back from 0, or one from before
         _challenge_entry(session, case_id, "timer_started")
         store(state)
@@ -1607,6 +1636,10 @@ def challenge_followup(session: Optional[Session], challenge: dict) -> Optional[
     from core.orchestrator_settings import unclaimed_alarm_minutes
 
     live_one = not challenge.get("answered") and not challenge.get("ended")
+    # A question told once has no follow-up to be due or to page.
+    owed = _followup_owed(challenge) or bool(
+        challenge.get("timer_at") or challenge.get("waiting")
+    )
     followed = challenge.get("followed") or {}
     page = challenge.get("page") or {}
     stuck = [r for r in challenge.get("resolves") or [] if r.get("state") == "failed"]
@@ -1631,5 +1664,5 @@ def challenge_followup(session: Optional[Session], challenge: dict) -> Optional[
         "page_error": page.get("error") if page.get("state") == "failed" else None,
         "resolve_error": stuck[-1].get("error") if stuck else None,
         # Asked only while a follow-up is yet to come: it may read a secret.
-        "paging_on": paging_ready() if live_one and not followed else None,
+        "paging_on": paging_ready() if live_one and owed and not followed else None,
     }
