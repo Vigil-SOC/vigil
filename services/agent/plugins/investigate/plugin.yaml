@@ -214,8 +214,20 @@ conclusion:
         items: { type: string }
       gaps:
         type: array
-        description: Questions the run could not answer, and why.
-        items: { type: string }
+        description: >-
+          Questions the run could not answer. Name the refs of the calls that tried to answer each question,
+          or open_because explaining why no tool you hold can answer it.
+        items:
+          type: object
+          additionalProperties: false
+          required: [question, refs]
+          properties:
+            question: { type: string }
+            refs:
+              type: array
+              description: Refs of the tool calls that tried to answer the question, such as r3.
+              items: { type: string }
+            open_because: { type: string, description: Why no tool you hold can answer the question. Omit when refs name the calls that tried it. }
       guide:
         type: array
         description: >-

@@ -12,8 +12,8 @@ import type { CaseLinkedFinding } from './useCases'
 const DASH = '—'
 const served = (call: CallRow) => call.class === CALL_CLASS.served || (!call.class && !call.failed)
 
-/** The calls an answered question cites, each opening as the Checked tab opens it. */
-function CitedCalls({ runId, refs, fold }: { runId: string | null; refs: string[]; fold: RunFold }) {
+/** The calls a question or gap cites, each opening as the Checked tab opens it. */
+export function CitedCalls({ runId, refs, fold, gap = false }: { runId: string | null; refs: string[]; fold: RunFold; gap?: boolean }) {
   const [open, setOpen] = useState<string | null>(null)
   const calls = refs.flatMap((ref) => fold.calls.filter((call) => call.ref === ref).slice(0, 1))
   if (calls.length === 0) return null
@@ -22,6 +22,19 @@ function CitedCalls({ runId, refs, fold }: { runId: string | null; refs: string[
       {calls.map((call) => {
         const ref = call.ref!
         const isOpen = open === ref
+        const ok = served(call)
+        const unrecorded = call.failed === undefined && !call.class
+        const status = gap
+          ? unrecorded
+            ? 'not recorded'
+            : ok
+              ? typeof call.rows === 'number'
+                ? `${call.rows.toLocaleString()} ${call.rows === 1 ? 'row' : 'rows'}`
+                : 'served'
+              : 'not served'
+          : ok
+            ? 'answered'
+            : 'not served'
         return (
           <li key={ref} className={isOpen ? 'open' : undefined}>
             <button type="button" className="checked-call" disabled={!runId} aria-expanded={runId ? isOpen : undefined} onClick={() => setOpen(isOpen ? null : ref)}>
@@ -29,7 +42,7 @@ function CitedCalls({ runId, refs, fold }: { runId: string | null; refs: string[
               <span className="tool">{toolShown(call)}</span>
               <span className="mono query" title={call.query}>{call.query || DASH}</span>
               {/* the kernel answers on a served ref; one the item also cites that failed is said so */}
-              <span className={`num ${served(call) ? '' : 'poor'}`}>{served(call) ? 'answered' : 'not served'}</span>
+              <span className={`num ${ok ? '' : 'poor'}`}>{status}</span>
               <span className="chev" aria-hidden="true">{runId ? (isOpen ? '▾' : '▸') : ''}</span>
             </button>
             {isOpen && runId && <CallDetail runId={runId} callRef={ref} label={toolShown(call)} />}
