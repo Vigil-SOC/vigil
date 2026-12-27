@@ -1895,7 +1895,7 @@ async def _read_case_shell(args: Args) -> Args:
         raise MCPFailure(
             "unavailable", "no case shell is configured on this deployment"
         )
-    view = await render_case_view(case_id, own_case=own_case)
+    view = await render_case_view(case_id)
     if view is None:
         # An id that exists is always honoured; a wrong one names the run's case.
         hint = f"; this run's case is {own_case}" if own_case else ""

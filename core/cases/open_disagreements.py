@@ -296,7 +296,9 @@ def disagreements_brief_section(case_id: str, *, check_caller: bool = False) -> 
                     lines.append("")
                     continue
                 run_id = details.get("run_id")
-                heading = f"### From {fc} (run {run_id})" if run_id else f"### From {fc}"
+                heading = (
+                    f"### From {fc} (run {run_id})" if run_id else f"### From {fc}"
+                )
                 body_lines = [
                     f"proposed_conclusion: {details.get('conclusion') or 'unknown'}"
                 ]

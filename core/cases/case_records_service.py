@@ -614,7 +614,9 @@ def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
     hidden = (
         set(
             session.scalars(
-                select(Case.case_id).where(Case.case_id.in_(linked), ~case_read_clause())
+                select(Case.case_id).where(
+                    Case.case_id.in_(linked), ~case_read_clause()
+                )
             )
         )
         if linked
