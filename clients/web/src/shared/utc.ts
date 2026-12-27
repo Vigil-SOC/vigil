@@ -49,3 +49,9 @@ export function localWhen(iso?: string | null, ref?: string | null): string | nu
   const sameYear = t.getFullYear() === (parseUtc(ref) ?? new Date()).getFullYear()
   return (sameYear ? LOCAL : LOCAL_YEAR).format(t)
 }
+
+/** datetime-local reads the viewer's zone; the server takes UTC. */
+export function localInput(at: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
+}

@@ -4,6 +4,7 @@ import { approvalsApi, type NeedsYouItem } from '../services/api'
 import { errorText } from './errorText'
 import { ReopenAnswer } from './ReopenAnswer'
 import { UtcTime } from './UtcTime'
+import { localInput } from './utc'
 import { visibleText } from './visibleText'
 import './kit.css'
 
@@ -11,12 +12,6 @@ type Answer = 'keep' | 'end_time' | 'release'
 type Given = { who?: string | null; at: string; answer: Answer; reason: string; set?: string | null }
 
 const WEEK_MS = 7 * 24 * 3600 * 1000
-
-/** datetime-local reads the viewer's zone; the server takes UTC. */
-function localInput(at: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
-}
 
 function givenWords(one: Given, verb: string): string {
   if (one.answer === 'release') return verb.endsWith('e') ? `${verb}d` : `${verb}ed`
@@ -86,6 +81,13 @@ export function ContainmentReview({ item, onAnswered, buttonClass, onCase = fals
         Review was due <UtcTime at={review.review_at} utc />
         {!onCase && <> · Permitted by: {visibleText(review.approver)}</>} · Case owner: {review.owner ? visibleText(review.owner) : 'Unassigned'}
       </p>
+      {review.responsible && (
+        <p className="review-line">
+          Responsible: {visibleText(review.responsible)}
+          {review.responsible_state === 'inactive' && ' · This account is no longer active, so nobody is answering for it.'}
+          {review.responsible_state === 'lost_access' && ' · This account can no longer decide actions or read the case, so nobody is answering for it.'}
+        </p>
+      )}
       {review.case_closed && <p className="review-line">This case is closed. Answering reopens it with your reason.</p>}
       {first && (
         <p className="review-line" role="status">
