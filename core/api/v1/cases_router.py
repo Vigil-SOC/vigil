@@ -506,6 +506,8 @@ def _empty_queue(limit: int, offset: int) -> dict:
         "limit": limit,
         "offset": offset,
         "has_more": False,
+        "exact": None,
+        "exact_in_list": False,
         "strip": {
             "by_state": {},
             "sla_at_risk": 0,
@@ -556,12 +558,13 @@ def _queue_cases(
     needs_you_detail: dict,
     **filters,
 ):
-    """The list's rows for one ``repo.queue`` read: ``(cases, rows, total, hidden)``.
+    """The list's rows for one ``repo.queue`` read:
+    ``(cases, rows, total, hidden, exact_listed)``.
 
     The one place a row is built (the list and the wide search both call it): the
     queue item, its owner state and handoff, and its runs (#7436).
     """
-    rows, total, hidden = repo.queue(
+    rows, total, hidden, exact_listed = repo.queue(
         now=now,
         needs_you_ids=needs_you_ids,
         practice_sql=practice_case_sql("cases.case_id"),
@@ -586,7 +589,7 @@ def _queue_cases(
     with_handoff(session, cases, now)
     # Each row's runs and their words, for the row's verdict (#7436).
     case_records_service.with_runs(session, cases)
-    return cases, rows, total, hidden
+    return cases, rows, total, hidden, exact_listed
 
 
 # Case routes a hidden-identity reader reaches are @covered(hides=True): the reply
@@ -750,12 +753,15 @@ def get_cases(
                 )
             except FigureError as exc:
                 raise HTTPException(status_code=exc.status, detail=exc.message)
-        cases, rows, total, hidden = _queue_cases(
+        # A case id typed in the box, if the reader may read that case.
+        exact_id = None if listed else repo.readable_case_id(query)
+        cases, rows, total, hidden, exact_listed = _queue_cases(
             session,
             repo,
             now,
             needs_you_ids,
             needs_you_detail,
+            exact_case_id=exact_id,
             limit=limit,
             offset=offset,
             query_text=_blank(query),
@@ -787,12 +793,32 @@ def get_cases(
             team_ids=team_ids,
             run_closed=closure_is(KIND_RUN),
         )
+        # The named case's row: the page's first row when the filters keep it
+        # (page 1), else its own read, closed or open, outside the filters.
+        exact = None
+        if exact_id and exact_listed and offset == 0:
+            exact = cases[0]
+        elif exact_id:
+            exact = _queue_cases(
+                session,
+                repo,
+                now,
+                needs_you_ids,
+                needs_you_detail,
+                listed_ids=[exact_id],
+                limit=1,
+                offset=0,
+            )[0][0]
         if listed:
             found = close_details(session, [c["case_id"] for c in cases])
             for c in cases:
                 c.update(found.get(c["case_id"], {}))
-    _know_cases(request, [c["case_id"] for c in cases])
+    _know_cases(
+        request, [c["case_id"] for c in cases] + ([exact["case_id"]] if exact else [])
+    )
     return {
+        "exact": exact,
+        "exact_in_list": exact_listed,
         "figure": listed
         and {
             "figure": figure,

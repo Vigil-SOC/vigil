@@ -711,6 +711,19 @@ class CaseRepository:
             stmt = stmt.where(Case.team_id.in_(teams))
         return int(self.session.execute(stmt).scalar() or 0), bool(teams)
 
+    def readable_case_id(self, text: Optional[str]) -> Optional[str]:
+        """The stored id of the case ``text`` names (trimmed, any case), if the
+        reader may read it. A case it may not read answers as an id that is not
+        there."""
+        text = (text or "").strip()
+        if not text:
+            return None
+        return self.session.execute(
+            select(Case.case_id).where(
+                func.lower(Case.case_id) == text.lower(), case_read_clause()
+            )
+        ).scalar_one_or_none()
+
     def hidden_count(self) -> int:
         """Restricted cases the reader may not read: "N restricted not counted".
 
@@ -849,12 +862,16 @@ class CaseRepository:
         team_ids: Optional[Sequence[str]] = None,
         finding_ids: Optional[set[str]] = None,
         listed_ids: Optional[Sequence[str]] = None,
+        # A case id the box named: it sorts first, and the last value returned
+        # says whether the filters keep it.
+        exact_case_id: Optional[str] = None,
         # SQL true when the row's case is practice (``core.ingestion``, which
         # storage may not import, builds it over ``cases.case_id``).
         practice_sql: Optional[str] = None,
-    ) -> Tuple[List[CaseQueueRow], int, int]:
-        """One page of the queue, its total, and how many restricted cases the
-        reader may not read were left out (``hidden_count``, never filtered).
+    ) -> Tuple[List[CaseQueueRow], int, int, bool]:
+        """One page of the queue, its total, how many restricted cases the
+        reader may not read were left out (``hidden_count``, never filtered), and
+        whether ``exact_case_id`` is in the filtered list (on any page).
 
         Ids in ``needs_you_order`` sort first, in that order (the Needs you
         list). With no order, ids in ``needs_you_ids`` sort first as one
@@ -994,9 +1011,19 @@ class CaseRepository:
         total = self.session.execute(
             select(func.count()).select_from(stmt.subquery())
         ).scalar_one()
+        exact_listed = bool(
+            exact_case_id
+            and self.session.execute(
+                select(func.count()).select_from(
+                    stmt.where(Case.case_id == exact_case_id).subquery()
+                )
+            ).scalar_one()
+        )
         # Membership is a 0/1 key so an empty set can omit it. ``IN ()`` is
         # invalid SQL, and a constant key would not change today's order.
         order = []
+        if exact_listed:
+            order.append(case((Case.case_id == exact_case_id, 0), else_=1))
         if listed_ids:
             order.append(func.array_position(pg_array(list(listed_ids)), Case.case_id))
         if needs_you_order:
@@ -1064,7 +1091,7 @@ class CaseRepository:
                     practice=bool(record["practice"]),
                 )
             )
-        return rows, int(total), self.hidden_count()
+        return rows, int(total), self.hidden_count(), exact_listed
 
     def strip(
         self,
