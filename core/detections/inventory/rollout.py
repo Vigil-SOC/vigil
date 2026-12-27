@@ -2744,9 +2744,7 @@ def _run_splunk_copies(
             for c in group
             if not str(c.rule.get("search") or "").strip()
         ]
-        blocked += _held(
-            [c for c in group if str(c.rule.get("search") or "").strip()]
-        )
+        blocked += _held([c for c in group if str(c.rule.get("search") or "").strip()])
         held = {id(c) for c, _ in blocked}
         ready = [c for c in group if id(c) not in held]
         results = (

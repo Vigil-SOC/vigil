@@ -690,7 +690,9 @@ def shadow_proof(
             and (c.rule_id, c.version, s.run_id, s.start) not in _answered
         ]
         if mine:
-            instance = rollout.splunk_instance(c.rule) if c.language == "splunk" else None
+            instance = (
+                rollout.splunk_instance(c.rule) if c.language == "splunk" else None
+            )
             by_target.setdefault((c.language, instance), []).append((c, mine))
     # Read once, outside the async searches: active() opens its own session.
     excepted = exceptions.active(

@@ -853,7 +853,9 @@ def sweep(config: Optional[Mapping[str, Any]]) -> SplunkSeesReport:
                 )
             except Exception as exc:  # noqa: BLE001 -- named instances still get Sees
                 logger.warning("detection rules: Splunk Sees for base failed: %s", exc)
-                report.error = report.error or f"{splunk.SOURCE}: {type(exc).__name__}: {exc}"
+                report.error = (
+                    report.error or f"{splunk.SOURCE}: {type(exc).__name__}: {exc}"
+                )
         else:
             by_instance.pop(None, None)
         for instance, group in by_instance.items():
@@ -880,7 +882,9 @@ def sweep(config: Optional[Mapping[str, Any]]) -> SplunkSeesReport:
                 logger.warning(
                     "detection rules: Splunk Sees for %s failed: %s", instance, exc
                 )
-                report.error = report.error or f"{instance}: {type(exc).__name__}: {exc}"
+                report.error = (
+                    report.error or f"{instance}: {type(exc).__name__}: {exc}"
+                )
         report.rules = len(rules) + checked_copies
         report.written = sees.write_check(
             "sees",
