@@ -26,6 +26,7 @@ from core.auth.permissions import (
 )
 from core.cases import case_alarm, case_trail
 from core.cases.agent_closure import (
+    _is_chat,
     actor_identity,
     close_channel,
     current_credential_id,
@@ -41,8 +42,10 @@ from core.cases.assignee import (
     require_owner_reads,
     resolve_assignee,
 )
+from core.cases.case_sla_service import CaseSLAService
 from core.cases.case_status import CLOSED
 from core.exceptions import NotFoundError, SOCError, TeamRefused
+from core.integrations.mcp.surface import current_caller
 from core.orchestrator_settings import unclaimed_alarm_minutes
 from core.platform.notices import notify, send_notices
 from core.storage.models import Case, Principal, Team, TeamMembership, User
@@ -126,6 +129,44 @@ def newly_set_owner(stored: Optional[str], new: Optional[str]) -> Optional[str]:
     if after and after != before:
         return after
     return None
+
+
+def _tool_caller() -> Optional[str]:
+    """The person a tool call acts for, or None when none does.
+
+    A workflow run a person started is bound as that person, so the signed claims
+    decide: only console chat's are a person's own act. Outside a run, /mcp's bound
+    caller is.
+    """
+    from core.auth.tool_principal import current_claims
+
+    claims = current_claims()
+    if claims is not None:
+        return claims.username if _is_chat(claims) else None
+    return current_caller()
+
+
+def record_response(
+    session: Session,
+    case_id: str,
+    owner: Optional[str],
+    *,
+    caller: Optional[str] = None,
+) -> bool:
+    """Record the case's first response when ``owner``, newly set, is the person acting.
+
+    ``caller`` is the signed-in person of an HTTP route; a tool call leaves it None
+    and the call decides. Someone assigning another person, a service account, a
+    workflow run and an echo of the owner already there are no response.
+    """
+    who = _blank(caller if caller is not None else _tool_caller())
+    if not owner or owner != who:
+        return False
+    if owner_states(session, [owner]).get(owner) != CURRENT:
+        return (
+            False  # only a current person: not a service account or a deactivated one
+        )
+    return CaseSLAService().mark_response_complete(case_id, session)
 
 
 def require_owner_can_write(session: Session, username: str) -> None:
@@ -549,6 +590,12 @@ def move_case(
         to_team_name=destination.name,
     )
     note_owner(session, case_id=case_id, previous=previous, new=new_owner)
+    record_response(
+        session,
+        case_id,
+        newly_set_owner(previous, new_owner),
+        caller=username if http else None,
+    )
     case_alarm.on_move(session, case, previous, new_owner)
     logger.info("Moved case %s to team %s", case_id, destination.team_id)
     return case
@@ -633,6 +680,7 @@ def claim_case(session: Session, case_id: str, user: User):
         new=user.username,
         owner_changed=True,
     )
+    record_response(session, case_id, user.username, caller=user.username)
     case_alarm.on_claim(session, case, user.username, displaced)
     if displaced:
         principal_id = session.scalar(
@@ -677,6 +725,7 @@ def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
     due = handoff_due(handoff, unclaimed_alarm_minutes(session)) if handoff else None
     case.handoff = None
     session.flush()
+    record_response(session, case_id, owner, caller=username)
     _append(
         session,
         case_trail.ACKNOWLEDGE,

@@ -369,7 +369,7 @@ def splunk_refusal(text: str) -> Optional[str]:
     query = doc.get("search")
     if not isinstance(query, str) or "`" not in query:
         return None
-    instance = rollout.splunk_instance(doc)
+    instance = rollout.splunk_instance(doc)  # its macros are that Splunk's
     if "instance" in doc and instance is None:
         return None
     config = rollout._splunk_config(instance)

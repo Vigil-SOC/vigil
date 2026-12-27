@@ -1164,6 +1164,8 @@ class CaseWorkflowService:
 
         # A correction keeps the case's resolution time with its close time (#7170).
         if not reopens and from_case is None:
+            # A close with no earlier response is the response too.
+            CaseSLAService().mark_response_complete(case_id, session)
             CaseSLAService().mark_resolution_complete(case_id, session)
         session.flush()
         reconcile_case_safely(session, case_id)

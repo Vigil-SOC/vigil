@@ -11,7 +11,9 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_
+from sqlalchemy import case as sql_case
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from core.auth.permissions import may_read_case
@@ -583,6 +585,41 @@ class CaseSLAService:
                 f"SLA met: {case_sla.resolution_sla_met}"
             )
             return True
+
+    def mark_response_complete(
+        self, case_id: str, session: Optional[Session] = None
+    ) -> bool:
+        """Record the case's first response: a person took it, opened it as their own, or closed it.
+
+        One conditional UPDATE, so the first response wins under concurrent writes and a
+        later one changes nothing. A case with no SLA, or one already answered, is a
+        quiet False. A case the caller may not read records nothing, and never raises.
+        """
+        now = utcnow()
+        # A hold stops the clock: ``response_due`` is only pushed out on resume.
+        held = and_(CaseSLA.is_paused.is_(True), CaseSLA.paused_at.is_not(None))
+        met = sql_case(
+            (held, CaseSLA.paused_at <= CaseSLA.response_due),
+            else_=CaseSLA.response_due >= now,
+        )
+        with unit_of_work(session) as session:
+            # Through the gate, as every write to a case's records is; a missing
+            # or unreadable case records nothing, and an OPEN write is never sealed.
+            if not isinstance(
+                case_for_write(session, case_id, wait=True, write=OPEN), Case
+            ):
+                return False
+            done = session.execute(
+                update(CaseSLA)
+                .where(
+                    CaseSLA.case_id == case_id, CaseSLA.response_completed_at.is_(None)
+                )
+                .values(response_completed_at=now, response_sla_met=met, updated_at=now)
+                .execution_options(synchronize_session="fetch")
+            )
+            if done.rowcount:
+                logger.info("Response marked complete for case %s", case_id)
+            return bool(done.rowcount)
 
     def get_breached_cases(self, session: Optional[Session] = None) -> List[Dict]:
         """
