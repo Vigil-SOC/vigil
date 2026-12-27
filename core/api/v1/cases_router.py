@@ -449,6 +449,9 @@ class SearchRequest(BaseModel):
     created_before: Optional[datetime] = None
     limit: int = Field(100, ge=1, le=1000)
     offset: int = Field(0, ge=0)
+    # Match the text as the matcher does (title, description, case ID, indicators)
+    # and answer with list-shaped ``rows``, ``matched_on`` and ``indicators_searched``.
+    wide: bool = False
 
 
 def _team_ids(values: Optional[List[str]]) -> Optional[List[str]]:
@@ -543,6 +546,47 @@ def _know_cases(request: Request, case_ids: List[str]) -> None:
     the reply edge, as a ``/{case_id}`` route's are (#6997)."""
     if request.scope.get(HIDE_SCOPE_KEY):
         request.scope[KNOWN_SCOPE_KEY] = linked_values(case_ids)
+
+
+def _queue_cases(
+    session,
+    repo: CaseRepository,
+    now: datetime,
+    needs_you_ids: set,
+    needs_you_detail: dict,
+    **filters,
+):
+    """The list's rows for one ``repo.queue`` read: ``(cases, rows, total, hidden)``.
+
+    The one place a row is built (the list and the wide search both call it): the
+    queue item, its owner state and handoff, and its runs (#7436).
+    """
+    rows, total, hidden = repo.queue(
+        now=now,
+        needs_you_ids=needs_you_ids,
+        practice_sql=practice_case_sql("cases.case_id"),
+        **filters,
+    )
+    cases = []
+    for row in rows:
+        reason, group = needs_you_detail.get(row.case_id, (None, None))
+        cases.append(
+            asdict(
+                queue_item(
+                    row,
+                    now,
+                    needs_you=row.case_id in needs_you_ids,
+                    needs_you_reason=reason,
+                    needs_you_group=group,
+                )
+            )
+        )
+    # owner_state and owner_on_team, from one membership lookup.
+    with_owner_state(session, cases)
+    with_handoff(session, cases, now)
+    # Each row's runs and their words, for the row's verdict (#7436).
+    case_records_service.with_runs(session, cases)
+    return cases, rows, total, hidden
 
 
 # Case routes a hidden-identity reader reaches are @covered(hides=True): the reply
@@ -706,7 +750,12 @@ def get_cases(
                 )
             except FigureError as exc:
                 raise HTTPException(status_code=exc.status, detail=exc.message)
-        rows, total, hidden = repo.queue(
+        cases, rows, total, hidden = _queue_cases(
+            session,
+            repo,
+            now,
+            needs_you_ids,
+            needs_you_detail,
             limit=limit,
             offset=offset,
             query_text=_blank(query),
@@ -718,8 +767,6 @@ def get_cases(
             sla_at_risk=sla_at_risk,
             state=_blank(state),
             closed=closed,
-            now=now,
-            needs_you_ids=needs_you_ids,
             needs_you_order=needs_you_order,
             needs_you_only=needs_you_only,
             workflow_ids=workflow_ids,
@@ -731,7 +778,6 @@ def get_cases(
             team_ids=None if listed else team_ids,
             finding_ids=zone_ids,
             listed_ids=listed.ids if listed else None,
-            practice_sql=practice_case_sql("cases.case_id"),
         )
         strip = repo.strip(
             now=now,
@@ -741,25 +787,6 @@ def get_cases(
             team_ids=team_ids,
             run_closed=closure_is(KIND_RUN),
         )
-        cases = []
-        for row in rows:
-            reason, group = needs_you_detail.get(row.case_id, (None, None))
-            cases.append(
-                asdict(
-                    queue_item(
-                        row,
-                        now,
-                        needs_you=row.case_id in needs_you_ids,
-                        needs_you_reason=reason,
-                        needs_you_group=group,
-                    )
-                )
-            )
-        # owner_state and owner_on_team, from one membership lookup.
-        with_owner_state(session, cases)
-        with_handoff(session, cases, now)
-        # Each row's runs and their words, for the row's verdict (#7436).
-        case_records_service.with_runs(session, cases)
         if listed:
             found = close_details(session, [c["case_id"] for c in cases])
             for c in cases:
@@ -2345,7 +2372,10 @@ def merge_cases(
     }
 
 
-@router.post("/search", response_model=CaseSearchResponse)
+# exclude_unset: a plain search carries no rows, matched_on or indicators_searched.
+@router.post(
+    "/search", response_model=CaseSearchResponse, response_model_exclude_unset=True
+)
 @covered(hides=True)
 def search_cases(
     data: SearchRequest,
@@ -2360,23 +2390,56 @@ def search_cases(
         raise HTTPException(status_code=403, detail=SEARCH_HIDDEN)
 
     search_service = CaseSearchService()
-
-    results = search_service.search_cases(
-        query_text=data.query_text,
-        status=data.status,
-        priority=data.priority,
-        assignee=data.assignee,
-        unassigned=data.unassigned,
-        tags=data.tags,
-        mitre_techniques=data.mitre_techniques,
-        created_after=data.created_after,
-        created_before=data.created_before,
-        limit=data.limit,
-        offset=data.offset,
+    # One needs_you() read, as the list makes, so a row's mark matches the list's.
+    needs_you_order, needs_you_detail = (
+        _needs_you_rows(needs_you()["items"]) if data.wide else ([], {})
     )
-    _know_cases(request, [c.get("case_id") for c in results.get("results") or []])
+    with unit_of_work() as session:
+        results = search_service.search_cases(
+            query_text=data.query_text,
+            status=data.status,
+            priority=data.priority,
+            assignee=data.assignee,
+            unassigned=data.unassigned,
+            tags=data.tags,
+            mitre_techniques=data.mitre_techniques,
+            created_after=data.created_after,
+            created_before=data.created_before,
+            limit=data.limit,
+            offset=data.offset,
+            wide=data.wide,
+            session=session,
+        )
+        page = results.get("results") or []
+        if data.wide:
+            reasons = results.pop("reasons")
+            ids = [c.get("case_id") for c in page]
+            rows = []
+            if ids:
+                # Only listed_ids narrows: the list's own filters must not shrink a search.
+                rows = _queue_cases(
+                    session,
+                    CaseRepository(session),
+                    utcnow(),
+                    set(needs_you_order),
+                    needs_you_detail,
+                    limit=len(ids),
+                    listed_ids=ids,
+                )[0]
+            results["rows"] = rows
+            # Nothing extra is said when the text is in the title or the ID.
+            results["matched_on"] = [
+                (
+                    []
+                    if {"title", "case_id"} & reasons.get(r["case_id"], set())
+                    else sorted(reasons.get(r["case_id"], set()))
+                )
+                for r in rows
+            ]
+    _know_cases(
+        request,
+        [c.get("case_id") for c in page],
+    )
     reads = reads_run_content(current_user.user_id)
-    results["results"] = [
-        case_for_reader(c, reads) for c in results.get("results") or []
-    ]
+    results["results"] = [case_for_reader(c, reads) for c in page]
     return results

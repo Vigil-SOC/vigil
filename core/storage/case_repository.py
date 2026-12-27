@@ -531,6 +531,7 @@ class CaseRepository:
         self,
         *,
         query_text: Optional[str] = None,
+        case_ids: Optional[Sequence[str]] = None,
         status: Filterable = None,
         priority: Filterable = None,
         assignee: Filterable = None,
@@ -570,6 +571,10 @@ class CaseRepository:
                     Case.description.icontains(query_text, autoescape=True),
                 )
             )
+
+        # Cases a matcher already chose; an empty list matches none.
+        if case_ids is not None:
+            conditions.append(Case.case_id.in_(list(case_ids)))
 
         for column, value in (
             (Case.status, status),

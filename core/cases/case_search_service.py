@@ -55,6 +55,7 @@ class CaseSearchService:
         has_sla_breach: Optional[bool] = None,
         limit: int = 100,
         offset: int = 0,
+        wide: bool = False,
         session: Optional[Session] = None,
     ) -> Dict:
         """
@@ -74,13 +75,28 @@ class CaseSearchService:
             has_sla_breach: Filter by SLA breach status
             limit: Maximum results to return
             offset: Results offset for pagination
+            wide: Match the text with ``match_cases`` (title, description, case ID,
+                indicators); the result then carries ``reasons`` and ``indicators_searched``
             session: Database session (optional)
 
         Returns:
             Dictionary with results and metadata
         """
         with unit_of_work(session) as session:
+            extra: Dict = {}
+            case_ids = None
+            if wide and (query_text or "").strip():
+                # The matcher decided the text; the repository only narrows its ids.
+                found = match_cases(session, query_text)
+                case_ids, query_text = list(found.reasons), None
+                extra = {
+                    "reasons": found.reasons,
+                    "indicators_searched": found.indicators_searched,
+                }
+            elif wide:
+                extra = {"reasons": {}, "indicators_searched": True}
             cases, total_count = CaseRepository(session).search(
+                case_ids=case_ids,
                 query_text=query_text,
                 status=status,
                 priority=priority,
@@ -104,6 +120,7 @@ class CaseSearchService:
                 "offset": offset,
                 "has_more": (offset + len(cases)) < total_count,
                 "restricted_not_counted": CaseRepository(session).hidden_count(),
+                **extra,
             }
 
     def search_full_text(

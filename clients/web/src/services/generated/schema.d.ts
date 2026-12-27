@@ -16980,8 +16980,12 @@ export interface components {
         CaseSearchResponse: {
             /** Has More */
             has_more: boolean;
+            /** Indicators Searched */
+            indicators_searched?: boolean | null;
             /** Limit */
             limit: number;
+            /** Matched On */
+            matched_on?: string[][] | null;
             /** Offset */
             offset: number;
             /**
@@ -16991,6 +16995,8 @@ export interface components {
             restricted_not_counted: number;
             /** Results */
             results: components["schemas"]["CaseSearchResult"][];
+            /** Rows */
+            rows?: components["schemas"]["CaseQueueItem"][] | null;
             /** Total */
             total: number;
         };
@@ -25326,6 +25332,11 @@ export interface components {
              * @default false
              */
             unassigned: boolean;
+            /**
+             * Wide
+             * @default false
+             */
+            wide: boolean;
         };
         /** SearchResults */
         SearchResults: {
