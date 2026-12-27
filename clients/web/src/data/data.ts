@@ -157,6 +157,8 @@ export interface CaseRow {
   permittedBy?: string | null
   /** Closed by one of Vigil's runs: what else went the same way can start from it. */
   closedByRun?: boolean
+  /** Queue rows only: every run on the case, newest first, each with its own word, for the row's verdict (#7436). */
+  runs?: Schema<'CaseVerdictRun'>[]
 }
 
 /** A case read, not a queue row. `stored` is unformatted, so a display default is never taken for someone's change. */

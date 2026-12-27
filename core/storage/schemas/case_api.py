@@ -383,6 +383,20 @@ class CaseAlarmView(BaseModel):
     paging_on: bool = False
 
 
+class CaseVerdictRun(BaseModel):
+    """One run on a queue row, newest first: what the page needs to name it and to
+    work out the case verdict by the Summary's rule (#7436)."""
+
+    run_id: str
+    workflow_id: Optional[str] = None
+    workflow_name: Optional[str] = None
+    created_at: Optional[str] = None
+    status: str
+    live: bool = False
+    # The run's own word, from its terminal; null when it said none or ended before it was kept.
+    disposition: Optional[str] = None
+
+
 class CaseQueueItem(BaseModel):
     """One row of the case queue.
 
@@ -440,6 +454,8 @@ class CaseQueueItem(BaseModel):
     permitted_by: Optional[str] = None
     # Closed by one of Vigil's runs, so what else went the same way can start from it.
     closed_by_run: Optional[bool] = None
+    # Every run on the case, newest first, for the row's verdict; empty with none (or in demo).
+    runs: list[CaseVerdictRun] = []
 
 
 class CaseQueueStrip(BaseModel):
@@ -619,6 +635,8 @@ class CaseInvestigationRef(BaseModel):
     capped: Optional[bool] = None
     citation_count: Optional[int] = None
     grounded: Optional[bool] = None
+    # The run's own disposition word, from its terminal (``ending``); null before 0174.
+    disposition: Optional[str] = None
     # The case this run ran on, when a merge moved it here (#7076).
     origin_case_id: Optional[str] = None
     # That case is deleted: only the id, state and origin are given.

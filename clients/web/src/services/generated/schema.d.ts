@@ -16111,6 +16111,8 @@ export interface components {
             cost_usd: number;
             /** Created At */
             created_at?: string | null;
+            /** Disposition */
+            disposition?: string | null;
             /** Grounded */
             grounded?: boolean | null;
             /** Investigation Id */
@@ -16450,6 +16452,11 @@ export interface components {
              * @default false
              */
             restricted: boolean;
+            /**
+             * Runs
+             * @default []
+             */
+            runs: components["schemas"]["CaseVerdictRun"][];
             /**
              * Sla Paused
              * @default false
@@ -17177,6 +17184,30 @@ export interface components {
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
+        };
+        /**
+         * CaseVerdictRun
+         * @description One run on a queue row, newest first: what the page needs to name it and to
+         *     work out the case verdict by the Summary's rule (#7436).
+         */
+        CaseVerdictRun: {
+            /** Created At */
+            created_at?: string | null;
+            /** Disposition */
+            disposition?: string | null;
+            /**
+             * Live
+             * @default false
+             */
+            live: boolean;
+            /** Run Id */
+            run_id: string;
+            /** Status */
+            status: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Workflow Name */
+            workflow_name?: string | null;
         };
         /**
          * CaseWatcherSchema
