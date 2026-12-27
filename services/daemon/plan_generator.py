@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Dict, List, Optional
 
+from core.cases.case_sla_service import case_title
 from core.documents.fence import FINDING_NOTE, fenced, fenced_document
 from core.llm.security import redact_credentials
 from core.threat_intel.mitre_lookup import iter_techniques, top_technique
@@ -13,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 # The brief lists this many of the findings a run was opened on.
 BRIEF_FINDINGS = 5
+_TITLE_LIMIT = 200
+_ENTITY_LIMIT = 80
 
 
 def select_workflow(finding: Dict[str, Any]) -> str:
@@ -51,11 +54,30 @@ def _infer_title(finding: Dict[str, Any], workflow_id: str) -> str:
     if src_ips and not subject_parts:
         subject_parts.append(src_ips[0])
 
+    top = top_technique(iter_techniques(finding))
+    tid = (top.get("technique_id") or top.get("id")) if top else None
+
+    raw_title = str(finding.get("title") or "")
+    if raw_title.strip():
+        entity = (
+            case_title(str(subject_parts[0]), _ENTITY_LIMIT) if subject_parts else ""
+        )
+        suffix = f" on {entity}" if entity else ""
+        if tid:
+            suffix += f" ({case_title(str(tid))})"
+        # Cut the alert title before appending suffixes so callers' [:200] keeps them.
+        budget = _TITLE_LIMIT - len(suffix)
+        title = (
+            case_title(raw_title, budget)
+            if budget > 0
+            else case_title(raw_title, _TITLE_LIMIT)
+        )
+        if title:
+            return f"{title}{suffix}" if budget > 0 else title
+
     subject = subject_parts[0] if subject_parts else "Unknown Entity"
 
-    top = top_technique(iter_techniques(finding))
     if top:
-        tid = top.get("technique_id") or top.get("id")
         return f"Suspicious Activity on {subject} ({tid})"
 
     if desc:
