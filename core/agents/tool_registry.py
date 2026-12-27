@@ -38,6 +38,7 @@ from core.cases.case_handoff import (
     assignee_needs_assign,
     newly_set_owner,
     note_owner,
+    record_response,
     require_case_owner_on_team,
     require_owner_can_write,
     require_owner_on_team,
@@ -1130,6 +1131,7 @@ def create_case(
                 note_owner(
                     session, case_id=case["case_id"], previous=None, new=assignee
                 )
+                record_response(session, case["case_id"], assignee)
         except Exception:  # noqa: BLE001 — the case stands without the notice
             logger.exception("owner of new case %s not told", case["case_id"])
     # Tags are an edit after the case exists. The owner is on the creation entry.
@@ -1671,6 +1673,11 @@ def _write_case_update(
                 case_id=case_id,
                 previous=previous_owner,
                 new=updates["assignee"],
+            )
+            record_response(
+                session,
+                case_id,
+                newly_set_owner(previous_owner, updates["assignee"]),
             )
         if change:
             record_status_change(

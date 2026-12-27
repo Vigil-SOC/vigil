@@ -74,6 +74,7 @@ from core.cases.case_handoff import (
     newly_set_owner,
     note_hand_back,
     note_owner,
+    record_response,
     require_case_owner_on_team,
     require_owner_can_write,
 )
@@ -1472,6 +1473,12 @@ def update_case(
             new=updates["assignee"],
         )
         note_hand_back(session, case_id, handed_back)
+        record_response(
+            session,
+            case_id,
+            newly_set_owner(case.get("assignee"), updates["assignee"]),
+            caller=current_user.username,
+        )
         if not data_service.is_demo_mode() and change is not StatusChange.CLOSE:
             # A hand back or a reassignment reopens a live alarm (#7019).
             case_alarm.on_owner_change(
