@@ -7963,6 +7963,35 @@
             "description": "The case's current owner, as plain text.",
             "title": "Owner"
           },
+          "responsible": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who answers for it, shown even when they no longer qualify.",
+            "title": "Responsible"
+          },
+          "responsible_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "inactive",
+                  "lost_access"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).",
+            "title": "Responsible State"
+          },
           "review_at": {
             "description": "When the review fell due; sent back to answer it.",
             "title": "Review At",
@@ -9963,6 +9992,109 @@
           "sent"
         ],
         "title": "ReleasedAct",
+        "type": "object"
+      },
+      "ResponsibleChoices": {
+        "properties": {
+          "people": {
+            "description": "Who may answer for it (active, holds ai_decisions.approve, reads every case it is on); the caller first when they may.",
+            "items": {
+              "$ref": "#/components/schemas/ResponsiblePerson"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "title": "ResponsibleChoices",
+        "type": "object"
+      },
+      "ResponsiblePerson": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "ResponsiblePerson",
+        "type": "object"
+      },
+      "ResponsibleRequest": {
+        "properties": {
+          "review_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it comes back for review, a future UTC time. Defaults to 7 days on.",
+            "title": "Review At"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who answers for it. Defaults to the caller.",
+            "title": "Username"
+          }
+        },
+        "title": "ResponsibleRequest",
+        "type": "object"
+      },
+      "ResponsibleResult": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PendingActionResponse"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "review_at": {
+            "title": "Review At",
+            "type": "string"
+          },
+          "set_by": {
+            "title": "Set By",
+            "type": "string"
+          },
+          "who": {
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "who",
+          "set_by",
+          "at",
+          "review_at",
+          "action"
+        ],
+        "title": "ResponsibleResult",
         "type": "object"
       },
       "RestartedRun": {
@@ -12705,6 +12837,128 @@
           }
         },
         "summary": "Answer Released Outside",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/responsible": {
+      "get": {
+        "operationId": "get_api_v1_approvals_action_id_responsible",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibleChoices"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Responsible",
+        "tags": [
+          "approvals"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_responsible",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponsibleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibleResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a person in the console: an agent or MCP client cannot name one."
+          },
+          "409": {
+            "description": "Not a carried-out containment in force with no end time, or its case is closed."
+          },
+          "422": {
+            "description": "The date is not ahead, or that person may not answer for it."
+          }
+        },
+        "summary": "Name Responsible Person",
         "tags": [
           "approvals"
         ]

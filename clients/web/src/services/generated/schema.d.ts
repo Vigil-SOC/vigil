@@ -1081,6 +1081,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{action_id}/responsible": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Responsible
+         * @description Who may answer for a containment (#7462, D13): active person accounts that
+         *     hold ``ai_decisions.approve`` and read every case it is on, the caller first.
+         */
+        get: operations["get_api_approvals_action_id_responsible"];
+        put?: never;
+        /**
+         * Name Responsible Person
+         * @description Name who answers for a containment with no end time, and when it comes back
+         *     for review (#7462): the caller and 7 days on by default. A close held only on it
+         *     goes ahead. Someone other than the caller gets a bell notice. Only a person
+         *     signed in to the console names one (D12).
+         */
+        post: operations["post_api_approvals_action_id_responsible"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{action_id}/review": {
         parameters: {
             query?: never;
@@ -11909,6 +11937,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{action_id}/responsible": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Responsible
+         * @description Who may answer for a containment (#7462, D13): active person accounts that
+         *     hold ``ai_decisions.approve`` and read every case it is on, the caller first.
+         */
+        get: operations["get_api_v1_approvals_action_id_responsible"];
+        put?: never;
+        /**
+         * Name Responsible Person
+         * @description Name who answers for a containment with no end time, and when it comes back
+         *     for review (#7462): the caller and 7 days on by default. A close held only on it
+         *     goes ahead. Someone other than the caller gets a bell notice. Only a person
+         *     signed in to the console names one (D12).
+         */
+        post: operations["post_api_v1_approvals_action_id_responsible"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/{action_id}/review": {
         parameters: {
             query?: never;
@@ -15032,7 +15088,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -15044,7 +15103,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -15058,7 +15120,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -15078,12 +15143,18 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_replace_catalog_api_kev_catalogs__name__file_put */
         Body_replace_catalog_api_kev_catalogs__name__file_put: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -15093,7 +15164,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -15105,22 +15179,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -22257,6 +22343,16 @@ export interface components {
              */
             owner?: string | null;
             /**
+             * Responsible
+             * @description Who answers for it, shown even when they no longer qualify.
+             */
+            responsible?: string | null;
+            /**
+             * Responsible State
+             * @description Whether `responsible` still qualifies: inactive (disabled, deleted or a service account) or lost_access (no approve permission or case read access).
+             */
+            responsible_state?: ("current" | "inactive" | "lost_access") | null;
+            /**
              * Review At
              * @description When the review fell due; sent back to answer it.
              */
@@ -24367,6 +24463,46 @@ export interface components {
             config: string;
             /** Playbook */
             playbook: string;
+        };
+        /** ResponsibleChoices */
+        ResponsibleChoices: {
+            /**
+             * People
+             * @description Who may answer for it (active, holds ai_decisions.approve, reads every case it is on); the caller first when they may.
+             */
+            people: components["schemas"]["ResponsiblePerson"][];
+        };
+        /** ResponsiblePerson */
+        ResponsiblePerson: {
+            /** Display Name */
+            display_name?: string | null;
+            /** Username */
+            username: string;
+        };
+        /** ResponsibleRequest */
+        ResponsibleRequest: {
+            /**
+             * Review At
+             * @description When it comes back for review, a future UTC time. Defaults to 7 days on.
+             */
+            review_at?: string | null;
+            /**
+             * Username
+             * @description Who answers for it. Defaults to the caller.
+             */
+            username?: string | null;
+        };
+        /** ResponsibleResult */
+        ResponsibleResult: {
+            action: components["schemas"]["PendingActionResponse"];
+            /** At */
+            at: string;
+            /** Review At */
+            review_at: string;
+            /** Set By */
+            set_by: string;
+            /** Who */
+            who: string;
         };
         /** RestartedRun */
         RestartedRun: {
@@ -30577,6 +30713,88 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    get_api_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibleChoices"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResponsibleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibleResult"];
+                };
+            };
+            /** @description Not a person in the console: an agent or MCP client cannot name one. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a carried-out containment in force with no end time, or its case is closed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The date is not ahead, or that person may not answer for it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -49998,6 +50216,88 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    get_api_v1_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibleChoices"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_approvals_action_id_responsible: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResponsibleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibleResult"];
+                };
+            };
+            /** @description Not a person in the console: an agent or MCP client cannot name one. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a carried-out containment in force with no end time, or its case is closed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The date is not ahead, or that person may not answer for it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
