@@ -1105,7 +1105,8 @@ export interface paths {
          * @description Name who answers for a containment with no end time, and when it comes back
          *     for review (#7462): the caller and 7 days on by default. A close held only on it
          *     goes ahead. Someone other than the caller gets a bell notice. Only a person
-         *     signed in to the console names one (D12).
+         *     signed in to the console names one (D12). On a closed case it reopens one with
+         *     ``reopen_reason`` in the same request (#7489).
          */
         post: operations["post_api_approvals_action_id_responsible"];
         delete?: never;
@@ -11968,7 +11969,8 @@ export interface paths {
          * @description Name who answers for a containment with no end time, and when it comes back
          *     for review (#7462): the caller and 7 days on by default. A close held only on it
          *     goes ahead. Someone other than the caller gets a bell notice. Only a person
-         *     signed in to the console names one (D12).
+         *     signed in to the console names one (D12). On a closed case it reopens one with
+         *     ``reopen_reason`` in the same request (#7489).
          */
         post: operations["post_api_v1_approvals_action_id_responsible"];
         delete?: never;
@@ -24515,6 +24517,16 @@ export interface components {
         /** ResponsibleRequest */
         ResponsibleRequest: {
             /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.
+             */
+            reopen_case_id?: string | null;
+            /**
+             * Reopen Reason
+             * @description Required when every case the containment is on is closed: why. The case is reopened with it, in the same request, and it is kept with the responsible entry. Ignored on an open case. Left out on a closed case, the call is refused with 422 `reason_required`.
+             */
+            reopen_reason?: string | null;
+            /**
              * Review At
              * @description When it comes back for review, a future UTC time. Defaults to 7 days on.
              */
@@ -30831,14 +30843,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not a carried-out containment in force with no end time, or its case is closed. */
+            /** @description Not a carried-out containment in force with no end time, or the case owner is not a current account. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The date is not ahead, or that person may not answer for it. */
+            /** @description The date is not ahead, that person may not answer for it, or every case it is on is closed and the reopen reason is missing (`reason_required`) or the case to reopen is not picked (`pick_case`, with `cases`). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -50336,14 +50348,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not a carried-out containment in force with no end time, or its case is closed. */
+            /** @description Not a carried-out containment in force with no end time, or the case owner is not a current account. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The date is not ahead, or that person may not answer for it. */
+            /** @description The date is not ahead, that person may not answer for it, or every case it is on is closed and the reopen reason is missing (`reason_required`) or the case to reopen is not picked (`pick_case`, with `cases`). */
             422: {
                 headers: {
                     [name: string]: unknown;

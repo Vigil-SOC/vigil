@@ -39,6 +39,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from core.cases import agent_closure, case_trail
 from core.cases.case_status import CLOSED
 from core.cases.closure import CLOSE_CHOICES
+from core.exceptions import SOCError
 from core.response.ceiling import (
     CEILING_KEY,
     IRREVERSIBLE,
@@ -4901,13 +4902,23 @@ def responsible_choices(action_id: str) -> List[Any]:
 
 
 def name_responsible(
-    action_id: str, who: str, by: str, by_principal: Optional[str], review_at: str
+    action_id: str,
+    who: str,
+    by: str,
+    by_principal: Optional[str],
+    review_at: str,
+    reopen_reason: Optional[str] = None,
+    reopen_case_id: Optional[str] = None,
 ) -> PendingAction:
     """Name ``who`` to answer for an untimed containment in force, with its next
     review at ``review_at``, under the row's lock (#7462). ``who`` other than ``by``
-    gets a bell notice once it commits. Raises ``ActionNotFound`` (missing or on a
-    case the caller can't read), ``ReviewNotDue`` (not such an act, or its cases
-    are closed) or ``NotEligible``."""
+    gets a bell notice once it commits. When every case it is on is closed, one is
+    reopened in this transaction with ``reopen_reason`` (``reopen_case_id``: which,
+    when several), after ``who`` is checked eligible; the reason, the person
+    replaced and the earlier review date are kept on ``responsible``. Raises
+    ``ActionNotFound`` (missing or on a case the caller can't read), ``ReviewNotDue``
+    (not such an act), ``NotEligible``, ``ClosedAnswerRefused`` or ``OwnerNotCurrent``.
+    """
     from urllib.parse import quote
 
     from core.auth.deactivation import when_committed
@@ -4932,20 +4943,25 @@ def name_responsible(
             raise ReviewNotDue(
                 f"{action_id} is not a containment in force with no end time"
             )
-        ids = _resolved_cases(session, action)
-        if _cases_closed(_lock_case_statuses(session, ids), ids):
-            raise ReviewNotDue("Its case is closed: answering there comes later")
-        cases = case_rows(session, ids)
+        cases = case_rows(session, _resolved_cases(session, action))
         state = responsible_state(session, who, cases)
         if state != CURRENT:
             raise NotEligible(NOT_ELIGIBLE[state].format(who=who))
+        # Without a session: a predecessor who has since lost access is still named.
+        replaced = answered_for(params)
+        reopened = _reopen_to_answer(
+            session, action, reopen_reason or "", by, reopen_case_id
+        )
         stamp = _review_stamp(utcnow())
+        entry = {"who": who, "set_by": by, "at": stamp}
+        if reopened:
+            entry["reopen_reason"] = (reopen_reason or "").strip()
+            if replaced:
+                entry["replaced_who"] = replaced
+            if params.get("review_at"):
+                entry["replaced_review_at"] = params["review_at"]
         # A new dict: an in-place change to a JSON column is not flushed.
-        row.parameters = {
-            **params,
-            "responsible": {"who": who, "set_by": by, "at": stamp},
-            "review_at": review_at,
-        }
+        row.parameters = {**params, "responsible": entry, "review_at": review_at}
         if who != by:
             target = session.scalar(
                 select(User.principal_id).where(User.username == who)
@@ -6171,13 +6187,18 @@ def _resolved_cases(session, action: PendingAction) -> List[str]:
     return _case_ids_for_action(action, runs, investigations, evidence_cases)
 
 
-class ClosedAnswerRefused(Exception):
+class ClosedAnswerRefused(SOCError):
     """An answer on a closed case was refused before anything changed. ``code`` is
-    ``reason_required`` or ``pick_case`` (``cases``: the ones to pick from)."""
+    ``reason_required`` or ``pick_case`` (``cases``: the ones to pick from); the
+    API's error handler renders both as a 422 body."""
+
+    status_code = 422
 
     def __init__(self, message: str, code: str, cases: Iterable[str] = ()):
-        super().__init__(message)
-        self.code, self.cases = code, list(cases)
+        super().__init__(message, code)
+        self.cases = list(cases)
+        if self.cases:
+            self.body = {"cases": self.cases}
 
 
 def _reopen_to_answer(

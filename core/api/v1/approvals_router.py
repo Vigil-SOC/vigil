@@ -503,6 +503,23 @@ class ResponsibleRequest(BaseModel):
         default=None,
         description="When it comes back for review, a future UTC time. Defaults to 7 days on.",
     )
+    reopen_reason: Optional[str] = Field(
+        default=None,
+        max_length=2000,
+        description=(
+            "Required when every case the containment is on is closed: why. The case "
+            "is reopened with it, in the same request, and it is kept with the "
+            "responsible entry. Ignored on an open case. Left out on a closed case, "
+            "the call is refused with 422 `reason_required`."
+        ),
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "On an action whose every case is closed, a person's answer reopens one "
+            "with the answer's own reason. Which one, when it is on several."
+        ),
+    )
 
 
 class ResponsibleResult(BaseModel):
@@ -1692,10 +1709,10 @@ async def list_responsible(
             "description": "Not a person in the console: an agent or MCP client cannot name one."
         },
         409: {
-            "description": "Not a carried-out containment in force with no end time, or its case is closed."
+            "description": "Not a carried-out containment in force with no end time, or the case owner is not a current account."
         },
         422: {
-            "description": "The date is not ahead, or that person may not answer for it."
+            "description": "The date is not ahead, that person may not answer for it, or every case it is on is closed and the reopen reason is missing (`reason_required`) or the case to reopen is not picked (`pick_case`, with `cases`)."
         },
     },
 )
@@ -1708,7 +1725,8 @@ async def name_responsible_person(
     """Name who answers for a containment with no end time, and when it comes back
     for review (#7462): the caller and 7 days on by default. A close held only on it
     goes ahead. Someone other than the caller gets a bell notice. Only a person
-    signed in to the console names one (D12)."""
+    signed in to the console names one (D12). On a closed case it reopens one with
+    ``reopen_reason`` in the same request (#7489)."""
     from core.cases.agent_closure import closer_is_person
 
     if not closer_is_person():
@@ -1743,13 +1761,17 @@ async def name_responsible_person(
             current_user.username,
             getattr(current_user, "principal_id", None) or current_user.user_id,
             review_at,
+            request.reopen_reason,
+            request.reopen_case_id,
         )
     except ActionNotFound:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
-    except ReviewNotDue as e:
+    except (ReviewNotDue, OwnerNotCurrent) as e:
         raise HTTPException(status_code=409, detail=str(e))
     except NotEligible as e:
         raise HTTPException(status_code=422, detail=str(e))
+    # ClosedAnswerRefused (422 with code and cases) and NotFoundError (404) go to
+    # the API's error handler.
     await _settle(updated)
     return {
         **updated.parameters["responsible"],

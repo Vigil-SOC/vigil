@@ -10134,6 +10134,31 @@
       },
       "ResponsibleRequest": {
         "properties": {
+          "reopen_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an action whose every case is closed, a person's answer reopens one with the answer's own reason. Which one, when it is on several.",
+            "title": "Reopen Case Id"
+          },
+          "reopen_reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required when every case the containment is on is closed: why. The case is reopened with it, in the same request, and it is kept with the responsible entry. Ignored on an open case. Left out on a closed case, the call is refused with 422 `reason_required`.",
+            "title": "Reopen Reason"
+          },
           "review_at": {
             "anyOf": [
               {
@@ -13077,10 +13102,10 @@
             "description": "Not a person in the console: an agent or MCP client cannot name one."
           },
           "409": {
-            "description": "Not a carried-out containment in force with no end time, or its case is closed."
+            "description": "Not a carried-out containment in force with no end time, or the case owner is not a current account."
           },
           "422": {
-            "description": "The date is not ahead, or that person may not answer for it."
+            "description": "The date is not ahead, that person may not answer for it, or every case it is on is closed and the reopen reason is missing (`reason_required`) or the case to reopen is not picked (`pick_case`, with `cases`)."
           }
         },
         "summary": "Name Responsible Person",
