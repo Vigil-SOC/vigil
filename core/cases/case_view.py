@@ -469,6 +469,7 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
     cases.read gets the case page's finding summaries and no history.
     """
     from core.agents.attribution import current_claims
+    from core.cases.open_disagreements import has_disagreements
     from core.memory.recall import _run_case
 
     full, recall = await asyncio.to_thread(_grants)
@@ -534,7 +535,9 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
         files["entities/history.json"] = _json(history)
 
     view = _tar(files)
-    if stamp is None:
+    # Skip caching when disagreements are present so restricting or deleting a
+    # raising case takes effect immediately (#7513).
+    if stamp is None or has_disagreements(case.get("activities")):
         _renders.pop(key, None)
         return view
     _renders[key] = (time.monotonic() + RENDER_TTL_S, (stamp, hold), view)

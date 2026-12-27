@@ -80,6 +80,14 @@ def raisers(activities: Any) -> Set[str]:
     return {c for a in activities or [] if (c := _from(a))}
 
 
+def has_disagreements(activities: Any) -> bool:
+    """Whether ``activities`` contains any ``agent_run_disagreement`` entry."""
+    return any(
+        isinstance(a, Mapping) and a.get("activity_type") == ACTIVITY
+        for a in activities or []
+    )
+
+
 def hidden_from_caller(session, cases: Iterable[str]) -> Set[str]:
     """Of ``cases``, those gone or the bound caller may not read."""
     from core.auth.permissions import case_read_clause
@@ -165,10 +173,13 @@ def for_run(case: Optional[dict]) -> Optional[dict]:
 
     if not isinstance(case, dict) or not (cases := raisers(case.get("activities"))):
         return case
-    own = _run_case(current_claims())
-    if not own:
+    claims = current_claims()
+    if claims is None or not claims.run_id:
         return case
-    hidden = hidden_from_readers(own, cases)
+    target = _run_case(claims) or case.get("case_id")
+    if not target:
+        return case
+    hidden = hidden_from_readers(target, cases)
     return {**case, "activities": redact(case.get("activities"), hidden)}
 
 
