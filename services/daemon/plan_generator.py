@@ -4,6 +4,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from core.cases.case_sla_service import case_title
+from core.cases.earlier_runs import brief_section as earlier_runs_section
 from core.cases.open_disagreements import brief_section as disagreements_section
 from core.documents.fence import FINDING_NOTE, fenced, fenced_document
 from core.llm.security import redact_credentials
@@ -196,6 +197,10 @@ def generate_initial_context(
                 "",
             ]
         )
+
+    # What earlier runs on this case concluded: leads to weigh (#7523).
+    if case_id and (section := earlier_runs_section(case_id)):
+        lines.extend([section, ""])
 
     # Another case's run found this one's conclusion wrong: a claim to test (#7513).
     if case_id and (section := disagreements_section(case_id)):

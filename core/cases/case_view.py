@@ -38,7 +38,11 @@ This directory is one Vigil case, read-only except scratch/.
                         is_default). owner_state says if its assignee is a
                         current person (current, not_current; null if none).
                         owner_on_team says whether that person is on the team,
-                        and is absent when the case is unassigned
+                        and is absent when the case is unassigned.
+                        activities holds each finished run's report
+                        (activity_type agent_run_report, keyed by
+                        details.run_id) and other cases' runs' disagreements
+                        with its conclusion (agent_run_disagreement)
   findings/index.tsv    finding_id, severity, timestamp, title, one per line
   findings/<id>.json    every finding on the case, in full
                         (entity_context.rule_guide, when present, is the rule
