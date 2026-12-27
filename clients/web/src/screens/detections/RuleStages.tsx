@@ -58,6 +58,7 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
     <div className="de-x">
       <div className="de-x-head">
         <b>Rollout <span>· {plural(rows.length, 'move', 'moves')}</span></b>
+        {row.instance && <span className="de-where de-instance" title={`Runs on Splunk instance ${row.instance}`}>Splunk · {row.instance}</span>}
         {waiting?.again && <DeployAgain ruleId={ruleId} className="de-x-add" onDone={changed} />}
         {!(asking && actions.includes(asking)) && actions.length > 0 && (
           // One group, so on a narrow card the links wrap together at the right.
