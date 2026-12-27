@@ -945,6 +945,7 @@ function CasesTable({
                 return (
                   <div
                     key={c.id}
+                    data-case-id={c.id}
                     role="row"
                     className={`cg-row cg-case${c.needsYou ? ' needs' : ''}`}
                     tabIndex={0}

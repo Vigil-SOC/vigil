@@ -163,7 +163,13 @@
   text-align: right;
   outline: none;
 }
-.dp-input:focus { background: var(--ac-bg); border-color: var(--ac-ln); color: var(--ac); }
+.dp-input:focus {
+  background: var(--ac-bg);
+  border-color: var(--ac);
+  outline: 2px solid var(--ac);
+  outline-offset: -1px;
+  color: var(--ac);
+}
 
 .dp-presets { display: flex; gap: 5px; }
 .dp-preset {

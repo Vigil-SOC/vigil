@@ -10,7 +10,7 @@ import { Icon } from '../shared/icons'
 import { InfoTip } from '../shared/InfoTip'
 import { anyActs } from '../shared/autonomy'
 import { PageHead } from '../shared/PageHead'
-import { OverlayHost } from '../shared/ui'
+import { OverlayHost, useMenuKeys, useOverlayFocus } from '../shared/ui'
 import { pollWhileVisible } from '../shared/pollWhileVisible'
 import { useIntegrations } from '../shared/useIntegrations'
 import type { ConsoleScreenKey } from '../data/data'
@@ -172,6 +172,7 @@ function SocConsoleInner() {
   const dock = useDockWidth()
   const [dockFull, setDockFull] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [moreInitialFocus, setMoreInitialFocus] = useState<'first' | 'last'>('first')
   const [assist, setAssist] = useState<boolean | null>(null)
   // the fleet's act_irreversible, shown in the chip's title while Act is shown
   const [irreversible, setIrreversible] = useState(false)
@@ -182,6 +183,8 @@ function SocConsoleInner() {
   const [setupSteps, setSetupSteps] = useState<Schema<'SetupStep'>[] | null>(null)
   const [setupHidden, setSetupHidden] = useState<string[]>(() => readSetupHidden())
   const moreRef = useRef<HTMLDivElement>(null)
+  const moreBtnRef = useRef<HTMLButtonElement>(null)
+  const moreMenuRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const [folded, setFolded] = useState(0)
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -553,24 +556,16 @@ function SocConsoleInner() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!moreOpen) return
-    const onDoc = (e: MouseEvent) => {
-      if (!moreRef.current?.contains(e.target as Node)) setMoreOpen(false)
-    }
-    // Captured and stopped, so this Esc closes only the menu and not the dock or the case drawer too.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
-      setMoreOpen(false)
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey, true)
-    }
-  }, [moreOpen])
+  const closeMore = useCallback(() => setMoreOpen(false), [])
+  useOverlayFocus({
+    open: moreOpen,
+    onClose: closeMore,
+    returnFocusRef: moreBtnRef,
+    restoreFocus: 'escape',
+    containsTarget: (t) => Boolean(moreRef.current?.contains(t)),
+    label: 'more-menu',
+  })
+  const onMoreKeyDown = useMenuKeys(moreOpen, moreMenuRef, moreBtnRef, closeMore, moreInitialFocus)
 
   const [title, sub] = valid ? titles[current] : ['Page not found', 'This page doesn’t exist']
   const Screen = screens[current]
@@ -789,15 +784,30 @@ function SocConsoleInner() {
           </div>
           {/* always drawn: it holds the way to customize the bar */}
           {barShown.length > 0 && <span className="vg-nav-sep" aria-hidden="true" />}
-          <div className="vg-more" ref={moreRef}>
+          <div
+            className="vg-more"
+            ref={moreRef}
+            onBlur={(e) => {
+              const next = e.relatedTarget as Node | null
+              if (moreOpen && next && !moreRef.current?.contains(next)) setMoreOpen(false)
+            }}
+          >
             <button
+              ref={moreBtnRef}
               type="button"
               className={`vg-nav-btn${moreOpen || moreCurrent ? ' active' : ''}`}
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               aria-label="More"
               title="More"
-              onClick={() => setMoreOpen((open) => !open)}
+              onClick={() => { setMoreInitialFocus('first'); setMoreOpen((open) => !open) }}
+              onKeyDown={(e) => {
+                if (!moreOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                  e.preventDefault()
+                  setMoreInitialFocus(e.key === 'ArrowUp' ? 'last' : 'first')
+                  setMoreOpen(true)
+                }
+              }}
             >
               <span className="vg-nav-ico">
                 <Icon name="more" size={vertical ? 16 : 14} />
@@ -805,7 +815,7 @@ function SocConsoleInner() {
               {!iconsOnly && <span className="vg-nav-label">More</span>}
             </button>
             {moreOpen && (
-              <div className="vg-more-menu" role="menu" aria-label="More screens">
+              <div ref={moreMenuRef} className="vg-more-menu" role="menu" aria-label="More screens" onKeyDown={onMoreKeyDown}>
                 {more.map((item) => navButton(item, true))}
                 {more.length === 0 && <p className="vg-more-note">Every page is on the bar.</p>}
                 <Link
