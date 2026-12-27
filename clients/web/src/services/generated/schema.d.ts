@@ -2807,6 +2807,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/bulk-close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute Bulk Close
+         * @description Close ticked cases one by one in separate transactions (console-only).
+         */
+        post: operations["post_api_cases_bulk-close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/bulk-close/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Bulk Close
+         * @description Inspect ticked cases for bulk closing (console-only).
+         */
+        post: operations["post_api_cases_bulk-close_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/disagreements": {
         parameters: {
             query?: never;
@@ -15299,6 +15339,125 @@ export interface components {
              * @default
              */
             default_vk: string;
+        };
+        /** BulkCloseClosedItem */
+        BulkCloseClosedItem: {
+            /** Case Id */
+            case_id: string;
+            /** Title */
+            title?: string | null;
+        };
+        /**
+         * BulkClosePreviewItem
+         * @description Preview of one ticked case before bulk closing.
+         */
+        BulkClosePreviewItem: {
+            /**
+             * Already Closed
+             * @default false
+             */
+            already_closed: boolean;
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
+            /** Case Id */
+            case_id: string;
+            /**
+             * Closable
+             * @default false
+             */
+            closable: boolean;
+            /**
+             * Confirmation Reasons
+             * @default []
+             */
+            confirmation_reasons: string[];
+            /**
+             * Holding
+             * @default []
+             */
+            holding: components["schemas"]["UnsettledItem"][];
+            /**
+             * Needs Confirmation
+             * @default false
+             */
+            needs_confirmation: boolean;
+            /**
+             * Open Challenge
+             * @default false
+             */
+            open_challenge: boolean;
+            /** Run Disposition */
+            run_disposition?: string | null;
+            /** Snapshot */
+            snapshot?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
+            /**
+             * Unread Alerts
+             * @default 0
+             */
+            unread_alerts: number;
+        };
+        /**
+         * BulkClosePreviewRequest
+         * @description Cases to inspect before closing together.
+         */
+        BulkClosePreviewRequest: {
+            /** Case Ids */
+            case_ids: string[];
+        };
+        /** BulkClosePreviewResponse */
+        BulkClosePreviewResponse: {
+            /** Cases */
+            cases: components["schemas"]["BulkClosePreviewItem"][];
+        };
+        /**
+         * BulkCloseRequest
+         * @description Close ticked cases together with one outcome and one reason.
+         */
+        BulkCloseRequest: {
+            /** Case Ids */
+            case_ids: string[];
+            closure_category: components["schemas"]["ClosureCategory"];
+            /** Closure Notes */
+            closure_notes?: string | null;
+            /** Confirmed Case Ids */
+            confirmed_case_ids?: string[];
+            false_positive_cause?: components["schemas"]["FalsePositiveCause"] | null;
+            /** False Positive Reason */
+            false_positive_reason?: string | null;
+            outcome?: components["schemas"]["ClosureCategory"] | null;
+            /** Reason */
+            reason?: string | null;
+            /** Snapshots */
+            snapshots?: {
+                [key: string]: string;
+            };
+        };
+        /** BulkCloseResponse */
+        BulkCloseResponse: {
+            /** Closed */
+            closed: components["schemas"]["BulkCloseClosedItem"][];
+            /** Skipped */
+            skipped: components["schemas"]["BulkCloseSkippedItem"][];
+        };
+        /** BulkCloseSkippedItem */
+        BulkCloseSkippedItem: {
+            /** Case Id */
+            case_id: string;
+            /** Code */
+            code: string;
+            /** Reason */
+            reason: string;
+            /** Title */
+            title?: string | null;
         };
         /** ByPriorityResponse */
         ByPriorityResponse: {
@@ -33673,6 +33832,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CasePurgeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_cases_bulk-close": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkCloseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkCloseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_cases_bulk-close_preview": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkClosePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkClosePreviewResponse"];
                 };
             };
             /** @description Validation Error */

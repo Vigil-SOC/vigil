@@ -383,6 +383,8 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/autonomy/held/{action_id}/release": [["ai_decisions.approve"]],
   "post /api/autonomy/resume": [["ai_autonomy.write"]],
   "post /api/cases": [["cases.read"], ["cases.write"]],
+  "post /api/cases/bulk-close": [["cases.close"], ["cases.read"], ["cases.write"]],
+  "post /api/cases/bulk-close/preview": [["cases.close"], ["cases.read"], ["cases.write"]],
   "post /api/cases/search": [["cases.read"]],
   "post /api/cases/{case_id}/acknowledge": [["cases.read"], ["cases.write"]],
   "post /api/cases/{case_id}/activities": [["cases.read"], ["cases.write"]],

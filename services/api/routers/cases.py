@@ -27,7 +27,9 @@ from core.auth.permissions import (
     missing_permission,
     permission_gate,
 )
+from core.cases import bulk_close as bulk_close_service
 from core.cases import case_journal_service, case_records_service
+from core.cases.agent_closure import closer_is_person
 from core.cases.assignee import (
     require_current_owner,
     resolve_assignee,
@@ -43,6 +45,12 @@ from core.cases.case_notification_service import WATCHER_NOTIFICATION_TYPES
 from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
+from core.cases.case_workflow_service import _CAUSE_OMITTED
+from core.cases.closure import (
+    ClosureCategory,
+    FalsePositiveCause,
+    requested_category,
+)
 from core.cases.run_reports import case_for_reader, reads_run_content
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
 from core.exceptions import CaseBusy, CaseClosed, NotFoundError
@@ -63,6 +71,8 @@ from core.storage.schemas import (
 )
 from core.storage.schemas.case_api import (
     CLOSED_RESPONSE,
+    BulkClosePreviewResponse,
+    BulkCloseResponse,
     CaseCommentsResponse,
     CaseEscalationsResponse,
     CaseHeldImportsResponse,
@@ -81,6 +91,7 @@ router = APIRouter()
 router.dependencies.append(permission_gate("cases.read"))
 
 _CASES_WRITE = [permission_gate("cases.write")]
+_CASES_CLOSE = [*_CASES_WRITE, permission_gate("cases.close")]
 # Routes a hidden-identity reader reaches are @covered(hides=True), writes too:
 # the reply edge hides what they return (#6997). Deletes and the escalate stub
 # stay uncovered.
@@ -141,6 +152,102 @@ async def clear_all_cases(
             f"killed {killed} live investigations{kept}"
         ),
     }
+
+
+class BulkClosePreviewRequest(BaseModel):
+    """Cases to inspect before closing together."""
+
+    case_ids: List[str] = Field(min_length=1)
+
+
+class BulkCloseRequest(BaseModel):
+    """Close ticked cases together with one outcome and one reason."""
+
+    case_ids: List[str] = Field(min_length=1)
+    closure_category: ClosureCategory
+    outcome: Optional[ClosureCategory] = None
+    false_positive_reason: Optional[str] = None
+    false_positive_cause: Optional[FalsePositiveCause] = None
+    closure_notes: Optional[str] = None
+    reason: Optional[str] = None
+    snapshots: Dict[str, str] = Field(default_factory=dict)
+    confirmed_case_ids: List[str] = Field(default_factory=list)
+
+
+def _require_console_person() -> None:
+    if not closer_is_person():
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person signed in to the console can bulk-close cases.",
+        )
+
+
+@router.post(
+    "/bulk-close/preview",
+    dependencies=_CASES_CLOSE,
+    response_model=BulkClosePreviewResponse,
+)
+def preview_bulk_close(
+    data: BulkClosePreviewRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Inspect ticked cases for bulk closing (console-only)."""
+    _require_console_person()
+    return bulk_close_service.preview_bulk_close(data.case_ids)
+
+
+@router.post(
+    "/bulk-close",
+    dependencies=_CASES_CLOSE,
+    response_model=BulkCloseResponse,
+)
+def execute_bulk_close(
+    data: BulkCloseRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Close ticked cases one by one in separate transactions (console-only)."""
+    _require_console_person()
+    try:
+        category = requested_category(data.closure_category, data.outcome)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    reason_text = (
+        (data.reason or "").strip()
+        or (data.false_positive_reason or "").strip()
+        or (data.closure_notes or "").strip()
+    )
+    if (
+        category
+        in (
+            ClosureCategory.FALSE_ALARM,
+            ClosureCategory.EXPECTED_ACTIVITY,
+            ClosureCategory.FALSE_POSITIVE,
+        )
+        and not reason_text
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Say why this is a false alarm or expected activity — "
+                "it becomes the reason on the record."
+            ),
+        )
+    cause = (
+        (data.false_positive_cause.value if data.false_positive_cause else None)
+        if "false_positive_cause" in data.model_fields_set
+        else _CAUSE_OMITTED
+    )
+    return bulk_close_service.execute_bulk_close(
+        case_ids=data.case_ids,
+        category=category,
+        closed_by=current_user.username,
+        false_positive_reason=data.false_positive_reason,
+        false_positive_cause=cause,
+        closure_notes=data.closure_notes,
+        reason=data.reason,
+        snapshots=data.snapshots,
+        confirmed_case_ids=data.confirmed_case_ids,
+    )
 
 
 @router.post(

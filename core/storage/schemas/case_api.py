@@ -990,6 +990,46 @@ class CaseCloseResponse(BaseModel):
     standing_conclusion: Optional[StandingConclusion] = None
 
 
+class BulkClosePreviewItem(BaseModel):
+    """Preview of one ticked case before bulk closing."""
+
+    case_id: str
+    available: bool = True
+    title: Optional[str] = None
+    status: Optional[str] = None
+    already_closed: bool = False
+    open_challenge: bool = False
+    holding: List[UnsettledItem] = []
+    unread_alerts: int = 0
+    run_disposition: Optional[str] = None
+    needs_confirmation: bool = False
+    confirmation_reasons: List[str] = []
+    closable: bool = False
+    unavailable_reason: Optional[str] = None
+    snapshot: Optional[str] = None
+
+
+class BulkClosePreviewResponse(BaseModel):
+    cases: List[BulkClosePreviewItem]
+
+
+class BulkCloseClosedItem(BaseModel):
+    case_id: str
+    title: Optional[str] = None
+
+
+class BulkCloseSkippedItem(BaseModel):
+    case_id: str
+    title: Optional[str] = None
+    code: str
+    reason: str
+
+
+class BulkCloseResponse(BaseModel):
+    closed: List[BulkCloseClosedItem]
+    skipped: List[BulkCloseSkippedItem]
+
+
 class CaseEscalationsResponse(BaseModel):
     escalations: list[CaseEscalationSchema]
 

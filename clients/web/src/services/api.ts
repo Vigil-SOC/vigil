@@ -621,6 +621,12 @@ export const casesApi = {
   closeCase: (id: string, data: Omit<Schema<'ClosureInfo'>, 'take_ownership'> & { take_ownership?: boolean }) =>
     api.post<Schema<'CaseCloseResponse'>>(`/cases/${id}/close`, data),
 
+  bulkClosePreview: (data: Schema<'BulkClosePreviewRequest'>) =>
+    api.post<Schema<'BulkClosePreviewResponse'>>('/cases/bulk-close/preview', data),
+
+  bulkClose: (data: Schema<'BulkCloseRequest'>) =>
+    api.post<Schema<'BulkCloseResponse'>>('/cases/bulk-close', data),
+
   /** Keep the case open against Jira's resolution: clears its Jira entry in Needs you until Jira has a new resolution. */
   keepJiraOpen: (id: string) =>
     api.post<Schema<'CaseKeepOpenResponse'>>(`/cases/${encodeURIComponent(id)}/jira/keep-open`),

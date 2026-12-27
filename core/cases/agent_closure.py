@@ -413,6 +413,7 @@ def record_close(
     closed_over: Optional[list] = None,
     from_case: Optional[str] = None,
     replaced_text: Optional[dict] = None,
+    bulk_close: bool = False,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -491,6 +492,8 @@ def record_close(
         payload["from_case"] = from_case
     if replaced_text:
         payload["replaced_fields"] = list(replaced_text)
+    if bulk_close:
+        payload["bulk_close"] = True
     from core.auth.hidden_author import hidden_flag
 
     # Only when true, so any other author's entry is what it always was (#7125).

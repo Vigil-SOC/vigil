@@ -53,7 +53,7 @@ import { caseVerdict, wordDisplay } from './caseFold'
 import { CloseCounts } from './CloseCounts'
 import { useCaseSearch, type CaseSearch, type SearchAsk } from './useCaseSearch'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
-import { LATER_RELEASE } from '../../shared/later'
+import { BulkCloseDialog } from './BulkCloseDialog'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText, weekEitherSide } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
@@ -475,6 +475,12 @@ function CasesTable({
   // Free-text search is refused a role that hides identities (#6997): no box to type into.
   const clear = hasPermission(ENTITIES_CLEAR)
   const canCreate = can('post /api/cases')
+  const canBulkClose = can('post /api/cases/bulk-close')
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [bulkCloseOpen, setBulkCloseOpen] = useState(false)
+  const [selectionAnnounced, setSelectionAnnounced] = useState('')
+  const touchedSelection = useRef(false)
+  const headCheckRef = useRef<HTMLInputElement>(null)
   const { people, failed: peopleFailed, loaded: peopleLoaded, reload: reloadPeople } = usePeople()
   const openCases = useOpenCases()
   const { names: readerNames } = useReaderNames()
@@ -535,6 +541,14 @@ function CasesTable({
   // any change to the list's controls (or Back/Forward) ends the search; a late reply is dropped
   const controls = JSON.stringify([filters, pickedTeam])
   useEffect(() => endSearch(), [controls, endSearch])
+  useEffect(() => {
+    if (filters.view) setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()))
+  }, [filters.view])
+  useEffect(() => {
+    if (!touchedSelection.current) return
+    const count = selectedIds.size
+    setSelectionAnnounced(count === 0 ? 'Selection cleared' : `${count} ${count === 1 ? 'case' : 'cases'} selected`)
+  }, [selectedIds])
 
   const setFilters = (partial: Partial<CaseFilters>) =>
     onFilters(
@@ -569,6 +583,50 @@ function CasesTable({
   const showingSearch = search !== null
   // A role that hides identities filters the loaded page by a typed pseudonym; nothing is sent (#7127).
   const display = clear ? rows : pseudonymFilter(rows, filters.query, (c) => [c.title, c.desc])
+  const visibleRows = search ? (search.phase === 'results' ? search.rows : []) : (phase === 'ready' ? display : [])
+  const visibleIds = visibleRows.map((c) => c.id)
+  const visibleSelectedCount = visibleIds.filter((id) => selectedIds.has(id)).length
+  const allVisibleSelected = visibleIds.length > 0 && visibleSelectedCount === visibleIds.length
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected
+  useEffect(() => {
+    if (headCheckRef.current) headCheckRef.current.indeterminate = someVisibleSelected
+  }, [someVisibleSelected])
+  const toggleRow = (id: string) => {
+    touchedSelection.current = true
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const toggleVisible = () => {
+    touchedSelection.current = true
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (allVisibleSelected) {
+        for (const id of visibleIds) next.delete(id)
+      } else {
+        for (const id of visibleIds) next.add(id)
+      }
+      return next
+    })
+  }
+  const clearSelection = () => {
+    touchedSelection.current = true
+    setSelectedIds(new Set())
+  }
+  const handleBulkCompleted = (closedIds: string[]) => {
+    if (closedIds.length > 0) {
+      touchedSelection.current = true
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        for (const id of closedIds) next.delete(id)
+        return next
+      })
+    }
+    notifyCasesChanged()
+  }
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
   const stateKeys = [
     ...STATE_WORDS.map((o) => o.value),
@@ -906,6 +964,21 @@ function CasesTable({
       {!filters.view && filters.state === 'closed' && !showingSearch && <CloseCounts onOpen={onSelect} />}
       {!filters.view && showAdvanced && <AdvancedSearchPanel onSearch={startSearch} onEnd={endSearch} busy={search?.phase === 'loading'} demo={openCases.demo} rows={rows} owners={owners} me={me} clear={clear} />}
       {!filters.view && search && <SearchBar search={search} demo={openCases.demo} onEnd={endSearch} />}
+      <span className="sr-only" role="status" aria-live="polite">{selectionAnnounced}</span>
+      {canBulkClose && !filters.view && selectedIds.size > 0 && (
+        <div className="cases-bulk-bar" role="region" aria-label="Selected cases">
+          <span className="cases-bulk-count">
+            <b>{selectedIds.size}</b> {selectedIds.size === 1 ? 'case' : 'cases'} selected
+            {visibleSelectedCount < selectedIds.size && (
+              <span className="cases-bulk-offpage"> ({visibleSelectedCount} on this page)</span>
+            )}
+          </span>
+          <span className="cases-bulk-actions">
+            <button type="button" className="btn ghost" onClick={clearSelection}>Clear</button>
+            <button type="button" className="btn primary" onClick={() => setBulkCloseOpen(true)}>Close selected</button>
+          </span>
+        </div>
+      )}
       {filters.view ? (
         filters.view === 'disagreements'
           ? <Disagreements filters={filters} onFilters={(partial) => setFilters(partial)} onSelect={onSelect} />
@@ -914,7 +987,21 @@ function CasesTable({
       <div className="cases-card list-scroll" data-testid="cases-scroll">
         <div className={`cases-grid${filters.figure ? ' has-close' : ''}${showingSearch ? ' has-search' : ''}`} role="table" aria-label="Cases">
           <div className="cg-row cg-head" role="row">
-            <span role="columnheader"><span className="sr-only">Select</span></span>
+            <span role="columnheader">
+              {canBulkClose ? (
+                <input
+                  ref={headCheckRef}
+                  type="checkbox"
+                  className="cg-check"
+                  checked={allVisibleSelected}
+                  disabled={visibleIds.length === 0}
+                  aria-label={allVisibleSelected ? 'Deselect all cases on this page' : 'Select all cases on this page'}
+                  onChange={toggleVisible}
+                />
+              ) : (
+                <span className="sr-only">Select</span>
+              )}
+            </span>
             <span role="columnheader">Case</span>
             <span role="columnheader">What it is<span className="col-low-note cg-hide-note">Kind, owner and time left are hidden while Ask Vigil is open</span></span>
             <span role="columnheader" className="col-low">Kind</span>
@@ -955,13 +1042,25 @@ function CasesTable({
                     key={c.id}
                     data-case-id={c.id}
                     role="row"
-                    className={`cg-row cg-case${c.needsYou ? ' needs' : ''}`}
+                    className={`cg-row cg-case${c.needsYou ? ' needs' : ''}${selectedIds.has(c.id) ? ' selected' : ''}`}
                     tabIndex={0}
                     onClick={() => onSelect(c.id)}
                     onKeyDown={(e) => { if (e.target === e.currentTarget) activateOnKey(() => onSelect(c.id))(e) }}
                   >
-                    <span role="cell" title={LATER_RELEASE} onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" className="cg-check" disabled aria-label={`Select case ${c.id}`} />
+                    <span
+                      role="cell"
+                      title={canBulkClose ? undefined : 'You don’t have permission to close cases'}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        className="cg-check"
+                        checked={canBulkClose && selectedIds.has(c.id)}
+                        disabled={!canBulkClose}
+                        aria-label={`Select case ${c.id}`}
+                        onChange={() => toggleRow(c.id)}
+                      />
                     </span>
                     <span role="cell" className="cg-id" title={c.id}>{c.id}</span>
                     <span role="cell" className="cg-what" title={[c.needsGroup && needsYouGroupWord(c.needsGroup), c.needsReason || c.desc || c.title].filter(Boolean).join(' · ')}>
@@ -1062,6 +1161,12 @@ function CasesTable({
       </>)}
 
       <NewCaseDialog open={newOpen} onClose={() => setNewOpen(false)} onCreated={notifyCasesChanged} />
+      <BulkCloseDialog
+        open={bulkCloseOpen}
+        caseIds={[...selectedIds]}
+        onClose={() => setBulkCloseOpen(false)}
+        onCompleted={handleBulkCompleted}
+      />
     </div>
   )
 }
