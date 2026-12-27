@@ -190,8 +190,8 @@ export interface CaseFilters {
   like: string
   // the disagreements view (#7060): where a person overruled an agent, by when they did
   view: '' | 'disagreements' | 'in_force' | 'alone'
-  // the containment views (#7184): in force opens on those confirmed, 'cant_tell' lists the rest; alone opens on Vigil's own, 'person' on those a person ran
-  sub: '' | 'cant_tell' | 'person' | 'unrecorded'
+  // the containment views (#7184): in force opens on those confirmed, 'cant_tell' lists the rest, 'due' those whose review is due and unanswered (#7450); alone opens on Vigil's own, 'person' on those a person ran
+  sub: '' | 'cant_tell' | 'due' | 'person' | 'unrecorded'
   period: '24h' | '7d' | '30d' | 'dates'
   // the two UTC dates (YYYY-MM-DD) of period 'dates'; either may be empty
   since: string
@@ -308,7 +308,7 @@ export function useContainments(filters: CaseFilters) {
     const params =
       view === 'alone'
         ? { list: 'alone' as const, who: sub === 'person' || sub === 'unrecorded' ? sub : ('alone' as const), ...(period === 'dates' ? { since: since || undefined, until: until || undefined } : { period }), limit, offset }
-        : { list: 'in_force' as const, state: sub === 'cant_tell' ? ('cant_tell' as const) : ('in_force' as const), limit, offset }
+        : { list: 'in_force' as const, state: sub === 'cant_tell' || sub === 'due' ? sub : ('in_force' as const), limit, offset }
     approvalsApi
       .containments(params, controller.signal)
       .then((res) => {

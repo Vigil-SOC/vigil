@@ -4949,13 +4949,30 @@ def name_responsible(
     return updated
 
 
+def review_due(action: PendingAction, now: Optional[datetime] = None) -> bool:
+    """Whether this carried-out containment's review is due and unanswered (#7015):
+    executed, not an undo, ``review_at`` passed, no answer to that review, and in
+    force or Vigil can't tell. Needs you and the containment lists both ask this."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+
+    params = action.parameters or {}
+    at = _review_time(params.get("review_at"))
+    return (
+        action.status == ActionStatus.EXECUTED.value
+        and at is not None
+        and not params.get("undoes")
+        and at <= (now or utcnow())
+        and _first_review_answer(params, params["review_at"]) is None
+        and action.in_force["state"] in (IN_FORCE, CANT_TELL)
+    )
+
+
 def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
     """One item per carried-out containment whose review is due and not answered
     (no end time, or one a close put in front of a person), while it is in force or Vigil can't tell (a vendor that can't
     be read back is only ever brought back here); and the ids of the cases the
     caller can't read, whose items are placeholders. A closed case's item is
     listed too, with no answer."""
-    from core.response.containment import CANT_TELL, IN_FORCE
     from core.response.proposal_targets import UNDO_VERBS
 
     now = utcnow()
@@ -4969,13 +4986,8 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
         ).scalars()
         due = []
         for row in rows:
-            at = _review_time((row.parameters or {}).get("review_at"))
-            if at is None or at > now:
-                continue
             action = _row_to_pending(row)
-            if _first_review_answer(action.parameters, action.parameters["review_at"]):
-                continue
-            if action.in_force["state"] in (IN_FORCE, CANT_TELL):
+            if review_due(action, now):
                 due.append(action)
     if not due:
         return [], set()
