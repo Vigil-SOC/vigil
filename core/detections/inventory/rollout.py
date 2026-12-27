@@ -150,6 +150,8 @@ from core.findings.source_evidence import rule_guide
 from core.integrations._base import search_budget
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.integrations.elastic.descriptor import ELASTIC
+from core.integrations.splunk.adapter import _SEVERITY_MAP as SPLUNK_SEVERITY
+from core.integrations.splunk.adapter import _one
 from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 from core.integrations.wazuh.client import WazuhError
 from core.storage.connection import get_db_manager
@@ -648,6 +650,13 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
         ts = copy.rule.get("timestamp_override") or "@timestamp"
     stamp = source.get(ts) if isinstance(source.get(ts), str) else end.isoformat()
     severity = str(copy.rule.get("severity") or "medium").lower()
+    if copy.language == "splunk":
+        # The row's own grade wins, as when the adapter collects it (#7444).
+        for f in ("urgency", "severity"):
+            graded = SPLUNK_SEVERITY.get(str(_one(source.get(f)) or "").lower())
+            if graded:
+                severity = graded
+                break
     # An Elastic copy's TOML note/false_positives; a Splunk ESCU's known_false_positives.
     guide = rule_guide(
         copy.rule.get("note"),
