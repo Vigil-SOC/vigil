@@ -563,9 +563,12 @@ class CaseRepository:
 
         conditions = []
         if query_text:
-            pattern = f"%{query_text}%"
+            # autoescape: `\`, `_` and `%` match only themselves.
             conditions.append(
-                or_(Case.title.ilike(pattern), Case.description.ilike(pattern))
+                or_(
+                    Case.title.icontains(query_text, autoescape=True),
+                    Case.description.icontains(query_text, autoescape=True),
+                )
             )
 
         for column, value in (
@@ -928,13 +931,12 @@ class CaseRepository:
         # The queue box matches title, description, id, and assignee. Priority
         # and an exact assignee use the same predicates as ``_build``.
         if query_text:
-            pattern = f"%{query_text}%"
             stmt = stmt.where(
                 or_(
-                    Case.title.ilike(pattern),
-                    Case.description.ilike(pattern),
-                    Case.case_id.ilike(pattern),
-                    Case.assignee.ilike(pattern),
+                    Case.title.icontains(query_text, autoescape=True),
+                    Case.description.icontains(query_text, autoescape=True),
+                    Case.case_id.icontains(query_text, autoescape=True),
+                    Case.assignee.icontains(query_text, autoescape=True),
                 )
             )
         if _as_list(priority):

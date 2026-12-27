@@ -7,12 +7,17 @@ memory, so the field map is ``entity_context``'s, and the role-less spellings
 sources also write live here, not there: memory's Entity Keys must not change.
 """
 
-from typing import Any, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from core.storage.entity_context import CONTEXT_LISTS, context_candidates
+from core.storage.entity_context import (
+    CONTEXT_LISTS,
+    CONTEXT_SCALARS,
+    context_candidates,
+)
+from core.storage.ip_address import FINDING_IP_KEYS
 from core.storage.models import CaseIOC, Finding, case_findings
 
 # Role-less: where an IP or hash sits in a context is all they say about it.
@@ -81,6 +86,30 @@ def context_indicators(context: Any) -> List[Tuple[str, str]]:
     for kind, names in EXTRA_LISTS:
         found += [(kind, v) for name in names for v in _items(context.get(name))]
     return found
+
+
+# Search-only: every field a source writes an indicator under, aliases included,
+# plus the ones ``context_indicators`` leaves out (a MAC, user agents).
+_SEARCH_FIELDS = tuple(
+    dict.fromkeys(
+        [name for _, names, _ in CONTEXT_LISTS for name in names]
+        + [name for _, name, _ in CONTEXT_SCALARS]
+        + [name for _, names in EXTRA_LISTS for name in names]
+        + ["mac", "user_agents"]
+        + list(FINDING_IP_KEYS)
+    )
+)
+
+
+def alert_values(context: Any) -> Iterator[str]:
+    """Every typed value one ``entity_context`` holds, for search to compare one by one.
+
+    Never a field name or any text that is not an indicator (a rule guide, a
+    category, a score, raw data). Does not feed the shared index or intake.
+    """
+    if isinstance(context, Mapping):
+        for name in _SEARCH_FIELDS:
+            yield from _items(context.get(name))
 
 
 def case_indicators(session: Session, case_id: str) -> Set[Tuple[str, str]]:
