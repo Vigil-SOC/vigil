@@ -62,18 +62,23 @@ def sla_clock(
     response_completed_at: datetime | None,
     resolution_completed_at: datetime | None,
     is_paused: bool,
+    response_recorded: bool = True,
 ) -> tuple[str | None, float | None]:
     """``(health_status, resolution seconds left)`` for one SLA row.
 
     Seconds left is signed (overdue is negative) while the resolution clock is
     running, and ``None`` when there is no SLA, it is paused, or resolution
-    already completed. Health follows ``get_sla_status``: a past-due open
-    clock is breached, otherwise the worse of the two elapsed percents.
+    already completed. Health follows ``get_sla_status`` for the clocks still
+    running: a past-due one is breached, otherwise the worse of the two elapsed
+    percents. A response not recorded is not a running clock.
     """
     if not has_sla or sla_created_at is None:
         return None, None
     if is_paused:
         return "healthy", None
+
+    # A response not recorded reads as completed: no clock, no breach.
+    response_done = response_completed_at if response_recorded else now
 
     def percent(due: datetime | None, completed: datetime | None) -> float:
         if completed is not None or due is None:
@@ -87,14 +92,14 @@ def sla_clock(
     def past_due(due: datetime | None, completed: datetime | None) -> bool:
         return completed is None and due is not None and now > due
 
-    breached = past_due(response_due, response_completed_at) or past_due(
+    breached = past_due(response_due, response_done) or past_due(
         resolution_due, resolution_completed_at
     )
     if breached:
         health = "breached"
     else:
         worst = max(
-            percent(response_due, response_completed_at),
+            percent(response_due, response_done),
             percent(resolution_due, resolution_completed_at),
         )
         health = health_word(worst / 100.0)
@@ -160,6 +165,7 @@ def queue_item(
         response_completed_at=row.response_completed_at,
         resolution_completed_at=row.resolution_completed_at,
         is_paused=row.is_paused,
+        response_recorded=row.response_recorded,
     )
     return QueueItem(
         case_id=row.case_id,

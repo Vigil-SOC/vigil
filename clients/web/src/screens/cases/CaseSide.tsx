@@ -16,7 +16,10 @@ import { cardsByFinding, ruleLine, type CaseRuleCard } from './caseRuleLine'
 import type { CaseInvestigationRef, CaseLinkedFinding } from './useCases'
 
 // Loading, no SLA, an SLA, or a read that failed: four things that must not look alike.
-export type Sla = 'loading' | 'none' | 'unreadable' | { due: string; health: string }
+// `missed` names each deadline that passed late; a response or resolution Vigil can't say was answered is "not recorded".
+export type Sla = 'loading' | 'none' | 'unreadable' | { due: string; health: string; missed: string[]; notRecorded: string[] }
+
+const joined = (words: string[]) => words.join(' and ').replace(/^./, (c) => c.toUpperCase())
 
 // The deadline itself, in whichever of the four states it is in.
 export function SlaValue({ sla, closed, onRetry, className }: { sla: Sla; closed: boolean; onRetry: () => void; className?: string }) {
@@ -38,6 +41,18 @@ export function SlaValue({ sla, closed, onRetry, className }: { sla: Sla; closed
         <>
           {' · '}
           <span className={`case-sla ${slaLevel(sla.health) ?? ''}`} title={sla.health ? `SLA ${sla.health}` : undefined}>{left}</span>
+        </>
+      )}
+      {sla.missed.length > 0 && (
+        <>
+          {' · '}
+          <span className="case-sla-missed">{joined(sla.missed)} deadline{sla.missed.length > 1 ? 's' : ''} missed</span>
+        </>
+      )}
+      {sla.notRecorded.length > 0 && (
+        <>
+          {' · '}
+          <span className="case-sla-unknown">{joined(sla.notRecorded)} not recorded</span>
         </>
       )}
     </span>

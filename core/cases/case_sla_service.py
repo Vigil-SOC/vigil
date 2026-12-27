@@ -66,6 +66,31 @@ class SlaAssignment:
         return self.sla is not None
 
 
+def missed_deadlines(sla, status: Optional[str], now: datetime) -> List[str]:
+    """Deadlines this SLA missed, response first, from its recorded times.
+
+    The one breach rule, read by the case page and the breached-cases metric. A
+    response not recorded (``response_recorded`` false) is never breached and
+    never met. A closed case whose resolution was never recorded is not breached
+    for it. A deadline missed stays missed after the answer or the close.
+    """
+    held = bool(sla.is_paused)
+    missed = []
+    if sla.response_recorded and (
+        sla.response_sla_met is False
+        or (sla.response_completed_at is None and not held and now > sla.response_due)
+    ):
+        missed.append("response")
+    if sla.resolution_sla_met is False or (
+        sla.resolution_completed_at is None
+        and status != CLOSED
+        and not held
+        and now > sla.resolution_due
+    ):
+        missed.append("resolution")
+    return missed
+
+
 class BusinessHoursCalculator:
     """Calculates time deltas considering business hours."""
 
@@ -174,6 +199,7 @@ class CaseSLAService:
         record: bool = False,
         signed_in: Optional[str] = None,
         wait: bool = False,
+        response_recorded: bool = False,
     ) -> SlaAssignment:
         """
         Assign an SLA policy to a case.
@@ -187,6 +213,9 @@ class CaseSLAService:
                 that action.
             wait: the gate's, for the assignment made while opening a case,
                 which nothing retries.
+            response_recorded: the SLA counts from the case's start, so an empty
+                response time means nobody has answered. Only the assignment made
+                while opening a case says so; a late one cannot know.
 
         Returns:
             An ``SlaAssignment`` saying what happened, carrying the row when
@@ -294,6 +323,7 @@ class CaseSLAService:
                 response_due=response_due,
                 resolution_due=resolution_due,
                 breached=False,
+                response_recorded=response_recorded,
                 is_paused=False,
                 total_pause_duration=0,
             )
@@ -342,23 +372,9 @@ class CaseSLAService:
             if not case_sla:
                 return False, None
 
-            # Adjust current time for paused duration
-            effective_time = current_time
-            if case_sla.is_paused:
-                # Don't count time while paused
-                return False, None
-
-            # Check response SLA
-            if not case_sla.response_completed_at:
-                if effective_time > case_sla.response_due:
-                    return True, "response"
-
-            # Check resolution SLA
-            if not case_sla.resolution_completed_at:
-                if effective_time > case_sla.resolution_due:
-                    return True, "resolution"
-
-            return False, None
+            case = session.get(Case, case_id)
+            missed = missed_deadlines(case_sla, case and case.status, current_time)
+            return bool(missed), missed[0] if missed else None
 
     def get_sla_status(
         self, case_id: str, session: Optional[Session] = None
@@ -376,62 +392,55 @@ class CaseSLAService:
         Raises ``NotFoundError`` for a case the caller may not read.
         """
         with unit_of_work(session) as session:
-            case_to_read(session, case_id)
+            case = case_to_read(session, case_id)
             case_sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
 
             if not case_sla:
                 return None
 
             current_time = utcnow()
+            closed = case.status == CLOSED
+            recorded = case_sla.response_recorded
 
-            # Calculate time remaining
-            response_remaining = None
-            resolution_remaining = None
-            response_percent_elapsed = 0.0
-            resolution_percent_elapsed = 0.0
-
-            if not case_sla.response_completed_at and not case_sla.is_paused:
-                response_delta = case_sla.response_due - current_time
-                response_remaining = max(0, response_delta.total_seconds())
-                total_response_time = (
-                    case_sla.response_due - case_sla.created_at
-                ).total_seconds()
-                elapsed_response_time = (
-                    current_time - case_sla.created_at
-                ).total_seconds()
-                response_percent_elapsed = (
-                    min(100.0, (elapsed_response_time / total_response_time) * 100)
-                    if total_response_time > 0
-                    else 0.0
+            def clock(due, running):
+                """Seconds left and percent elapsed, or None for a clock not running."""
+                if not running:
+                    return None, None
+                total = (due - case_sla.created_at).total_seconds()
+                elapsed = (current_time - case_sla.created_at).total_seconds()
+                return (
+                    max(0, (due - current_time).total_seconds()),
+                    min(100.0, elapsed / total * 100) if total > 0 else 0.0,
                 )
 
-            if not case_sla.resolution_completed_at and not case_sla.is_paused:
-                resolution_delta = case_sla.resolution_due - current_time
-                resolution_remaining = max(0, resolution_delta.total_seconds())
-                total_resolution_time = (
-                    case_sla.resolution_due - case_sla.created_at
-                ).total_seconds()
-                elapsed_resolution_time = (
-                    current_time - case_sla.created_at
-                ).total_seconds()
-                resolution_percent_elapsed = (
-                    min(100.0, (elapsed_resolution_time / total_resolution_time) * 100)
-                    if total_resolution_time > 0
-                    else 0.0
-                )
-
-            # Determine status
-            is_breached, breach_type = self.check_sla_breach(
-                case_id, current_time, session
+            # A response not recorded, or answered, is no running clock; neither
+            # is the resolution of a closed case.
+            response_remaining, response_percent = clock(
+                case_sla.response_due,
+                recorded
+                and not case_sla.response_completed_at
+                and not case_sla.is_paused,
+            )
+            resolution_remaining, resolution_percent = clock(
+                case_sla.resolution_due,
+                not case_sla.resolution_completed_at
+                and not closed
+                and not case_sla.is_paused,
             )
 
-            # Determine health status
+            missed = missed_deadlines(case_sla, case.status, current_time)
+            running = [
+                p for p in (response_percent, resolution_percent) if p is not None
+            ]
+            worst = max(running, default=0.0)
+
+            # Health is from running clocks plus the breach rule.
             health_status = "healthy"
-            if is_breached:
+            if missed:
                 health_status = "breached"
-            elif response_percent_elapsed >= 90 or resolution_percent_elapsed >= 90:
+            elif worst >= 90:
                 health_status = "critical"
-            elif response_percent_elapsed >= 75 or resolution_percent_elapsed >= 75:
+            elif worst >= 75:
                 health_status = "warning"
 
             return {
@@ -441,14 +450,19 @@ class CaseSLAService:
                 "resolution_due": case_sla.resolution_due.isoformat(),
                 "response_remaining_seconds": response_remaining,
                 "resolution_remaining_seconds": resolution_remaining,
-                "response_percent_elapsed": response_percent_elapsed,
-                "resolution_percent_elapsed": resolution_percent_elapsed,
+                "response_percent_elapsed": response_percent,
+                "resolution_percent_elapsed": resolution_percent or 0.0,
                 "response_completed": case_sla.response_completed_at is not None,
                 "resolution_completed": case_sla.resolution_completed_at is not None,
-                "response_sla_met": case_sla.response_sla_met,
+                "response_not_recorded": not recorded,
+                "resolution_not_recorded": closed
+                and case_sla.resolution_completed_at is None,
+                # Never met while not recorded.
+                "response_sla_met": case_sla.response_sla_met if recorded else None,
                 "resolution_sla_met": case_sla.resolution_sla_met,
-                "is_breached": is_breached,
-                "breach_type": breach_type,
+                "is_breached": bool(missed),
+                "breach_type": missed[0] if missed else None,
+                "missed_deadlines": missed,
                 "is_paused": case_sla.is_paused,
                 "health_status": health_status,
             }
@@ -634,40 +648,30 @@ class CaseSLAService:
         with unit_of_work(session) as session:
             current_time = utcnow()
 
-            # Get all active SLAs
-            slas = (
-                session.query(CaseSLA)
-                .filter(
-                    and_(
-                        CaseSLA.resolution_completed_at.is_(None),
-                        CaseSLA.is_paused.is_(False),
-                    )
-                )
+            # Open cases only; the rule reads the recorded times.
+            rows = (
+                session.query(CaseSLA, Case)
+                .join(Case, Case.case_id == CaseSLA.case_id)
+                .filter(Case.status != CLOSED)
                 .all()
             )
 
             breached_cases = []
-            for sla in slas:
-                is_breached, breach_type = self.check_sla_breach(
-                    sla.case_id, current_time, session
-                )
-                if is_breached:
-                    case = (
-                        session.query(Case).filter(Case.case_id == sla.case_id).first()
+            for sla, case in rows:
+                missed = missed_deadlines(sla, case.status, current_time)
+                # A restricted case the reader may not read is left out (#4356).
+                if missed and may_read_case(case):
+                    breached_cases.append(
+                        {
+                            "case_id": case.case_id,
+                            "title": case.title,
+                            "priority": case.priority,
+                            "status": case.status,
+                            "breach_type": missed[0],
+                            "response_due": sla.response_due.isoformat(),
+                            "resolution_due": sla.resolution_due.isoformat(),
+                        }
                     )
-                    # A restricted case the reader may not read is left out (#4356).
-                    if case and may_read_case(case):
-                        breached_cases.append(
-                            {
-                                "case_id": case.case_id,
-                                "title": case.title,
-                                "priority": case.priority,
-                                "status": case.status,
-                                "breach_type": breach_type,
-                                "response_due": sla.response_due.isoformat(),
-                                "resolution_due": sla.resolution_due.isoformat(),
-                            }
-                        )
 
             return breached_cases
 
@@ -706,7 +710,9 @@ def open_case(
     if not case:
         return None
     try:
-        assignment = CaseSLAService().assign_sla_to_case(case["case_id"], wait=True)
+        assignment = CaseSLAService().assign_sla_to_case(
+            case["case_id"], wait=True, response_recorded=True
+        )
     except Exception:
         logger.exception("Could not assign an SLA to case %s", case["case_id"])
         return case

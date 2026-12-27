@@ -1679,6 +1679,11 @@
   "nullable": false,
   "type": "timestamp without time zone"
  },
+ "column case_slas.response_recorded": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
  "column case_slas.response_sla_met": {
   "default": null,
   "nullable": true,

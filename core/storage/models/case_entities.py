@@ -113,6 +113,11 @@ class CaseSLA(Base):
         DateTime, nullable=True
     )
     response_sla_met: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    # False: whether the case was answered before this SLA is unknown ("not
+    # recorded"), so an empty ``response_completed_at`` is not "nobody answered".
+    response_recorded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     # Resolution tracking
     resolution_completed_at: Mapped[Optional[datetime]] = mapped_column(

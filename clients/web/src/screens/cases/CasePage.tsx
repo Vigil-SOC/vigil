@@ -2160,8 +2160,19 @@ export function CasePage({
         if (cancelled) return
         // null: the case has no SLA
         const due = res.data?.resolution_due
-        const health = res.data?.health_status
-        setSla(due ? { due, health: health || '' } : 'none')
+        const d = res.data
+        setSla(
+          due
+            ? {
+                due,
+                health: d?.health_status || '',
+                missed: d?.missed_deadlines ?? [],
+                notRecorded: [d?.response_not_recorded && 'response', d?.resolution_not_recorded && 'resolution'].filter(
+                  (w): w is string => !!w,
+                ),
+              }
+            : 'none',
+        )
       })
       .catch(() => {
         if (!cancelled) setSla('unreadable') // not "none": the deadline may exist

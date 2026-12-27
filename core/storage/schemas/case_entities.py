@@ -1,6 +1,6 @@
 """Serialization schemas for the case sub-entity models."""
 
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -45,7 +45,8 @@ class CaseSLAStatusSchema(BaseModel):
     resolution_due: Optional[str] = None
     response_remaining_seconds: Optional[float] = None
     resolution_remaining_seconds: Optional[float] = None
-    response_percent_elapsed: float = 0.0
+    # None while the response is not a running clock: answered or not recorded.
+    response_percent_elapsed: Optional[float] = None
     resolution_percent_elapsed: float = 0.0
     response_completed: bool
     resolution_completed: bool
@@ -53,6 +54,10 @@ class CaseSLAStatusSchema(BaseModel):
     resolution_sla_met: Optional[bool] = None
     is_breached: bool
     breach_type: Optional[str] = None
+    # Every deadline missed, response first; ``breach_type`` is the first.
+    missed_deadlines: List[str] = []
+    response_not_recorded: bool = False
+    resolution_not_recorded: bool = False
     is_paused: Optional[bool] = None
     health_status: str
 
@@ -67,6 +72,7 @@ class CaseSLASchema(ORMSchema):
     resolution_due: OptDateTime = None
     response_completed_at: OptDateTime = None
     response_sla_met: Optional[bool] = None
+    response_recorded: Optional[bool] = None
     resolution_completed_at: OptDateTime = None
     resolution_sla_met: Optional[bool] = None
     breached: Optional[bool] = None

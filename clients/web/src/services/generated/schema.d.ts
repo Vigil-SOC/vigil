@@ -16856,6 +16856,8 @@ export interface components {
             response_completed_at?: string | null;
             /** Response Due */
             response_due?: string | null;
+            /** Response Recorded */
+            response_recorded?: boolean | null;
             /** Response Sla Met */
             response_sla_met?: boolean | null;
             /** Resumed At */
@@ -16888,10 +16890,20 @@ export interface components {
             is_breached: boolean;
             /** Is Paused */
             is_paused?: boolean | null;
+            /**
+             * Missed Deadlines
+             * @default []
+             */
+            missed_deadlines: string[];
             /** Resolution Completed */
             resolution_completed: boolean;
             /** Resolution Due */
             resolution_due?: string | null;
+            /**
+             * Resolution Not Recorded
+             * @default false
+             */
+            resolution_not_recorded: boolean;
             /**
              * Resolution Percent Elapsed
              * @default 0
@@ -16906,10 +16918,12 @@ export interface components {
             /** Response Due */
             response_due?: string | null;
             /**
-             * Response Percent Elapsed
-             * @default 0
+             * Response Not Recorded
+             * @default false
              */
-            response_percent_elapsed: number;
+            response_not_recorded: boolean;
+            /** Response Percent Elapsed */
+            response_percent_elapsed?: number | null;
             /** Response Remaining Seconds */
             response_remaining_seconds?: number | null;
             /** Response Sla Met */
