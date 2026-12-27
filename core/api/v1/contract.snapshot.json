@@ -4727,9 +4727,37 @@
             "title": "Has More",
             "type": "boolean"
           },
+          "indicators_searched": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indicators Searched"
+          },
           "limit": {
             "title": "Limit",
             "type": "integer"
+          },
+          "matched_on": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched On"
           },
           "offset": {
             "title": "Offset",
@@ -4746,6 +4774,20 @@
             },
             "title": "Results",
             "type": "array"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CaseQueueItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
           },
           "total": {
             "title": "Total",
@@ -10816,6 +10858,11 @@
           "unassigned": {
             "default": false,
             "title": "Unassigned",
+            "type": "boolean"
+          },
+          "wide": {
+            "default": false,
+            "title": "Wide",
             "type": "boolean"
           }
         },

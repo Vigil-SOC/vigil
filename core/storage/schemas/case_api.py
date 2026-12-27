@@ -1014,3 +1014,9 @@ class CaseSearchResponse(BaseModel):
     has_more: bool
     # Restricted cases the caller may not read, never filtered (#4356).
     restricted_not_counted: int = 0
+    # Only when the request was ``wide``: the page as the Cases list shows it; why each
+    # row matched, in row order (empty when the text is in its title or ID); and
+    # whether indicators were searched (false for text under 3 characters).
+    rows: Optional[list[CaseQueueItem]] = None
+    matched_on: Optional[list[list[str]]] = None
+    indicators_searched: Optional[bool] = None
