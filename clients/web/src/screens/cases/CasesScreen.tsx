@@ -803,7 +803,7 @@ function CasesTable({
               />
             )}
             {((filters.view && filters.view !== 'in_force') || filters.figure) && (
-              <PeriodControl period={filters.period} since={filters.since} until={filters.until} onChange={setFilters} />
+              <PeriodControl period={filters.period} since={filters.since.slice(0, 10)} until={filters.until.slice(0, 10)} onChange={setFilters} />
             )}
             {!filters.view && !filters.figure && (myTeams.length > 0 || teamChoices.length > 0) && (
               <Select
