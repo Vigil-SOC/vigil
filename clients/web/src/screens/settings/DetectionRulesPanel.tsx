@@ -28,14 +28,18 @@ const EMPTY_SOURCE: AddSourcePayload = {
 
 const fmtNum = (n: number) => n.toLocaleString()
 
-// Formats whose live overlay rules Vigil offers to a customer git repo by pull request.
-const DEPLOY_FORMATS = ['splunk', 'elastic']
+// Formats whose overlay rules Vigil offers to a customer git repo by pull request: a
+// Falco or Tetragon copy from shadow, as its sensor must run it to observe.
+const DEPLOY_FORMATS = ['splunk', 'elastic', 'falco', 'tetragon']
+// A runtime sensor's rule must be on the sensor to observe: its PR opens in shadow.
+const RUNTIME_FORMATS = ['falco', 'tetragon']
+const whenDeployed = (fmt: string) => (RUNTIME_FORMATS.includes(fmt) ? 'enters shadow' : 'goes live')
 const deployable = (s: DetectionSource) => s.type === 'git' && DEPLOY_FORMATS.includes(s.format)
 
 // Why a row can't be a deploy target at all; '' when it can.
 const notDeployable = (s: DetectionSource) =>
   !DEPLOY_FORMATS.includes(s.format)
-    ? `${formatName(s.format)} rules can't be a deploy target; only Splunk and Elastic rules are deployed.`
+    ? `${formatName(s.format)} rules can't be a deploy target; only Splunk, Elastic, Falco and Tetragon rules are deployed.`
     : s.type !== 'git'
       ? "A local folder can't be a deploy target; Vigil opens pull requests, so it needs a git repo."
       : ''
@@ -287,7 +291,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
                         : s.vendor_repo ? 'A vendor’s public repo can’t be a deploy target; add your own repo for that.'
                         : neverGithub(s.git_url) ? notGithub(s.git_url)
                         : taken ||
-                          `When one of Vigil's ${formatName(s.format)} rules goes live, Vigil opens a pull request adding it here; it waits for approval.`
+                          `When one of Vigil's ${formatName(s.format)} rules ${whenDeployed(s.format)}, Vigil opens a pull request adding it here; it waits for approval.`
                       }
                     >
                       {!deployable(s) ? (
@@ -388,7 +392,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       {/* Deploy target confirm: Vigil will open pull requests into this repo */}
       <Popup open={!!confirmTarget} onClose={() => setConfirmTarget(null)} title="Make this the deploy target?" width={480}>
         <p className="text-sm text-tx-2 leading-relaxed">
-          When one of Vigil's {confirmTarget && formatName(confirmTarget.format)} rules goes live, Vigil will open a pull
+          When one of Vigil's {confirmTarget && formatName(confirmTarget.format)} rules {confirmTarget && whenDeployed(confirmTarget.format)}, Vigil will open a pull
           request adding it to <strong>{confirmTarget?.name}</strong>:
         </p>
         <p className="text-sm font-mono mt-2 break-all">{confirmTarget?.url}</p>

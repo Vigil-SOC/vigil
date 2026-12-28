@@ -147,6 +147,10 @@ export interface StageLine {
  * week: not a Revert of the rule. */
 export const NEW_VERSION = 'new version'
 
+/** A runtime copy's ``unproven`` (rollout.SENSOR_WAITS): its sensor runs it, never Vigil. */
+export const SENSOR_WAITS = "waits for its sensor's findings"
+export const RUNTIME_LANGS = new Set(['falco', 'tetragon'])
+
 /** How long Vigil's own move back to shadow stays amber on the rule's line. */
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000
 export const STAGE_NAME: Record<Stage, string> = { shadow: 'Shadow', live: 'Live', off: 'Off' }
@@ -183,6 +187,7 @@ export function stageLine(r: StageFields): StageLine | null {
     if (r.held) return { ...base, text: `In shadow, held by ${r.held_by ? who(r.held_by) : 'a person'}${since ? ` since ${dayMonth(since)}` : ''}` }
     const d = r.days_in_shadow
     const text = d == null ? 'In shadow' : d === 0 ? 'In shadow · since today' : `In shadow · ${days(d)}`
+    if (r.unproven === SENSOR_WAITS) return { ...base, title: unprovenNote(r) ?? '', text: `${text} · waits for its sensor’s findings` }
     // Amber: it needs someone to prove it before it can go live.
     if (r.unproven) return { ...base, amber: true, title: unprovenNote(r) ?? '', text: `${text} · not shown to fire` }
     return { ...base, text }
@@ -194,6 +199,10 @@ export function stageLine(r: StageFields): StageLine | null {
 /** Why a shadow copy is not promoted, as the History panel says it; null once it is shown to fire. */
 export function unprovenNote(r: StageFields): string | null {
   if (r.stage !== 'shadow' || !r.unproven) return null
+  if (r.unproven === SENSOR_WAITS) {
+    return 'Its sensor runs it in observe mode once the pull request to your rule repo is merged; Vigil never runs it. ' +
+      'It waits for its sensor’s findings: until they name their rule it is not proven, counted or promoted. Switching it off withdraws its pull request.'
+  }
   return `It stays ${r.unproven}: a quiet week alone does not show it can match the attack it was written for. ` +
     (/saved/.test(r.unproven)
       ? 'Save it again with the attack events named by their SIEM ids; Vigil runs it on them, and once it returns one it moves live after 7 quiet days.'

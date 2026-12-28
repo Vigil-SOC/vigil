@@ -10,7 +10,11 @@ product an integration the install has and every detection field one of
 ``defender/<id>.yaml`` (KQL YAML run on Defender XDR's Advanced Hunting, saved
 only while microsoft-defender is configured) or ``sentinel/<id>.yaml`` (the same
 KQL YAML, run on the Sentinel workspace's Log Analytics, saved only while
-azure-sentinel is configured). Every
+azure-sentinel is configured) or ``falco/<id>.yaml`` (one Falco rule, its macros
+and lists beside it) or ``tetragon/<id>.yaml`` (one Tetragon tracing policy).
+A Falco or Tetragon copy is a runtime copy (#7551): its sensor runs it, never
+Vigil, so it is linted and kept but never replayed, and a save may hold one with
+no SIEM copy. Every
 copy is parsed with the inventory readers, and the Sigma form and each Splunk
 and Elastic query linted, before any file is written; one bad part writes nothing. A copy keeps the id it
 carries, so a change to a rule lands on that rule as a new version; a copy
@@ -99,7 +103,11 @@ LAYOUT = {
     "kql": ("defender", ".yaml"),
     # The same KQL YAML, for a Sentinel workspace: its folder is its target.
     "sentinel": ("sentinel", ".yaml"),
+    # Runtime copies: a Falco rules file (one rule) and a Tetragon tracing policy.
+    "falco": ("falco", ".yaml"),
+    "tetragon": ("tetragon", ".yaml"),
 }
+RUNTIME = sync.RUNTIME_LANGUAGES
 # A slot that is not its copy's language: a Sentinel copy is KQL.
 SLOT_LANGUAGE = {"sentinel": "kql"}
 
@@ -209,8 +217,54 @@ def _mark_failed_import(keys: List[str]) -> List[str]:
         return [status for status, _ in rows]
 
 
+def _yaml_of(language: str, text: str) -> Any:
+    if unsafe := sigma_text.unsafe_because(text):
+        raise Refused(f"{language} copy is refused: {unsafe}")
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise Refused(f"{language} copy is not valid YAML: {exc}") from exc
+
+
+def _runtime_with_id(language: str, text: str) -> str:
+    """A Falco copy holding exactly one rule, or a Tetragon policy, named: its id is
+    the rule name or the policy's metadata.name, which the sensor reads, so a fresh
+    copy gets a name rather than an id key the sensor would reject."""
+    doc = _yaml_of(language, text)
+    fresh = f"vigil-{uuid.uuid4()}"
+    if language == "falco":
+        if not isinstance(doc, list):
+            raise Refused("falco copy must be a Falco rules file: a YAML list")
+        rules = [i for i in doc if isinstance(i, dict) and "rule" in i]
+        if len(rules) != 1:
+            raise Refused(
+                f"falco copy holds {len(rules)} rules: save exactly one rule per "
+                "copy (its macros and lists may come with it)"
+            )
+        name = rules[0]["rule"]
+        if isinstance(name, str) and name.strip():
+            return text
+        if name not in (None, ""):
+            raise Refused("falco copy's rule name must be text")
+        rules[0]["rule"] = fresh
+    else:
+        if not isinstance(doc, dict):
+            raise Refused("tetragon copy must be one TracingPolicy YAML document")
+        meta = doc.get("metadata")
+        if meta is not None and not isinstance(meta, dict):
+            raise Refused("tetragon copy's metadata must be a mapping")
+        name = (meta or {}).get("name")
+        if isinstance(name, str) and name.strip():
+            return text
+        doc["metadata"] = {**(meta or {}), "name": fresh}
+    # No YAML round trip keeps the layout; only a fresh copy is written anew.
+    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+
+
 def _with_id(language: str, text: str) -> str:
     """``text`` with a fresh native id when it carries none."""
+    if language in RUNTIME:
+        return _runtime_with_id(language, text)
     fresh = str(uuid.uuid4())
     if language == "elastic":
         try:
@@ -399,7 +453,8 @@ def _parse(slot: str, text: str) -> RuleRecord:
     if record is None or record.language != language:
         found = record.language if record else "no rule"
         raise Refused(f"{language} copy reads as {found}")
-    if language != "sigma" and not record.query.strip():
+    # A runtime copy's missing condition or hooks are lint's to name.
+    if language not in ("sigma", *RUNTIME) and not record.query.strip():
         raise Refused(f"{language} copy has no query")
     if record.native_key == rel:
         raise Refused(f"{language} copy's id could not be read or set")
@@ -420,9 +475,10 @@ def _wanted(
     for language, items in given.items():
         if language not in copies:
             raise Refused(f"exceptions name a {language} copy that is not being saved")
-        if language == "wazuh":
-            # Exceptions drop hits Vigil fetches; a Wazuh copy's are archive counts only.
-            raise Refused("exceptions are not kept for a wazuh copy")
+        if language == "wazuh" or language in RUNTIME:
+            # Exceptions drop hits Vigil fetches; a Wazuh copy's are archive counts
+            # only, and a runtime copy's hits are its sensor's.
+            raise Refused(f"exceptions are not kept for a {language} copy")
         if not isinstance(items, list):
             raise Refused(f"{language} exceptions must be a list")
         try:
@@ -546,9 +602,12 @@ def _check_splunk_instance(text: str) -> None:
 
 
 def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
-    if not ({"splunk", "elastic", "wazuh", "kql", "sentinel"} & copies.keys()):
+    if not (
+        {"splunk", "elastic", "wazuh", "kql", "sentinel", *RUNTIME} & copies.keys()
+    ):
         raise Refused(
-            "a rule needs a splunk, an elastic, a wazuh, a defender or a sentinel copy"
+            "a rule needs a splunk, an elastic, a wazuh, a defender, a sentinel, "
+            "a falco or a tetragon copy"
         )
     from core.detections.engineering import siem_replay
 
@@ -588,6 +647,12 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
                 raise Refused(
                     f"splunk copy is refused: {why.removeprefix('Refused: ')}"
                 )
+        if language == "tetragon" and (record.logic or {}).get("enforcing"):
+            # Shadow is observe mode: enforce is held back (#7544).
+            raise Refused(
+                "tetragon copy enforces (a Sigkill, Override or NotifyEnforcer "
+                "action): Vigil keeps tracing policies in observe mode only"
+            )
         if language in sync.LINTED_LANGUAGES:
             lint = lint_record(record)
             if lint and not lint["passed"]:
@@ -825,6 +890,8 @@ def save_rule(
     proven_event_ids: Optional[Dict[str, Any]] = None,
     attack_started_at: Optional[str] = None,
     attack_ended_at: Optional[str] = None,
+    falco_yaml: Optional[str] = None,
+    tetragon_yaml: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Write each copy into the overlay and sync it; refuse the lot if any part fails.
 
@@ -841,7 +908,12 @@ def save_rule(
 
     ``defender_yaml`` is a Defender copy as KQL YAML, saved as ``defender/<id>.yaml``;
     ``sentinel_yaml`` a Sentinel one, saved as ``sentinel/<id>.yaml``. The proposal's
-    Shadow step passes them; the agent tool does not."""
+    Shadow step passes them; the agent tool does not.
+
+    ``falco_yaml`` is one Falco rule (a rules file, macros and lists allowed) and
+    ``tetragon_yaml`` one Tetragon tracing policy, saved as ``falco/<name>.yaml`` and
+    ``tetragon/<name>.yaml``: linted, never replayed, offered to the site's rule repo
+    by a deploy PR while in shadow or live."""
     # A per-pod State Directory: an overlay only this pod knows has its rules
     # marked removed by every other pod's sync, so nothing is written.
     if state_dir_ephemeral():
@@ -855,6 +927,8 @@ def save_rule(
             ("wazuh", wazuh_xml),
             ("kql", defender_yaml),
             ("sentinel", sentinel_yaml),
+            ("falco", falco_yaml),
+            ("tetragon", tetragon_yaml),
         )
         if text and text.strip()
     }
@@ -881,7 +955,8 @@ def save_rule(
         )
         proof, kept = (
             save_proof.prove(
-                prepared,
+                # A runtime copy is proven by emulation on its sensor, never a replay.
+                [p for p in prepared if p[0] not in RUNTIME],
                 copies.get("sigma"),
                 proven_event_ids,
                 attack_started_at,

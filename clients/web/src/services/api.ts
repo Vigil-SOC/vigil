@@ -2557,7 +2557,7 @@ export interface KeptEvent {
 export interface RuleDetail {
   rule_id: number
   title: string
-  /** The copy's language: splunk, elastic, wazuh, kql or sigma. */
+  /** The copy's language: splunk, elastic, wazuh, kql, falco, tetragon or sigma. */
   source: string
   /** 'overlay' for Vigil's own rules. */
   tool: string
@@ -2623,7 +2623,7 @@ export interface ProposalRow {
   /** The run the proposal was handed to, and the rule copies attached to it. */
   run_id: string | null
   rule_ids: number[]
-  /** The copy its stages follow: a SIEM's, else the Sigma form. */
+  /** The copy its stages follow: a SIEM's or a runtime sensor's, else the Sigma form. */
   rule_id: number | null
   /** Its run's status: running, paused, completed, failed or cancelled. */
   run_status: string | null
@@ -2708,6 +2708,16 @@ export const detectionEngineeringApi = {
 
   /** A proposal to prove an inventory Sigma rule, or its open one if it has one. */
   fromRule: (ruleId: number) => api.post<Proposal>('/detection-engineering/proposals/from-rule', { rule_id: ruleId }),
+
+  /** Lints a draft's Sigma form; a pass moves it to linted. */
+  lint: (proposalId: string) => api.post<Proposal>(`/detection-engineering/proposals/${encodeURIComponent(proposalId)}/lint`),
+
+  /** Attaches pasted copies by key; a refused one is a row on the convert step's evidence. */
+  convert: (proposalId: string, pasted: Record<string, string>, acceptReason = '') =>
+    api.post<Proposal>(`/detection-engineering/proposals/${encodeURIComponent(proposalId)}/convert`, { pasted, accept_reason: acceptReason }),
+
+  /** Saves a converted proposal's copies to the overlay and puts them into shadow. */
+  shadow: (proposalId: string) => api.post<Proposal>(`/detection-engineering/proposals/${encodeURIComponent(proposalId)}/shadow`),
 
   /** Rejects a proposal; the reason is required and stays on its record. */
   reject: (proposalId: string, reason: string) =>

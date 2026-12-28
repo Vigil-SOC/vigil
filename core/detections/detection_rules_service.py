@@ -88,8 +88,9 @@ FORMAT_ENV_VARS = {
     "kql": "KQL_PATHS",
 }
 
-# Formats whose live overlay rules Vigil offers to a customer repo by pull request.
-DEPLOY_FORMATS = ("splunk", "elastic", "wazuh")
+# Formats whose live overlay rules Vigil offers to a customer repo by pull request;
+# a runtime copy (falco, tetragon) is offered from shadow, as its sensor must run it.
+DEPLOY_FORMATS = ("splunk", "elastic", "wazuh", "falco", "tetragon")
 
 
 _CONFIG_FILENAME = "detection_sources.json"

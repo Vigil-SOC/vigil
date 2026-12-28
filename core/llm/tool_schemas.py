@@ -408,7 +408,8 @@ SECURITY_DETECTION_TOOLS = [
         "name": "save_detection_rule",
         "description": (
             "Save a new or changed rule into Vigil's overlay. Needs a SIEM copy"
-            " (splunk_yaml, elastic_toml or wazuh_xml); sigma_yaml is optional."
+            " (splunk_yaml, elastic_toml or wazuh_xml) or a runtime sensor copy"
+            " (falco_yaml or tetragon_yaml); sigma_yaml is optional."
             " Mark the technique on each copy. Lint refuses the save for a "
             "literal IP, environment host, single host or named account: write "
             "it on behaviour; an expected host only left out goes in "
@@ -436,6 +437,14 @@ SECURITY_DETECTION_TOOLS = [
                 "wazuh_xml": {
                     "type": "string",
                     "description": "Wazuh copy, in the form the connected manager runs. Wazuh 4.x: one <rule> element (optionally inside a <group>) with level, description, the match conditions, optionally id (100000-120000) and <mitre><id>. Wazuh 5: a Wazuh 5 Sigma rule in YAML with metadata.title, status, level as a word (informational to critical), logsource.product the title of one of the install's integrations (e.g. system-auth), a detection over Wazuh Common Schema fields only (as in wazuh-events-v5*), optionally mitre.technique.id; no id, Vigil sets a uuid. A copy in the wrong form is refused naming the version the manager runs.",
+                },
+                "falco_yaml": {
+                    "type": "string",
+                    "description": "Falco copy: a Falco rules file (a YAML list) holding exactly one '- rule:' item with desc, condition, output, priority and tags (mitre_* and the ATT&CK id, e.g. T1059.004); the macros and lists it uses may come with it. The rule name is its id: keep it to change that rule. A runtime copy: linted, never replayed, proven only by emulation once the sensor runs it; in shadow Vigil opens a PR adding it to the site's Falco rule repo.",
+                },
+                "tetragon_yaml": {
+                    "type": "string",
+                    "description": "Tetragon copy: one TracingPolicy (or TracingPolicyNamespaced) with apiVersion cilium.io/v1alpha1, metadata.name (its id; a namespaced one's is namespace/name), the ATT&CK id in a metadata annotation, and a spec with kprobes, tracepoints, uprobes or lsmhooks. Observe-mode only: no Sigkill or Override actions. A runtime copy: linted, never replayed, proven only by emulation once the sensor runs it; in shadow Vigil opens a PR adding it to the site's Tetragon policy repo.",
                 },
                 "proven_events": {
                     "type": "array",

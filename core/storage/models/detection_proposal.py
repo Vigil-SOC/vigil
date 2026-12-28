@@ -35,10 +35,17 @@ ACTOR_KINDS = ("person", "agent", "system")
 
 # Back to draft is the way to change a rule's text: the checks it passed judged the
 # old one. A live rule leaves through detection_rule_stages, so live has no way out.
+# Linted -> converted is only for a proposal whose copies are all runtime copies
+# (Falco, Tetragon): no replay can judge them (proposals.convert).
 TRANSITIONS: Mapping[ProposalState, FrozenSet[ProposalState]] = {
     ProposalState.DRAFT: frozenset({ProposalState.LINTED, ProposalState.REJECTED}),
     ProposalState.LINTED: frozenset(
-        {ProposalState.REPLAYED, ProposalState.DRAFT, ProposalState.REJECTED}
+        {
+            ProposalState.REPLAYED,
+            ProposalState.CONVERTED,
+            ProposalState.DRAFT,
+            ProposalState.REJECTED,
+        }
     ),
     ProposalState.REPLAYED: frozenset(
         {ProposalState.CONVERTED, ProposalState.DRAFT, ProposalState.REJECTED}

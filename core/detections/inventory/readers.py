@@ -446,11 +446,18 @@ def _falco_item(item: Dict[str, Any], rel: str) -> RuleRecord:
 
 
 def _falco_records(doc: List[Any], rel: str) -> List[RuleRecord]:
-    return [
+    records = [
         _falco_item(item, rel)
         for item in doc
         if isinstance(item, dict) and "rule" in item
     ]
+    if len(records) == 1:
+        # A one-rule file (an overlay copy) ships whole: a change to the macros or
+        # lists beside it changes what the sensor runs, so it is a new version.
+        records[0].logic["with"] = _json_safe(
+            [i for i in doc if isinstance(i, dict) and "rule" not in i]
+        )
+    return records
 
 
 def _tetragon_enforcing(spec: Any) -> bool:

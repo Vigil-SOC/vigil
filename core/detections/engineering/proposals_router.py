@@ -121,9 +121,18 @@ class TuneRequest(BaseModel):
 
 class ConvertRequest(BaseModel):
     # The native copies a person pastes, by SIEM: splunk (YAML), elastic (TOML), wazuh
-    # (XML), microsoft_defender and azure_sentinel (plain KQL).
+    # (XML), microsoft_defender and azure_sentinel (plain KQL); and by runtime sensor:
+    # falco (a rules file holding one rule) and tetragon (one TracingPolicy).
     pasted: Dict[
-        Literal["splunk", "elastic", "wazuh", "microsoft_defender", "azure_sentinel"],
+        Literal[
+            "splunk",
+            "elastic",
+            "wazuh",
+            "microsoft_defender",
+            "azure_sentinel",
+            "falco",
+            "tetragon",
+        ],
         str,
     ]
     accept_reason: str = Field(default="", max_length=2000)
