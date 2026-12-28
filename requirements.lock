@@ -325,15 +325,15 @@ bcrypt==5.1.0 \
     # via
     #   -r requirements.txt
     #   paramiko
-boto3==1.45.5 \
-    --hash=sha256:2c409a88c1da3402fbd6d0db87dc4bd77d0815b4ae95f9dc8a79cd7164900b82 \
-    --hash=sha256:f1f254d8a83fcc177244188361172ebfc33a6de4b033523b9a233f8f73a722b8
+boto3==1.45.8 \
+    --hash=sha256:0e86307c47e7306b8625554d3c611e5a13024864c7bca670dd25211f20977b22 \
+    --hash=sha256:a431015e3ceb770c82c8742c43ab0371045576f36931ed9701698602d20dd974
     # via
     #   -r requirements.txt
     #   iam-rolesanywhere-session
-botocore==1.45.5 \
-    --hash=sha256:61c8dfd2c779b772305c3abb41f070424215eec602fb6ef2449ae5843982c3e4 \
-    --hash=sha256:7f9ce313e76d13cd78b6f32ad4de12e8e4e9d025f31c29df97dfd12ee688bda9
+botocore==1.45.8 \
+    --hash=sha256:5f17347946d1d13293c2ffba1b8c3ea614adf7a1e55f15190db1325527f05464 \
+    --hash=sha256:af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6
     # via
     #   boto3
     #   iam-rolesanywhere-session
@@ -2187,9 +2187,9 @@ pluggy==1.6.0 \
     # via
     #   pytest
     #   pytest-cov
-prometheus-client==0.26.0 \
-    --hash=sha256:04a91bcf94e2cf74a44a1a874d651a2e853ed354b6e822f3b7487751465d5c2b \
-    --hash=sha256:fa93d06737aa02bacd05794768508bb97d2fbee28cb3bca04eaae92f0ca953d6
+prometheus-client==0.27.0 \
+    --hash=sha256:1698cdc725dec6256cc9e7080217907ac8dd6cc7fa580eefd11af72c9db10b78 \
+    --hash=sha256:31d444c2b0ede36066a749b48b81cd7ef7f9243a0b3a8a13834f1dd51ffb78d0
     # via
     #   -r requirements.txt
     #   opentelemetry-exporter-prometheus
@@ -3329,9 +3329,9 @@ watchfiles==1.2.0 \
     --hash=sha256:faea288b6f0ab1902ef08f4ca6de005dccf856c4e0c4f21b8c5fce02d90a1b08 \
     --hash=sha256:fff610d7bb2256a317bb1e96f0d7862c7aa8076733ee5df0fd41bbe76a24a4f4
     # via uvicorn
-webauthn==3.0.1 \
-    --hash=sha256:9927b2f530773bd1d7f8194cd643a2e634a20995ea31f2d8f7a3e70b11c93e31 \
-    --hash=sha256:da862342c91fc03fbcf9a89cee7346e55c56f8b93fbaf66cfe8a55e2f0a05f6c
+webauthn==3.1.0 \
+    --hash=sha256:257daec7a08ec0afb3207616b6f681f58ec6eb283b5694da773a05c6c7a79222 \
+    --hash=sha256:e1a709c4d209a6f109830eb51e3b56a3c24f35a6d856ea89d93d208d865bd65f
     # via -r requirements.txt
 websockets==17.0.1 \
     --hash=sha256:02ed63bf26dda9fa27df730a41f6664586c4ee05972c8fb667ce1725b3fd13d3 \
