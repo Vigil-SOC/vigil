@@ -19,6 +19,7 @@ from core.ingestion.dedup import RedisDedupSet
 from core.ingestion.triage_signal import CHANNEL as TRIAGE_SIGNAL_CHANNEL
 from core.integrations import entity_facts
 from core.integrations._base.config import resolve
+from core.integrations.elastic.ingestion import _dotted
 from core.integrations.entity_facts import FactRead as EntityFactRead
 from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
@@ -48,6 +49,15 @@ _QUEUE_OUTAGE = "daemon-triage-queue"
 # for the cooldown so a backfill can't stampede a dead gateway. Findings still ingest.
 _ENRICH_BREAKER_THRESHOLD = 8
 _ENRICH_BREAKER_COOLDOWN = 120  # seconds
+# Wazuh rule groups for failed or blocked access (sshd, PAM, Windows, firewall)
+_FAILED_ACCESS_GROUPS = {
+    "authentication_failed",
+    "authentication_failures",
+    "invalid_login",
+    "win_authentication_failed",
+    "firewall_drop",
+    "multiple_drops",
+}
 
 # A finding whose triage failed waits before the backfill sweep retries it,
 # doubling per failure up to the ceiling. No attempt cap: an outage of any
@@ -1510,6 +1520,31 @@ REASONING: one sentence summing up the verdict
 
         return finding
 
+    @staticmethod
+    def _failed_access_only(finding: Dict[str, Any]) -> bool:
+        """True when the finding records a failed/blocked access attempt and no
+        successful one (#7558): its IPs then skip the VirusTotal lookup."""
+
+        def as_set(value: Any) -> set:
+            items = value if isinstance(value, list) else [value]
+            return {str(v).strip().lower() for v in items if v is not None}
+
+        groups = as_set((finding.get("metadata") or {}).get("rule_groups"))
+        raw = finding.get("raw_data") or {}
+        docs = [raw, raw.get("_source")] if isinstance(raw, dict) else []
+
+        def ecs(path: str) -> set:
+            return set().union(*(as_set(_dotted(d, path)) for d in docs))
+
+        outcome = ecs("event.outcome")
+        auth = "authentication" in ecs("event.category")
+        # Success wins: Wazuh 40112 (failures then success) carries both kinds.
+        if "authentication_success" in groups or (auth and "success" in outcome):
+            return False
+        return bool(groups & _FAILED_ACCESS_GROUPS) or (
+            (auth and "failure" in outcome) or "denied" in ecs("event.type")
+        )
+
     async def _enrich_finding(self, finding: Dict[str, Any]) -> Dict[str, Any]:
         """Enrich finding with threat intelligence."""
         entity_context = finding.get("entity_context") or {}
@@ -1523,8 +1558,14 @@ REASONING: one sentence summing up the verdict
         if not dst_ips and entity_context.get("dst_ip"):
             dst_ips = [entity_context["dst_ip"]]
         ips = src_ips + dst_ips
+        lookup_vt = not self._failed_access_only(finding)
+        if ips and not lookup_vt:
+            logger.debug(
+                "Skipping VirusTotal IP lookup for failed/blocked access finding %s",
+                finding.get("finding_id"),
+            )
         for ip in ips[:5]:  # Limit to 5 IPs
-            ip_enrichment = await self._enrich_ip(ip)
+            ip_enrichment = await self._enrich_ip(ip, virustotal=lookup_vt)
             if ip_enrichment:
                 enrichment[f"ip_{ip}"] = ip_enrichment
 
@@ -1660,7 +1701,9 @@ REASONING: one sentence summing up the verdict
     def _wrap_hits(indicator_type: str, rows: Dict[str, Any]) -> Dict[str, Any]:
         return {f"{indicator_type}:{value}": data for value, data in rows.items()}
 
-    async def _enrich_ip(self, ip: str) -> Optional[Dict[str, Any]]:
+    async def _enrich_ip(
+        self, ip: str, virustotal: bool = True
+    ) -> Optional[Dict[str, Any]]:
         """Enrich IP address with threat intel."""
         result = {}
 
@@ -1694,9 +1737,11 @@ REASONING: one sentence summing up the verdict
                 record_vendor_error("shodan", "error", detail=str(e))
 
         # VirusTotal IP lookup
-        if self._enrichment_services.get("virustotal", {}).get(
-            "enabled"
-        ) and not vendor_cooling_down("virustotal"):
+        if (
+            virustotal
+            and self._enrichment_services.get("virustotal", {}).get("enabled")
+            and not vendor_cooling_down("virustotal")
+        ):
             try:
                 import httpx
 
