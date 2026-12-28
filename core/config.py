@@ -338,6 +338,9 @@ class Settings(BaseSettings):
     # People's precedent a triage dismissal needs to stand; 0 is off (#5772).
     daemon_triage_dismiss_precedent: float = 0.5
     daemon_auto_enrich: bool = True
+    # Which findings may spend VirusTotal IP lookups: "successful_auth" (only a
+    # finding recording a successful login) or "all".
+    virustotal_ip_lookup_scope: str = "successful_auth"
     daemon_triage_timeout: int = 60
     daemon_enrich_max_inflight: int = 50
     daemon_enrich_backfill: bool = True

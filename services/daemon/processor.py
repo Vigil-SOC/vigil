@@ -30,6 +30,7 @@ from core.response.config import applied_values
 from core.storage.intake_queue import finding_has_intake_row
 from core.storage.service import DAEMON_ENRICHMENT_KEYS
 from core.time import utcnow
+from services.daemon.auth_outcome import ip_lookup_allowed
 from services.daemon.probes import ACTIONS as TRIAGE_ACTIONS
 from services.daemon.probes import PROBE_DATA_SOURCE
 from services.daemon.vendor_errors import (
@@ -447,6 +448,7 @@ class FindingProcessor:
             "store_dropped": 0,
             "skipped_excluded": 0,
             "skipped_storm": 0,
+            "vt_ip_skipped": 0,
         }
 
     def _sanitize_finding(self, finding: Dict[str, Any], source: Optional[str]) -> None:
@@ -1523,8 +1525,19 @@ REASONING: one sentence summing up the verdict
         if not dst_ips and entity_context.get("dst_ip"):
             dst_ips = [entity_context["dst_ip"]]
         ips = src_ips + dst_ips
+        # VirusTotal's IP quota is small: by default only an address that
+        # logged in successfully is looked up, never a failed or blocked one.
+        vt_scope = get_settings().virustotal_ip_lookup_scope
+        vt_allowed = ip_lookup_allowed(finding, vt_scope)
+        if not vt_allowed and ips:
+            self.stats["vt_ip_skipped"] += 1
+            logger.debug(
+                "VirusTotal IP lookup skipped for %s: scope %s, not a successful login",
+                finding.get("finding_id", "unknown"),
+                vt_scope,
+            )
         for ip in ips[:5]:  # Limit to 5 IPs
-            ip_enrichment = await self._enrich_ip(ip)
+            ip_enrichment = await self._enrich_ip(ip, virustotal=vt_allowed)
             if ip_enrichment:
                 enrichment[f"ip_{ip}"] = ip_enrichment
 
@@ -1660,8 +1673,10 @@ REASONING: one sentence summing up the verdict
     def _wrap_hits(indicator_type: str, rows: Dict[str, Any]) -> Dict[str, Any]:
         return {f"{indicator_type}:{value}": data for value, data in rows.items()}
 
-    async def _enrich_ip(self, ip: str) -> Optional[Dict[str, Any]]:
-        """Enrich IP address with threat intel."""
+    async def _enrich_ip(
+        self, ip: str, virustotal: bool = True
+    ) -> Optional[Dict[str, Any]]:
+        """Enrich IP address with threat intel. ``virustotal`` False skips VirusTotal."""
         result = {}
 
         # Shodan lookup
@@ -1694,9 +1709,11 @@ REASONING: one sentence summing up the verdict
                 record_vendor_error("shodan", "error", detail=str(e))
 
         # VirusTotal IP lookup
-        if self._enrichment_services.get("virustotal", {}).get(
-            "enabled"
-        ) and not vendor_cooling_down("virustotal"):
+        if (
+            virustotal
+            and self._enrichment_services.get("virustotal", {}).get("enabled")
+            and not vendor_cooling_down("virustotal")
+        ):
             try:
                 import httpx
 
