@@ -612,11 +612,12 @@ def lint_tetragon(doc: Any) -> dict[str, Any]:
         if isinstance(meta, dict) and isinstance(meta.get("name"), str):
             title = meta["name"]
         api_version = doc.get("apiVersion")
-        if not (
-            _non_empty_str(api_version)
-            and api_version.strip().startswith("cilium.io/")
-            and api_version.strip().removeprefix("cilium.io/")
-        ):
+        group, sep, version = (
+            api_version.strip().partition("/")
+            if _non_empty_str(api_version)
+            else ("", "", "")
+        )
+        if not (group == "cilium.io" and sep == "/" and bool(version.strip())):
             findings.append(
                 _finding(
                     "invalid_api_version",

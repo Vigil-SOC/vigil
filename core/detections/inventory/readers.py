@@ -482,7 +482,10 @@ def _tetragon_shaped(doc: Dict[str, Any], strict: bool) -> bool:
     kind = doc.get("kind")
     api_version = doc.get("apiVersion")
     is_tp = isinstance(kind, str) and kind.startswith("TracingPolicy")
-    is_cilium = isinstance(api_version, str) and api_version.startswith("cilium.io/")
+    group, sep, _ = (
+        api_version.partition("/") if isinstance(api_version, str) else ("", "", "")
+    )
+    is_cilium = sep == "/" and group == "cilium.io"
     return (is_tp and is_cilium) if strict else (is_tp or is_cilium)
 
 
