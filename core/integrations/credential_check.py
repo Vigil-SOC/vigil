@@ -8,8 +8,8 @@ list of at most one alert, or one fixed read-only MCP call. Nothing is written
 to the external system.
 
 Each source that federation pulls alerts from has a direct check, built on the
-client and credentials its adapter uses, and so do Palo Alto and agentgateway,
-whose Tests read the setup a block needs, and GitHub, read with the token
+client and credentials its adapter uses, and so do Palo Alto, agentgateway
+and Tetragon, whose Tests read the setup a block needs, and GitHub, read with the token
 ``github_auth`` hands every GitHub caller. Anything else with a read-only call
 is one row in ``_READ_ONLY``: a fixed tool and fixed arguments, called through
 ``execute_mcp_tool``. An integration with a federation adapter and neither
@@ -55,6 +55,7 @@ from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK
 from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.strix.descriptor import STRIX
+from core.integrations.tetragon.descriptor import TETRAGON
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 from core.platform.url_safety import destination_refusal
 
@@ -978,6 +979,53 @@ async def _agentgateway(iid: Optional[str] = None) -> Outcome:
     )
 
 
+async def _tetragon(iid: Optional[str] = None) -> Outcome:
+    """Reads each listed policy that is a cluster-wide TracingPolicy: Vigil can
+    enforce a copy once it is in monitor mode with an enforcing action. A
+    TracingPolicyNamespaced is read in the workload's namespace at contain time."""
+    from core.integrations.tetragon import tool as tg
+
+    config = resolve(TETRAGON, iid)
+    absent = missing(config, *tg.REQUIRED)
+    if absent:
+        return _absent(absent)
+    names, found = tg.listed(config), []
+    if not names:
+        return False, "Tetragon: no policy names are listed"
+    try:
+        with tg.Kube(config, timeout=_REQUEST_TIMEOUT) as kube:
+            for name in names:
+                policy, status, why = await asyncio.to_thread(
+                    kube.get, f"{tg.API}/tracingpolicies/{name}"
+                )
+                if policy is None and status != 404:
+                    return failed(
+                        f"Tetragon cannot read TracingPolicy {name!r} ({why})",
+                        status=status,
+                    )
+                if policy is not None:
+                    problem = tg.setup_problem(policy)
+                    if problem:
+                        return False, f"Tetragon cannot enforce a copy: {problem}"
+                    found.append(name)
+    except httpx.HTTPError as exc:
+        return failed(
+            f"Tetragon: the API server could not be reached ({type(exc).__name__})",
+            exc=exc,
+        )
+    except (ValueError, OSError) as exc:
+        return failed(f"Tetragon: {exc}", exc=exc)
+    rest = [n for n in names if n not in found]
+    return True, (
+        f"Tetragon can contain: {len(found)} listed TracingPolicy in monitor mode"
+        + (
+            f"; read in the workload's namespace at contain time: {', '.join(rest)}"
+            if rest
+            else ""
+        )
+    )
+
+
 async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
     from core.integrations.metrics_endpoint import client
 
@@ -1092,6 +1140,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Check]]] = {
     RSS.id: _rss,
     PALO_ALTO.id: _palo_alto,
     AGENTGATEWAY.id: _agentgateway,
+    TETRAGON.id: _tetragon,
     CALDERA.id: _caldera,
     STRIX.id: _strix,
     "github": _github,

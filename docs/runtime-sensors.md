@@ -271,4 +271,110 @@ carries, and point its webhook at the source. The map's rules are in
 
 ## Enforcing sensors
 
-<!-- The Tetragon enforcing example lands here (#7555). -->
+An enforcing sensor can also stop a process. Vigil uses that through the
+`contain_workload` act ([acts.md](acts.md#carrying-contain_workload)): one
+Kubernetes workload switched from observe to enforce under one named policy,
+undone with Release. Tetragon is the worked example; its carrier ships in
+Vigil ([tetragon.md](tetragon.md)).
+
+### Tetragon on Kubernetes
+
+1. **The policy, in monitor mode.** Install Tetragon by Helm
+   (`cilium/tetragon`, v1.8.0 is the version Vigil pins) and create the
+   policy cluster-wide with `policy-mode: monitor` and the action you want
+   enforced, such as `block-shell` in [tetragon.md](tetragon.md#your-policy-in-monitor-mode).
+   It only observes: each match is a `process_kprobe` event naming it.
+2. **Its events in your SIEM, for hunts.** Tetragon writes every event as a
+   JSON line to `/var/log/tetragon/tetragon.log` on each node, and the
+   chart's `export-stdout` container prints the same lines to its log. Have
+   the SIEM's node agent collect either, as it collects other container
+   logs. Hunts read them there through `telemetry_search`; Vigil keeps no
+   copy.
+3. **Its alerts to a push source, through a forwarder.** Tetragon writes JSON
+   lines, not webhooks, so a log forwarder posts the policy's events to an
+   `http-push-tetragon` source. With Fluent Bit as a DaemonSet mounting
+   `/var/log/tetragon`:
+
+   ```ini
+   [SERVICE]
+       Parsers_File tetragon-parsers.conf
+   [INPUT]
+       Name    tail
+       Path    /var/log/tetragon/tetragon.log
+       Parser  tetragon-json
+       Tag     tetragon
+   [FILTER]
+       Name    grep
+       Match   tetragon
+       Regex   $process_kprobe['policy_name'] ^block-shell$
+       Regex   $process_kprobe['process']['pod']['namespace'] .
+   [OUTPUT]
+       Name           http
+       Match          tetragon
+       Host           <daemon-host>
+       Port           8081
+       URI            /ingest/http-push-tetragon/<secret>
+       Format         json
+       json_date_key  false
+   ```
+
+   with `tetragon-parsers.conf` beside it:
+
+   ```ini
+   [PARSER]
+       Name    tetragon-json
+       Format  json
+   ```
+
+   (Fluent Bit's stock `json` parser reads `time` as an Apache date and
+   warns on Tetragon's.) The forwarder posts a list of events, which the
+   source takes. The filter keeps only the policy's events from a pod, so
+   every post carries each mapped path. Map the workload so the finding's key is the one the
+   act takes. Declared file:
+   [`http-push-tetragon.md`](examples/http-push/http-push-tetragon.md).
+
+   ```yaml
+   fields:
+     title_path: process_kprobe.policy_name
+     rule_path: process_kprobe.policy_name
+     time_path: time
+     hostnames_path: node_name
+     processes_path: process_kprobe.process.binary
+     namespace_path: process_kprobe.process.pod.namespace
+     workload_path: process_kprobe.process.pod.workload
+     pod_path: process_kprobe.process.pod.name
+     container_path: process_kprobe.process.pod.container.name
+   ```
+
+   A shell in Deployment `web` in `demo` is a finding keyed
+   `workload:demo/web`.
+4. **The act.** A run or a person proposes `contain_workload` on
+   `demo/web@block-shell`. Once a person approves it (or the ceiling releases
+   it), Tetragon's carrier writes an enforce-mode copy of `block-shell`
+   selecting `web`'s pods only, and the case reads *contained*. The next
+   shell in `web` is killed; a shell in another workload is still only
+   observed.
+5. **Release.** Release on the case deletes that copy, and `block-shell`
+   only observes `web` again. A person's Release holds the same workload
+   from a new act, under any policy, for 7 days, and a later run on it
+   recalls the reason.
+
+### Tetragon on a single Linux host
+
+Run Tetragon as a service (the release tarball or package) with the same
+monitor-mode policy in `/etc/tetragon/tetragon.tp.d/`. Its events go to
+`/var/log/tetragon/tetragon.log`: have the SIEM's agent collect that file
+for hunts, and point the same forwarder at it for alerts, mapping only what a
+host has (`title_path`, `rule_path`, `time_path`, `hostnames_path`,
+`processes_path`, without the filter on namespace).
+
+That gives alerts and hunts only. **`contain_workload` targets Kubernetes
+workloads**: on a bare host there is no workload to select, and the smallest
+containment Vigil carries there is still `isolate_host`.
+
+### Other enforcing sensors
+
+Any sensor that can enforce a policy on one workload fits the same paths: its
+alerts through an HTTP push source or the SIEM, and the act through an MCP
+server, bound as the `contain_workload` carrier, that meets the contract in
+[acts.md](acts.md#carrying-contain_workload).
