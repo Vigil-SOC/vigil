@@ -12,6 +12,8 @@ vigil:
   read_entity_facts: entity_facts
   # The Jira resolution on the run's own case (#6944): a source only while it stands.
   read_case_ticket: ticket_resolution
+  # What the ticket says now (#7582), read live: a lead, never a source for a close.
+  read_ticket: ticket_content
   # The case shell (#4199); unbound where no sidecar runs.
   read_case_shell: shell
   get_finding: get_finding

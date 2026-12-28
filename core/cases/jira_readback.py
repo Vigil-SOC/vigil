@@ -217,13 +217,19 @@ def _vigil_account(url: str, auth: tuple[str, str]) -> Optional[str]:
     return _account[1] if _account else None
 
 
-def fetch_issue(url: str, auth: tuple[str, str], key: str) -> dict[str, Any]:
+# What the poller reads; a run's ticket read adds the issue's own words.
+FIELDS = "status,resolution,resolutiondate,comment,updated"
+
+
+def fetch_issue(
+    url: str, auth: tuple[str, str], key: str, fields: str = FIELDS
+) -> dict[str, Any]:
     """One issue with its changelog, as the export's REST call reads it. Raises
     when Jira can't be read."""
     response = httpx.get(
         f"{url}/rest/api/2/issue/{key}",
         params={
-            "fields": "status,resolution,resolutiondate,comment,updated",
+            "fields": fields,
             "expand": "changelog",
         },
         auth=auth,

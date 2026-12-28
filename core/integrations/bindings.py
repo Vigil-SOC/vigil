@@ -49,6 +49,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "shell",
     # The Jira resolution on a run's own case (#6944).
     "ticket_resolution",
+    # What the Jira ticket on a run's own case says now (#7582); never a counted source.
+    "ticket_content",
     "get_finding",
     "detection_coverage",
     "intel_observable",
