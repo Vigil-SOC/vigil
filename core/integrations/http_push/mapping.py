@@ -19,8 +19,8 @@ from core.integrations.http_feed.adapter import feed_finding
 from core.integrations.http_push.fields import (
     PATH_FIELDS,
     RULE_KEY,
-    TICKET_KEY,
     SEVERITIES,
+    TICKET_KEY,
     parse_bands,
     resolve_path,
 )
