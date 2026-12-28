@@ -3014,6 +3014,24 @@ export interface ReplayedDecision {
   recorded: ReplayDigest
   mismatch: string | null
 }
+/** One Entity Key a run holds (GET /workflows/runs/{id}/entities). Names are null for a hidden reader. */
+export interface RunEntity {
+  entity_key: string
+  crown_jewel: boolean
+  crown_jewel_name: string | null
+  /** The declared subject naming it, from the applied site. */
+  subject: string | null
+  /** From a held, unexpired entity_facts row with no case or the run's own. */
+  display_name: string | null
+  display_role: string | null
+  display_source: string | null
+  /** Links in force, each with its source as a hold reason words it. */
+  links: { entity_key: string; source: string; said_by: string }[]
+}
+export interface RunEntities {
+  entities: RunEntity[]
+  held_at: string
+}
 export interface ReplayReport {
   hunt_id: string
   decisions: ReplayedDecision[]
@@ -3199,6 +3217,8 @@ export const workflowApi = {
     if (movesLimit) params.moves_limit = movesLimit
     return api.get(`/workflows/runs/${runId}`, Object.keys(params).length > 0 ? { params } : undefined)
   },
+  // The run's Entity Keys named as Vigil holds them now: asked once per Graph view open, never on the poll.
+  getRunEntities: (runId: string) => api.get<RunEntities>(`/workflows/runs/${runId}/entities`),
   // What one decision was shown, rebuilt against the record. Folds the whole ledger on
   // the agent side, so it is asked for on a click and never on the getRun poll.
   getReplay: (runId: string, decisionId: string) =>

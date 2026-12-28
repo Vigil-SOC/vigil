@@ -2,7 +2,9 @@
    the style of screens/sitemap/SiteMapDrawing.tsx (1 unit = 1 CSS px): lane and column place every mark, no
    layout engine, no pan or zoom. Stretches of turns fold with the step bar's own rule (foldSteps). */
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { workflowApi, type RunEntity } from '../../services/api'
 import { useWidth } from '../../shared/charts'
+import { extractApiError } from '../../shared/formKit'
 import { endingText, runEnding } from '../../shared/runEnding'
 import { utcWhen } from '../../shared/utc'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
@@ -127,6 +129,23 @@ function marksOf(hunt: HuntView, moves: HuntMove[], ending: string | null): Mark
   return marks
 }
 
+/** Every Entity Key the run holds, as the entities route collects them. */
+const runKeysOf = (hunt: HuntView) => [...new Set([
+  ...[...(hunt.evidence ?? []), ...(hunt.declared_gaps ?? [])].flatMap((e) => e.entity_keys ?? []),
+  ...hunt.hypotheses.flatMap((h) => h.subjects ?? []),
+  ...[...(hunt.open_questions ?? []), ...(hunt.directives ?? [])].map((x) => x.entity_key ?? ''),
+].filter(Boolean))]
+/** The keys one mark names. */
+function keysOf(m: Mark): string[] {
+  if (m.kind === 'evidence' || m.kind === 'gap') return m.row.entity_keys ?? []
+  if (m.kind === 'lead') return m.lead.entity_key ? [m.lead.entity_key] : []
+  if (m.kind === 'directive') return m.directive.entity_key ? [m.directive.entity_key] : []
+  if (m.kind === 'checkpoint') return m.answer?.entity_key ? [m.answer.entity_key] : []
+  return []
+}
+type Entities = { byKey: Map<string, RunEntity>; error: string | null }
+const entityLabel = (key: string, e?: RunEntity) => e?.subject || e?.display_name || key
+
 /** Which hypotheses a mark's lines run to, and how. */
 function linksOf(m: Mark): { id: string; stroke: string; dash?: string }[] {
   if (m.kind === 'move') return m.move.target_hypothesis_id ? [{ id: m.move.target_hypothesis_id, stroke: 'var(--ac)' }] : []
@@ -176,6 +195,26 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
   const marks = marksOf(hunt, moves, ending)
   const byKey = new Map(marks.map((m) => [m.key, m]))
   const hyps = hunt.hypotheses
+
+  // names: asked once when the view opens, and again only when the run's key set grows (never on the poll)
+  const [entities, setEntities] = useState<Entities | null>(null)
+  const [entity, setEntity] = useState<string | null>(null)
+  const asked = useRef<Set<string>>(new Set())
+  const keySig = runKeysOf(hunt).sort().join('\n')
+  const latest = useRef(0)
+  useEffect(() => () => { latest.current = -1 }, [])
+  useEffect(() => {
+    const keys = keySig ? keySig.split('\n') : []
+    if (!keys.length || keys.every((k) => asked.current.has(k))) return
+    asked.current = new Set(keys)
+    const n = ++latest.current // only the newest read lands
+    workflowApi.getRunEntities(d.run_id)
+      .then((res) => { if (latest.current === n) setEntities({ byKey: new Map(res.data.entities.map((e) => [e.entity_key, e])), error: null }) })
+      .catch((e) => { if (latest.current === n) { asked.current = new Set(); setEntities((cur) => ({ byKey: cur?.byKey ?? new Map(), error: extractApiError(e, 'Entity names could not be read.') })) } })
+  }, [d.run_id, keySig])
+  // a picked chip lights every mark naming that key or a key a link in force joins to it
+  const lit = entity ? new Set([entity, ...(entities?.byKey.get(entity)?.links ?? []).map((l) => l.entity_key)]) : null
+  const names = (keys: string[]) => !!lit && keys.some((k) => lit.has(k))
 
   // columns: a live run sizes them for its turn limit, so marks already drawn keep their place as turns arrive
   const W = Math.max(measured, 1)
@@ -243,7 +282,7 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
   const choose = (m: Mark) => {
     if (m.kind === 'move') { setPick(null); onJump(m.step) } else open({ kind: 'mark', key: m.key })
   }
-  const dim = (on: boolean) => (hot || hotHyp ? (on ? 1 : 0.12) : 0.55)
+  const dim = (on: boolean, m?: Mark) => (hot || hotHyp ? (on ? 1 : 0.12) : lit ? (m && names(keysOf(m)) ? 1 : 0.12) : 0.55)
 
   // the turn labels along the top: as many as fit
   const every = Math.max(1, Math.ceil(26 / colPx))
@@ -286,7 +325,7 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
                 if (ty === undefined) continue
                 const on = hot === m.key || hotHyp === link.id
                 lines.push(
-                  <g key={`${m.key}>${link.id}`} opacity={dim(on)} className="motion-safe:transition-opacity">
+                  <g key={`${m.key}>${link.id}`} opacity={dim(on, m)} className="motion-safe:transition-opacity">
                     <path d={`M${at.x + dx},${at.y}L${at.x + dx},${ty}`} stroke={link.stroke} strokeDasharray={link.dash} strokeWidth={on ? 2 : 1.25} fill="none" />
                     <circle cx={at.x + dx} cy={ty} r={2.5} fill={link.stroke} />
                   </g>,
@@ -297,7 +336,7 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
               if (to) {
                 const on = hot === m.key
                 const mid = (at.y + to.y) / 2
-                lines.push(<path key={`${m.key}>next`} opacity={dim(on)} className="motion-safe:transition-opacity" d={`M${at.x},${at.y}C${at.x},${mid} ${to.x},${mid} ${to.x},${to.y + 7}`} stroke="var(--vio)" strokeDasharray="3 3" strokeWidth={on ? 2 : 1.25} fill="none" />)
+                lines.push(<path key={`${m.key}>next`} opacity={dim(on, m)} className="motion-safe:transition-opacity" d={`M${at.x},${at.y}C${at.x},${mid} ${to.x},${mid} ${to.x},${to.y + 7}`} stroke="var(--vio)" strokeDasharray="3 3" strokeWidth={on ? 2 : 1.25} fill="none" />)
               }
               return <Fragment key={m.key}>{lines}</Fragment>
             })}
@@ -316,7 +355,7 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
                 <g key={key} role="button" tabIndex={0} aria-label={name} aria-pressed={pick?.kind === 'hypothesis' && pick.id === h.hypothesis_id} className="cursor-pointer outline-none"
                   onClick={() => open({ kind: 'hypothesis', id: h.hypothesis_id })} onKeyDown={onKey(() => open({ kind: 'hypothesis', id: h.hypothesis_id }))}
                   onFocus={() => setFocus(key)} onBlur={() => setFocus(null)} onMouseEnter={() => setHover(key)} onMouseLeave={() => setHover(null)}>
-                  <rect x={0} y={ty - TRACK + 4} width={gutter - 8} height={TRACK - 2} rx={8} fill={hotHyp === h.hypothesis_id || hover === key ? 'var(--bg3)' : 'var(--bg2)'} stroke={focus === key ? 'var(--ac)' : 'var(--ln0)'} strokeWidth={focus === key ? 2 : 1} />
+                  <rect x={0} y={ty - TRACK + 4} width={gutter - 8} height={TRACK - 2} rx={8} fill={hotHyp === h.hypothesis_id || hover === key ? 'var(--bg3)' : 'var(--bg2)'} stroke={focus === key ? 'var(--ac)' : names(h.subjects ?? []) ? 'var(--ac)' : 'var(--ln0)'} strokeWidth={focus === key ? 2 : 1} strokeDasharray={focus !== key && names(h.subjects ?? []) ? '3 2' : undefined} />
                   <text x={8} y={ty - TRACK + 17} fontSize={11} fontWeight={700} fill={explanationColor(word)}>
                     {fit(wordDisplay(word), 90, 11)}<tspan fontWeight={400} fill="var(--tx2)" fontFamily="var(--font-mono)">{`  ${counts}`}</tspan>
                   </text>
@@ -350,13 +389,15 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
               if (!at) return null
               const current = m.kind === 'move' && m.step === cursor
               const ring = focus === m.key || current || (pick?.kind === 'mark' && pick.key === m.key)
+              const named = names(keysOf(m))
               return (
-                <g key={m.key} role="button" tabIndex={0} aria-label={m.name} aria-current={current ? 'step' : undefined} className="cursor-pointer outline-none"
+                <g key={m.key} role="button" tabIndex={0} aria-label={named ? `${m.name} · names the picked entity` : m.name} opacity={lit && !named && !ring ? 0.35 : 1} aria-current={current ? 'step' : undefined} className="cursor-pointer outline-none"
                   onClick={() => choose(m)} onKeyDown={onKey(() => choose(m))}
                   onFocus={() => setFocus(m.key)} onBlur={() => setFocus(null)} onMouseEnter={() => setHover(m.key)} onMouseLeave={() => setHover(null)}>
                   <title>{m.name}</title>
                   {/* a hit area wider than the shape */}
                   <rect x={at.x - 8} y={at.y - 8} width={16} height={16} fill="transparent" />
+                  {named && !ring && <circle cx={at.x} cy={at.y} r={9} fill="none" stroke="var(--ac)" strokeWidth={1.5} strokeDasharray="3 2" />}
                   {ring && <circle cx={at.x} cy={at.y} r={9} fill="none" stroke={focus === m.key ? 'var(--ac)' : 'var(--tx1)'} strokeWidth={focus === m.key ? 2 : 1.25} />}
                   <Shape m={m} x={at.x} y={at.y} />
                 </g>
@@ -383,7 +424,10 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
         )}
       </div>
       <Legend />
-      {pick && <Detail pick={pick} hunt={hunt} marks={byKey} moves={moves} rowsOn={rowsOn} onOpen={(m) => choose(m)} onClose={() => setPick(null)} />}
+      {pick && (
+        <Detail pick={pick} hunt={hunt} marks={byKey} moves={moves} rowsOn={rowsOn} onOpen={(m) => choose(m)} onClose={() => { setPick(null); setEntity(null) }}
+          entities={entities} entity={entity} onEntity={(k) => setEntity((cur) => (cur === k ? null : k))} lights={lit ? marks.filter((m) => names(keysOf(m))).length : 0} />
+      )}
     </div>
   )
 }
@@ -434,8 +478,9 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 const when = (iso?: string | null) => { const t = utcWhen(iso); return t ? `${t} UTC` : null }
 
 /** The record a mark stands for, in place, from fields the run detail already holds. */
-function Detail({ pick, hunt, marks, moves, rowsOn, onOpen, onClose }: {
+function Detail({ pick, hunt, marks, moves, rowsOn, onOpen, onClose, entities, entity, onEntity, lights }: {
   pick: Pick; hunt: HuntView; marks: Map<string, Mark>; moves: HuntMove[]; rowsOn: (id: string) => Mark[]; onOpen: (m: Mark) => void; onClose: () => void
+  entities: Entities | null; entity: string | null; onEntity: (key: string) => void; lights: number
 }) {
   const box = useRef<HTMLElement>(null)
   // the record opens under the drawing: bring it into view
@@ -464,6 +509,7 @@ function Detail({ pick, hunt, marks, moves, rowsOn, onOpen, onClose }: {
         {h.resolution_reason && <Field label="Why">{h.resolution_reason}</Field>}
         {h.attack_technique && <Field label="Technique"><span className="font-mono">{h.attack_technique}</span></Field>}
         <Field label="Rows on it">{rowsOn(h.hypothesis_id).length ? list(rowsOn(h.hypothesis_id)) : 'None.'}</Field>
+        <Chips keys={h.subjects ?? []} entities={entities} entity={entity} onEntity={onEntity} lights={lights} />
       </>
     )
   } else if (pick.kind === 'cell') {
@@ -473,6 +519,7 @@ function Detail({ pick, hunt, marks, moves, rowsOn, onOpen, onClose }: {
     const m = marks.get(pick.key)
     if (!m) return null
     title = KIND_WORD[m.kind]
+    const chips = <Chips keys={keysOf(m)} entities={entities} entity={entity} onEntity={onEntity} lights={lights} />
     if (m.kind === 'scope') {
       const entries = Object.entries(m.scope).filter(([, v]) => v !== null && v !== undefined && v !== '')
       body = entries.length ? entries.map(([k, v]) => <Field key={k} label={wordDisplay(k)}>{typeof v === 'string' ? v : JSON.stringify(v)}</Field>) : <Field label="Scope">Not recorded.</Field>
@@ -550,6 +597,7 @@ function Detail({ pick, hunt, marks, moves, rowsOn, onOpen, onClose }: {
         )
       }
     }
+    body = <>{body}{chips}</>
   }
   return (
     <section ref={box} aria-label={title} className="flex flex-col gap-2 rounded-[10px] bg-[var(--bg2)] border border-[var(--ln0)] px-3.5 py-3">
@@ -559,5 +607,46 @@ function Detail({ pick, hunt, marks, moves, rowsOn, onOpen, onClose }: {
       </div>
       <dl className="m-0 grid grid-cols-[minmax(90px,max-content)_minmax(0,1fr)] gap-x-3 gap-y-1.5 max-w-[75ch]">{body}</dl>
     </section>
+  )
+}
+
+/** A mark's keys as chips: the declared subject's name, else a held display name, else the key. Picking one
+ *  lights the marks that name it or a key linked to it, and says each link's source. */
+function Chips({ keys, entities, entity, onEntity, lights }: { keys: string[]; entities: Entities | null; entity: string | null; onEntity: (key: string) => void; lights: number }) {
+  if (!keys.length) return null
+  const picked = entity && keys.includes(entity) ? entities?.byKey.get(entity) : undefined
+  return (
+    <Field label="Entities">
+      <div className="flex flex-col gap-1.5 min-w-0">
+        <ul aria-label="Entities this record names" className="m-0 p-0 list-none flex flex-wrap gap-1.5 min-w-0">
+          {keys.map((key) => {
+            const e = entities?.byKey.get(key)
+            const label = entityLabel(key, e)
+            const on = entity === key
+            const spoken = `${label}${label !== key ? `, ${key}` : ''}${e?.crown_jewel ? `, crown jewel${e.crown_jewel_name ? ` ${e.crown_jewel_name}` : ''}` : ''}. Light the marks that name it`
+            return (
+              <li key={key} className="min-w-0 max-w-full">
+                <button type="button" aria-pressed={on} aria-label={spoken} title={label !== key ? key : undefined} onClick={() => onEntity(key)}
+                  className={`inline-flex items-center gap-1.5 max-w-full h-[22px] px-2.5 rounded-full border text-[12px] cursor-pointer ${on ? 'border-[var(--ac-ln)] bg-[var(--ac-bg)] text-[var(--ac)]' : 'border-[var(--ln2)] bg-transparent text-[var(--tx1)] hover:bg-[var(--bg3)]'}`}>
+                  {e?.crown_jewel && <span aria-hidden className="shrink-0 text-[11px] font-bold text-[var(--fair)]">◆ crown jewel</span>}
+                  <span className={`truncate min-w-0 ${label === key ? 'font-mono text-[11px]' : ''}`}>{label}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+        {picked && (
+          <div role="status" className="flex flex-col gap-0.5 text-[12px] leading-[1.45] text-[var(--tx1)] min-w-0 break-words">
+            <span>{`Lit: ${lights} mark${lights === 1 ? '' : 's'} naming ${entityLabel(picked.entity_key, picked)}${picked.links.length ? ' or a key linked to it' : ''}.`}</span>
+            {(picked.display_role || picked.display_source) && <span className="text-[var(--tx2)]">{[picked.display_role, picked.display_source && `held from ${picked.display_source}`].filter(Boolean).join(' · ')}</span>}
+            {picked.links.map((l) => (
+              <span key={`${l.entity_key}|${l.source}`}>Linked to <span className="font-mono text-[11px]">{l.entity_key}</span>{` · said by ${l.said_by}`}</span>
+            ))}
+          </div>
+        )}
+        {entities?.error && <span role="alert" className="text-[12px] text-[var(--poor)] break-words">{entities.error}</span>}
+        <span className="text-[12px] text-[var(--tx2)]">Names are what Vigil holds now, not what the hunt saw: held facts expire, so an old run can show fewer names.</span>
+      </div>
+    </Field>
   )
 }
