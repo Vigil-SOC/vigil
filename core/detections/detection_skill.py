@@ -65,6 +65,8 @@ SAVE_ARG = {
     "wazuh": "wazuh_xml",
     "kql": "defender_yaml",  # saved only where microsoft-defender is configured
     "sentinel": "sentinel_yaml",  # saved only where azure-sentinel is configured
+    "falco": "falco_yaml",  # runtime copies: the sensor runs them
+    "tetragon": "tetragon_yaml",
 }
 # What an import reads, at most: the zip, its entries, and any one entry.
 MAX_ZIP_BYTES = 5 * 1024 * 1024
@@ -437,7 +439,8 @@ def _save(
     if dropped:
         copies = [c for c in copies if c not in xml]
         if not any(
-            c["language"] in ("splunk", "elastic", "kql", "sentinel") for c in copies
+            c["language"] in ("splunk", "elastic", "kql", "sentinel", *overlay.RUNTIME)
+            for c in copies
         ):
             raise Refused(
                 f"Its only SIEM copy is Wazuh XML: {wazuh.V5_XML}, so there is "

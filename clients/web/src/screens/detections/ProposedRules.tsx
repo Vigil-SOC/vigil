@@ -14,7 +14,7 @@ import {
   type RuleDetail,
 } from '../../services/api'
 import { Empty, Failure } from '../shared/x1'
-import { unprovenNote, who, type Stage, type StageFields } from './ruleStage'
+import { RUNTIME_LANGS, unprovenNote, who, type Stage, type StageFields } from './ruleStage'
 import { caseLabel } from '../../shared/caseLabel'
 import HuntRef from './HuntRef'
 import Emulate from './Emulate'
@@ -26,7 +26,12 @@ const INVENTORY = 'inventory'
 const fromInventory = (p: ProposalRow) => p.origin?.source === INVENTORY
 // A Defender or Sentinel copy is a proposal's microsoft_defender or azure_sentinel paste,
 // saved as an overlay kql rule under defender/ or sentinel/ (copyLang reads the folder).
-const LANG: Record<string, string> = { splunk: 'Splunk', elastic: 'Elastic', wazuh: 'Wazuh', kql: 'Defender', microsoft_defender: 'Defender', azure_sentinel: 'Sentinel', sigma: 'Sigma' }
+const LANG: Record<string, string> = { splunk: 'Splunk', elastic: 'Elastic', wazuh: 'Wazuh', kql: 'Defender', microsoft_defender: 'Defender', azure_sentinel: 'Sentinel', falco: 'Falco', tetragon: 'Tetragon', sigma: 'Sigma' }
+/** The runtime sensors a person can paste a copy for: convert's paste keys. */
+const RUNTIME_PASTE: { key: 'falco' | 'tetragon'; label: string; hint: string }[] = [
+  { key: 'falco', label: 'Falco rule (YAML)', hint: '- rule: …\n  desc: …\n  condition: …\n  output: …\n  priority: WARNING\n  tags: [mitre_execution, T1059.004]' },
+  { key: 'tetragon', label: 'Tetragon tracing policy (YAML)', hint: 'apiVersion: cilium.io/v1alpha1\nkind: TracingPolicy\nmetadata:\n  name: …\nspec:\n  kprobes: …' },
+]
 const STAGE_WORD: Record<Stage, string> = { shadow: 'Shadow', live: 'Live', off: 'Off' }
 const KIND: Record<ProposalGap['kind'], { word: string; tone: string }> = {
   missed: { word: 'Missed', tone: 'poor' },
@@ -265,6 +270,9 @@ function decisionLine(main: RuleDetail | null, row: Listed | null, may: Record<D
   }
   if (main.stage === 'off') return 'Switched off: it no longer runs, and a new version of it waits in shadow until a person releases it.'
   if (main.stage !== 'shadow') return 'Saved, with no rollout stage yet.'
+  if (RUNTIME_LANGS.has(main.source)) {
+    return `In shadow its sensor runs it in observe mode once the pull request to your rule repo is merged; Vigil never runs it, and it waits for its sensor’s findings.${may['switch-off'] ? ' Switch it off to withdraw its pull request.' : ''}`
+  }
   const stop = may['switch-off'] ? ' Switch it off to stop it.' : ' A person who can edit detections can switch it off.'
   if (row?.held) return `Held in shadow: it runs but alerts nobody, and stays there until a person releases it on the Rules tab.${stop}`
   const unproven = row ? unprovenNote(row) : null
@@ -409,6 +417,10 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
         </div>
         <Checks proposal={proposal} rules={rules} shown={shown} main={main} moves={moves} />
       </section>
+
+      {RUNTIME_STEP_STATES.has(proposal.state) && proposal.origin.source !== GAPS_RUN && can('post /api/detection-engineering/proposals/{proposal_id}/convert') && (
+        <RuntimeSteps proposal={proposal} onChanged={() => { load(); onChanged() }} />
+      )}
     </div>
   )
 }
@@ -571,6 +583,14 @@ function Checks({ proposal, rules, shown, main, moves }: {
   if (runDays.length) since.push({ what: 'Daily runs', said: `${passedDays} of ${runDays.length} passed` })
   if (hitDays.length) since.push({ what: 'Hits per day', said: `at most ${Math.max(...hitDays).toLocaleString()}` })
   if (sees?.result) since.push({ what: `Sees · ${String(sees.data_source ?? 'its data')}`, said: passWord(sees, 'Data arriving', 'No data') ?? '', title: sees.reason ?? undefined })
+  if (main && RUNTIME_LANGS.has(main.source)) {
+    // The sensor runs it: no daily runs, only where its pull request got.
+    since.push({ what: 'Runs', said: 'Waits for its sensor’s findings' })
+    const deploy = main.checks.deploy as { pr_url?: string; in_repo?: string; error?: string; withdrawn?: unknown } | undefined
+    const num = deploy?.pr_url && /\/pull\/(\d+)/.exec(deploy.pr_url)?.[1]
+    const said = deploy?.pr_url ? `${num ? `PR #${num}` : 'Its PR'}${deploy.withdrawn ? ' withdrawn' : ' opened'}` : deploy?.in_repo ? 'Already in the repo' : deploy?.error ? 'PR not opened' : null
+    if (said) since.push({ what: 'Rule repo', said, title: deploy?.pr_url ?? deploy?.in_repo ?? deploy?.error })
+  }
   const last = moves[moves.length - 1]
   const gone = rules.length - shown.length
   return (
@@ -672,5 +692,70 @@ function Decide({ action, act, onDone }: { action: Decision; act: (reason: strin
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
       </div>
     </form>
+  )
+}
+
+/** The steps a person takes to give a proposal a runtime copy: lint its Sigma form, paste a
+ * Falco rule or a Tetragon policy (checked for form and attached with no replay), then move it
+ * to shadow, which saves it to Vigil and opens the pull request to the site's rule repo. */
+const RUNTIME_STEP_STATES = new Set(['draft', 'linted', 'replayed', 'converted'])
+
+function RuntimeSteps({ proposal, onChanged }: { proposal: Proposal; onChanged: () => void }) {
+  const [pasted, setPasted] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const run = (call: () => Promise<unknown>, failed: string) => {
+    setBusy(true)
+    setError(null)
+    call()
+      .then(() => { setPasted({}); onChanged() })
+      .catch((e) => setError(errorText(e, failed)))
+      .finally(() => setBusy(false))
+  }
+  // The latest convert step's refused copies, as convert recorded them.
+  const convert = [...proposal.events].reverse().find((e) => e.evidence?.step === 'convert')
+  const refused = ((convert?.evidence.targets ?? []) as { target: string; status: string; reason?: string }[])
+    .filter((t) => t.status === 'refused' && RUNTIME_LANGS.has(t.target))
+  const attached = RUNTIME_PASTE.filter((r) => proposal.copies[r.key])
+  const given = Object.fromEntries(Object.entries(pasted).filter(([, t]) => t.trim()))
+  return (
+    <section className="x1-card de-card">
+      <div className="de-card-head">
+        <div>
+          <h2>Runtime sensor copy</h2>
+          <p>A Falco rule or a Tetragon policy, run by its sensor, not by Vigil</p>
+        </div>
+      </div>
+      {proposal.state === 'draft' ? (
+        <div className="de-x-form de-prop-ask">
+          <span className="de-card-sub">Lint its Sigma form first. A runtime copy is then attached with no replay: it is proven by emulation once its sensor runs it.</span>
+          <div className="de-x-actions">
+            <button type="button" className="btn de-x-btn" disabled={busy} onClick={() => run(() => detectionEngineeringApi.lint(proposal.proposal_id), 'Could not lint it.')}>{busy ? 'Linting…' : 'Lint'}</button>
+          </div>
+        </div>
+      ) : (
+        <form className="de-x-form de-prop-ask" onSubmit={(e) => { e.preventDefault(); run(() => detectionEngineeringApi.convert(proposal.proposal_id, given), 'Could not attach it.') }}>
+          <span className="de-card-sub">
+            {attached.length ? `Attached: ${attached.map((r) => LANG[r.key]).join(', ')}. Paste again to replace it. ` : ''}
+            Vigil checks its form before attaching it; one rule or policy per copy, and a Tetragon policy in observe mode only.
+          </span>
+          {RUNTIME_PASTE.map((r) => (
+            <label key={r.key} className="de-card-sub de-prop-paste">
+              {r.label}
+              <textarea className="de-x-in mono de-eng-area" aria-label={r.label} placeholder={r.hint} value={pasted[r.key] ?? ''} onChange={(e) => setPasted((p) => ({ ...p, [r.key]: e.target.value }))} />
+            </label>
+          ))}
+          {refused.map((t) => <span key={t.target} className="de-x-err" role="alert">{LANG[t.target]} not attached: {t.reason}</span>)}
+          <div className="de-x-actions">
+            <button type="submit" className="btn de-x-btn" disabled={busy || !Object.keys(given).length}>{busy ? 'Checking…' : 'Attach'}</button>
+            {proposal.state === 'converted' && (
+              <button type="button" className="btn primary de-x-btn" disabled={busy} onClick={() => run(() => detectionEngineeringApi.shadow(proposal.proposal_id), 'Could not move it to shadow.')}>Move to shadow</button>
+            )}
+          </div>
+          {proposal.state === 'converted' && <span className="de-card-sub">Shadow saves its copies to Vigil and opens a pull request adding the runtime copy to your rule repo, so the sensor runs it in observe mode.</span>}
+        </form>
+      )}
+      {error && <p className="de-x-err" role="alert">{error}</p>}
+    </section>
   )
 }

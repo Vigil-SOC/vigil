@@ -519,7 +519,7 @@ def _open_pr(copy: Any, who: str, report: Any) -> bool:
     if not rollout._linted(copy):
         return False
     if copy.language == "splunk":
-        rollout._read_splunk_files([copy])
+        rollout._read_overlay_files([copy])
     if not copy.toml:
         return False
     if not rollout._deploy_due(copy):

@@ -4,7 +4,7 @@ import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import { utcDayClock } from '../../shared/utc'
 import { detectionRulesApi, type RuleStages as Stages } from '../../services/api'
-import { STAGE_NAME, sampledText, stageLine, unprovenNote, waitingNote, who, type StageFields } from './ruleStage'
+import { SENSOR_WAITS, STAGE_NAME, sampledText, stageLine, unprovenNote, waitingNote, who, type StageFields } from './ruleStage'
 import DeployAgain from './DeployAgain'
 import RuleProposals from './RuleProposals'
 
@@ -95,7 +95,7 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
             : line?.held
             ? 'Held in shadow: it runs but alerts nobody, and stays there until a person releases it.'
             : unproven
-              ? `In shadow it runs but alerts nobody. ${unproven}`
+              ? row.unproven === SENSOR_WAITS ? unproven : `In shadow it runs but alerts nobody. ${unproven}`
               : 'In shadow it runs but alerts nobody. Vigil moves it live after 7 quiet days with its data arriving, once it has been shown to catch the attack it was written for.'}
       </p>
       <RuleProposals ruleId={ruleId} />

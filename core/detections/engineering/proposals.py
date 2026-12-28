@@ -13,7 +13,8 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
   the SIEM reads run outside the proposal's row lock, and the result is kept only when the
   rule's text is still the one replayed;
 - convert attaches the native copies a person pastes (Splunk YAML, Elastic TOML, Wazuh XML,
-  Defender or Sentinel KQL),
+  Defender or Sentinel KQL, and the runtime copies: a Falco rule or a Tetragon policy, which
+  no replay judges and which a linted proposal may take with no replay at all),
   parsed and linted as the overlay will save them, in place of pySigma conversion; against a
   Wazuh 5 manager a Wazuh XML copy is refused (``wazuh.V5_XML``) and the Sigma form stays,
   and a Wazuh 5 (YAML) copy is checked as a save checks it (``overlay.wazuh5_refusal``);
@@ -94,8 +95,14 @@ OVERLAY_SLOT = {
     "wazuh": "wazuh",
     "microsoft_defender": "kql",
     "azure_sentinel": "sentinel",
+    # Runtime copies (#7551): the sensor runs them, so no replay judges them.
+    "falco": "falco",
+    "tetragon": "tetragon",
 }
 COPY_LANGUAGES = tuple(OVERLAY_SLOT)
+RUNTIME_COPIES = ("falco", "tetragon")
+# What a runtime copy's convert row says in place of a replay's proof.
+RUNTIME_PROOF = "proven by emulation once on the sensor"
 # A saved copy's overlay slot back to its paste key.
 COPY_KEY = {v: k for k, v in OVERLAY_SLOT.items()}
 # The KQL paste keys, wrapped as KQL YAML (_defender_yaml), and each one's id seed.
@@ -915,7 +922,11 @@ def convert(
 ) -> Dict[str, Any]:
     """One row per pasted copy, refusals included. Moves when at least one copy reads.
 
-    Each copy is judged on its own target's replay row. A copy whose SIEM was not read
+    A runtime copy (Falco, Tetragon) is attached without a replay's judgement: it is
+    proven by emulation once its sensor runs it. A linted proposal whose pasted copies
+    are all runtime copies converts with no replay; any SIEM copy needs one.
+
+    Each SIEM copy is judged on its own target's replay row. A copy whose SIEM was not read
     whole is refused; one whose SIEM's replay did not prove the rule takes a person's
     written reason (``accepted_unproven`` names its targets), and the heat map still
     counts the rule unproven.
@@ -928,10 +939,21 @@ def convert(
     splunk_why = overlay.splunk_refusal((pasted or {}).get("splunk", ""))
     with unit_of_work() as session:
         proposal = _locked(session, proposal_id)
-        if proposal.state not in (ProposalState.REPLAYED, ProposalState.CONVERTED):
+        given = {k: v for k, v in (pasted or {}).items() if v.strip()}
+        runtime_only = bool(given) and all(k in RUNTIME_COPIES for k in given)
+        allowed = (ProposalState.REPLAYED, ProposalState.CONVERTED)
+        if runtime_only:
+            allowed += (ProposalState.LINTED,)
+        if proposal.state not in allowed:
             raise InvalidProposalMove(proposal.state, ProposalState.CONVERTED)
         replayed = _current_replay(_events(session, proposal), proposal.sigma)
-        if replayed is None:
+        if replayed is None and not runtime_only:
+            if proposal.state is ProposalState.CONVERTED:
+                # Converted with runtime copies alone: replay takes linted text only.
+                raise Refused(
+                    "Its runtime copies were attached with no replay. To add a SIEM "
+                    "copy, move it back to draft, lint and replay it, then convert."
+                )
             raise Refused("Replay this text before converting it.")
         rows = []
         for language, query in (pasted or {}).items():
@@ -943,8 +965,8 @@ def convert(
                 rows.append(_copy_row(language, query, actor, wazuh_why, splunk_why))
         if not rows:
             raise Refused(
-                "Paste a Splunk, Elastic, Wazuh, Microsoft Defender or Microsoft "
-                "Sentinel copy of the rule."
+                "Paste a Splunk, Elastic, Wazuh, Microsoft Defender, Microsoft "
+                "Sentinel, Falco or Tetragon copy of the rule."
             )
         # Each copy stands on its own SIEM's replay: one SIEM's proof never
         # qualifies another's copy.
@@ -952,7 +974,10 @@ def convert(
         for r in rows:
             if r["status"] != "pasted":
                 continue
-            proof, because = _target_proof(replayed, r["target"])
+            if r["target"] in RUNTIME_COPIES:
+                r["proof"] = RUNTIME_PROOF  # no replay reads a sensor's events
+                continue
+            proof, because = _target_proof(replayed or {}, r["target"])
             if proof is None:
                 r.update(status="refused", reason=because)
             elif because and not accept_reason.strip():
@@ -975,11 +1000,11 @@ def convert(
                 "by": actor,
                 "reason": accept_reason.strip(),
                 "targets": accepted,
-                "replay": _counts(replayed),
+                "replay": _counts(replayed or {}),
             }
         if usable:
             proposal.copies = {**proposal.copies, **usable}
-        if usable and proposal.state is ProposalState.REPLAYED:
+        if usable and proposal.state in (ProposalState.REPLAYED, ProposalState.LINTED):
             proposal.move_to(
                 ProposalState.CONVERTED, actor=actor, actor_kind=kind, evidence=evidence
             )
@@ -1105,7 +1130,9 @@ def shadow(proposal_id: str, actor: str, kind: str = PERSON) -> Dict[str, Any]:
             raise InvalidProposalMove(proposal.state, ProposalState.SHADOW)
         sigma, copies = proposal.sigma, dict(proposal.copies)
     if not copies:
-        raise Refused("Convert it first: it has no SIEM copy to save.")
+        raise Refused(
+            "Convert it first: it has no SIEM or runtime sensor copy to save."
+        )
     if state_dir_ephemeral():
         raise Refused(OVERLAY_WRITE_REFUSED_DETAIL)
     # The save syncs the overlay and may call Wazuh: outside the proposal's row lock.
@@ -1116,6 +1143,8 @@ def shadow(proposal_id: str, actor: str, kind: str = PERSON) -> Dict[str, Any]:
             wazuh_xml=copies.get("wazuh"),
             defender_yaml=copies.get("microsoft_defender"),
             sentinel_yaml=copies.get("azure_sentinel"),
+            falco_yaml=copies.get("falco"),
+            tetragon_yaml=copies.get("tetragon"),
             sigma_yaml=sigma,
             all_or_nothing=True,
         )
@@ -1155,7 +1184,7 @@ def shadow(proposal_id: str, actor: str, kind: str = PERSON) -> Dict[str, Any]:
                     **{k: v for k, v in lifted.items() if v},
                 },
             )
-            # The copy the stages follow: a SIEM's, else the Sigma form.
+            # The copy the stages follow: a SIEM's or a runtime one's, else the Sigma form.
             proposal.rule_id = next(
                 (c["rule_id"] for c in saved if c["language"] != "sigma"), rule_ids[0]
             )
