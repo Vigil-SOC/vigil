@@ -2731,6 +2731,11 @@ export const detectionEngineeringApi = {
   /** Saves a converted proposal's copies to the overlay and puts them into shadow. */
   shadow: (proposalId: string) => api.post<Proposal>(`/detection-engineering/proposals/${encodeURIComponent(proposalId)}/shadow`),
 
+  /** Accepts its Falco or Tetragon copy in shadow unproven by emulation; the reason is required
+   * and stays on its record. The rollout sweep may then move it live; this moves nothing itself. */
+  acceptUnproven: (proposalId: string, reason: string) =>
+    api.post<Proposal>(`/detection-engineering/proposals/${encodeURIComponent(proposalId)}/accept-unproven`, { reason }),
+
   /** Rejects a proposal; the reason is required and stays on its record. */
   reject: (proposalId: string, reason: string) =>
     api.post<Proposal>(`/detection-engineering/proposals/${encodeURIComponent(proposalId)}/reject`, { reason }),
@@ -4095,6 +4100,8 @@ export type TriageVerdict =
   | { state: 'none' }
   /** Not triaged on purpose: a storm member while AutoOps was on (#5778). */
   | { state: 'skipped'; reason: 'storm'; skipped_at: string | null }
+  /** Not triaged on purpose: its rule is a Falco or Tetragon copy in shadow (#7568); ``why`` names it. */
+  | { state: 'skipped'; reason: 'shadow'; why: string; skipped_at: string | null }
 
 export interface TriageSource {
   data_source: string

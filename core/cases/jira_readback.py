@@ -16,7 +16,10 @@ Cursor keys, plain JSON: ``history_id``, ``comment_id``, ``updated``, ``status``
 it was queued, and why none was when a gate refused (``off``, ``live``, ``recent``, ``hold``,
 ``unreadable``); a refusal keeps the ``at`` of the look before it. A merge moves a link to the
 surviving case and sets ``from_case_id`` (the first case it was on, kept through chained
-merges) and ``merged_at`` (the latest merge's time).
+merges) and ``merged_at`` (the latest merge's time). A case opened by an alert that named
+a closed case's ticket holds its own link to the issue, copied from the closed case's for
+``history_id``, ``comment_id``, ``updated`` and ``status`` only, with ``reopened``
+{``at``, ``from_case_id``}: when it was opened and the case the ticket was exported from.
 """
 
 from __future__ import annotations
@@ -24,9 +27,10 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 import httpx
+from sqlalchemy import select
 
 from core.auth.hidden_identities import resolver
 from core.auth.permissions import builtin_reader
@@ -44,6 +48,8 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 SYSTEM = "jira"
+# The intake row payload's mark that its alert named an exported ticket; the value is the reference.
+ROW_KEY = "ticket_ref"
 STATUS = "case.jira.status"
 RESOLUTION = "case.jira.resolution"
 # closed_by and closed_by_text are String(100); a comment's author too.
@@ -61,6 +67,97 @@ def add_link(session, case_id: str, issue_key: str) -> None:
     """Keep the issue key of an issue just created for ``case_id``."""
     session.add(
         CaseExternalLink(case_id=case_id, system=SYSTEM, external_ref=issue_key)
+    )
+
+
+class Holder(NamedTuple):
+    """A case holding an exported issue, with what a case opened beside it inherits."""
+
+    case_id: str
+    priority: str
+    readers: Optional[list[str]]
+    reader_teams: Optional[list[str]]
+    ref: str  # the issue key as its link stores it
+    cursor: dict[str, Any]
+
+
+class Holders(NamedTuple):
+    """The cases holding one issue: ``open`` newest-opened first, ``closed`` closed last first."""
+
+    open: list[Holder]
+    closed: list[Holder]
+
+
+def holders(ref: Any) -> Holders:
+    """The cases holding the issue ``ref`` names, over Jira links only (never the Slack
+    or OpenCTI rows kept in the same table); trimmed, without case. Sync, and raises on
+    a failed read: an empty answer opens a new case."""
+    from sqlalchemy import func
+
+    from core.storage.models import CaseClosureInfo
+
+    key = str(ref or "").strip().lower()
+    if not key:
+        return Holders([], [])
+    with unit_of_work() as session:
+        rows = session.execute(
+            select(
+                Case,
+                CaseExternalLink.external_ref,
+                CaseExternalLink.cursor,
+                func.coalesce(CaseClosureInfo.closed_at, Case.updated_at),
+            )
+            .join(CaseExternalLink, CaseExternalLink.case_id == Case.case_id)
+            .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+            .where(
+                CaseExternalLink.system == SYSTEM,
+                func.lower(func.btrim(CaseExternalLink.external_ref)) == key,
+            )
+        ).all()
+        made = [
+            (
+                c.status == CLOSED,
+                closed_at if c.status == CLOSED else c.created_at,
+                Holder(
+                    c.case_id,
+                    c.priority,
+                    list(c.reader_principal_ids or []) or None,
+                    list(c.reader_team_ids or []) or None,
+                    issue,
+                    cursor_of(raw),
+                ),
+            )
+            for c, issue, raw, closed_at in rows
+        ]
+    made.sort(key=lambda m: m[1], reverse=True)
+    return Holders(
+        [h for closed, _, h in made if not closed],
+        [h for closed, _, h in made if closed],
+    )
+
+
+def reopen_link(session, case_id: str, closed: Holder) -> None:
+    """In the transaction that mints ``case_id``: its own link to the closed case's issue, the
+    closed case's read position copied (never its resolution, ``kept_open``, ``look``,
+    ``reopened_at`` or ``unreadable_since``), and ``reopened`` naming the case the ticket
+    was exported from, followed through any merge."""
+    c = closed.cursor
+    cursor = {
+        k: c[k] for k in ("history_id", "comment_id", "updated", "status") if k in c
+    }
+    cursor["reopened"] = {
+        "at": _stamp(),
+        "from_case_id": (c.get("reopened") or {}).get("from_case_id")
+        or c.get("from_case_id")
+        or closed.case_id,
+    }
+    session.add(
+        CaseExternalLink(
+            case_id=case_id,
+            system=SYSTEM,
+            external_ref=closed.ref,
+            cursor=json.dumps(cursor),
+        )
     )
 
 
@@ -120,13 +217,19 @@ def _vigil_account(url: str, auth: tuple[str, str]) -> Optional[str]:
     return _account[1] if _account else None
 
 
-def fetch_issue(url: str, auth: tuple[str, str], key: str) -> dict[str, Any]:
+# What the poller reads; a run's ticket read adds the issue's own words.
+FIELDS = "status,resolution,resolutiondate,comment,updated"
+
+
+def fetch_issue(
+    url: str, auth: tuple[str, str], key: str, fields: str = FIELDS
+) -> dict[str, Any]:
     """One issue with its changelog, as the export's REST call reads it. Raises
     when Jira can't be read."""
     response = httpx.get(
         f"{url}/rest/api/2/issue/{key}",
         params={
-            "fields": "status,resolution,resolutiondate,comment,updated",
+            "fields": fields,
             "expand": "changelog",
         },
         auth=auth,

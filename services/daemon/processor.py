@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from redis.exceptions import RedisError
 
+from core.cases import jira_readback
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig, ProcessingConfig, ResponseConfig
 from core.findings import triage_citations as citations
@@ -20,6 +21,8 @@ from core.ingestion.triage_signal import CHANNEL as TRIAGE_SIGNAL_CHANNEL
 from core.integrations import entity_facts
 from core.integrations._base.config import resolve
 from core.integrations.entity_facts import FactRead as EntityFactRead
+from core.integrations.http_push.fields import RULE_KEY as SENSOR_RULE
+from core.integrations.http_push.fields import TICKET_KEY
 from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
 from core.llm.gateway.gateway import LLMJobTimeout
@@ -28,7 +31,7 @@ from core.llm.security import alert_text, redact_credentials
 from core.redis_client import open_async_redis, redact_logged_text
 from core.response.config import applied_values
 from core.storage.intake_queue import finding_has_intake_row
-from core.storage.service import DAEMON_ENRICHMENT_KEYS
+from core.storage.service import DAEMON_ENRICHMENT_KEYS, SHADOW_SKIP
 from core.time import utcnow
 from services.daemon.probes import ACTIONS as TRIAGE_ACTIONS
 from services.daemon.probes import PROBE_DATA_SOURCE
@@ -117,6 +120,15 @@ def _unbracket(value: str) -> str:
 # models (Gemini 2.5, OpenAI reasoning) spend output tokens before it; the
 # gateway's 2048 default cut REASONING off mid-sentence (#2315).
 TRIAGE_MAX_TOKENS = 8192
+
+# finish_reason values that mean the provider cut the reply off, with the cause
+# recorded (same terms as clients/web/src/shared/stopCause.ts).
+_CUT_OFF_CAUSES = {
+    "length": "The model reached its output limit before it finished answering, "
+    "so what it wrote is incomplete.",
+    "content_filter": "The model provider\u2019s content filter cut the answer off "
+    "before the model finished it, so it is incomplete.",
+}
 
 
 def _alert_fields(finding: Dict[str, Any]) -> Dict[str, str]:
@@ -507,6 +519,7 @@ class FindingProcessor:
             "store_dropped": 0,
             "skipped_excluded": 0,
             "skipped_storm": 0,
+            "skipped_shadow": 0,
             "vt_ip_skipped": 0,
         }
 
@@ -886,6 +899,23 @@ class FindingProcessor:
         # A backfill retry of a failed triage (the stored row carries the error).
         retry = bool((finding.get("ai_enrichment") or {}).get("ai_triage_error"))
 
+        # A finding of a Falco or Tetragon copy in shadow is kept stored and
+        # counted by the rollout sweep, never triaged nor sent to cases (#7568).
+        # Only a finding naming its sensor rule pays for the read.
+        context = finding.get("entity_context")
+        if isinstance(context, dict) and context.get(SENSOR_RULE):
+            shadow = await asyncio.to_thread(self._shadow_copy, finding)
+            if shadow:
+                finding["ai_triage_skipped"] = shadow
+                finding["ai_triage_skipped_at"] = utcnow().isoformat()
+                finding.pop("ai_triage_error", None)
+                finding.pop("triage_retry", None)
+                self.stats["skipped_shadow"] += 1
+                logger.info("Skipping triage of %s: %s", finding_id, shadow)
+                if self._data_service:
+                    await self._update_finding(finding)
+                return
+
         auto_triage, auto_enrich = self.auto_triage, self.auto_enrich
         # A storm member is left for its storm case's run, not triaged (#5778).
         storm = auto_triage and await asyncio.to_thread(self._storm_skip, finding)
@@ -909,6 +939,11 @@ class FindingProcessor:
                         finding = await self._triage_finding(finding)
                         # _triage_finding sets ai_triage only when the gateway answered.
                         triaged_ok = bool(finding.get("ai_triage"))
+                        # A cut-off reply means the gateway answered: not a failure
+                        # for the breaker, and it ends a run of them.
+                        triaged_ok |= (
+                            finding.get("ai_triage_error") in _CUT_OFF_CAUSES.values()
+                        )
 
                     if auto_enrich:
                         finding = await self._enrich_finding(finding)
@@ -965,6 +1000,32 @@ class FindingProcessor:
         except Exception as e:
             logger.error(f"Response evaluation failed for {finding_id}: {e}")
             self.stats["errors"] += 1
+
+    def _shadow_copy(self, finding: Dict[str, Any]) -> Optional[str]:
+        """Why triage skips this finding, or None: it resolves to an overlay Falco
+        or Tetragon copy whose stage was shadow when it was stored. A live copy, a library
+        rule, an unresolved finding or a failed read is handled as usual."""
+        try:
+            from core.detections.inventory import catalog, stages
+            from core.detections.inventory.readers import OVERLAY_SOURCE
+
+            rule = catalog.rule_for_finding(finding)
+            if not rule.get("resolved") or rule.get("source") != OVERLAY_SOURCE:
+                return None
+            # The stage it arrived under: a live copy's finding retried by the
+            # backfill after the copy went back to shadow is still triaged.
+            stage = stages.stage_when_stored(rule["rule_id"], finding.get("finding_id"))
+            if stage != "shadow":
+                return None
+        except Exception as e:  # noqa: BLE001 - triage as usual
+            logger.warning(
+                "Shadow check failed for %s: %s", finding.get("finding_id"), e
+            )
+            return None
+        return (
+            f"{SHADOW_SKIP}: rule {rule['name']!r} (rule {rule['rule_id']} "
+            f"v{rule['version']}) is in shadow, counted but not triaged"
+        )
 
     def _storm_skip(self, finding: Dict[str, Any]) -> bool:
         """Whether triage skips this finding as a storm member: AutoOps on, a
@@ -1260,17 +1321,23 @@ class FindingProcessor:
             # The gateway gives up at triage_timeout only if no worker has
             # started the call; a started one gets LLM_JOB_TIMEOUT more. This
             # bound is for a stuck Redis connection.
-            response, error = await asyncio.wait_for(
+            response, error, cut = await asyncio.wait_for(
                 self._get_ai_triage(prompt, finding.get("finding_id")),
                 timeout=self.config.triage_timeout + get_settings().llm_job_timeout,
             )
 
-            if response:
+            errors: List[str] = []
+            if response and not cut:
                 errors = _citation_errors(response, shown)
                 if errors:
-                    response, errors = await self._retry_citations(
+                    response, errors, cut = await self._retry_citations(
                         shown, prompt, response, errors, finding.get("finding_id")
                     )
+
+            # A reply the provider cut off is never read as a verdict, even empty.
+            if cut:
+                finding["ai_triage_error"] = cut
+            elif response:
                 # Parse and apply AI assessment
                 finding = self._apply_triage_result(finding, response)
                 if not finding.get("ai_triage_error"):
@@ -1313,25 +1380,28 @@ class FindingProcessor:
         response: str,
         errors: List[str],
         finding_id: Optional[str] = None,
-    ) -> Tuple[str, List[str]]:
-        """Ask once more with what was wrong. The answer, and what is still
-        wrong with it; a retry that fails to answer in the line format keeps the
+    ) -> Tuple[str, List[str], Optional[str]]:
+        """Ask once more with what was wrong. The answer, what is still wrong
+        with it, and the cause if the retry was cut off (then neither reply is
+        a verdict); a retry that fails to answer in the line format keeps the
         first reply."""
         retry = prompt + TRIAGE_CITATION_RETRY.format(
             errors="\n".join(f"- {e}" for e in errors)
         )
         try:
-            again, _ = await asyncio.wait_for(
+            again, _, cut = await asyncio.wait_for(
                 self._get_ai_triage(retry, finding_id),
                 timeout=self.config.triage_timeout + get_settings().llm_job_timeout,
             )
         except asyncio.TimeoutError:
-            again = None
+            again, cut = None, None
+        if cut:
+            return response, errors, cut
         # A retry with no VERDICT line has nothing the check can hold, so it
         # cannot clear the first reply's errors.
         if not again or not _reply_fields(again).get("VERDICT"):
-            return response, errors
-        return again, _citation_errors(again, shown)
+            return response, errors, None
+        return again, _citation_errors(again, shown), None
 
     def _build_triage_prompt(
         self, finding: Dict[str, Any], facts: Optional[EntityFactRead] = None
@@ -1432,16 +1502,18 @@ REASONING: one sentence summing up the verdict
 
     async def _get_ai_triage(
         self, prompt: str, finding_id: Optional[str] = None
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Get AI triage response via the LLM queue.
 
-        Returns ``(content, error)``: exactly one is set. Errors are returned
+        Returns ``(content, error, cut)``: exactly one is set. ``cut`` is the
+        cause when the provider cut the reply off (content is then dropped:
+        it is not a verdict). Errors are returned
         rather than swallowed so the caller can persist them on the finding —
         previously a worker failure came back as empty content and the finding
         was stored indistinguishable from a triaged, unremarkable one."""
         await self._ensure_gateway()
         if self._llm_gateway is None:
-            return None, "LLM gateway unavailable"
+            return None, "LLM gateway unavailable", None
         target = self._resolve_triage_target()
         if target is None:
             report_outage(
@@ -1449,7 +1521,7 @@ REASONING: one sentence summing up the verdict
                 _PROVIDER_OUTAGE,
                 "No LLM provider configured, AI triage is skipped until one is set up",
             )
-            return None, "no LLM provider configured"
+            return None, "no LLM provider configured", None
         report_recovered(logger, _PROVIDER_OUTAGE, "LLM provider configured")
         provider_id, model, fallback = target
         try:
@@ -1474,22 +1546,25 @@ REASONING: one sentence summing up the verdict
                 "LLM queue unreachable, AI triage is failing: %s",
                 type(e).__name__,
             )
-            return None, f"{type(e).__name__}: {e}"
+            return None, f"{type(e).__name__}: {e}", None
         except Exception as e:
             logger.error("LLM queue triage error: %s: %s", type(e).__name__, e)
-            return None, f"{type(e).__name__}: {e}"
+            return None, f"{type(e).__name__}: {e}", None
         # An error dict from the worker still means the queue was reachable.
         report_recovered(
             logger, _QUEUE_OUTAGE, "LLM queue reachable, AI triage resumed"
         )
         if result is None:
-            return None, "LLM returned no result"
+            return None, "LLM returned no result", None
         if isinstance(result, dict):
             # Worker shape on failure: {"content": "", "type": "error", "error": ...}
             if result.get("type") == "error" or result.get("error"):
-                return None, str(result.get("error") or "LLM call failed")
-            return result.get("content", ""), None
-        return str(result), None
+                return None, str(result.get("error") or "LLM call failed"), None
+            cut = _CUT_OFF_CAUSES.get(result.get("finish_reason"))
+            if cut:
+                return None, None, cut
+            return result.get("content", ""), None, None
+        return str(result), None, None
 
     def _apply_triage_result(
         self, finding: Dict[str, Any], response: str
@@ -1854,6 +1929,23 @@ REASONING: one sentence summing up the verdict
             "threshold": threshold,
         }
 
+    async def _ticket_holder(self, finding: Dict[str, Any]):
+        """The case holding the exported ticket the finding names (the open one, else
+        the one closed last), or None. A read that fails is no match: the alert goes
+        the ordinary way."""
+        context = finding.get("entity_context")
+        ref = context.get(TICKET_KEY) if isinstance(context, dict) else None
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        try:
+            found = await asyncio.to_thread(jira_readback.holders, ref)
+        except Exception as exc:  # noqa: BLE001 - never fails triage
+            logger.warning(
+                "could not read the cases holding ticket %s: %s", ref.strip(), exc
+            )
+            return None
+        return (found.open or found.closed or [None])[0]
+
     async def _evaluate_for_response(self, finding: Dict[str, Any]):
         """Evaluate if finding needs autonomous response."""
         from core.detections.inventory import emulated
@@ -1881,6 +1973,9 @@ REASONING: one sentence summing up the verdict
                 reason=emulated.reason_of(mark),
             )
             return
+        # An alert naming a ticket Vigil exported is always queued, at the priority of
+        # the case holding it: triage's dismissal and the severity list do not apply.
+        ticket = await self._ticket_holder(finding)
         recommended_action = (finding.get("recommended_action") or "").lower()
         # No usable confidence stays unknown; it never reaches the bar.
         confidence = finding.get("triage_confidence")
@@ -1912,6 +2007,7 @@ REASONING: one sentence summing up the verdict
             recommended_action == "dismiss"
             and severity not in ("critical", "high")
             and threshold > 0
+            and ticket is None
         ):
             basis = await self._dismiss_precedent(finding.get("finding_id"), threshold)
             if basis.get("error") or basis["bound"] < threshold:
@@ -1940,14 +2036,22 @@ REASONING: one sentence summing up the verdict
             and recommended_action != "dismiss"
         )
 
-        if should_respond or feed_hit or by_severity:
+        if ticket is not None or should_respond or feed_hit or by_severity:
             # An unrated finding is "unknown" in the queue, never an invented medium.
             trigger_id = insert_intake_trigger(
                 kind="detection",
                 finding_id=finding.get("finding_id"),
-                priority=band,
+                priority=(
+                    intake_severity_band("case", priority=ticket.priority)
+                    if ticket is not None
+                    else band
+                ),
                 # The drain checks the emulation mark again on rows the gate queued.
-                payload={**(payload or {}), emulated.GATE_KEY: True},
+                payload={
+                    **(payload or {}),
+                    emulated.GATE_KEY: True,
+                    **({jira_readback.ROW_KEY: ticket.ref} if ticket else {}),
+                },
             )
             if trigger_id is not None:
                 self.stats["queued_for_investigation"] += 1

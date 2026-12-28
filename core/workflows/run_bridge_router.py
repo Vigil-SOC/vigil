@@ -21,7 +21,13 @@ from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
-from core.cases import case_alarm, held_challenges, merge_refusal, ticket_resolution
+from core.cases import (
+    case_alarm,
+    held_challenges,
+    merge_refusal,
+    ticket_content,
+    ticket_resolution,
+)
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.case_handoff import record_conclusion_response
 from core.cases.closure import (
@@ -2144,6 +2150,13 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     ):  # noqa: BLE001 — unread, the resolution the run weighed is unchecked
         logger.exception("could not read the Jira resolution of case %s", case_id)
         held = "the Jira resolution the run read could not be checked again"
+    # A reopened case's ticket is read by the closing run itself (#7582).
+    if not held:
+        try:
+            held = ticket_content.close_hold(case_id, run_id)
+        except Exception:  # noqa: BLE001 — unread, so unchecked: held for a person
+            logger.exception("could not check the ticket read of case %s", case_id)
+            held = "whether the run read the reopened ticket could not be checked"
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
     quoted = quote(step_score)
@@ -2899,8 +2912,9 @@ def settle_waiting(case_id: str, run_id: str) -> bool:
     # A Jira resolution the run read must still stand now, as at the run's own close.
     try:
         held, cited = ticket_resolution.recheck(case_id, run_id)
+        held = held or ticket_content.close_hold(case_id, run_id)
     except Exception:  # noqa: BLE001 — unread: still waiting, looked at again
-        logger.exception("could not read the Jira resolution of case %s", case_id)
+        logger.exception("could not read the Jira ticket checks of case %s", case_id)
         return False
     held = held or close_held(
         run_id,

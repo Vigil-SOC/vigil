@@ -12,6 +12,8 @@ vigil:
   read_entity_facts: entity_facts
   # The Jira resolution on the run's own case (#6944): a source only while it stands.
   read_case_ticket: ticket_resolution
+  # What the ticket says now (#7582), read live: a lead, never a source for a close.
+  read_ticket: ticket_content
   # The case shell (#4199); unbound where no sidecar runs.
   read_case_shell: shell
   get_finding: get_finding
@@ -642,3 +644,24 @@ agentgateway:
       default: failed
     undo: agw_unblock_identity
     undo_from: hold
+# One workload contained under a listed Tetragon policy (docs/tetragon.md):
+# the contain writes an enforce-mode copy selecting that workload and answers
+# requested with the copy's containment; the read says contained while the
+# copy is stored in enforce mode. Release takes the workload and policy back
+# (no undo_from), so it finds the copy even when the contain's answer was lost.
+tetragon:
+  tg_contain_workload:
+    act: contain_workload
+    carrier: Tetragon
+    takes: [workload]
+    id_arg: workload
+    scope_arg: policy
+    note_arg: note
+    act_state:
+      read: [{field: state, map: {requested: requested, released: released}}]
+      default: failed
+    state_read: {tool: tg_read_containment, arg: containment}
+    read_state:
+      read: [{field: state, map: {contained: contained, failed: failed, requested: requested, gone: gone}}]
+      default: failed
+    undo: tg_release_workload

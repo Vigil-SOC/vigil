@@ -1902,18 +1902,20 @@ def _copies_listed(session: Any) -> Dict[str, Any]:
     from core.detections.inventory.rollout import handed_off
 
     rows = _copy_rows(session)
+    stages = {
+        rid: (stage, at) for rid, stage, at in session.execute(select(CURRENT_STAGE))
+    }
+    sensor = _sensor_counts(session, rows, stages)
     return {
         "rows": rows,
         # Overlay copies an active SIEM copy runs instead: unable to fire here.
         "handed": handed_off([r.id for r in rows if r.source == OVERLAY_SOURCE]),
         "exceptions": _active_exceptions(session),
-        "stages": {
-            rid: (stage, at)
-            for rid, stage, at in session.execute(select(CURRENT_STAGE))
-        },
+        "stages": stages,
         "moves": stage_moves(session.execute(STAGE_ROWS)),
         "waiting": _not_loaded(rows),
-        "unproven": _unproven(rows),
+        "unproven": _unproven(rows, sensor),
+        "sensor": sensor,
         "rule_of": _rule_of_copy(session),
         "blind_spots": _blind_by_tool(),
     }
@@ -1972,19 +1974,59 @@ def _not_loaded(rows: List[Any]) -> Dict[int, Dict[str, str]]:
     }
 
 
-def _unproven(rows: List[Any]) -> Dict[int, str]:
+def _unproven(rows: List[Any], sensor: Mapping[int, Dict[str, Any]]) -> Dict[int, str]:
     """Each overlay copy not yet shown to fire, with why it stays in shadow, as
     the rollout sweep judges it (``rollout.unproven``)."""
-    from core.detections.inventory.rollout import _week, unproven
+    from core.detections.inventory.rollout import _week, emulation_gap, unproven
     from core.detections.inventory.rollout_limits import read_limits
 
     week = _week(datetime.now(timezone.utc), read_limits().shadow_days)
+    gap: List[Optional[str]] = []  # read once, and only with a runtime copy unproven
+
+    def why_not(r: Any) -> Optional[str]:
+        if r.language not in RUNTIME_NAMES:
+            return unproven(r.language, r.checks or {}, week)
+        accepted = bool((sensor.get(r.id) or {}).get("accepted"))
+        if unproven(r.language, r.checks or {}, week, accepted, "") is None:
+            return None
+        if not gap:
+            gap.append(emulation_gap())
+        return unproven(r.language, r.checks or {}, week, accepted, gap[0])
+
     return {
-        r.id: why
-        for r in rows
-        if r.source == OVERLAY_SOURCE
-        and (why := unproven(r.language, r.checks or {}, week))
+        r.id: why for r in rows if r.source == OVERLAY_SOURCE and (why := why_not(r))
     }
+
+
+def _sensor_counts(
+    session: Any, rows: List[Any], stages: Mapping[int, Tuple[Any, Any]]
+) -> Dict[int, Dict[str, Any]]:
+    """Each runtime overlay copy in shadow or live: the findings resolving to its
+    version since its stage began, as the rollout sweep last counted them
+    (``findings``, ``busiest`` day), and a person's acceptance of it unproven."""
+    from core.detections.inventory.rollout import accepted_unproven
+
+    out: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        stage, at = stages.get(r.id, (None, None))
+        if r.source != OVERLAY_SOURCE or r.language not in RUNTIME_NAMES:
+            continue
+        counted: List[int] = []
+        if stage in ("shadow", "live") and at is not None:
+            first = at.astimezone(timezone.utc).date().isoformat()
+            days = ((r.checks or {}).get(stage) or {}).get("days") or {}
+            counted = [int(n or 0) for d, n in days.items() if d >= first]
+        out[r.id] = {
+            "findings": sum(counted),
+            "busiest": max(counted, default=0),
+            "accepted": None,
+            "version": r.latest_version,
+            "stage": stage,
+        }
+    keys = [(rid, c["version"]) for rid, c in out.items()]
+    for (rid, _ver), given in accepted_unproven(session, keys).items():
+        out[rid]["accepted"] = given
+    return out
 
 
 def _window_start(today: Optional[date] = None) -> str:
@@ -2187,6 +2229,9 @@ def _false_split(checks: Dict[str, Any]) -> Optional[Dict[str, int]]:
     return out
 
 
+_UNCOUNTED = {"findings": 0, "busiest": 0}
+
+
 def _stage_fields(rule_id: int, copies: Dict[str, Any]) -> Dict[str, Any]:
     """A row's stage fields: its overlay copy's rollout stage and when its current
     stage row was written (days_in_shadow is worked out when read), and its stage
@@ -2203,6 +2248,14 @@ def _stage_fields(rule_id: int, copies: Dict[str, Any]) -> Dict[str, Any]:
         # A shadow copy never shown to fire: why it is not promoted (#4212).
         "unproven": (
             (copies.get("unproven") or {}).get(rule_id) if stage == "shadow" else None
+        ),
+        # A runtime copy in shadow or live: its sensor's findings in this stage and
+        # any acceptance; none counted yet after a move not read again since.
+        "sensor": (
+            (sensor if sensor["stage"] == stage else {**sensor, **_UNCOUNTED})
+            if (sensor := (copies.get("sensor") or {}).get(rule_id))
+            and stage in ("shadow", "live")
+            else None
         ),
         **(copies.get("moves") or {}).get(rule_id, {}),
     }
@@ -2334,6 +2387,13 @@ def listing_changed() -> None:
     with _listing_lock:
         if "scanned" in _listing:
             _listing["scanned"] = float("-inf")
+
+
+def listing_stale() -> None:
+    """Make the next listing read every copy again: for a write no mark shows (a
+    person's acceptance of a runtime copy unproven, on its proposal's record)."""
+    with _listing_lock:
+        _listing.pop("marks", None)
 
 
 def _listing_now(max_days: Optional[int] = None) -> Dict[str, Any]:

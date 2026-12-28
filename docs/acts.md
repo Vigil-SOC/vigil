@@ -6,7 +6,7 @@ domain, end an account's sessions, quarantine a file, block or slow an AI agent,
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
-Alto and agentgateway in `core/integrations/bindings.yaml`. A person's binding replaces the
+Alto, agentgateway and Tetragon in `core/integrations/bindings.yaml`. A person's binding replaces the
 shipped one for that tool; `{}` binds nothing.
 
 The ceiling, the crown-jewel hold, a person's reversal hold, the hourly cap and
@@ -169,9 +169,12 @@ a new act on the same workload under another for 7 days. The crown-jewel hold
 reads `workload:<namespace>/<name>` without the policy, so a site can declare
 `workload:payments/*`. A person's Release, and a rejection, write their note on
 `workload:<namespace>/<name>`; a later run on a case whose finding names that
-workload recalls it through the case's linked entities. Vigil ships no carrier
-for it: until one is bound, a proposed containment stays a proposal for a
-person.
+workload recalls it through the case's linked entities. Tetragon carries it
+([tetragon.md](tetragon.md)) with `tg_contain_workload`, which writes an
+enforce-mode copy of a policy the operator listed, selecting only that
+workload's pods; Release is `tg_release_workload`, which deletes that copy.
+Both are classed irreversible at first. Until a carrier is connected, a
+proposed containment stays a proposal for a person.
 
 The policy's record also holds unattended carrying (#7573). Where the ceiling
 would carry `contain_workload` for a run no person started, Vigil enforces only
