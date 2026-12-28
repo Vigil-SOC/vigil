@@ -104,6 +104,7 @@ before still resolves the same way, even in a body holding both `a.b` and
 | `workload_path` | with a namespace, `entity_context.workloads` | A workload's name. |
 | `pod_path` | `entity_context.pods` | Pod names. |
 | `container_path` | `entity_context.containers` | Container names. |
+| `rule_path` | `entity_context.sensor_rule` | The Falco rule or Tetragon policy that fired (below). |
 
 - **No `id_path`:** the id is the SHA-256 of the whole post. A retried post is
   stored once; two posts that differ anywhere are two findings.
@@ -128,6 +129,20 @@ before still resolves the same way, even in a body holding both `a.b` and
   (case and `/` kept). With no namespace, or no name, no workload is stored:
   Vigil never guesses one. A case lists a linked alert's workloads beside its
   hosts and users.
+- **Rule.** `rule_path` names the runtime rule behind the alert: Falco's
+  top-level `rule`, or Tetragon's `policy_name` (`process_kprobe.policy_name`).
+  It is stored as `entity_context.sensor_rule`, `{"name": ...}`, with the
+  mapped namespace beside it (`"namespace"`) when there is one. Vigil resolves
+  it to that rule's version in the inventory, among rules whose language is
+  `falco` or `tetragon`: the Vigil (overlay) copy with that id first, else the
+  one library rule with it; two library rules with it and no copy resolve to
+  none, and the finding detail names both. A namespaced Tetragon policy is
+  keyed `<namespace>/<name>`, so with a namespace that key is tried before
+  `<name>`. The version is the one first seen at or before the alert. A
+  resolved alert is graded by Accurate, and a Caught pass is credited when an
+  emulated step cites it: a runtime rule is proven only that way, by emulation.
+  An empty value stores no rule; a path that does not resolve drops the post
+  as `unmapped`.
 - Vigil sets `data_source` to the source id, and builds the finding id as
   `push-<label>-<id>`, hashed when it would not fit.
 

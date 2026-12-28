@@ -21,6 +21,13 @@ What a finding from a sensor gives you:
   source is its own row on the coverage map by layer
   (Detections → Coverage → By layer) for each technique its alerts carried in
   the window.
+- **The rule that fired.** With `rule_path` mapped, the finding names its Falco
+  rule or Tetragon policy and resolves to that rule's version in the inventory
+  (Vigil's copy first, else the one library rule with that name). Accurate
+  grades the rule from its judged alerts, and Caught passes a version when an
+  emulated step on a listed host cites its finding. That is the only way a
+  runtime rule is proven: by emulation, through this resolution. Vigil never
+  searches a sensor itself.
 
 ## Falco
 
@@ -31,6 +38,7 @@ What a finding from a sensor gives you:
 ```yaml
 fields:
   title_path: rule
+  rule_path: rule
   description_path: output
   time_path: time
   severity_path: priority
@@ -98,6 +106,7 @@ the Deployment instead. Map it only when every post carries it.
 ```yaml
 fields:
   title_path: rule
+  rule_path: rule
   description_path: output
   time_path: time
   severity_path: priority
@@ -153,9 +162,14 @@ One finding under `http-push-falco`:
     "processes": ["/usr/bin/bash"],
     "pods": ["checkout-7c5ddbdf54-x2x9q"],
     "containers": ["checkout"],
-    "workloads": ["payments/checkout-7c5ddbdf54-x2x9q"]
+    "workloads": ["payments/checkout-7c5ddbdf54-x2x9q"],
+    "sensor_rule": {"name": "Terminal shell in container", "namespace": "payments"}
   }
   ```
+
+  The rule resolves to Falco rule `Terminal shell in container` when a library
+  source or Vigil's copy holds it; the finding detail names the version, or why
+  none (no such rule, or two library rules with that name and no copy).
 
   so it carries `host:node-a`, `process:/usr/bin/bash` and
   `workload:payments/checkout-7c5ddbdf54-x2x9q`;
@@ -188,6 +202,28 @@ picked up by the SIEM's agent, or Falcosidekick's output for Elasticsearch,
 Splunk, Loki and others alongside the push. Hunts and investigations read them
 there through `telemetry_search`, as they read any other log. Vigil keeps no
 copy of the events.
+
+## Tetragon
+
+Tetragon's events name their TracingPolicy under the event's kind, such as
+`process_kprobe.policy_name`. Map it as the rule, with the pod's namespace:
+
+```yaml
+fields:
+  title_path: process_kprobe.policy_name
+  rule_path: process_kprobe.policy_name
+  time_path: time
+  hostnames_path: node_name
+  processes_path: process_kprobe.process.binary
+  namespace_path: process_kprobe.process.pod.namespace
+  pod_path: process_kprobe.process.pod.name
+```
+
+A `TracingPolicyNamespaced` is keyed `<namespace>/<name>` in the inventory, so
+with a namespace mapped Vigil tries `<namespace>/<name>` before `<name>`; a
+cluster-wide `TracingPolicy` resolves by its name. Each path must resolve on
+every post the source takes, so give a source one event kind (a mapped path
+that does not resolve drops the post as `unmapped`).
 
 ## Other sensors
 

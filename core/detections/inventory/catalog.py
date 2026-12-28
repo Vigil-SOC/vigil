@@ -61,6 +61,7 @@ from sqlalchemy import Text, and_, case, cast, func, or_, select, text, tuple_
 from sqlalchemy.orm import aliased, defer
 
 from core.detections.inventory.readers import OVERLAY_SOURCE
+from core.integrations.http_push.fields import RULE_KEY
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     DetectionRule,
@@ -210,6 +211,10 @@ SEES_TOOLS = ("elastic", "wazuh", "splunk", "microsoft_defender")
 # The tools whose findings resolve to a rule version (rule_for_finding):
 # Accurate and Caught run there. Accurate also grades PROVIDER_SOURCES.
 RESOLVES = ("elastic", "wazuh", "splunk")
+# Runtime rules (rollout.RUNTIME) resolve by language, not source: a library
+# row carries its git source's name. Caught and Accurate judge them beside RESOLVES.
+RUNTIME_NAMES = {"falco": "Falco", "tetragon": "Tetragon"}
+RUNTIME_RULES = DetectionRule.language.in_(tuple(RUNTIME_NAMES))
 # Noisy, Silent and the never-firing count read a rule's own history.
 HISTORY_TOOLS = ("elastic", "wazuh", "splunk")
 CHANGE = DetectionRuleCheckChange
@@ -3162,15 +3167,102 @@ def _named(finding: Mapping[str, Any]) -> Optional[Tuple[int, int]]:
         return None
 
 
+# A push source's rule_path lands here, {"name": ..., "namespace"?: ...}.
+SENSOR_RULE = RULE_KEY
+PUSH_SOURCES = ("http-push", "sqs-relay")
+# _rule_ref's first item for a sensor finding: resolved by language, any source.
+RUNTIME = "runtime"
+
+
+def _is_push(source: Any) -> bool:
+    return isinstance(source, str) and any(
+        source == b or source.startswith(f"{b}-") for b in PUSH_SOURCES
+    )
+
+
+def _sensor_ref(finding: Mapping[str, Any]) -> Any:
+    """(RUNTIME, keys to try, alert time, rule name) for a push finding naming its
+    rule, or None when it names none. A namespace tries <ns>/<name> first."""
+    if not _is_push(finding.get("data_source")):
+        return None
+    context = finding.get("entity_context")
+    named = context.get(SENSOR_RULE) if isinstance(context, dict) else None
+    name = named.get("name") if isinstance(named, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    name, ns = name.strip(), named.get("namespace")
+    keys = (
+        (f"{ns.strip()}/{name}", name)
+        if isinstance(ns, str) and ns.strip()
+        else (name,)
+    )
+    fired = _when(finding.get("timestamp"))
+    if fired is None:
+        return _unknown("the finding has no alert time to pick a version by")
+    return RUNTIME, keys, fired, name
+
+
+def _sensor_match(keys: Tuple[str, ...], by_key: Dict[str, List[DetectionRule]]) -> Any:
+    """Per key in order: its overlay copy, else its one library rule; else why none.
+    Of two keys, the first is <ns>/<name>, which only a Tetragon policy is keyed by."""
+    for i, key in enumerate(keys):
+        found = sorted(
+            (
+                r
+                for r in by_key.get(key, [])
+                if not (i == 0 and len(keys) > 1) or r.language == "tetragon"
+            ),
+            key=lambda r: r.source,
+        )
+        mine = next((r for r in found if r.source == OVERLAY_SOURCE), None)
+        library = [r for r in found if r.source != OVERLAY_SOURCE]
+        # A removed rule (copy or library) gives way to a listed one.
+        listed = [r for r in library if r.status != "removed"]
+        if mine is not None and (mine.status != "removed" or not listed):
+            return mine
+        if len(library) == 1 or len(listed) == 1:
+            return (listed or library)[0]
+        if library:
+            out = _unknown(
+                f"{len(library)} library runtime rules are keyed {key!r} ("
+                + ", ".join(f"{r.source}: {r.name}" for r in library)
+                + ") and no Vigil copy is"
+            )
+            out["candidates"] = [
+                {
+                    "rule_id": r.id,
+                    "source": r.source,
+                    "native_key": r.native_key,
+                    "name": r.name,
+                }
+                for r in library
+            ]
+            return out
+    return _unknown(
+        f"no Falco rule or Tetragon policy named {keys[-1]!r}"
+        + (f" (nor Tetragon policy {keys[0]!r})" if len(keys) > 1 else "")
+        + " is in the inventory"
+    )
+
+
+def _tool_name(rule: DetectionRule) -> str:
+    return (
+        SIEM_NAMES.get(rule.source) or RUNTIME_NAMES.get(rule.language) or rule.source
+    )
+
+
 def _rule_ref(finding: Mapping[str, Any]) -> Any:
     """(inventory source, native keys to try, alert time, Splunk search name) the
     finding names, or why it is unknown. No keys: match the search name alone."""
     source = finding.get("data_source")
+    if (sensor := _sensor_ref(finding)) is not None:
+        return sensor
     if source == DEFENDER:
         return _defender_ref(finding)
     if source != "splunk" and source not in KEY_READERS:
         return _unknown(
-            "only Kibana, Wazuh, Splunk, Sentinel and Defender rules resolve; "
+            "only Kibana, Wazuh, Splunk, Sentinel, Defender, Falco and Tetragon "
+            "rules resolve (a runtime rule through a push source's Rule Path); "
             f"this finding is from {source}"
         )
     context = finding.get("entity_context")
@@ -3294,7 +3386,9 @@ def rule_for_finding(finding: Mapping[str, Any]) -> Dict[str, Any]:
     orig_sid (its top-level fields, else its _raw stash record); with no
     readable sid, by search_name alone only when exactly one Splunk saved search
     has that name. A Sentinel incident resolves by the one analytic rule its
-    related_analytic_rule_ids names.
+    related_analytic_rule_ids names. A push finding resolves by the sensor rule
+    its rule_path stored (SENSOR_RULE), among Falco and Tetragon rules: the
+    overlay copy first, else exactly one library rule.
     """
     if _named(finding) is None:
         ref = _rule_ref(finding)
@@ -3320,7 +3414,17 @@ def resolve_findings(
     named = {k: n for k, f in findings.items() if (n := _named(f)) is not None}
     refs = {k: _rule_ref(f) for k, f in findings.items() if k not in named}
     wanted = {
-        (r[0], key) for r in refs.values() if isinstance(r, tuple) for key in r[1]
+        (r[0], key)
+        for r in refs.values()
+        if isinstance(r, tuple) and r[0] != RUNTIME
+        for key in r[1]
+    }
+    # Sensor findings: matched on native key among runtime-language rules.
+    sensor_keys = {
+        key
+        for r in refs.values()
+        if isinstance(r, tuple) and r[0] == RUNTIME
+        for key in r[1]
     }
     # Splunk notables with no readable sid: matched on the saved search's name.
     names = {
@@ -3356,8 +3460,22 @@ def resolve_findings(
             )
         ):
             by_name.setdefault(r.name, []).append(r)
+    by_key: Dict[str, List[DetectionRule]] = {}
+    if sensor_keys:
+        for r in session.scalars(
+            select(DetectionRule).where(
+                RUNTIME_RULES, DetectionRule.native_key.in_(sensor_keys)
+            )
+        ):
+            by_key.setdefault(r.native_key, []).append(r)
+    sensors = {
+        k: _sensor_match(r[1], by_key)
+        for k, r in refs.items()
+        if isinstance(r, tuple) and r[0] == RUNTIME
+    }
     ids = (
         {r.id for r in rules.values()}
+        | {r.id for r in sensors.values() if isinstance(r, DetectionRule)}
         | {r.id for found in by_name.values() for r in found}
         | {r.id for r in titles.values() if isinstance(r, DetectionRule)}
     )
@@ -3389,8 +3507,8 @@ def resolve_findings(
             out[k] = ref
             continue
         siem, keys, fired, name = ref
-        if siem == DEFENDER:
-            rule = titles[k]
+        if siem in (DEFENDER, RUNTIME):
+            rule = titles[k] if siem == DEFENDER else sensors[k]
             out[k] = (
                 _pick(rule, versions.get(rule.id, []), fired, full)
                 if isinstance(rule, DetectionRule)
@@ -3429,7 +3547,7 @@ def _pick(
     if version is None:
         first = min((v.first_seen for v in versions), default=None)
         return _unknown(
-            f"the alert predates the first sync of {SIEM_NAMES[rule.source]} rule "
+            f"the alert predates the first sync of {_tool_name(rule)} rule "
             f"{rule.native_key}"
             + (
                 f" ({first.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC)"

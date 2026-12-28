@@ -95,8 +95,11 @@ from core.storage.models import DetectionRule, DetectionRuleVersion, Finding
 from core.threat_intel.mitre_lookup import technique_parent
 
 # The sources Caught credits or fails: a provider inventory (Sentinel) is not one.
-_JUDGED = DetectionRule.source.in_(catalog.RESOLVES) | (
-    DetectionRule.source == readers.OVERLAY_SOURCE
+# A runtime rule, overlay or library, is judged by its language.
+_JUDGED = (
+    DetectionRule.source.in_(catalog.RESOLVES)
+    | (DetectionRule.source == readers.OVERLAY_SOURCE)
+    | catalog.RUNTIME_RULES
 )
 
 logger = logging.getLogger(__name__)
@@ -234,15 +237,20 @@ def resolve_cited(
         fid: {
             "data_source": source,
             "timestamp": ts,
-            "entity_context": {"source_evidence": found, "detection_rule": named},
+            "entity_context": {
+                "source_evidence": found,
+                "detection_rule": named,
+                catalog.SENSOR_RULE: sensor,
+            },
         }
-        for fid, source, ts, found, named in session.execute(
+        for fid, source, ts, found, named, sensor in session.execute(
             select(
                 Finding.finding_id,
                 Finding.data_source,
                 Finding.timestamp,
                 Finding.entity_context["source_evidence"],
                 Finding.entity_context["detection_rule"],
+                Finding.entity_context[catalog.SENSOR_RULE],
             ).where(Finding.finding_id.in_(ids))
         )
     }
@@ -781,6 +789,11 @@ def facts(
             .where(
                 DetectionRule.status == "active",
                 DetectionRule.source.in_(catalog.RESOLVES)
+                # A library runtime rule runs in its sensor, as a SIEM rule in its SIEM.
+                | (
+                    catalog.RUNTIME_RULES
+                    & (DetectionRule.source != readers.OVERLAY_SOURCE)
+                )
                 | (
                     (DetectionRule.source == readers.OVERLAY_SOURCE)
                     & stage.c.stage.in_(("live", "shadow"))
