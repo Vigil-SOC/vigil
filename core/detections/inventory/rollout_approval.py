@@ -518,7 +518,7 @@ def _open_pr(copy: Any, who: str, report: Any) -> bool:
         return True
     if not rollout._linted(copy):
         return False
-    if copy.language == "splunk":
+    if copy.language in ("splunk", *rollout.RUNTIME):  # their file is not their content
         rollout._read_overlay_files([copy])
     if not copy.toml:
         return False

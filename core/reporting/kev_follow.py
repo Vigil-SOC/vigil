@@ -282,13 +282,14 @@ def _copies(session: Session, rule_ids: set) -> Dict[int, dict]:
 
     rows = catalog._copy_rows(session, rule_ids)
     stage = catalog.CURRENT_STAGE
-    stages = {
-        rid: st
-        for rid, st, _ in session.execute(
+    staged = {
+        rid: (st, at)
+        for rid, st, at in session.execute(
             select(stage).where(stage.c.rule_id.in_(rule_ids))
         )
     }
-    unproven = catalog._unproven(rows)
+    stages = {rid: st for rid, (st, _) in staged.items()}
+    unproven = catalog._unproven(rows, catalog._sensor_counts(session, rows, staged))
     week = _week(datetime.now(timezone.utc), read_limits().shadow_days)
     out = {}
     for r in rows:

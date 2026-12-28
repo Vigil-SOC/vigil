@@ -67,6 +67,7 @@ from core.storage.models import (
     User,
     WorkflowRun,
 )
+from core.storage.service import SHADOW_SKIP
 from core.storage.shared_ioc_repository import CaseMatch
 from core.time import utcnow
 from services.daemon.orchestrator import _link_note, intake_rank_inputs, rank_intake_row
@@ -956,13 +957,15 @@ def _triage(finding: Optional[dict]) -> dict:
     error = enrichment.get("ai_triage_error")
     if isinstance(error, str) and error:
         return {"state": "failed", "error": error}
-    if enrichment.get("ai_triage_skipped") == "storm":
-        when = enrichment.get("ai_triage_skipped_at")
-        return {
-            "state": "skipped",
-            "reason": "storm",
-            "skipped_at": when if isinstance(when, str) else None,
-        }
+    skipped = enrichment.get("ai_triage_skipped")
+    when = enrichment.get("ai_triage_skipped_at")
+    when = when if isinstance(when, str) else None
+    if skipped == "storm":
+        return {"state": "skipped", "reason": "storm", "skipped_at": when}
+    if isinstance(skipped, str) and skipped.startswith(f"{SHADOW_SKIP}:"):
+        # Its rule is a Falco or Tetragon copy in shadow: counted, never triaged.
+        why = skipped.partition(":")[2].strip()
+        return {"state": "skipped", "reason": "shadow", "why": why, "skipped_at": when}
     return {"state": "none"}
 
 

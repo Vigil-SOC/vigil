@@ -5729,6 +5729,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-engineering/proposals/{proposal_id}/accept-unproven": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Unproven Proposal
+         * @description A person accepts its Falco or Tetragon copy in shadow unproven by emulation,
+         *     with a reason; the rollout sweep may then move it live. Never moves it itself.
+         */
+        post: operations["post_api_detection-engineering_proposals_proposal_id_accept-unproven"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-engineering/proposals/{proposal_id}/convert": {
         parameters: {
             query?: never;
@@ -39278,6 +39299,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-engineering_proposals_proposal_id_accept-unproven": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReasonRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -106,13 +106,25 @@ Defender. A ``kql`` copy outside both folders is unrunnable.
 Nothing is written to Elasticsearch, Kibana, Splunk, Defender or Sentinel.
 
 A runtime copy (``falco`` or ``tetragon``, #7551) is run by its sensor, never by
-Vigil: it is never searched, spends no budget, gets no Runs check, is never
-promoted and is never proposed for switch-off, and its Runs reads "waits for its
-sensor's findings" (``unproven``). Its only rollout work is the deploy PR: it
-must be on the sensor to observe, so the PR opens while its stage is shadow or
+Vigil: it is never searched, spends no budget, gets no Runs or Sees check and is
+never proposed for switch-off. Its deploy PR opens while its stage is shadow or
 live (with a deploy target for its format and a lint pass), and is withdrawn once
 it leaves both (switched off, a proposal moved back to draft or rejected), by the
 same branch, reopen, supersede and withdraw code as a live SIEM copy's.
+
+Its rollout reads its sensor's findings (#7568): each sweep counts, per UTC day,
+the findings stored since its stage began that resolve to its version
+(``catalog.resolve_findings``, emulated ones left out) into checks['shadow'] or
+checks['live'] days (``_count_sensor``). While it is in shadow the daemon stores
+its findings but never triages them nor sends them to cases. It moves live after
+``shadow_days`` with no day above the hit ceiling and a lint pass, once it is
+proven by emulation (checks['caught'] pass) or a person accepted it unproven with
+a written reason (``accepted_unproven`` on its proposal's record, version by
+version). Under Assist that promotion is asked, as every promotion is. A live
+runtime copy goes back to shadow on a loud day, or when half the findings that
+resolve to its version since it went live are judged not real. While it is
+unproven its listing says why (``unproven``): no emulator bound, no host listed
+for emulation, or no emulated step has caught it yet.
 """
 
 from __future__ import annotations
@@ -126,23 +138,37 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from sqlalchemy import (
     and_,
     bindparam,
     case,
+    cast,
     exists,
     func,
     or_,
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 
 from core.detections import exceptions, github_auth, github_rest, reconstruction
 from core.detections.inventory import (
     accurate,
+    catalog,
     kibana,
     readers,
     sees,
@@ -199,7 +225,10 @@ SENTINEL_FOLDER = "sentinel/"  # ... and that one targets Sentinel
 # Why a kql copy in neither folder never runs: each KQL step says the same.
 # Runtime copies: their sensor runs them (sync.RUNTIME_LANGUAGES).
 RUNTIME = ("falco", "tetragon")
-SENSOR_WAITS = "waits for its sensor's findings"
+# Why a runtime copy in shadow is not proven by emulation, first that holds.
+NO_EMULATOR = "no emulator is bound"
+NO_HOST = "no host is listed for emulation (listed: none)"
+NO_STEP = "no emulated step on its technique has caught it yet"
 KQL_ELSEWHERE = (
     "a kql copy runs only from the overlay's defender/ (Defender XDR) or sentinel/ "
     "(Microsoft Sentinel)"
@@ -213,8 +242,9 @@ UNPROVEN = {
     "splunk": "in shadow until it is saved with SIEM-proven events",
     "elastic": "in shadow until it is saved with SIEM-proven events",
     WAZUH: "in shadow until a shadow run sees it hit",
-    **{language: SENSOR_WAITS for language in RUNTIME},
+    **{language: NO_STEP for language in RUNTIME},
 }
+NOT_PROVEN = "not proven"
 
 
 def _budget_key(rule_id: int) -> str:
@@ -236,6 +266,7 @@ class Copy:
     toml: str = ""  # the overlay file exactly as stored
     path: Optional[str] = None
     held: bool = False  # a person reverted it: shadow until a person releases it
+    accepted: Optional[Dict[str, Any]] = None  # runtime: a person's accepted_unproven
 
 
 @dataclass
@@ -924,18 +955,156 @@ def _write_unrunnable(copies: List[Tuple[Copy, str]], now: datetime) -> int:
     )
 
 
-def _noise(session: Any, copy: Copy) -> Tuple[int, int]:
-    """(findings naming the version since it went live, how many were judged not real)."""
-    since = copy.stage_at.astimezone(timezone.utc).replace(tzinfo=None)
-    found = accurate.verdicts(
+def _sensor_resolved(
+    session: Any, since: datetime, copies: List[Copy]
+) -> Dict[Tuple[int, int], List[str]]:
+    """Ids of the findings stored since ``since`` (naive UTC) that resolve to each
+    copy's (rule id, version), through the one resolver; emulated ones left out.
+    Only findings naming one of their keys (a Tetragon one's name after its
+    namespace) are read, so other sensor rules' alerts are never resolved."""
+    keys = {(c.rule_id, c.version) for c in copies}
+    names = {n for c in copies for n in (c.key, c.key.rsplit("/", 1)[-1]) if n}
+    if not keys or not names:
+        return {}
+    found = accurate._findings(
         session,
-        Finding.entity_context["detection_rule"].contains(
-            {"rule_id": copy.rule_id, "version": copy.version}
-        ),
+        Finding.entity_context[catalog.SENSOR_RULE]["name"].astext.in_(names),
+        Finding.emulation.is_(None),
         Finding.created_at >= since,
+        sources=None,
     )
+    out: Dict[Tuple[int, int], List[str]] = {}
+    for fid, rule in catalog.resolve_findings(session, found, full=False).items():
+        key = (rule.get("rule_id"), rule.get("version"))
+        if rule.get("resolved") and key in keys:
+            out.setdefault(key, []).append(fid)
+    return out
+
+
+def _naive(at: datetime) -> datetime:
+    return at.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _noise(session: Any, copy: Copy) -> Tuple[int, int]:
+    """(findings naming the version since it went live, how many were judged not real).
+    A runtime copy's findings name no rule: they are the ones resolving to it."""
+    since = _naive(copy.stage_at)
+    if copy.language in RUNTIME:
+        key = (copy.rule_id, copy.version)
+        ids = _sensor_resolved(session, since, [copy]).get(key, [])
+        if not ids:
+            return 0, 0
+        named = Finding.finding_id.in_(ids)
+    else:
+        named = Finding.entity_context["detection_rule"].contains(
+            {"rule_id": copy.rule_id, "version": copy.version}
+        )
+    found = accurate.verdicts(session, named, Finding.created_at >= since)
     noise = sum(1 for v in found.values() if v is not None and not v[0])
     return len(found), noise
+
+
+def accepted_unproven(
+    session: Any, keys: Iterable[Tuple[int, int]]
+) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    """A person's acceptance of each of these runtime copy versions unproven, as its
+    proposal recorded it (``proposals.accept_unproven``): the latest one stands."""
+    from core.storage.models import DetectionProposalEvent as Event
+
+    wanted = set(keys)
+    if not wanted:
+        return {}
+    out: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for evidence, at in session.execute(
+        select(Event.evidence, Event.at)
+        .where(Event.evidence["step"].astext == ACCEPT_STEP)
+        .order_by(Event.id)
+    ):
+        given = evidence.get("accepted_unproven") or {}
+        for t in given.get("targets") or ():
+            key = (t.get("rule_id"), t.get("version"))
+            if key in wanted:
+                out[key] = {
+                    "by": given.get("by"),
+                    "reason": given.get("reason"),
+                    "at": at.isoformat(),
+                }
+    return out
+
+
+ACCEPT_STEP = "accept_unproven"
+
+
+def emulation_gap() -> Optional[str]:
+    """Why no emulation can prove a runtime copy now (no emulator bound, no host
+    listed for emulation), or None when one could."""
+    from core.integrations import bindings
+    from core.response.emulation import read_emulation
+
+    try:
+        if not bindings.emulators():
+            return NO_EMULATOR
+    except Exception as exc:  # noqa: BLE001 -- only the reason's wording waits on it
+        logger.warning("detection rules: emulator bindings unread: %s", exc)
+        return None
+    return None if read_emulation().hosts else NO_HOST
+
+
+def _count_sensor(copies: List[Copy], now: datetime) -> None:
+    """Write each runtime copy's per-day findings since its stage began into
+    checks[stage]['days'] (``_trimmed``), and onto the copy for ``_due``."""
+    if not copies:
+        return
+    today = now.date().isoformat()
+    floor = now - timedelta(days=KEEP_DAYS)
+    with get_db_manager().session_scope() as session:
+        since = min(max(c.stage_at, floor) for c in copies)
+        found = _sensor_resolved(session, _naive(since), copies)
+        ids = [f for fids in found.values() for f in fids]
+        stored = dict(
+            session.execute(
+                select(Finding.finding_id, Finding.created_at).where(
+                    Finding.finding_id.in_(ids)
+                )
+            ).all()
+            if ids
+            else ()
+        )
+        changed = []
+        for c in copies:
+            began = _naive(c.stage_at)
+            days: Dict[str, int] = {}
+            for fid in found.get((c.rule_id, c.version), ()):
+                if (at := stored.get(fid)) is not None and at >= began:
+                    day = at.date().isoformat()
+                    days[day] = days.get(day, 0) + 1
+            block = dict(c.checks.get(c.stage) or {})
+            first = began.date().isoformat()
+            # Days before the stage began keep what was counted then.
+            kept = {d: n for d, n in (block.get("days") or {}).items() if d < first}
+            block["days"] = _trimmed({**kept, **days}, today)
+            if block == (c.checks.get(c.stage) or {}):
+                continue
+            c.checks = {**c.checks, c.stage: block}
+            changed.append(
+                {"rid": c.rule_id, "ver": c.version, "patch": {c.stage: block}}
+            )
+        if changed:
+            # Only the stage's key: a Caught or lint result written meanwhile stays.
+            checks = DetectionRuleVersion.checks
+            session.connection().execute(
+                update(DetectionRuleVersion)
+                .where(
+                    DetectionRuleVersion.rule_id == bindparam("rid"),
+                    DetectionRuleVersion.version == bindparam("ver"),
+                )
+                .values(
+                    checks=func.coalesce(checks, cast({}, JSONB)).op("||")(
+                        bindparam("patch", type_=JSONB)
+                    )
+                ),
+                changed,
+            )
 
 
 def _week(now: datetime, days: int = DEFAULT_LIMITS.shadow_days) -> List[str]:
@@ -973,15 +1142,25 @@ def kept_hold(checks: Mapping[str, Any], language: str) -> Optional[str]:
 
 
 def unproven(
-    language: str, checks: Mapping[str, Any], days: List[str]
+    language: str,
+    checks: Mapping[str, Any],
+    days: List[str],
+    accepted: bool = False,
+    gap: Optional[str] = None,
 ) -> Optional[str]:
     """Why a shadow copy is not shown to fire (``shown_to_fire``) or is held by its
     kept proof (``kept_hold``), for the rule listing, or None when neither: counted
-    on the same shadow hits over ``days`` that ``_due`` reads."""
+    on the same shadow hits over ``days`` that ``_due`` reads. A runtime copy is
+    proven only by emulation or a person's acceptance (``accepted``); unproven, it
+    says why: ``gap`` (``emulation_gap``), its last Caught miss, or no step yet."""
     if language not in UNPROVEN:
         return None
     if language in RUNTIME:
-        return SENSOR_WAITS  # no proof until a sensor's findings name their rule
+        if accepted or shown_to_fire(checks, language):
+            return None
+        caught = checks.get("caught") or {}
+        missed = caught.get("reason") if caught.get("result") == "fail" else None
+        return f"{NOT_PROVEN}: {gap or missed or NO_STEP}"
     if held := kept_hold(checks, language):
         return held
     hit_days = (checks.get("shadow") or {}).get("days") or {}
@@ -1036,21 +1215,44 @@ def _due(
             }
             for d in week
         }
-        if any(v["pass"] == 0 or v["fail"] for v in days.values()):
+        sensor = copy.language in RUNTIME  # its sensor runs it: no Runs, no Sees
+        if sensor:
+            days = {d: {"hits": v["hits"]} for d, v in days.items()}
+        elif any(v["pass"] == 0 or v["fail"] for v in days.values()):
             return None
         if any(v["hits"] > limits.max_hits_per_day for v in days.values()):
             return None
-        if seen.get("result") != "pass":  # its data must be shown to arrive
+        if not sensor and seen.get("result") != "pass":  # its data must arrive
             return None
         if not _linted(copy):  # no result yet: the next sync lints it
             return None
         fired = shown_to_fire(
             copy.checks, copy.language, sum(v["hits"] for v in days.values())
         )
+        if fired is None and sensor and copy.accepted:
+            fired = (
+                f"was accepted unproven by {copy.accepted.get('by')}: "
+                f"{copy.accepted.get('reason')}"
+            )
         if fired is None:  # quiet is not proof: it may match nothing at all
             return None
         if live_24h >= limits.live_per_day:
             return None
+        if sensor:
+            return (
+                "live",
+                f"{limits.shadow_days} days in shadow, no day above "
+                f"{limits.max_hits_per_day} findings, lint passed, and it {fired}",
+                {
+                    "shadow_since": since,
+                    "days": days,
+                    "max_hits_per_day": max(v["hits"] for v in days.values()),
+                    "live_rows_last_24h": live_24h,
+                    "lint": lint,
+                    "fired": fired,
+                    **({"accepted_unproven": copy.accepted} if copy.accepted else {}),
+                },
+            )
         return (
             "live",
             f"{limits.shadow_days} days in shadow, every day's runs passed, no day "
@@ -1080,7 +1282,7 @@ def _due(
             f"a live day above {limits.max_hits_per_day} hits",
             {"live_since": since, "loud_days": loud},
         )
-    if seen["result"] == "fail":  # lost data; unknown changes nothing
+    if seen["result"] == "fail" and copy.language not in RUNTIME:  # lost data
         return (
             "shadow",
             f"Sees: {seen['reason'] or 'fail'}",
@@ -1393,11 +1595,18 @@ def sweep(now: datetime, report: RolloutReport) -> None:
     from core.detections.inventory.sync import _insert_stages, _stage_row
 
     every = _copies()
-    # A runtime copy is its sensor's to run: only its deploy PR is the sweep's work.
+    # A runtime copy is its sensor's to run: the sweep counts its sensor's
+    # findings and moves it, and opens its deploy PR; it is never switched off.
     sensor = [
         c for c in every if c.language in RUNTIME and c.stage in ("shadow", "live")
     ]
     every = [c for c in every if c.language not in RUNTIME]
+    moving = sensor  # runtime copies the sweep may move: counted this sweep
+    try:  # its own step: a failed count leaves the SIEM copies' moves and PRs
+        _count_sensor(sensor, now)
+    except Exception as exc:  # noqa: BLE001 -- counted again next sweep
+        logger.warning("detection rules: counting sensor findings failed: %s", exc)
+        moving = []
     copies = [c for c in every if c.stage in ("shadow", "live")]
     # A handed-off copy keeps its stage: Vigil no longer runs it.
     skip = handed_off([c.rule_id for c in copies])
@@ -1432,7 +1641,12 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         )
         rows, live = [], [c for c in copies if c.stage == "live"]
         asking: List[Tuple[Copy, str, Dict[str, Any]]] = []
-        for copy in copies:
+        accepted = accepted_unproven(
+            session, [(c.rule_id, c.version) for c in moving if c.stage == "shadow"]
+        )
+        for c in moving:
+            c.accepted = accepted.get((c.rule_id, c.version))
+        for copy in copies + moving:
             due = _due(session, copy, now, live_24h, limits)
             if due is None:
                 continue
@@ -1453,7 +1667,9 @@ def sweep(now: datetime, report: RolloutReport) -> None:
                 f"{copy.rule_id} v{copy.version}: {copy.stage} -> {stage}"
             )
             live_24h += stage == "live"
-            if stage == "live":
+            if copy.language in RUNTIME:
+                pass  # its deploy PR is opened below whatever its stage
+            elif stage == "live":
                 live.append(copy)
             elif copy.stage == "live":
                 live.remove(copy)
@@ -1498,7 +1714,7 @@ def sweep(now: datetime, report: RolloutReport) -> None:
                 if copy.stage == "live":
                     live.remove(copy)
         if rows:
-            _insert_stages(session, rows, {c.rule_id: c.stage for c in copies})
+            _insert_stages(session, rows, {c.rule_id: c.stage for c in copies + sensor})
     if asking or switching:
         # After the transaction: a request writes the audit trail in sessions of
         # its own, which must not wait on this one's trail lock.
@@ -1532,7 +1748,7 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         rollout_approval.carry_out_approved(report, (ActionType.SWITCH_OFF_RULE,))
         # A live copy promoted before lint gated it waits for a lint pass.
         _deploy([c for c in live if _linted(c)], targets, now, report)
-    # A runtime copy needs no promotion, so no approval: its PR is the person's review.
+    # A runtime copy's PR opens in shadow, so needs no approval: it is the person's review.
     _deploy([c for c in sensor if _linted(c)], targets, now, report)
     try:  # its own step: a failure here leaves the promotions and deploys
         _withdraw(_left_live(), targets, now, report)
