@@ -119,6 +119,15 @@ def _unbracket(value: str) -> str:
 # gateway's 2048 default cut REASONING off mid-sentence (#2315).
 TRIAGE_MAX_TOKENS = 8192
 
+# finish_reason values that mean the provider cut the reply off, with the cause
+# recorded (same terms as clients/web/src/shared/stopCause.ts).
+_CUT_OFF_CAUSES = {
+    "length": "The model reached its output limit before it finished answering, "
+    "so what it wrote is incomplete.",
+    "content_filter": "The model provider\u2019s content filter cut the answer off "
+    "before the model finished it, so it is incomplete.",
+}
+
 
 def _alert_fields(finding: Dict[str, Any]) -> Dict[str, str]:
     """The alert fields the triage prompt shows, by the name a fact cites."""
@@ -928,6 +937,11 @@ class FindingProcessor:
                         finding = await self._triage_finding(finding)
                         # _triage_finding sets ai_triage only when the gateway answered.
                         triaged_ok = bool(finding.get("ai_triage"))
+                        # A cut-off reply means the gateway answered: not a failure
+                        # for the breaker, and it ends a run of them.
+                        triaged_ok |= (
+                            finding.get("ai_triage_error") in _CUT_OFF_CAUSES.values()
+                        )
 
                     if auto_enrich:
                         finding = await self._enrich_finding(finding)
@@ -1305,17 +1319,23 @@ class FindingProcessor:
             # The gateway gives up at triage_timeout only if no worker has
             # started the call; a started one gets LLM_JOB_TIMEOUT more. This
             # bound is for a stuck Redis connection.
-            response, error = await asyncio.wait_for(
+            response, error, cut = await asyncio.wait_for(
                 self._get_ai_triage(prompt, finding.get("finding_id")),
                 timeout=self.config.triage_timeout + get_settings().llm_job_timeout,
             )
 
-            if response:
+            errors: List[str] = []
+            if response and not cut:
                 errors = _citation_errors(response, shown)
                 if errors:
-                    response, errors = await self._retry_citations(
+                    response, errors, cut = await self._retry_citations(
                         shown, prompt, response, errors, finding.get("finding_id")
                     )
+
+            # A reply the provider cut off is never read as a verdict, even empty.
+            if cut:
+                finding["ai_triage_error"] = cut
+            elif response:
                 # Parse and apply AI assessment
                 finding = self._apply_triage_result(finding, response)
                 if not finding.get("ai_triage_error"):
@@ -1358,25 +1378,28 @@ class FindingProcessor:
         response: str,
         errors: List[str],
         finding_id: Optional[str] = None,
-    ) -> Tuple[str, List[str]]:
-        """Ask once more with what was wrong. The answer, and what is still
-        wrong with it; a retry that fails to answer in the line format keeps the
+    ) -> Tuple[str, List[str], Optional[str]]:
+        """Ask once more with what was wrong. The answer, what is still wrong
+        with it, and the cause if the retry was cut off (then neither reply is
+        a verdict); a retry that fails to answer in the line format keeps the
         first reply."""
         retry = prompt + TRIAGE_CITATION_RETRY.format(
             errors="\n".join(f"- {e}" for e in errors)
         )
         try:
-            again, _ = await asyncio.wait_for(
+            again, _, cut = await asyncio.wait_for(
                 self._get_ai_triage(retry, finding_id),
                 timeout=self.config.triage_timeout + get_settings().llm_job_timeout,
             )
         except asyncio.TimeoutError:
-            again = None
+            again, cut = None, None
+        if cut:
+            return response, errors, cut
         # A retry with no VERDICT line has nothing the check can hold, so it
         # cannot clear the first reply's errors.
         if not again or not _reply_fields(again).get("VERDICT"):
-            return response, errors
-        return again, _citation_errors(again, shown)
+            return response, errors, None
+        return again, _citation_errors(again, shown), None
 
     def _build_triage_prompt(
         self, finding: Dict[str, Any], facts: Optional[EntityFactRead] = None
@@ -1477,16 +1500,18 @@ REASONING: one sentence summing up the verdict
 
     async def _get_ai_triage(
         self, prompt: str, finding_id: Optional[str] = None
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Get AI triage response via the LLM queue.
 
-        Returns ``(content, error)``: exactly one is set. Errors are returned
+        Returns ``(content, error, cut)``: exactly one is set. ``cut`` is the
+        cause when the provider cut the reply off (content is then dropped:
+        it is not a verdict). Errors are returned
         rather than swallowed so the caller can persist them on the finding —
         previously a worker failure came back as empty content and the finding
         was stored indistinguishable from a triaged, unremarkable one."""
         await self._ensure_gateway()
         if self._llm_gateway is None:
-            return None, "LLM gateway unavailable"
+            return None, "LLM gateway unavailable", None
         target = self._resolve_triage_target()
         if target is None:
             report_outage(
@@ -1494,7 +1519,7 @@ REASONING: one sentence summing up the verdict
                 _PROVIDER_OUTAGE,
                 "No LLM provider configured, AI triage is skipped until one is set up",
             )
-            return None, "no LLM provider configured"
+            return None, "no LLM provider configured", None
         report_recovered(logger, _PROVIDER_OUTAGE, "LLM provider configured")
         provider_id, model, fallback = target
         try:
@@ -1519,22 +1544,25 @@ REASONING: one sentence summing up the verdict
                 "LLM queue unreachable, AI triage is failing: %s",
                 type(e).__name__,
             )
-            return None, f"{type(e).__name__}: {e}"
+            return None, f"{type(e).__name__}: {e}", None
         except Exception as e:
             logger.error("LLM queue triage error: %s: %s", type(e).__name__, e)
-            return None, f"{type(e).__name__}: {e}"
+            return None, f"{type(e).__name__}: {e}", None
         # An error dict from the worker still means the queue was reachable.
         report_recovered(
             logger, _QUEUE_OUTAGE, "LLM queue reachable, AI triage resumed"
         )
         if result is None:
-            return None, "LLM returned no result"
+            return None, "LLM returned no result", None
         if isinstance(result, dict):
             # Worker shape on failure: {"content": "", "type": "error", "error": ...}
             if result.get("type") == "error" or result.get("error"):
-                return None, str(result.get("error") or "LLM call failed")
-            return result.get("content", ""), None
-        return str(result), None
+                return None, str(result.get("error") or "LLM call failed"), None
+            cut = _CUT_OFF_CAUSES.get(result.get("finish_reason"))
+            if cut:
+                return None, None, cut
+            return result.get("content", ""), None, None
+        return str(result), None, None
 
     def _apply_triage_result(
         self, finding: Dict[str, Any], response: str
