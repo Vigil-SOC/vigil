@@ -400,6 +400,66 @@ def precedent_phrase(basis: Dict[str, Any]) -> str:
     )
 
 
+# Wazuh rule groups marking an access attempt that did not get in.
+_WAZUH_FAILED_GROUPS = frozenset(
+    {
+        "authentication_failed",
+        "authentication_failures",
+        "invalid_login",
+        "win_authentication_failed",
+        "firewall_drop",
+        "firewall_block",
+        "multiple_drops",
+        "multiple_blocks",
+    }
+)
+
+
+def _failed_access_attempt(finding: Dict[str, Any]) -> bool:
+    """Whether a finding records only a failed or blocked access attempt.
+
+    Signals: Wazuh ``metadata.rule_groups``, and ECS ``event.*`` fields in
+    ``raw_data`` (nested, dotted, or under ``_source``). A recorded success
+    wins ("failures followed by a success" is not a failed attempt); a finding
+    with no signal is not one either.
+    """
+    groups = (finding.get("metadata") or {}).get("rule_groups") or []
+    if isinstance(groups, str):
+        groups = [groups]
+    groups = {str(g).strip().lower() for g in groups}
+    if "authentication_success" in groups:
+        return False
+
+    raw = finding.get("raw_data") or {}
+    if isinstance(raw, dict) and isinstance(raw.get("_source"), dict):
+        raw = raw["_source"]
+    event = raw.get("event") if isinstance(raw, dict) else None
+    event = event if isinstance(event, dict) else {}
+
+    def ecs(name: str) -> set:
+        value = event.get(
+            name, raw.get(f"event.{name}") if isinstance(raw, dict) else None
+        )
+        if value is None:
+            return set()
+        values = value if isinstance(value, list) else [value]
+        return {str(v).strip().lower() for v in values}
+
+    outcome = ecs("outcome")
+    category = ecs("category")
+    is_auth = "authentication" in category
+    if is_auth and "success" in outcome:
+        return False
+    # A denied connection or login is blocked; a denied file or process (say,
+    # malware stopped calling out) still deserves the address's reputation.
+    blocked = "denied" in ecs("type") and (
+        not category or category & {"network", "authentication"}
+    )
+    return bool(
+        groups & _WAZUH_FAILED_GROUPS or (is_auth and "failure" in outcome) or blocked
+    )
+
+
 class FindingProcessor:
     """Processes findings through AI triage and enrichment."""
 
@@ -447,6 +507,7 @@ class FindingProcessor:
             "store_dropped": 0,
             "skipped_excluded": 0,
             "skipped_storm": 0,
+            "vt_ip_skipped": 0,
         }
 
     def _sanitize_finding(self, finding: Dict[str, Any], source: Optional[str]) -> None:
@@ -1523,8 +1584,17 @@ REASONING: one sentence summing up the verdict
         if not dst_ips and entity_context.get("dst_ip"):
             dst_ips = [entity_context["dst_ip"]]
         ips = src_ips + dst_ips
+        # VirusTotal's IP quota is small: an address that only failed to log in
+        # or was blocked is not worth a lookup (#7558). Everything else is.
+        vt_allowed = not _failed_access_attempt(finding)
+        if not vt_allowed and ips:
+            self.stats["vt_ip_skipped"] += 1
+            logger.debug(
+                "VirusTotal IP lookup skipped for %s: failed or blocked attempt",
+                finding.get("finding_id", "unknown"),
+            )
         for ip in ips[:5]:  # Limit to 5 IPs
-            ip_enrichment = await self._enrich_ip(ip)
+            ip_enrichment = await self._enrich_ip(ip, virustotal=vt_allowed)
             if ip_enrichment:
                 enrichment[f"ip_{ip}"] = ip_enrichment
 
@@ -1660,8 +1730,10 @@ REASONING: one sentence summing up the verdict
     def _wrap_hits(indicator_type: str, rows: Dict[str, Any]) -> Dict[str, Any]:
         return {f"{indicator_type}:{value}": data for value, data in rows.items()}
 
-    async def _enrich_ip(self, ip: str) -> Optional[Dict[str, Any]]:
-        """Enrich IP address with threat intel."""
+    async def _enrich_ip(
+        self, ip: str, virustotal: bool = True
+    ) -> Optional[Dict[str, Any]]:
+        """Enrich IP address with threat intel. ``virustotal`` False skips VirusTotal."""
         result = {}
 
         # Shodan lookup
@@ -1694,9 +1766,11 @@ REASONING: one sentence summing up the verdict
                 record_vendor_error("shodan", "error", detail=str(e))
 
         # VirusTotal IP lookup
-        if self._enrichment_services.get("virustotal", {}).get(
-            "enabled"
-        ) and not vendor_cooling_down("virustotal"):
+        if (
+            virustotal
+            and self._enrichment_services.get("virustotal", {}).get("enabled")
+            and not vendor_cooling_down("virustotal")
+        ):
             try:
                 import httpx
 
