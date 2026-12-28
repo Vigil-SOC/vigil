@@ -173,6 +173,24 @@ workload recalls it through the case's linked entities. Vigil ships no carrier
 for it: until one is bound, a proposed containment stays a proposal for a
 person.
 
+The policy's record also holds unattended carrying (#7573). Where the ceiling
+would carry `contain_workload` for a run no person started, Vigil enforces only
+a policy that has shown at this site what it matches. The policy resolves to
+one Tetragon rule by its native key, `<namespace>/<policy>` before `<policy>`
+(Vigil's own copy first, then a single library rule). No person released a
+`contain_workload` under that policy, on any workload, in the last 7 days. No
+finding resolving to it was judged false by a person within
+`enforce_live_days` (a rollout limit, default 14, 0 to 90, set on Settings →
+Limits & autonomy). Its current version holds a Caught pass that is not stale
+under `caught_max_days`. And it has been live that long: Vigil's copy from its
+current live stage row, a library rule from when the inventory first listed it.
+Otherwise the act waits for a person, and the case says the first thing
+missing, such as `policy block-shell has not earned enforce: no fresh Caught
+pass on v1`. A record that can't be read holds the act. A person's approval is
+never refused by it. A Tetragon rule on Detections → Rules shows how many
+workloads it was enforced on, how many of those a person released, and the
+latest Release with its reason.
+
 ### Carrying `contain_workload`
 
 Any MCP server can carry `contain_workload` once a person binds its tools, with

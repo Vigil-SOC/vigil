@@ -2028,7 +2028,8 @@ def unattended_refusal(
     (#3624). A ceiling that cannot be read grants nothing. Where the act would
     pass, an exception add or outside call naming a declared crown jewel is
     refused, and a dismissal of a crown jewel's finding always is (#5227); so is
-    a containment act a person undid or rejected on that target (#5273).
+    a containment act a person undid or rejected on that target (#5273), and a
+    contain_workload whose policy has not earned enforce (#7573).
     """
     classes = tool_classes([tool])
     own = tool not in classes
@@ -2067,9 +2068,16 @@ def unattended_refusal(
             if jewel := crown_jewel_held(lambda: _act_values(args), stored):
                 return jewel
             # A person's undo or rejection of this act on this target holds it (#5273).
-            from core.response.reversals import reversal_held
+            from core.response.reversals import _kind_of_act, reversal_held
 
-            return reversal_held(tool, _string_values(args), args)
+            if held := reversal_held(tool, _string_values(args), args):
+                return held
+            # A workload's policy enforces unattended only once it has earned it (#7573).
+            if _kind_of_act(tool) == "contain_workload":
+                from core.response.enforce_record import enforce_held
+
+                return enforce_held(tool, _string_values(args), args)
+            return None
     return ceiling_refusal(tool, effect)
 
 

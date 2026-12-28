@@ -169,6 +169,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "get /api/detection-engineering/proposals/{proposal_id}": [["detections.read"]],
   "get /api/detection-engineering/rules/{rule_id}/proposals": [["detections.read"]],
   "get /api/detection-rules/coverage": [["detections.read"]],
+  "get /api/detection-rules/enforcements": [["detections.read"]],
   "get /api/detection-rules/engagements": [["detections.read"]],
   "get /api/detection-rules/engagements/{engagement_id}": [["detections.read"]],
   "get /api/detection-rules/health-inbox": [["detections.read"]],

@@ -784,6 +784,23 @@ def get_rule(rule_id: int):
     return rule
 
 
+@router.get("/enforcements")
+def get_enforcements():
+    """Per Tetragon rule id: how many workloads a ``contain_workload`` under its
+    policy was carried out on, how many of those a person released, and the
+    latest Release (who, when, on which workload, its reason). Read from the
+    approval rows; read-only (#7573)."""
+    from core.response.enforce_record import enforcements
+
+    try:
+        return {"rules": {str(k): v for k, v in enforcements().items()}}
+    except Exception as exc:
+        logger.exception("enforcements not read")
+        raise HTTPException(
+            status_code=503, detail="Could not read the enforcements"
+        ) from exc
+
+
 @router.get("/rules/{rule_id}/stages")
 def get_rule_stages(rule_id: int):
     """A rule's stage rows, newest first: version, from and to stage, actor,

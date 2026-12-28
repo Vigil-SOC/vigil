@@ -396,6 +396,7 @@ class RolloutLimitsBody(BaseModel):
     shadow_days: Optional[StrictInt] = Field(None, ge=1, le=90)
     max_hits_per_day: Optional[StrictInt] = Field(None, ge=1, le=100000)
     caught_max_days: Optional[StrictInt] = Field(None, ge=1, le=3650)
+    enforce_live_days: Optional[StrictInt] = Field(None, ge=0, le=90)
     reason: Optional[str] = Field(None, max_length=500)
 
 
@@ -442,11 +443,13 @@ def put_rollout_limits(
     current_user: User = Depends(get_current_active_user),
 ) -> RolloutLimitsResponse:
     """Change the promotion cap, the days in shadow, the daily hit ceiling or the
-    days a caught attack counts as fresh proof.
+    days a caught attack counts as fresh proof, or the days a Tetragon policy
+    is live before a run no person started may enforce it.
 
     ``ai_autonomy.write``, as raising the ceiling is: these decide how fast a
     rule reaches live. A service account may only tighten (a lower cap, more
-    days in shadow, a lower hit ceiling, fewer days of fresh proof). The change and who made it go on the audit trail.
+    days in shadow, a lower hit ceiling, fewer days of fresh proof, more days
+    live before enforce). The change and who made it go on the audit trail.
     """
     changes = body.model_dump(exclude={"reason"}, exclude_none=True)
     if not changes:

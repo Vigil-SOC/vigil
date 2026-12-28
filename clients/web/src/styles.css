@@ -5874,13 +5874,15 @@
    @container main (max-width: 700px) {
       .lim-row.lim-wf,
       .lim-row.lim-held,
-      .lim-row.lim-tool {
+      .lim-row.lim-tool,
+      .lim-row.lim-rollout {
          grid-template-columns: minmax(0, 1fr);
       }
 
       .lim-row.lim-wf .lim-row-ctl,
       .lim-row.lim-held .lim-row-ctl,
-      .lim-row.lim-tool .lim-row-ctl {
+      .lim-row.lim-tool .lim-row-ctl,
+      .lim-row.lim-rollout .lim-row-ctl {
          grid-column: 1;
          grid-row: 3;
          justify-self: start;
