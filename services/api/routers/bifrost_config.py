@@ -404,6 +404,8 @@ def _resolve_key_value(
     * **Bedrock** has a workload mode (``_is_bedrock_workload``) that holds no
       credential at all, and an API-key mode whose stored key is reused only
       for the region it was entered for.
+    * **Azure** carries its endpoint under ``azure_key_config``; a stored key
+      is reused only for the endpoint it was entered for.
 
     ``provider`` comes from the request path. Keying Ollama on its block
     instead sent an edit that did not retype the URL -- which omits the block
@@ -440,7 +442,17 @@ def _resolve_key_value(
 
     if not _is_masked(body.get("value")) and body.get("value"):
         return
-    moved = isinstance(body.get("azure_key_config"), dict)
+    moved = False
+    if provider == "azure":
+        # The stored key goes only to the endpoint it was typed for. Bifrost
+        # refuses an Azure key without one, so a missing block counts as moved.
+        azure = body.get("azure_key_config")
+        endpoint = azure.get("endpoint") if isinstance(azure, dict) else None
+        moved = _azure_endpoint(endpoint) != _azure_endpoint(
+            _stored_scope(key_id).get("endpoint")
+        )
+    elif isinstance(body.get("azure_key_config"), dict):
+        moved = True
     if provider == "bedrock":
         # The stored key goes only to the region it was typed for. A block
         # dropped from the write counts too: Bifrost would use its default.
@@ -893,14 +905,16 @@ def _persist_key_secret(
                 "Bifrost proxy: key write returned no key_id; secret not mirrored"
             )
             return
-        if provider == "bedrock":
-            # Drop the old region before the new key lands, so a failure
+        if provider in ("bedrock", "azure"):
+            # Drop the old region/endpoint before the new key lands, so a failure
             # between the two refuses reuse instead of sending it elsewhere.
             delete_secret(_scope_ref(ref_id))
         set_secret(_secret_ref(ref_id), value)
         _persist_vertex_scope(ref_id, body)
         if provider == "bedrock":
             _persist_bedrock_region(ref_id, body)
+        elif provider == "azure":
+            _persist_azure_endpoint(ref_id, body)
         if typed_secret and provider:
             statements.bump_type_now(provider)
     except Exception as exc:  # noqa: BLE001 - never fail an accepted write
@@ -951,6 +965,21 @@ def _persist_vertex_scope(key_id: str, body: Optional[Dict[str, Any]]) -> None:
     }
     if scope:
         set_secret(_scope_ref(key_id), json.dumps(scope))
+
+
+def _azure_endpoint(value: Any) -> str:
+    """An Azure endpoint as written or read back, compared without a trailing slash."""
+    if isinstance(value, dict):
+        value = value.get("value")
+    return value.strip().rstrip("/") if isinstance(value, str) else ""
+
+
+def _persist_azure_endpoint(key_id: str, body: Optional[Dict[str, Any]]) -> None:
+    """Keep the endpoint an Azure key was entered for; see ``_resolve_key_value``."""
+    azure = (body or {}).get("azure_key_config")
+    endpoint = _azure_endpoint(azure.get("endpoint") if isinstance(azure, dict) else None)
+    if endpoint:
+        set_secret(_scope_ref(key_id), json.dumps({"endpoint": endpoint}))
 
 
 def _persist_bedrock_region(key_id: str, body: Optional[Dict[str, Any]]) -> None:
