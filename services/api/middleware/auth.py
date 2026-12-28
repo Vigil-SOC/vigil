@@ -10,7 +10,6 @@ re-exported here for existing importers.
 from fastapi import Depends, HTTPException, status
 
 from core.auth.current_user import get_current_user  # noqa: F401  (re-export)
-from core.auth.permissions import deny_unless
 from core.storage.models import User
 
 
@@ -32,16 +31,3 @@ async def get_current_active_user(
         )
     return current_user
 
-
-def _require_permission(current_user: User, permission: str) -> None:
-    """Raise 403 unless the user holds ``permission``.
-
-    A plain call, not a decorator: the callers are sync route handlers, so a
-    decorator that awaits the endpoint would not work for them.
-    """
-    deny_unless(current_user.user_id, permission)
-
-
-def require_integrations_admin(current_user: User) -> None:
-    """Raise 403 unless the user may change integrations or MCP servers."""
-    _require_permission(current_user, "integrations.write")
