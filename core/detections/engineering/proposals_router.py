@@ -296,6 +296,21 @@ def shadow_proposal(
         )
 
 
+@router.post("/proposals/{proposal_id}/accept-unproven", dependencies=_WRITE)
+def accept_unproven_proposal(
+    proposal_id: str,
+    body: ReasonRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """A person accepts its Falco or Tetragon copy in shadow unproven by emulation,
+    with a reason; the rollout sweep may then move it live. Never moves it itself."""
+    with _answers():
+        return _shown(
+            current_user,
+            proposals.accept_unproven(proposal_id, current_user.username, body.reason),
+        )
+
+
 @router.post("/proposals/{proposal_id}/reject", dependencies=_WRITE)
 def reject_proposal(
     proposal_id: str,

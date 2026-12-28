@@ -20,6 +20,7 @@ from core.ingestion.triage_signal import CHANNEL as TRIAGE_SIGNAL_CHANNEL
 from core.integrations import entity_facts
 from core.integrations._base.config import resolve
 from core.integrations.entity_facts import FactRead as EntityFactRead
+from core.integrations.http_push.fields import RULE_KEY as SENSOR_RULE
 from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
 from core.llm.gateway.gateway import LLMJobTimeout
@@ -28,7 +29,7 @@ from core.llm.security import alert_text, redact_credentials
 from core.redis_client import open_async_redis, redact_logged_text
 from core.response.config import applied_values
 from core.storage.intake_queue import finding_has_intake_row
-from core.storage.service import DAEMON_ENRICHMENT_KEYS
+from core.storage.service import DAEMON_ENRICHMENT_KEYS, SHADOW_SKIP
 from core.time import utcnow
 from services.daemon.probes import ACTIONS as TRIAGE_ACTIONS
 from services.daemon.probes import PROBE_DATA_SOURCE
@@ -507,6 +508,7 @@ class FindingProcessor:
             "store_dropped": 0,
             "skipped_excluded": 0,
             "skipped_storm": 0,
+            "skipped_shadow": 0,
             "vt_ip_skipped": 0,
         }
 
@@ -886,6 +888,23 @@ class FindingProcessor:
         # A backfill retry of a failed triage (the stored row carries the error).
         retry = bool((finding.get("ai_enrichment") or {}).get("ai_triage_error"))
 
+        # A finding of a Falco or Tetragon copy in shadow is kept stored and
+        # counted by the rollout sweep, never triaged nor sent to cases (#7568).
+        # Only a finding naming its sensor rule pays for the read.
+        context = finding.get("entity_context")
+        if isinstance(context, dict) and context.get(SENSOR_RULE):
+            shadow = await asyncio.to_thread(self._shadow_copy, finding)
+            if shadow:
+                finding["ai_triage_skipped"] = shadow
+                finding["ai_triage_skipped_at"] = utcnow().isoformat()
+                finding.pop("ai_triage_error", None)
+                finding.pop("triage_retry", None)
+                self.stats["skipped_shadow"] += 1
+                logger.info("Skipping triage of %s: %s", finding_id, shadow)
+                if self._data_service:
+                    await self._update_finding(finding)
+                return
+
         auto_triage, auto_enrich = self.auto_triage, self.auto_enrich
         # A storm member is left for its storm case's run, not triaged (#5778).
         storm = auto_triage and await asyncio.to_thread(self._storm_skip, finding)
@@ -965,6 +984,29 @@ class FindingProcessor:
         except Exception as e:
             logger.error(f"Response evaluation failed for {finding_id}: {e}")
             self.stats["errors"] += 1
+
+    def _shadow_copy(self, finding: Dict[str, Any]) -> Optional[str]:
+        """Why triage skips this finding, or None: it resolves to an overlay Falco
+        or Tetragon copy whose current stage is shadow. A live copy, a library
+        rule, an unresolved finding or a failed read is handled as usual."""
+        try:
+            from core.detections.inventory import catalog, stages
+            from core.detections.inventory.readers import OVERLAY_SOURCE
+
+            rule = catalog.rule_for_finding(finding)
+            if not rule.get("resolved") or rule.get("source") != OVERLAY_SOURCE:
+                return None
+            if stages.stage_of(rule["rule_id"]) != "shadow":
+                return None
+        except Exception as e:  # noqa: BLE001 - triage as usual
+            logger.warning(
+                "Shadow check failed for %s: %s", finding.get("finding_id"), e
+            )
+            return None
+        return (
+            f"{SHADOW_SKIP}: rule {rule['name']!r} (rule {rule['rule_id']} "
+            f"v{rule['version']}) is in shadow, counted but not triaged"
+        )
 
     def _storm_skip(self, finding: Dict[str, Any]) -> bool:
         """Whether triage skips this finding as a storm member: AutoOps on, a

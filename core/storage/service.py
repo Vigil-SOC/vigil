@@ -261,9 +261,14 @@ DAEMON_ENRICHMENT_KEYS = (
     "recommended_action",
     "triage_reasoning",
     "triage_retry",  # {"attempts", "next_at"}: backoff after a failed triage
-    "ai_triage_skipped",  # "storm": a storm member left for its storm case
+    # "storm": a storm member left for its storm case; "shadow: ...": a finding of
+    # a Falco or Tetragon copy in shadow, kept and counted, never triaged (#7568).
+    "ai_triage_skipped",
     "ai_triage_skipped_at",
 )
+
+
+SHADOW_SKIP = "shadow"  # an ai_triage_skipped reason's prefix: "shadow: <why>"
 
 
 def keep_first_verdict(current: Any, stamp: Any) -> Any:

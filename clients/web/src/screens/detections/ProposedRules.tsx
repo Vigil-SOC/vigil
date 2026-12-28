@@ -14,7 +14,7 @@ import {
   type RuleDetail,
 } from '../../services/api'
 import { Empty, Failure } from '../shared/x1'
-import { RUNTIME_LANGS, unprovenNote, who, type Stage, type StageFields } from './ruleStage'
+import { RUNTIME_LANGS, sensorNote, unprovenNote, who, type Stage, type StageFields } from './ruleStage'
 import { caseLabel } from '../../shared/caseLabel'
 import HuntRef from './HuntRef'
 import { foundByWord } from './proposalLinks'
@@ -249,7 +249,7 @@ function copyName(r: RuleDetail, all: RuleDetail[]): string {
   return all.filter((o) => copyLang(o) === copyLang(r)).length > 1 ? `${copyLang(r)} ${r.rule_id}` : copyLang(r)
 }
 
-type Decision = 'switch-off' | 'revert' | 'dismiss'
+type Decision = 'switch-off' | 'revert' | 'dismiss' | 'accept'
 
 const REFUSED = 'Your role can’t read proposed rules.'
 const REFUSED_RULES = 'your role can’t read detection rules.'
@@ -272,7 +272,8 @@ function decisionLine(main: RuleDetail | null, row: Listed | null, may: Record<D
   if (main.stage === 'off') return 'Switched off: it no longer runs, and a new version of it waits in shadow until a person releases it.'
   if (main.stage !== 'shadow') return 'Saved, with no rollout stage yet.'
   if (RUNTIME_LANGS.has(main.source)) {
-    return `In shadow its sensor runs it in observe mode once the pull request to your rule repo is merged; Vigil never runs it, and it waits for its sensor’s findings.${may['switch-off'] ? ' Switch it off to withdraw its pull request.' : ''}`
+    const note = (row && sensorNote(row)) ?? 'In shadow its sensor runs it in observe mode once the pull request to your rule repo is merged; Vigil counts the findings that name it and keeps them out of triage and cases.'
+    return `${note}${may['switch-off'] ? ' Switch it off to withdraw its pull request.' : ''}`
   }
   const stop = may['switch-off'] ? ' Switch it off to stop it.' : ' A person who can edit detections can switch it off.'
   if (row?.held) return `Held in shadow: it runs but alerts nobody, and stays there until a person releases it on the Rules tab.${stop}`
@@ -291,8 +292,10 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
     dismiss: can('post /api/detection-engineering/proposals/{proposal_id}/reject'),
     'switch-off': can('post /api/detection-rules/rules/{rule_id}/switch-off'),
     revert: can('post /api/detection-rules/rules/{rule_id}/revert'),
+    accept: can('post /api/detection-engineering/proposals/{proposal_id}/accept-unproven'),
   }
   const [proposal, setProposal] = useState<Proposal | null>(null)
+  const [accepting, setAccepting] = useState(false)
   const [rules, setRules] = useState<(RuleDetail | null)[]>([])
   const [error, setError] = useState<string | null>(null)
   const [copy, setCopy] = useState<string | null>(null)
@@ -338,7 +341,9 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
   const bare = proposal.run_id
     ? ended ? `The run ${ended} without saving a rule for this gap` : 'The run has not saved a rule for this gap yet'
     : 'No rule until a run drafts one'
-  const changed = () => { setAsking(false); load(); onChanged() }
+  const changed = () => { setAsking(false); setAccepting(false); load(); onChanged() }
+  // A Falco or Tetragon copy in shadow no emulation has caught: a person may accept it unproven.
+  const acceptable = may.accept && proposal.state === 'shadow' && !!main && RUNTIME_LANGS.has(main.source) && !!row?.sensor && !!row.unproven
 
   return (
     <div className="de-prop-detail">
@@ -358,18 +363,24 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
               ].filter(Boolean).join(' · ')}
             </p>
           </div>
-          {((decision && !asking) || proposal.technique) && (
+          {((decision && !asking) || proposal.technique || (acceptable && !accepting)) && (
             <div className="de-prop-acts">
               {proposal.technique && (
                 <Emulate key={proposal.proposal_id} className="btn ghost" goal={`Test the gap of proposal ${proposal.proposal_id} on ${proposal.technique}${main ? `, answered by rule ${main.rule_id} "${main.title}" version ${main.version}` : ', which has no rule yet'}: emulate ${proposal.technique} on a listed host and read whether ${main ? 'that version' : 'any rule'} caught it.`} />
               )}
+              {acceptable && !accepting && (
+                <button type="button" className="btn" onClick={() => { setAccepting(true); setAsking(false) }}>{ASK.accept.button}</button>
+              )}
               {decision && !asking && (
-                <button type="button" className="btn" onClick={() => setAsking(true)}>{ASK[decision].button}</button>
+                <button type="button" className="btn" onClick={() => { setAsking(true); setAccepting(false) }}>{ASK[decision].button}</button>
               )}
             </div>
           )}
         </div>
         {(proposal.rule_ids.length > 0 || ended) && <p className="de-card-sub">{decisionLine(main, row, may, ended)}</p>}
+        {acceptable && accepting && (
+          <Decide action="accept" act={(reason) => detectionEngineeringApi.acceptUnproven(proposal.proposal_id, reason)} onDone={(done) => (done ? changed() : setAccepting(false))} />
+        )}
         {due === 'dismiss' && asking && (
           <Decide action={due} act={(reason) => detectionEngineeringApi.reject(proposal.proposal_id, reason)} onDone={(done) => (done ? onDismissed() : setAsking(false))} />
         )}
@@ -655,6 +666,14 @@ const ASK: Record<Decision, { button: string; note: string; ask: string; failed:
     ask: 'Why move it back to shadow (required)',
     failed: 'Could not revert it.',
     refused: 'Your role can no longer revert rules.',
+    tone: 'primary',
+  },
+  accept: {
+    button: 'Accept unproven',
+    note: 'It may go live without emulation catching it, once its shadow days pass with no day over the hit limit. Your reason stays on its record, and the heat map still counts it unproven.',
+    ask: 'Why it may go live unproven (required)',
+    failed: 'Could not accept it.',
+    refused: 'Your role can no longer accept rules unproven.',
     tone: 'primary',
   },
   dismiss: {

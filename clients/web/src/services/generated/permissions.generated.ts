@@ -441,6 +441,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/deployment-survey": [["platform.write"]],
   "post /api/detection-engineering/proposals": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/from-rule": [["detections.read"], ["detections.write"]],
+  "post /api/detection-engineering/proposals/{proposal_id}/accept-unproven": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/{proposal_id}/convert": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/{proposal_id}/edit": [["detections.read"], ["detections.write"]],
   "post /api/detection-engineering/proposals/{proposal_id}/lint": [["detections.read"], ["detections.write"]],

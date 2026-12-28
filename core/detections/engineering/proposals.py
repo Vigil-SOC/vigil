@@ -1023,6 +1023,55 @@ def convert(
         return _view(session, proposal)
 
 
+def accept_unproven(proposal_id: str, actor: str, reason: str) -> Dict[str, Any]:
+    """A person accepts a shadow proposal's runtime copies unproven by emulation, with
+    a written reason: ``accepted_unproven`` on a proposal event, naming each copy's
+    version, which the rollout sweep then treats as a Caught pass. It moves nothing
+    itself: the sweep still waits out the shadow days and the hit ceiling, and the
+    heat map still counts the rule unproven."""
+    from core.detections.inventory import catalog, rollout
+
+    if not reason.strip():
+        raise Refused("Say why it may go live unproven: it stays on the record.")
+    with unit_of_work() as session:
+        proposal = _locked(session, proposal_id)
+        if proposal.state is not ProposalState.SHADOW:
+            raise Refused("Only a proposal in shadow has a runtime copy to accept.")
+        rule_ids = _links(proposal, (e.evidence for e in _events(session, proposal)))[
+            "rule_ids"
+        ]
+        copies = {c.rule_id: c for c in rollout._copies()} if rule_ids else {}
+        targets = [
+            {"target": c.language, "rule_id": c.rule_id, "version": c.version}
+            for rid in rule_ids
+            if (c := copies.get(rid)) is not None
+            and c.language in rollout.RUNTIME
+            and c.stage == "shadow"
+            and not rollout.shown_to_fire(c.checks, c.language)
+        ]
+        if not targets:
+            raise Refused(
+                "It has no Falco or Tetragon copy in shadow left unproven to accept."
+            )
+        _note(
+            proposal,
+            actor,
+            PERSON,
+            {
+                "step": rollout.ACCEPT_STEP,
+                "accepted_unproven": {
+                    "by": actor,
+                    "reason": reason.strip(),
+                    "targets": targets,
+                },
+            },
+            reason=reason.strip(),
+        )
+        view = _view(session, proposal)
+    catalog.listing_stale()  # no mark of the rule listing shows a proposal event
+    return view
+
+
 REJECTED = "detections.proposal_rejected"
 
 

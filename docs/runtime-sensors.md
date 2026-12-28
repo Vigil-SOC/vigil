@@ -225,6 +225,43 @@ cluster-wide `TracingPolicy` resolves by its name. Each path must resolve on
 every post the source takes, so give a source one event kind (a mapped path
 that does not resolve drops the post as `unmapped`).
 
+## Vigil's copies: shadow and live
+
+A Falco rule or Tetragon policy Vigil drafts (a proposal's runtime copy) goes
+through the same rollout as a SIEM copy, read from its sensor's findings
+instead of from searches Vigil runs. Vigil never runs it; the sensor runs it
+once the pull request to your rule repo is merged.
+
+- **Shadow.** The sensor runs the copy in observe mode. A finding that resolves
+  to the copy is stored but not triaged, and it is never sent to the
+  orchestrator or to a case. Triage lists it as *Not triaged: in shadow*, with
+  the rule's name. Each rollout sweep counts these findings per UTC day.
+  Detections → Rules and Proposed show the count, for example
+  *In shadow · 3 days · 12 findings*.
+- **Promotion.** The copy goes live when all of these hold:
+  - the shadow days in the rollout limits have passed;
+  - no day went over the daily hit limit;
+  - lint passed;
+  - it is proven by emulation (a Caught pass), or a person accepted it unproven.
+
+  Runs and Sees don't apply, because Vigil does not run the copy. Under Assist,
+  the move asks a person for approval, as every promotion does.
+- **Not proven.** Until emulation catches it, the proposal and the rule say
+  *not proven* and give the reason: no emulator is bound, no host is listed for
+  emulation, the last emulated step missed it, or no emulated step on its
+  technique has caught it yet. On the proposal, **Accept unproven** records a
+  person's written reason on the proposal's record (`accepted_unproven`, for
+  that version). The sweep then treats the acceptance like a Caught pass. The
+  coverage map still counts the rule unproven.
+- **Live.** Its findings are triaged and reach cases like any other alert.
+- **Demotion.** A live copy goes back to shadow on a day over the hit limit,
+  or when at least half of the findings that resolved to its version since it
+  went live (and at least ten) are judged not real.
+
+No person action moves a copy to live directly. A finding of a library rule,
+or of a copy that is already live, is triaged as before. If the shadow check
+cannot read the inventory, the finding is triaged as usual.
+
 ## Other sensors
 
 Any sensor that posts one JSON object per alert, or a list of them, fits the

@@ -4,7 +4,7 @@ import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import { utcDayClock } from '../../shared/utc'
 import { detectionRulesApi, type RuleStages as Stages } from '../../services/api'
-import { SENSOR_WAITS, STAGE_NAME, sampledText, stageLine, unprovenNote, waitingNote, who, type StageFields } from './ruleStage'
+import { STAGE_NAME, sampledText, sensorNote, stageLine, unprovenNote, waitingNote, who, type StageFields } from './ruleStage'
 import DeployAgain from './DeployAgain'
 import RuleProposals from './RuleProposals'
 
@@ -41,6 +41,8 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
   const line = stageLine(row)
   const waiting = waitingNote(row, mayDeploy && may.revert)
   const unproven = line?.held ? null : unprovenNote(row)
+  // A Falco or Tetragon copy: what its sensor's findings show, in shadow or live.
+  const sensor = line?.held ? null : sensorNote(row)
   // The move that switched it off: an older release of an off rule wrote another off row.
   const offMove = row.stage === 'off' ? data?.stages.find((r) => r.to_stage === 'off' && r.from_stage !== 'off') : undefined
   const moves: Action[] = !line ? [] : line.live ? ['revert', 'switch-off'] : row.stage === 'off' ? ['switch-on'] : line.held ? ['release'] : []
@@ -86,6 +88,8 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
       <p className="de-x-none">
         {waiting
           ? waiting.panel
+          : sensor
+          ? `${sensor}${line?.live && may.revert ? ' Revert takes it out of production and holds it in shadow until a person releases it.' : ''}`
           : line?.live
           ? may.revert && may['switch-off']
             ? 'Revert takes it out of production: analysts stop getting its alerts, and Vigil keeps running it in shadow until a person releases it. Switch off stops it running at all until a person switches it back on.'
@@ -95,7 +99,7 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
             : line?.held
             ? 'Held in shadow: it runs but alerts nobody, and stays there until a person releases it.'
             : unproven
-              ? row.unproven === SENSOR_WAITS ? unproven : `In shadow it runs but alerts nobody. ${unproven}`
+              ? `In shadow it runs but alerts nobody. ${unproven}`
               : 'In shadow it runs but alerts nobody. Vigil moves it live after 7 quiet days with its data arriving, once it has been shown to catch the attack it was written for.'}
       </p>
       <RuleProposals ruleId={ruleId} />

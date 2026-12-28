@@ -34,6 +34,17 @@ export interface StageFields {
   sampled?: SampledCount | null
   /** Named Splunk instance for an overlay Splunk copy; absent/null for base copies. */
   instance?: string | null
+  /** A Falco or Tetragon copy in shadow or live: its sensor's findings counted since its stage began. */
+  sensor?: SensorCounts | null
+}
+
+export interface SensorCounts {
+  /** Findings that resolve to its version since its stage began, as the last rollout sweep counted them. */
+  findings: number
+  /** The most on any one day: over the hit limit, a shadow copy waits and a live one goes back to shadow. */
+  busiest: number
+  /** A person accepted this version unproven by emulation, on its proposal. */
+  accepted: { by: string | null; reason: string | null; at: string } | null
 }
 
 export interface WaitingNote {
@@ -147,8 +158,8 @@ export interface StageLine {
  * week: not a Revert of the rule. */
 export const NEW_VERSION = 'new version'
 
-/** A runtime copy's ``unproven`` (rollout.SENSOR_WAITS): its sensor runs it, never Vigil. */
-export const SENSOR_WAITS = "waits for its sensor's findings"
+/** A runtime copy's ``unproven`` starts so (rollout.NOT_PROVEN), then says why. */
+const NOT_PROVEN = 'not proven: '
 export const RUNTIME_LANGS = new Set(['falco', 'tetragon'])
 
 /** How long Vigil's own move back to shadow stays amber on the rule's line. */
@@ -168,6 +179,7 @@ export const IMPORT_HELD = new Set<string>(['pending', 'flagged', 'failed'])
 export const who = (actor: string) => (actor === 'system' ? 'Vigil' : actor)
 export const dayMonth = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 const days = (d: number) => `${d.toLocaleString()} ${d === 1 ? 'day' : 'days'}`
+const findings = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'finding' : 'findings'}`
 
 /** A Vigil rule's stage, as the grey line under its name says it; null for a rule with no stage. */
 export function stageLine(r: StageFields): StageLine | null {
@@ -187,24 +199,47 @@ export function stageLine(r: StageFields): StageLine | null {
     if (r.held) return { ...base, text: `In shadow, held by ${r.held_by ? who(r.held_by) : 'a person'}${since ? ` since ${dayMonth(since)}` : ''}` }
     const d = r.days_in_shadow
     const text = d == null ? 'In shadow' : d === 0 ? 'In shadow · since today' : `In shadow · ${days(d)}`
-    if (r.unproven === SENSOR_WAITS) return { ...base, title: unprovenNote(r) ?? '', text: `${text} · waits for its sensor’s findings` }
+    if (r.sensor) {
+      const counted = `${text} · ${findings(r.sensor.findings)}`
+      // Amber: it needs emulation to catch it, or a person to accept it, before it can go live.
+      if (r.unproven) return { ...base, amber: true, title: sensorNote(r) ?? '', text: `${counted} · not proven` }
+      return { ...base, title: sensorNote(r) ?? '', text: r.sensor.accepted ? `${counted} · accepted unproven` : counted }
+    }
     // Amber: it needs someone to prove it before it can go live.
     if (r.unproven) return { ...base, amber: true, title: unprovenNote(r) ?? '', text: `${text} · not shown to fire` }
     return { ...base, text }
   }
-  if (r.stage === 'live') return { ...base, text: since ? `Live since ${dayMonth(since)}` : 'Live' }
+  if (r.stage === 'live') {
+    const text = since ? `Live since ${dayMonth(since)}` : 'Live'
+    return r.sensor ? { ...base, title: sensorNote(r) ?? '', text: `${text} · ${findings(r.sensor.findings)}` } : { ...base, text }
+  }
   return { ...base, text: since ? `Off since ${dayMonth(since)}` : 'Switched off' }
 }
 
 /** Why a shadow copy is not promoted, as the History panel says it; null once it is shown to fire. */
 export function unprovenNote(r: StageFields): string | null {
   if (r.stage !== 'shadow' || !r.unproven) return null
-  if (r.unproven === SENSOR_WAITS) {
-    return 'Its sensor runs it in observe mode once the pull request to your rule repo is merged; Vigil never runs it. ' +
-      'It waits for its sensor’s findings: until they name their rule it is not proven, counted or promoted. Switching it off withdraws its pull request.'
-  }
+  if (r.sensor) return sensorNote(r)
   return `It stays ${r.unproven}: a quiet week alone does not show it can match the attack it was written for. ` +
     (/saved/.test(r.unproven)
       ? 'Save it again with the attack events named by their SIEM ids; Vigil runs it on them, and once it returns one it moves live after 7 quiet days.'
       : 'Once one of its shadow runs hits, Vigil moves it live after 7 quiet days.')
+}
+
+/** Where a Falco or Tetragon copy stands on its sensor's findings, as the Rollout panel and its
+ * proposal say it; null for any other rule. */
+export function sensorNote(r: StageFields): string | null {
+  const c = r.sensor
+  if (!c || (r.stage !== 'shadow' && r.stage !== 'live')) return null
+  const counted = `${findings(c.findings)} since it went ${r.stage}${c.findings ? `, at most ${c.busiest.toLocaleString()} in a day` : ''}`
+  if (r.stage === 'live') {
+    return `Live: its sensor's findings reach triage and cases (${counted}). A day over the hit limit, or half its findings judged not real, moves it back to shadow.`
+  }
+  const proof = r.unproven?.startsWith(NOT_PROVEN)
+    ? `Not proven: ${r.unproven.slice(NOT_PROVEN.length)}. It moves live once emulation catches it, or once a person accepts it unproven on its proposal.`
+    : c.accepted
+      ? `Accepted unproven by ${c.accepted.by ? who(c.accepted.by) : 'a person'}${c.accepted.reason ? `: ${c.accepted.reason}` : ''}. It is still not proven by emulation.`
+      : 'Proven: emulation caught it.'
+  return `In shadow its sensor runs it in observe mode; Vigil counts the findings that name it and keeps them out of triage and cases (${counted}). ${proof} ` +
+    'It goes live after its shadow days with no day over the hit limit and a lint pass.'
 }
