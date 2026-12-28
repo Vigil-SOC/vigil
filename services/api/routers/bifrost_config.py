@@ -977,7 +977,9 @@ def _azure_endpoint(value: Any) -> str:
 def _persist_azure_endpoint(key_id: str, body: Optional[Dict[str, Any]]) -> None:
     """Keep the endpoint an Azure key was entered for; see ``_resolve_key_value``."""
     azure = (body or {}).get("azure_key_config")
-    endpoint = _azure_endpoint(azure.get("endpoint") if isinstance(azure, dict) else None)
+    endpoint = _azure_endpoint(
+        azure.get("endpoint") if isinstance(azure, dict) else None
+    )
     if endpoint:
         set_secret(_scope_ref(key_id), json.dumps({"endpoint": endpoint}))
 
