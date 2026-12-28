@@ -23,7 +23,17 @@ from core.cases.case_state import (
 from core.storage.database_data_service import get_database_data_service
 from core.storage.unit_of_work import unit_of_work
 from core.workflows import catalog
+<<<<<<< HEAD
+=======
+from core.workflows.run_resume import run_kind_of
+from core.workflows.run_status import RUN_CASE_STATE, STOPPED_RUN_STATUSES
+>>>>>>> 66c5eb1d0 (Avoid rebuilding agents and scanning skills when reading custom-agent runs (#7530))
 from core.workflows.workflow_run_service import WorkflowRunService
+from core.workflows.workflows_service import (
+    AGENT_RUN_PREFIX,
+    AGENT_TRY_PREFIX,
+    is_hunt_like,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -221,16 +231,27 @@ def _kind(hunt: bool, view: dict) -> str:
     )
 
 
-def _workflow_name(workflows: Any, workflow_id: Any) -> str:
-    definition = workflows.get_workflow(str(workflow_id)) if workflow_id else None
-    return _line(definition.name if definition else workflow_id, 80)
+async def _workflow_name(workflows: Any, ref: dict, row: dict) -> str:
+    stored = _line(row.get("workflow_name"), 80) or _line(ref.get("workflow_name"), 80)
+    if stored:
+        return stored
+    wid = str(ref.get("workflow_id") or row.get("workflow_id") or "")
+    if (
+        wid
+        and workflows is not None
+        and not wid.startswith((AGENT_RUN_PREFIX, AGENT_TRY_PREFIX))
+    ):
+        definition = await asyncio.to_thread(workflows.get_workflow, wid)
+        if definition is not None:
+            return _line(definition.name, 80)
+    return _line(wid, 80)
 
 
-def _header(label: str, ref: dict, read: dict, workflows: Any) -> str:
+def _header(label: str, ref: dict, read: dict) -> str:
     """One run's heading: workflow, start, state, and outcome when it has one."""
     view, row = read["view"] or {}, read["row"]
     parts = [
-        _workflow_name(workflows, ref.get("workflow_id")),
+        read["workflow_name"],
         f"started {_line(ref.get('created_at') or row.get('started_at') or 'unknown', 40)}",
         _status(row, view, ref),
     ]
@@ -257,15 +278,40 @@ def _rows(read: dict, shown: int) -> List[str]:
 async def _read(ref: dict, workflows: Any) -> dict:
     """One run's projection and row; a failed read is that run's alone."""
     try:
+<<<<<<< HEAD
         hunt = catalog.is_hunt(workflows, ref.get("workflow_id"))
+=======
+>>>>>>> 66c5eb1d0 (Avoid rebuilding agents and scanning skills when reading custom-agent runs (#7530))
         view, row = await asyncio.gather(
             read_projection(ref["run_id"]),
             asyncio.to_thread(WorkflowRunService().get_run, ref["run_id"]),
         )
-        return {"hunt": hunt, "view": view, "row": row or {}}
+        row_data = row or {}
+        run_kind = view.get("run_kind") if isinstance(view, dict) else None
+        if not run_kind and workflows is not None:
+            try:
+                run_kind = await asyncio.to_thread(run_kind_of, ref["run_id"])
+            except Exception as exc:  # noqa: BLE001 — fall through to catalog.is_hunt
+                logger.warning("could not read run_kind for %s: %s", ref["run_id"], exc)
+        if run_kind:
+            hunt = is_hunt_like(run_kind)
+        elif workflows is not None:
+            wid = ref.get("workflow_id") or row_data.get("workflow_id")
+            hunt = await asyncio.to_thread(catalog.is_hunt, workflows, wid)
+        else:
+            hunt = False
+        name = await _workflow_name(workflows, ref, row_data)
+        return {"hunt": hunt, "view": view, "row": row_data, "workflow_name": name}
     except Exception as exc:  # noqa: BLE001 — one run's record, not the brief
         logger.warning("could not read run %s for the brief: %s", ref["run_id"], exc)
-        return {"hunt": False, "view": None, "row": {}}
+        return {
+            "hunt": False,
+            "view": None,
+            "row": {},
+            "workflow_name": _line(
+                ref.get("workflow_name") or ref.get("workflow_id"), 80
+            ),
+        }
 
 
 def _next(case: dict) -> List[str]:
@@ -360,11 +406,11 @@ async def case_brief(case_id: str, workflows: Any, run_content: bool = True) -> 
                     )
                     # The basis rides with the label, so a weak report reads as one.
                     label = f"The case's run ({basis})"
-                    lines.append(_header(label, ref, read, workflows))
+                    lines.append(_header(label, ref, read))
                     lines += _rows(read, run_rows)
                 else:
                     # The primary keeps the most rows; the others share half its count.
-                    lines.append(_header("Other run", ref, read, workflows))
+                    lines.append(_header("Other run", ref, read))
                     lines += _rows(read, run_rows // 2)
             if len(ordered) > others + 1:
                 lines.append(f"({len(ordered) - others - 1} older runs not shown)")

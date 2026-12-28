@@ -30,6 +30,8 @@ from core.workflows.playbook_resolver import disabled_phase_agents
 from core.workflows.routing import always_on_reason, can_disable, triggers_for
 from core.workflows.run_rating import RATED_STATUS
 from core.workflows.workflows_service import (
+    AGENT_RUN_PREFIX,
+    AGENT_TRY_PREFIX,
     ROOT_CAUSE_RUN_KIND,
     WorkflowsService,
     is_hunt_like,
@@ -48,7 +50,10 @@ def is_hunt(workflows: WorkflowsService, workflow_id: Optional[str]) -> bool:
     """
     if not workflow_id:
         return False
-    definition = workflows.get_workflow(str(workflow_id))
+    wid = str(workflow_id)
+    if wid.startswith((AGENT_RUN_PREFIX, AGENT_TRY_PREFIX)):
+        return False
+    definition = workflows.get_workflow(wid)
     return definition is not None and is_hunt_like(definition.run_kind)
 
 
