@@ -540,12 +540,204 @@ def lint_wazuh(text: str) -> dict[str, Any]:
     return _report(findings, warnings, title=wazuh_xml.description(rule))
 
 
+_FALCO_REQUIRED = ("desc", "condition", "output", "priority")
+# Real falcosecurity/rules uses INFO as well as INFORMATIONAL.
+_FALCO_PRIORITIES = frozenset(
+    {
+        "EMERGENCY",
+        "ALERT",
+        "CRITICAL",
+        "ERROR",
+        "WARNING",
+        "NOTICE",
+        "INFORMATIONAL",
+        "INFO",
+        "DEBUG",
+    }
+)
+_TETRAGON_HOOKS = ("kprobes", "tracepoints", "uprobes", "lsmhooks")
+
+
+def _non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _structural_report(
+    findings: list[dict[str, str]], guidance: str, **extra: Any
+) -> dict[str, Any]:
+    """Same shape as ``_report`` for structural (non-environment-literal) checks."""
+    return {
+        "passed": not findings,
+        **extra,
+        "findings": findings,
+        "rewrite_guidance": guidance if findings else None,
+        "warnings": [],
+        "warning_guidance": None,
+    }
+
+
+def lint_falco(item: Any) -> dict[str, Any]:
+    """Check one parsed Falco rule item's required fields and priority."""
+    findings: list[dict[str, str]] = []
+    if not isinstance(item, dict):
+        findings.append(_finding("structure", "rule must be a YAML mapping", "rule"))
+        title = None
+    else:
+        for key in _FALCO_REQUIRED:
+            if not _non_empty_str(item.get(key)):
+                findings.append(_finding("missing_field", key, key))
+        prio = item.get("priority")
+        if _non_empty_str(prio) and prio.strip().upper() not in _FALCO_PRIORITIES:
+            findings.append(_finding("invalid_priority", prio.strip(), "priority"))
+        raw_title = item.get("rule")
+        title = raw_title if isinstance(raw_title, str) else None
+    guidance = (
+        "Fix the Falco rule structure: each rule item must be a YAML mapping with "
+        "non-empty string fields desc, condition, output, and priority, where priority "
+        f"is one of {', '.join(sorted(_FALCO_PRIORITIES))}."
+    )
+    return _structural_report(findings, guidance, title=title)
+
+
+def lint_tetragon(doc: Any) -> dict[str, Any]:
+    """Check one parsed Tetragon TracingPolicy* document's structure and hooks."""
+    findings: list[dict[str, str]] = []
+    title: Optional[str] = None
+    if not isinstance(doc, dict):
+        findings.append(
+            _finding("structure", "policy must be a YAML mapping", "policy")
+        )
+    else:
+        meta = doc.get("metadata")
+        if isinstance(meta, dict) and isinstance(meta.get("name"), str):
+            title = meta["name"]
+        api_version = doc.get("apiVersion")
+        group, sep, version = (
+            api_version.strip().partition("/")
+            if _non_empty_str(api_version)
+            else ("", "", "")
+        )
+        if not (group == "cilium.io" and sep == "/" and bool(version.strip())):
+            findings.append(
+                _finding(
+                    "invalid_api_version",
+                    str(api_version or "missing"),
+                    "apiVersion",
+                )
+            )
+        kind = doc.get("kind")
+        if not (_non_empty_str(kind) and kind.strip().startswith("TracingPolicy")):
+            findings.append(_finding("invalid_kind", str(kind or "missing"), "kind"))
+        spec = doc.get("spec")
+        if not isinstance(spec, dict):
+            findings.append(_finding("missing_spec", "spec must be a mapping", "spec"))
+        else:
+            has_hooks = False
+            for hook_type in _TETRAGON_HOOKS:
+                entries = spec.get(hook_type)
+                if entries is None:
+                    continue
+                if not isinstance(entries, list):
+                    findings.append(
+                        _finding(
+                            "invalid_hooks",
+                            f"{hook_type} must be a list",
+                            f"spec.{hook_type}",
+                        )
+                    )
+                    continue
+                if not entries:
+                    continue
+                has_hooks = True
+                for idx, entry in enumerate(entries):
+                    prefix = f"spec.{hook_type}[{idx}]"
+                    if not isinstance(entry, dict):
+                        findings.append(
+                            _finding(
+                                "invalid_hook",
+                                f"{prefix} must be a mapping",
+                                prefix,
+                            )
+                        )
+                        continue
+                    if hook_type == "kprobes":
+                        if not _non_empty_str(entry.get("call")):
+                            findings.append(
+                                _finding(
+                                    "missing_field",
+                                    f"{prefix}.call",
+                                    f"{prefix}.call",
+                                )
+                            )
+                    elif hook_type == "tracepoints":
+                        for field in ("subsystem", "event"):
+                            if not _non_empty_str(entry.get(field)):
+                                findings.append(
+                                    _finding(
+                                        "missing_field",
+                                        f"{prefix}.{field}",
+                                        f"{prefix}.{field}",
+                                    )
+                                )
+                    elif hook_type == "lsmhooks":
+                        if not _non_empty_str(entry.get("hook")):
+                            findings.append(
+                                _finding(
+                                    "missing_field",
+                                    f"{prefix}.hook",
+                                    f"{prefix}.hook",
+                                )
+                            )
+                    elif hook_type == "uprobes":
+                        if not _non_empty_str(entry.get("path")):
+                            findings.append(
+                                _finding(
+                                    "missing_field",
+                                    f"{prefix}.path",
+                                    f"{prefix}.path",
+                                )
+                            )
+                        symbols = entry.get("symbols")
+                        if not (
+                            isinstance(symbols, list)
+                            and symbols
+                            and all(_non_empty_str(s) for s in symbols)
+                        ):
+                            findings.append(
+                                _finding(
+                                    "missing_field",
+                                    f"{prefix}.symbols",
+                                    f"{prefix}.symbols",
+                                )
+                            )
+            if not has_hooks:
+                findings.append(
+                    _finding(
+                        "missing_hooks",
+                        "spec requires at least one of kprobes, tracepoints, uprobes, or lsmhooks",
+                        "spec",
+                    )
+                )
+    guidance = (
+        "Fix the Tetragon policy structure: apiVersion must be cilium.io/<version>, "
+        "kind must start with TracingPolicy, and spec must include at least one "
+        "non-empty hook list (kprobes with call, tracepoints with subsystem and event, "
+        "lsmhooks with hook, or uprobes with path and non-empty string symbols)."
+    )
+    return _structural_report(findings, guidance, title=title)
+
+
 def lint_record(record: Any) -> Optional[dict[str, Any]]:
     """A repo or overlay RuleRecord linted: Sigma as ``lint_sigma`` lints its
     YAML, SPL/EQL/ES|QL/Lucene through ``lint_query``, Elastic's kuery as
     Lucene (its ``field : value`` pairs read the same), a Wazuh rule's XML
-    through ``lint_wazuh`` and a Wazuh 5 rule (Sigma, in YAML) as Sigma; None
-    for any other language (Sentinel's KQL), which gets no lint check."""
+    through ``lint_wazuh``, a Wazuh 5 rule (Sigma, in YAML) as Sigma, and Falco
+    and Tetragon rules structurally; None for any other language (Sentinel's
+    KQL), which gets no lint check."""
+    if record.language == "falco":
+        return lint_falco(record.content)
+    if record.language == "tetragon":
+        return lint_tetragon(record.content)
     if record.language == "wazuh":
         content = record.content if isinstance(record.content, dict) else {}
         if "detection" in content:  # Wazuh 5's Sigma form, read by shape
