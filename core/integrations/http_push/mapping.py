@@ -19,6 +19,7 @@ from core.integrations.http_feed.adapter import feed_finding
 from core.integrations.http_push.fields import (
     PATH_FIELDS,
     RULE_KEY,
+    TICKET_KEY,
     SEVERITIES,
     parse_bands,
     resolve_path,
@@ -151,6 +152,9 @@ def to_finding(
             "name": rule[0],
             **({"namespace": namespace[0]} if namespace else {}),
         }
+    # The ticket this alert is about, as one trimmed string.
+    if "ticket" in paths and (ticket := _items(at("ticket"))[:1]):
+        context[TICKET_KEY] = ticket[0]
     rec["entity_context"] = context
     finding = feed_finding(rec, prefix, instance, data_source)
     if finding is None:

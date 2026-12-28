@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from redis.exceptions import RedisError
 
+from core.cases import jira_readback
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig, ProcessingConfig, ResponseConfig
 from core.findings import triage_citations as citations
@@ -21,6 +22,7 @@ from core.integrations import entity_facts
 from core.integrations._base.config import resolve
 from core.integrations.entity_facts import FactRead as EntityFactRead
 from core.integrations.http_push.fields import RULE_KEY as SENSOR_RULE
+from core.integrations.http_push.fields import TICKET_KEY
 from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
 from core.llm.gateway.gateway import LLMJobTimeout
@@ -1927,6 +1929,23 @@ REASONING: one sentence summing up the verdict
             "threshold": threshold,
         }
 
+    async def _ticket_holder(self, finding: Dict[str, Any]):
+        """The case holding the exported ticket the finding names (the open one, else
+        the one closed last), or None. A read that fails is no match: the alert goes
+        the ordinary way."""
+        context = finding.get("entity_context")
+        ref = context.get(TICKET_KEY) if isinstance(context, dict) else None
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        try:
+            found = await asyncio.to_thread(jira_readback.holders, ref)
+        except Exception as exc:  # noqa: BLE001 - never fails triage
+            logger.warning(
+                "could not read the cases holding ticket %s: %s", ref.strip(), exc
+            )
+            return None
+        return (found.open or found.closed or [None])[0]
+
     async def _evaluate_for_response(self, finding: Dict[str, Any]):
         """Evaluate if finding needs autonomous response."""
         from core.detections.inventory import emulated
@@ -1954,6 +1973,9 @@ REASONING: one sentence summing up the verdict
                 reason=emulated.reason_of(mark),
             )
             return
+        # An alert naming a ticket Vigil exported is always queued, at the priority of
+        # the case holding it: triage's dismissal and the severity list do not apply.
+        ticket = await self._ticket_holder(finding)
         recommended_action = (finding.get("recommended_action") or "").lower()
         # No usable confidence stays unknown; it never reaches the bar.
         confidence = finding.get("triage_confidence")
@@ -1985,6 +2007,7 @@ REASONING: one sentence summing up the verdict
             recommended_action == "dismiss"
             and severity not in ("critical", "high")
             and threshold > 0
+            and ticket is None
         ):
             basis = await self._dismiss_precedent(finding.get("finding_id"), threshold)
             if basis.get("error") or basis["bound"] < threshold:
@@ -2013,14 +2036,22 @@ REASONING: one sentence summing up the verdict
             and recommended_action != "dismiss"
         )
 
-        if should_respond or feed_hit or by_severity:
+        if ticket is not None or should_respond or feed_hit or by_severity:
             # An unrated finding is "unknown" in the queue, never an invented medium.
             trigger_id = insert_intake_trigger(
                 kind="detection",
                 finding_id=finding.get("finding_id"),
-                priority=band,
+                priority=(
+                    intake_severity_band("case", priority=ticket.priority)
+                    if ticket is not None
+                    else band
+                ),
                 # The drain checks the emulation mark again on rows the gate queued.
-                payload={**(payload or {}), emulated.GATE_KEY: True},
+                payload={
+                    **(payload or {}),
+                    emulated.GATE_KEY: True,
+                    **({jira_readback.ROW_KEY: ticket.ref} if ticket else {}),
+                },
             )
             if trigger_id is not None:
                 self.stats["queued_for_investigation"] += 1

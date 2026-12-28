@@ -882,7 +882,7 @@ def _merge_note(row, case_activities: list) -> Optional[str]:
         return "already on this case"
     if row.reason == "storm":
         return f"joined storm case {row.merged_into}"
-    if row.reason != "entity_on_open_case":
+    if row.reason not in ("entity_on_open_case", "ticket_on_open_case"):
         return None
     for activity in case_activities:
         details = activity.get("details") if isinstance(activity, dict) else None
