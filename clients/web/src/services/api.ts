@@ -2603,6 +2603,9 @@ export interface ProposalGap {
   /** A KEV gap: its CVE, and whether the technique is that CVE's exploitation technique. */
   cve?: string
   exploitation?: boolean
+  /** What found each missed run's attack first: "loglm", or the run kind ("hunt", "case",
+   * "emulation"). Absent on proposals made before it was kept. */
+  found_by?: Record<string, string>
   /** How many of its Cases this reader can't read. */
   runs_withheld?: number
   /** Its alerts are hidden: the reader can't read findings. */
@@ -2676,6 +2679,8 @@ export interface LinkedProposal {
   /** Each attached copy and its current stage; a removed one has ``status: 'removed'``. */
   rules: { rule_id: number; name: string | null; language: string | null; status: string; version: number | null; stage: 'shadow' | 'live' | 'off' | null }[]
   hunts: Record<string, HuntRunLink>
+  /** What found each hunt's attack first, by hunt id: "loglm" or "hunt". */
+  found_by?: Record<string, string>
 }
 
 /** Why a proven hypothesis got no proposal, in the order the backend checks them. */

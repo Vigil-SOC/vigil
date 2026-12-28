@@ -692,6 +692,8 @@ def missed_runs_report(
     ]
     unknown: List[Dict[str, Any]] = []
     missed: List[Dict[str, Any]] = []
+    # Runs with a Verdict whose window held LogLM findings alone, per technique.
+    loglm: set = set()
     caught = 0
     for v in proven:
         reason, record = reconstruct_verdict(v, read_findings)
@@ -707,6 +709,8 @@ def missed_runs_report(
         verdict = record["verdict"]
         if verdict in ("missed", "loglm"):
             missed.append(v)
+            if verdict == "loglm":
+                loglm.update((t, _run(v)) for t in v["techniques"])
         else:
             caught += 1
 
@@ -764,6 +768,8 @@ def missed_runs_report(
                 emulations_caught += 1
                 continue
             emulated.add(run)
+            if row.get("verdict") == "loglm":
+                loglm.add((technique, run))
             group = groups.setdefault(
                 technique, {"runs": {}, "confirmed": set(), "last": None}
             )
@@ -779,7 +785,14 @@ def missed_runs_report(
     rows = [
         {
             "technique": technique,
-            "runs": [run_row(run) for run in sorted(group["runs"])],
+            # Each run says what found the attack: LogLM, or the run itself.
+            "runs": [
+                {
+                    **run_row(run),
+                    "found_by": "loglm" if (technique, run) in loglm else run[0],
+                }
+                for run in sorted(group["runs"])
+            ],
             "confirmed": len(group["confirmed"]),
             # Which of ``runs`` a person confirmed (a Verdict with analyst trust).
             "confirmed_runs": [run_row(run) for run in sorted(group["confirmed"])],

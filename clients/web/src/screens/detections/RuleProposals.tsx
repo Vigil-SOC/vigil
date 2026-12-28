@@ -4,7 +4,7 @@ import { detectionEngineeringApi, type LinkedProposal } from '../../services/api
 import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import HuntRef from './HuntRef'
-import { proposalHref, proposalWord } from './proposalLinks'
+import { foundByWord, proposalHref, proposalWord } from './proposalLinks'
 
 /** The hunts behind a proposal, each linked to its run. */
 function ProposalHunts({ p }: { p: LinkedProposal }) {
@@ -13,7 +13,7 @@ function ProposalHunts({ p }: { p: LinkedProposal }) {
   return (
     <>
       {ids.map((h, i) => (
-        <span key={h}>{i > 0 && ', '}<HuntRef id={h} run={p.hunts[h]} /></span>
+        <span key={h}>{i > 0 && ', '}<HuntRef id={h} run={p.hunts[h]} />{p.found_by?.[h] && <> ({foundByWord(p.found_by[h])})</>}</span>
       ))}
     </>
   )

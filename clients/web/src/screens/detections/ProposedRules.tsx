@@ -17,6 +17,7 @@ import { Empty, Failure } from '../shared/x1'
 import { unprovenNote, who, type Stage, type StageFields } from './ruleStage'
 import { caseLabel } from '../../shared/caseLabel'
 import HuntRef from './HuntRef'
+import { foundByWord } from './proposalLinks'
 import Emulate from './Emulate'
 
 /** The origin the daily gaps run puts on the drafts it raises. */
@@ -433,6 +434,9 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
   const evidence = runs.length + alerts.length + (gap?.kind === 'kev' ? 0 : sources.length)
   const listed = sources.length && sources.join(', ') !== 'CISA KEV' ? `${gap?.cve} listed by ${sources.join(', ')}` : `${gap?.cve} in CISA’s KEV catalog`
   const withheld = (gap?.runs_withheld ?? 0) > 0 || !!gap?.alerts_withheld
+  const foundBy = gap?.found_by ?? {}
+  // Proposals made before found_by was kept say nothing about it.
+  const narrower = gap?.kind === 'missed' && runs.some((k) => foundBy[k])
   return (
     <ul className="de-rollout-cells">
       <li>
@@ -460,6 +464,7 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
                   : what === 'hunt'
                     ? <HuntRef id={ref} run={proposal.hunts?.[ref]} />
                     : <>{what} <span className="mono">{ref}</span></>}
+                {foundBy[k] && <> ({foundByWord(foundBy[k])})</>}
               </span>
             )
           })}
@@ -467,6 +472,9 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
           {sources.length > 0 && gap?.kind !== 'kev' && <>{runs.length + alerts.length > 0 && ' · '}Named by {sources.join(', ')}</>}
           {!evidence && !withheld && (gap?.kind === 'kev' ? listed : 'None recorded')}
         </span>
+        {narrower && (
+          <span className="de-rollout-target">The rule matches a narrower pattern than what found the attack</span>
+        )}
         {withheld && (
           <span className="de-rollout-target">
             {[
