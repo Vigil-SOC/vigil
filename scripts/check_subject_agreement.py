@@ -77,6 +77,7 @@ subject(
     "gcp_resource://storage.googleapis.com/projects/_/buckets/Payroll", "gcp_resource:NULL", "GCP_RESOURCE:Null",
     "azure_resource:/subscriptions/0000AAAA-1111-2222-3333-444455556666/resourceGroups/RG/", "AZURE_RESOURCE:NULL",
     "azure_resource:Null/", "azure_resource:/", "azure_resource:-//",
+    "workload:Payments/Checkout", "WORKLOAD:NULL", "workload:Null", "workload:-",
 )
 subject(
     "edge trim and defang before the rule",

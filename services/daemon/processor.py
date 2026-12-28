@@ -19,7 +19,6 @@ from core.ingestion.dedup import RedisDedupSet
 from core.ingestion.triage_signal import CHANNEL as TRIAGE_SIGNAL_CHANNEL
 from core.integrations import entity_facts
 from core.integrations._base.config import resolve
-from core.integrations.elastic.ingestion import _dotted
 from core.integrations.entity_facts import FactRead as EntityFactRead
 from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
@@ -49,15 +48,6 @@ _QUEUE_OUTAGE = "daemon-triage-queue"
 # for the cooldown so a backfill can't stampede a dead gateway. Findings still ingest.
 _ENRICH_BREAKER_THRESHOLD = 8
 _ENRICH_BREAKER_COOLDOWN = 120  # seconds
-# Wazuh rule groups for failed or blocked access (sshd, PAM, Windows, firewall)
-_FAILED_ACCESS_GROUPS = {
-    "authentication_failed",
-    "authentication_failures",
-    "invalid_login",
-    "win_authentication_failed",
-    "firewall_drop",
-    "multiple_drops",
-}
 
 # A finding whose triage failed waits before the backfill sweep retries it,
 # doubling per failure up to the ceiling. No attempt cap: an outage of any
@@ -410,6 +400,66 @@ def precedent_phrase(basis: Dict[str, Any]) -> str:
     )
 
 
+# Wazuh rule groups marking an access attempt that did not get in.
+_WAZUH_FAILED_GROUPS = frozenset(
+    {
+        "authentication_failed",
+        "authentication_failures",
+        "invalid_login",
+        "win_authentication_failed",
+        "firewall_drop",
+        "firewall_block",
+        "multiple_drops",
+        "multiple_blocks",
+    }
+)
+
+
+def _failed_access_attempt(finding: Dict[str, Any]) -> bool:
+    """Whether a finding records only a failed or blocked access attempt.
+
+    Signals: Wazuh ``metadata.rule_groups``, and ECS ``event.*`` fields in
+    ``raw_data`` (nested, dotted, or under ``_source``). A recorded success
+    wins ("failures followed by a success" is not a failed attempt); a finding
+    with no signal is not one either.
+    """
+    groups = (finding.get("metadata") or {}).get("rule_groups") or []
+    if isinstance(groups, str):
+        groups = [groups]
+    groups = {str(g).strip().lower() for g in groups}
+    if "authentication_success" in groups:
+        return False
+
+    raw = finding.get("raw_data") or {}
+    if isinstance(raw, dict) and isinstance(raw.get("_source"), dict):
+        raw = raw["_source"]
+    event = raw.get("event") if isinstance(raw, dict) else None
+    event = event if isinstance(event, dict) else {}
+
+    def ecs(name: str) -> set:
+        value = event.get(
+            name, raw.get(f"event.{name}") if isinstance(raw, dict) else None
+        )
+        if value is None:
+            return set()
+        values = value if isinstance(value, list) else [value]
+        return {str(v).strip().lower() for v in values}
+
+    outcome = ecs("outcome")
+    category = ecs("category")
+    is_auth = "authentication" in category
+    if is_auth and "success" in outcome:
+        return False
+    # A denied connection or login is blocked; a denied file or process (say,
+    # malware stopped calling out) still deserves the address's reputation.
+    blocked = "denied" in ecs("type") and (
+        not category or category & {"network", "authentication"}
+    )
+    return bool(
+        groups & _WAZUH_FAILED_GROUPS or (is_auth and "failure" in outcome) or blocked
+    )
+
+
 class FindingProcessor:
     """Processes findings through AI triage and enrichment."""
 
@@ -457,6 +507,7 @@ class FindingProcessor:
             "store_dropped": 0,
             "skipped_excluded": 0,
             "skipped_storm": 0,
+            "vt_ip_skipped": 0,
         }
 
     def _sanitize_finding(self, finding: Dict[str, Any], source: Optional[str]) -> None:
@@ -1520,31 +1571,6 @@ REASONING: one sentence summing up the verdict
 
         return finding
 
-    @staticmethod
-    def _failed_access_only(finding: Dict[str, Any]) -> bool:
-        """True when the finding records a failed/blocked access attempt and no
-        successful one (#7558): its IPs then skip the VirusTotal lookup."""
-
-        def as_set(value: Any) -> set:
-            items = value if isinstance(value, list) else [value]
-            return {str(v).strip().lower() for v in items if v is not None}
-
-        groups = as_set((finding.get("metadata") or {}).get("rule_groups"))
-        raw = finding.get("raw_data") or {}
-        docs = [raw, raw.get("_source")] if isinstance(raw, dict) else []
-
-        def ecs(path: str) -> set:
-            return set().union(*(as_set(_dotted(d, path)) for d in docs))
-
-        outcome = ecs("event.outcome")
-        auth = "authentication" in ecs("event.category")
-        # Success wins: Wazuh 40112 (failures then success) carries both kinds.
-        if "authentication_success" in groups or (auth and "success" in outcome):
-            return False
-        return bool(groups & _FAILED_ACCESS_GROUPS) or (
-            (auth and "failure" in outcome) or "denied" in ecs("event.type")
-        )
-
     async def _enrich_finding(self, finding: Dict[str, Any]) -> Dict[str, Any]:
         """Enrich finding with threat intelligence."""
         entity_context = finding.get("entity_context") or {}
@@ -1558,14 +1584,17 @@ REASONING: one sentence summing up the verdict
         if not dst_ips and entity_context.get("dst_ip"):
             dst_ips = [entity_context["dst_ip"]]
         ips = src_ips + dst_ips
-        lookup_vt = not self._failed_access_only(finding)
-        if ips and not lookup_vt:
+        # VirusTotal's IP quota is small: an address that only failed to log in
+        # or was blocked is not worth a lookup (#7558). Everything else is.
+        vt_allowed = not _failed_access_attempt(finding)
+        if not vt_allowed and ips:
+            self.stats["vt_ip_skipped"] += 1
             logger.debug(
-                "Skipping VirusTotal IP lookup for failed/blocked access finding %s",
-                finding.get("finding_id"),
+                "VirusTotal IP lookup skipped for %s: failed or blocked attempt",
+                finding.get("finding_id", "unknown"),
             )
         for ip in ips[:5]:  # Limit to 5 IPs
-            ip_enrichment = await self._enrich_ip(ip, virustotal=lookup_vt)
+            ip_enrichment = await self._enrich_ip(ip, virustotal=vt_allowed)
             if ip_enrichment:
                 enrichment[f"ip_{ip}"] = ip_enrichment
 
@@ -1704,7 +1733,7 @@ REASONING: one sentence summing up the verdict
     async def _enrich_ip(
         self, ip: str, virustotal: bool = True
     ) -> Optional[Dict[str, Any]]:
-        """Enrich IP address with threat intel."""
+        """Enrich IP address with threat intel. ``virustotal`` False skips VirusTotal."""
         result = {}
 
         # Shodan lookup

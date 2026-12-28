@@ -131,11 +131,14 @@ ESCU_NAME = re.compile(r"^ESCU - (.+) - Rule$")
 # The check and stage reason on a copy a failed skill import's undo removed.
 IMPORT_FAILED = "import_failed"
 IMPORT_FAILED_REASON = "import failed"
+# A runtime sensor's rule or policy: the sensor runs it, never Vigil (#7551).
+RUNTIME_LANGUAGES = ("falco", "tetragon")
 # Overlay copies with stage rows. A Defender (kql) copy is staged but has no linter
 # (its lint reads 'none', never a pass), so the sweep never promotes it on its own.
-STAGED_LANGUAGES = ("splunk", "elastic", "wazuh", "kql")
+# A runtime copy's stage only says whether its deploy PR stands.
+STAGED_LANGUAGES = ("splunk", "elastic", "wazuh", "kql", *RUNTIME_LANGUAGES)
 # Overlay copies linted on each sync, and before a save: Wazuh's included.
-LINTED_LANGUAGES = ("splunk", "elastic", "wazuh")
+LINTED_LANGUAGES = ("splunk", "elastic", "wazuh", *RUNTIME_LANGUAGES)
 
 
 @dataclass

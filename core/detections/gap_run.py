@@ -111,6 +111,8 @@ class Gap:
     # A rename gap: (old field, new field) and the overlay copies to redraft.
     renamed: Tuple[str, str] = ("", "")
     copies: Tuple[int, ...] = ()
+    # A missed gap's (run key, what found it: "loglm" or the run kind) per new run.
+    found_by: Tuple[Tuple[str, str], ...] = ()
 
     def line(self) -> str:
         if self.kind == RENAME:
@@ -434,18 +436,26 @@ def gaps_in(
     gaps = []
     for group in report["runs_rules_missed"]["groups"]:
         t = group["technique"]
-        new = [
-            k
-            for k in (_run_key(r) for r in group["runs"])
+        found_by = tuple(
+            (k, r.get("found_by") or r["investigation_kind"])
+            for k, r in ((_run_key(r), r) for r in group["runs"])
             if not is_raised(raised.runs, t, k)
-        ]
+        )
+        new = [k for k, _ in found_by]
         confirmed = [
             k
             for k in (_run_key(r) for r in group.get("confirmed_runs") or ())
             if not is_raised(raised.runs, t, k)
         ]
         gaps.append(
-            Gap(MISSED, group["technique"], len(new), len(confirmed), tuple(new))
+            Gap(
+                MISSED,
+                group["technique"],
+                len(new),
+                len(confirmed),
+                tuple(new),
+                found_by=found_by,
+            )
         )
     for technique in report["covered_on_paper_only"]:
         new = tuple(

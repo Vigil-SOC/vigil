@@ -104,6 +104,15 @@ A Sentinel copy (``kql`` under ``sentinel/``) runs the same way on the workspace
 Log Analytics (its window as ``timespan``, azure-sentinel's budget), never on
 Defender. A ``kql`` copy outside both folders is unrunnable.
 Nothing is written to Elasticsearch, Kibana, Splunk, Defender or Sentinel.
+
+A runtime copy (``falco`` or ``tetragon``, #7551) is run by its sensor, never by
+Vigil: it is never searched, spends no budget, gets no Runs check, is never
+promoted and is never proposed for switch-off, and its Runs reads "waits for its
+sensor's findings" (``unproven``). Its only rollout work is the deploy PR: it
+must be on the sensor to observe, so the PR opens while its stage is shadow or
+live (with a deploy target for its format and a lint pass), and is withdrawn once
+it leaves both (switched off, a proposal moved back to draft or rejected), by the
+same branch, reopen, supersede and withdraw code as a live SIEM copy's.
 """
 
 from __future__ import annotations
@@ -188,6 +197,9 @@ DEFENDER_FOLDER = "defender/"  # the only record that a kql copy targets Defende
 SENTINEL = "azure-sentinel"
 SENTINEL_FOLDER = "sentinel/"  # ... and that one targets Sentinel
 # Why a kql copy in neither folder never runs: each KQL step says the same.
+# Runtime copies: their sensor runs them (sync.RUNTIME_LANGUAGES).
+RUNTIME = ("falco", "tetragon")
+SENSOR_WAITS = "waits for its sensor's findings"
 KQL_ELSEWHERE = (
     "a kql copy runs only from the overlay's defender/ (Defender XDR) or sentinel/ "
     "(Microsoft Sentinel)"
@@ -201,6 +213,7 @@ UNPROVEN = {
     "splunk": "in shadow until it is saved with SIEM-proven events",
     "elastic": "in shadow until it is saved with SIEM-proven events",
     WAZUH: "in shadow until a shadow run sees it hit",
+    **{language: SENSOR_WAITS for language in RUNTIME},
 }
 
 
@@ -214,7 +227,7 @@ class Copy:
     rule_id: int
     version: int
     name: str
-    language: str  # "elastic", "splunk", "wazuh" or "kql" (a Defender or Sentinel copy)
+    language: str  # "elastic", "splunk", "wazuh", "kql" (Defender or Sentinel), "falco" or "tetragon"
     stage: str  # "" for a Wazuh copy: Vigil runs none in shadow yet
     stage_at: datetime  # NO_STAGE_AT with no stage
     checks: Dict[str, Any]
@@ -302,7 +315,7 @@ def _copies() -> List[Copy]:
             .outerjoin(hold, hold.c.rule_id == DetectionRule.id)
             .where(
                 DetectionRule.source == readers.OVERLAY_SOURCE,
-                DetectionRule.language.in_(("elastic", "splunk", WAZUH, KQL)),
+                DetectionRule.language.in_(("elastic", "splunk", WAZUH, KQL, *RUNTIME)),
                 DetectionRule.status == "active",
                 # A Splunk or Elastic copy always has a stage; a Wazuh one has none.
                 or_(current.c.stage.isnot(None), DetectionRule.language == WAZUH),
@@ -967,6 +980,8 @@ def unproven(
     on the same shadow hits over ``days`` that ``_due`` reads."""
     if language not in UNPROVEN:
         return None
+    if language in RUNTIME:
+        return SENSOR_WAITS  # no proof until a sensor's findings name their rule
     if held := kept_hold(checks, language):
         return held
     hit_days = (checks.get("shadow") or {}).get("days") or {}
@@ -1378,6 +1393,11 @@ def sweep(now: datetime, report: RolloutReport) -> None:
     from core.detections.inventory.sync import _insert_stages, _stage_row
 
     every = _copies()
+    # A runtime copy is its sensor's to run: only its deploy PR is the sweep's work.
+    sensor = [
+        c for c in every if c.language in RUNTIME and c.stage in ("shadow", "live")
+    ]
+    every = [c for c in every if c.language not in RUNTIME]
     copies = [c for c in every if c.stage in ("shadow", "live")]
     # A handed-off copy keeps its stage: Vigil no longer runs it.
     skip = handed_off([c.rule_id for c in copies])
@@ -1393,9 +1413,14 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         logger.warning("detection rules: listing unread, no switch-offs: %s", exc)
         listing = {}
     targets = _deploy_targets()
-    if targets.get("splunk"):
-        # Off disk before the transaction: a read must not roll back stage rows.
-        _read_splunk_files([c for c in copies if c.stage in ("shadow", "live")])
+    # Off disk before the transaction: a read must not roll back stage rows.
+    _read_overlay_files(
+        [
+            c
+            for c in copies + sensor
+            if c.stage in ("shadow", "live") and targets.get(c.language)
+        ]
+    )
     with get_db_manager().session_scope() as session:
         live_24h = session.scalar(
             select(func.count())
@@ -1507,6 +1532,8 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         rollout_approval.carry_out_approved(report, (ActionType.SWITCH_OFF_RULE,))
         # A live copy promoted before lint gated it waits for a lint pass.
         _deploy([c for c in live if _linted(c)], targets, now, report)
+    # A runtime copy needs no promotion, so no approval: its PR is the person's review.
+    _deploy([c for c in sensor if _linted(c)], targets, now, report)
     try:  # its own step: a failure here leaves the promotions and deploys
         _withdraw(_left_live(), targets, now, report)
     except Exception as exc:  # noqa: BLE001 -- retried next sweep
@@ -1544,13 +1571,14 @@ def _deploy_targets() -> Dict[str, Dict[str, Any]]:
     return targets
 
 
-def _read_splunk_files(copies: List[Copy]) -> None:
-    """Fill each Splunk copy's ``toml`` with its overlay YAML file as stored."""
+def _read_overlay_files(copies: List[Copy]) -> None:
+    """Fill each Splunk or runtime copy's ``toml`` with its overlay YAML file as
+    stored: their content is the parsed YAML, not the file."""
     from core.config import vigil_path
 
     root = vigil_path("detections", readers.OVERLAY_ID)
     for copy in copies:
-        if copy.language != "splunk":
+        if copy.language not in ("splunk", *RUNTIME):
             continue
         try:
             # Bytes as stored: read_text would rewrite CRLF line ends.
@@ -1760,7 +1788,11 @@ def _deploy_file(copy: Copy) -> Tuple[str, bytes]:
             body = wazuh_xml.without_declaration(text).strip()
             text = f'<group name="vigil,">\n{body}\n</group>\n'
         return f"vigil_{copy.key}.xml", text.encode()
-    ext = "yml" if copy.language == "splunk" else "toml"
+    ext = (
+        "yml"
+        if copy.language == "splunk"
+        else "yaml" if copy.language in RUNTIME else "toml"
+    )
     name = posixpath.basename(copy.path or "") or f"vigil-rule-{copy.rule_id}.{ext}"
     return name, copy.toml.encode()
 
@@ -1841,6 +1873,17 @@ def _pr_body(
             "of your rules. The manager loads it from its rules directory once this "
             "is merged and the manager restarts."
         )
+    if copy.language in RUNTIME:
+        name, _ = _deploy_file(copy)
+        kind = "Falco rule" if copy.language == "falco" else "Tetragon tracing policy"
+        return (
+            f"Vigil {kind} {copy.rule_id} v{copy.version}, {copy.name!r} ({copy.key}), "
+            f"is in {copy.stage} in Vigil. This adds it as {name}, exactly as Vigil "
+            f"stores it ({copy.path or 'its overlay file'}), so the sensor runs it in "
+            "observe mode once your pipeline applies the merged file. It is not "
+            "proven yet: it is proven by emulation once the sensor runs it. Vigil "
+            "closes this PR if the rule leaves shadow before it is merged."
+        )
     splunk = copy.language == "splunk"
     body = (
         f"Vigil detection rule {copy.rule_id} v{copy.version}, {copy.name!r} "
@@ -1898,7 +1941,7 @@ def _open_pr(
         if pulls:
             pr = pulls[0]
             if pr.get("state") != "open" and reopen and not pr.get("merged_at"):
-                note = f"Reopened by Vigil: rule {copy.name} v{copy.version} is live again."
+                note = f"Reopened by Vigil: rule {copy.name} v{copy.version} is {copy.stage or 'live'} again."
                 comments = f"{r}/issues/{pr['number']}/comments"
                 said = github_rest.ok(
                     http.get(comments, params={"per_page": 100})
@@ -2121,8 +2164,9 @@ class Withdrawal:
 
 def _left_live() -> List[Withdrawal]:
     """Each overlay copy version whose deploy PR is recorded open (not
-    superseded, not withdrawn) while the copy's current stage is not live,
-    with the current stage row's stage, actor and reason."""
+    superseded, not withdrawn) while the copy's current stage is not live (a
+    runtime copy: neither shadow nor live), with the current stage row's stage,
+    actor and reason."""
     s = DetectionRuleStage
     current = (
         select(s.rule_id, s.stage, s.actor, s.reason)
@@ -2148,8 +2192,16 @@ def _left_live() -> List[Withdrawal]:
             .join(current, current.c.rule_id == DetectionRule.id)
             .where(
                 DetectionRule.source == readers.OVERLAY_SOURCE,
-                DetectionRule.language.in_(("elastic", "splunk")),
-                current.c.stage != "live",
+                or_(
+                    and_(
+                        DetectionRule.language.in_(("elastic", "splunk")),
+                        current.c.stage != "live",
+                    ),
+                    and_(
+                        DetectionRule.language.in_(RUNTIME),
+                        current.c.stage.not_in(("shadow", "live")),
+                    ),
+                ),
                 DetectionRuleVersion.checks.has_key("deploy"),
             )
             .order_by(DetectionRule.id, DetectionRuleVersion.version)
@@ -2166,8 +2218,9 @@ def _left_live() -> List[Withdrawal]:
 
 def _withdraw_note(w: Withdrawal) -> str:
     who = "Vigil" if w.actor == "system" else w.actor
+    gone = "in shadow or live" if w.language in RUNTIME else "live"
     return (
-        f"Closed by Vigil: rule {w.name} v{w.version} is no longer live. "
+        f"Closed by Vigil: rule {w.name} v{w.version} is no longer {gone}. "
         f"{who} moved it to {w.stage}: {w.reason or 'no reason given'}"
     )
 
@@ -2416,7 +2469,8 @@ def overlay_only() -> List[Dict[str, Any]]:
     live = [
         c
         for c in _copies()
-        if c.language != KQL and (c.stage == "live" or c.language == WAZUH)
+        if c.language not in (KQL, *RUNTIME)
+        and (c.stage == "live" or c.language == WAZUH)
     ]
     gone = handed_off([c.rule_id for c in live])
     targets = _deploy_targets()
@@ -2479,7 +2533,7 @@ def _deployable(copies: List[Copy]) -> List[Copy]:
     return [
         c
         for c in copies
-        if c.language != KQL
+        if c.language not in (KQL, *RUNTIME)
         and not (c.language == "splunk" and splunk_instance(c.rule))
         and (c.stage == "live" or c.language == WAZUH)
     ]
@@ -2520,7 +2574,7 @@ def deploy_overlay_only(
     ]
     targets = _deploy_targets()
     if targets.get("splunk"):
-        _read_splunk_files(wanted)
+        _read_overlay_files(wanted)
     skipped: Dict[int, str] = {}
     if rule_ids is not None:
         found = {c.rule_id for c in wanted}
@@ -2631,7 +2685,10 @@ def run_copies(live: bool) -> RolloutReport:
         return report
     try:
         copies = [
-            c for c in _copies() if c.stage == "shadow" or (c.stage == "live" and live)
+            c
+            for c in _copies()
+            if c.language not in RUNTIME
+            and (c.stage == "shadow" or (c.stage == "live" and live))
         ]
         skip = handed_off([c.rule_id for c in copies])
         _hand_off([c for c in copies if c.rule_id in skip], now)

@@ -1754,7 +1754,7 @@ interface DetectionStats {
 export interface AddSourcePayload {
   name: string
   source_type: 'git' | 'local'
-  format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'auto'
+  format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'falco' | 'tetragon' | 'auto'
   url?: string
   path?: string
   subdirectory?: string

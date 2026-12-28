@@ -6,7 +6,7 @@ import { isEntityType } from '../../shared/sharedFacts.generated'
  *  the verdict matters here (the server mints the key), so there is no case-fold.
  *  No imports beyond the generated shared facts, so that check can load it under Node. */
 const HASH_LENGTHS = [32, 40, 56, 64, 96, 128]
-const CASE_KEPT = new Set(['arn', 'aws_key', 'gcp_resource'])
+const CASE_KEPT = new Set(['arn', 'aws_key', 'gcp_resource', 'workload'])
 // JS `trim` plus U+001C-U+001F and U+0085, the edge the other two halves trim.
 const EXTRA_EDGE = '\x1c\x1d\x1e\x1f\x85'
 const isEdge = (ch: string) => ch.trim() === '' || EXTRA_EDGE.includes(ch)
@@ -39,7 +39,7 @@ export function subjectRefusal(raw: string): string | undefined {
   if (kind === '') return 'not a type:value key'
   if (!isEntityType(kind)) return `unknown type ${kind}`
 
-  // An ARN, an AWS key id and a Google Cloud resource name keep their case in the key,
+  // An ARN, an AWS key id, a Google Cloud resource name and a workload keep their case in the key,
   // so `NULL` is a value there (KEY_CASE_SENSITIVE_TYPES in services/agent/contracts/memory.ts).
   const kept = trim(defang(raw.slice(at + 1)))
   // An Azure resource ID drops a trailing `/` in the key (_fold in core/memory/entity_keys.py).

@@ -26,6 +26,7 @@ _PATH_FORM = {
         "Time Path",
         "A path into the envelope's payload, to an ISO-8601 time: dot-separated "
         "keys, a digit indexing a list (additional_data.src_ip, metadata.agents.0). "
+        "A key holding dots is written as it is (output_fields.k8s.pod.name). "
         "Unset: the envelope's received_at. A time that does not parse leaves the "
         "message on the queue for its dead-letter queue.",
     ),
@@ -60,6 +61,27 @@ _PATH_FORM = {
         "(/subscriptions/<id>/resourceGroups/rg/providers/...), compared without "
         "case. Findings that share one are linked. " + _ONE_ITEM,
     ),
+    "processes_path": (
+        "Processes Path",
+        f"{_AS_TIME} Process paths or names (Falco's proc.exepath). {_ONE_ITEM}",
+    ),
+    "techniques_path": (
+        "Techniques Path",
+        f"{_AS_TIME} ATT&CK technique ids (T1059, T1059.004), such as Falco's tags. "
+        "Other values are dropped and the post kept; with none left, no labels.",
+    ),
+    "namespace_path": (
+        "Namespace Path",
+        f"{_AS_TIME} A Kubernetes namespace. With Workload Path or Pod Path it "
+        "names the workload, <namespace>/<name>; nothing else is stored from it.",
+    ),
+    "workload_path": (
+        "Workload Path",
+        f"{_AS_TIME} A workload's name, written after the namespace. Unset or "
+        "empty: the pod's name. No namespace: no workload.",
+    ),
+    "pod_path": ("Pod Path", f"{_AS_TIME} Pod names. {_ONE_ITEM}"),
+    "container_path": ("Container Path", f"{_AS_TIME} Container names. {_ONE_ITEM}"),
 }
 
 SQS_RELAY = register_descriptor(

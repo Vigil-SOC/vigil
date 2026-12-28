@@ -83,9 +83,10 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 SIEMS = ("elastic", "splunk", "wazuh")
-# The map's lenses: the SIEMs plus the read-only provider inventories. SIEMS
-# alone still decides which sources by_layer gives alert-label credit.
-LENSES = (*SIEMS, *catalog.PROVIDER_SOURCES)
+RUNTIME_LENSES = ("falco", "tetragon")
+# The map's lenses: the SIEMs plus the read-only provider inventories and runtime
+# sensor formats. SIEMS alone still decides which sources by_layer gives alert-label credit.
+LENSES = (*SIEMS, *catalog.PROVIDER_SOURCES, *RUNTIME_LENSES)
 UNMAPPED_TACTIC = "Unmapped"
 # Defense Evasion, which ATT&CK 18 split into Stealth and Defense Impairment, is
 # kept as a column for a rule that still declares it on an id ATT&CK lacks.
@@ -231,6 +232,8 @@ def coverage() -> Dict[str, Any]:
         siem = _siem_of(copy.source)
         if copy.id in live:  # a live overlay copy runs in its language's SIEM
             siem = copy.language if copy.language in SIEMS else None
+        elif siem is None and copy.language in RUNTIME_LENSES:
+            siem = copy.language
         for technique in copy.techniques or []:
             if copy.tactics and len(copy.tactics) == 1:
                 declared.setdefault(technique, copy.tactics[0])
@@ -330,7 +333,10 @@ def coverage() -> Dict[str, Any]:
             }
         )
     tactics = [t for t in order if any(row["tactic"] == t for row in rows)]
-    listed_siems = {_siem_of(c.source) for c in copies}
+    listed_siems = {
+        c.language if c.language in RUNTIME_LENSES else _siem_of(c.source)
+        for c in copies
+    }
     return {
         "techniques": rows,
         "tactics": tactics,

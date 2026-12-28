@@ -4,5 +4,7 @@ export const FORMAT_OPTIONS = [
   { value: 'splunk', label: 'Splunk ESCU (YAML)' },
   { value: 'elastic', label: 'Elastic (TOML)' },
   { value: 'kql', label: 'KQL (MD/YAML/KQL)' },
+  { value: 'falco', label: 'Falco (YAML)' },
+  { value: 'tetragon', label: 'Tetragon (YAML)' },
   { value: 'auto', label: 'Auto-detect' },
 ]

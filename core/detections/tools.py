@@ -722,6 +722,8 @@ class SecurityDetectionsTools:
         proven_event_ids: Optional[Dict[str, List[str]]] = None,
         attack_started_at: Optional[str] = None,
         attack_ended_at: Optional[str] = None,
+        falco_yaml: Optional[str] = None,
+        tetragon_yaml: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Save one rule's copies into Vigil's overlay; each Splunk and Elastic
@@ -739,6 +741,11 @@ class SecurityDetectionsTools:
         ruled-out event a Sigma exception matches is excluded). With
         ``proven_event_ids``, Vigil reads the events from the SIEM and proves the
         Sigma form and each Splunk and Elastic copy on them (``save_proof``).
+
+        ``falco_yaml`` (a Falco rules file with one rule) and ``tetragon_yaml`` (one
+        Tetragon TracingPolicy) are runtime copies: linted and kept, never replayed,
+        and proven only by emulation once their sensor runs them. In shadow Vigil
+        offers each to the site's rule repo as a deploy PR.
         """
         result = await asyncio.to_thread(
             save_rule,
@@ -752,6 +759,8 @@ class SecurityDetectionsTools:
             proven_event_ids=proven_event_ids,
             attack_started_at=attack_started_at,
             attack_ended_at=attack_ended_at,
+            falco_yaml=falco_yaml,
+            tetragon_yaml=tetragon_yaml,
         )
         if result.get("gap_proposals"):
             result["gap_replays"] = list(

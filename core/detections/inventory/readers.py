@@ -81,6 +81,8 @@ FORMAT_SUFFIXES = {
     "elastic": (".toml",),
     "kql": (".yaml", ".md", ".kql"),
     "wazuh": (".xml",),
+    "falco": (".yaml", ".yml"),
+    "tetragon": (".yaml", ".yml"),
     "auto": (".yml", ".yaml", ".toml", ".md", ".kql", ".xml"),
 }
 KQL_SKIPPED_DOCS = ("readme.md", "detectiontemplate.md")
@@ -403,10 +405,140 @@ def _deep_merge(base: Dict[str, Any], over: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
+_TETRAGON_HOOKS = ("kprobes", "tracepoints", "uprobes", "lsmhooks")
+_TETRAGON_ENFORCING = frozenset({"Sigkill", "Override", "NotifyEnforcer"})
+_FALCO_LOGIC_KEYS = ("priority", "output", "enabled", "exceptions", "source")
+
+
+def _is_falco_list(doc: Any) -> bool:
+    return isinstance(doc, list) and any(
+        isinstance(item, dict) and "rule" in item for item in doc
+    )
+
+
+def _falco_item(item: Dict[str, Any], rel: str) -> RuleRecord:
+    """One Falco ``- rule:`` item. Malformed items stay as records for lint to fail."""
+    raw_name = item.get("rule")
+    name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else rel
+    raw_tags = item.get("tags")
+    tags = (
+        [t for t in raw_tags if isinstance(t, str)]
+        if isinstance(raw_tags, list)
+        else []
+    )
+    techniques = _techniques(
+        [m for tag in tags for m in TECHNIQUE_IN_TEXT.findall(tag.upper())]
+    )
+    tactics = _tactics(
+        [tag[len("mitre_") :] for tag in tags if tag.lower().startswith("mitre_")]
+    )
+    return RuleRecord(
+        native_key=name,
+        name=name,
+        language="falco",
+        path=rel,
+        query=str(item.get("condition") or ""),
+        techniques=techniques,
+        tactics=tactics,
+        logic={k: item.get(k) for k in _FALCO_LOGIC_KEYS},
+        content=_json_safe(item),
+    )
+
+
+def _falco_records(doc: List[Any], rel: str) -> List[RuleRecord]:
+    records = [
+        _falco_item(item, rel)
+        for item in doc
+        if isinstance(item, dict) and "rule" in item
+    ]
+    if len(records) == 1:
+        # A one-rule file (an overlay copy) ships whole: a change to the macros or
+        # lists beside it changes what the sensor runs, so it is a new version.
+        records[0].logic["with"] = _json_safe(
+            [i for i in doc if isinstance(i, dict) and "rule" not in i]
+        )
+    return records
+
+
+def _tetragon_enforcing(spec: Any) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    for hook_key in _TETRAGON_HOOKS:
+        hooks = spec.get(hook_key)
+        if not isinstance(hooks, list):
+            continue
+        for hook in hooks:
+            selectors = hook.get("selectors") if isinstance(hook, dict) else None
+            if not isinstance(selectors, list):
+                continue
+            for sel in selectors:
+                actions = sel.get("matchActions") if isinstance(sel, dict) else None
+                if not isinstance(actions, list):
+                    continue
+                for act in actions:
+                    if (
+                        isinstance(act, dict)
+                        and isinstance(act.get("action"), str)
+                        and act["action"] in _TETRAGON_ENFORCING
+                    ):
+                        return True
+    return False
+
+
+def _tetragon_shaped(doc: Dict[str, Any], strict: bool) -> bool:
+    kind = doc.get("kind")
+    api_version = doc.get("apiVersion")
+    is_tp = isinstance(kind, str) and kind.startswith("TracingPolicy")
+    group, sep, _ = (
+        api_version.partition("/") if isinstance(api_version, str) else ("", "", "")
+    )
+    is_cilium = sep == "/" and group == "cilium.io"
+    return (is_tp and is_cilium) if strict else (is_tp or is_cilium)
+
+
+def _tetragon(doc: Dict[str, Any], rel: str) -> RuleRecord:
+    """One Tetragon TracingPolicy or TracingPolicyNamespaced document."""
+    meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    raw_name = meta.get("name")
+    name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else rel
+    raw_ns = meta.get("namespace")
+    ns = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else ""
+    kind = doc.get("kind")
+    native_key = f"{ns}/{name}" if kind == "TracingPolicyNamespaced" and ns else name
+    annotations = (
+        meta.get("annotations") if isinstance(meta.get("annotations"), dict) else {}
+    )
+    techniques = _techniques(
+        [
+            m
+            for val in annotations.values()
+            if isinstance(val, str)
+            for m in TECHNIQUE_IN_TEXT.findall(val.upper())
+        ]
+    )
+    spec = doc.get("spec")
+    return RuleRecord(
+        native_key=native_key,
+        name=name,
+        language="tetragon",
+        path=rel,
+        query=_dump(spec or {}),
+        techniques=techniques,
+        logic={
+            "kind": kind,
+            "apiVersion": doc.get("apiVersion"),
+            "enforcing": _tetragon_enforcing(spec),
+        },
+        content=_json_safe(doc),
+    )
+
+
 def _yaml_doc(fmt: str, doc: Dict[str, Any], rel: str) -> Optional[RuleRecord]:
     """The rule one YAML document holds, or None when it holds no query."""
     if fmt == "auto":
-        if "detection" in doc or "correlation" in doc:
+        if _tetragon_shaped(doc, strict=True):
+            fmt = "tetragon"
+        elif "detection" in doc or "correlation" in doc:
             fmt = "sigma"
         elif "search" in doc:
             fmt = "splunk"
@@ -414,6 +546,10 @@ def _yaml_doc(fmt: str, doc: Dict[str, Any], rel: str) -> Optional[RuleRecord]:
             fmt = "kql"
         else:
             return None
+    if fmt == "falco":
+        return None  # Falco files are top-level lists handled in _yaml_records.
+    if fmt == "tetragon":
+        return _tetragon(doc, rel) if _tetragon_shaped(doc, strict=False) else None
     if fmt == "sigma" and "detection" not in doc and "correlation" not in doc:
         return None
     if fmt == "splunk" and "search" not in doc:
@@ -453,6 +589,12 @@ def _yaml_records(fmt: str, text: str, rel: str) -> List[RuleRecord]:
     if unsafe := sigma_text.unsafe_because(text):
         raise ValueError(f"{rel}: {unsafe}")
     docs = list(yaml.load_all(text, Loader=_YAML_LOADER))  # nosec B506
+    if fmt == "falco":
+        return [
+            r for doc in docs if isinstance(doc, list) for r in _falco_records(doc, rel)
+        ]
+    if len(docs) == 1 and fmt == "auto" and _is_falco_list(docs[0]):
+        return _falco_records(docs[0], rel)
     if len(docs) == 1 and fmt == "auto" and isinstance(docs[0], dict):
         # Read by shape: a Wazuh 5 rule in wazuh/ is a wazuh copy, not a Sigma one.
         if _wazuh5_shaped(docs[0], rel):
@@ -465,6 +607,9 @@ def _yaml_records(fmt: str, text: str, rel: str) -> List[RuleRecord]:
     records: List[RuleRecord] = []
     base: Dict[str, Any] = {}
     for n, doc in enumerate(docs, start=1):
+        if fmt == "auto" and _is_falco_list(doc):
+            records.extend(_falco_records(doc, rel))
+            continue
         if not isinstance(doc, dict):
             continue
         action = doc.get("action")
@@ -477,8 +622,9 @@ def _yaml_records(fmt: str, text: str, rel: str) -> List[RuleRecord]:
             continue
         record = _yaml_doc(fmt, _deep_merge(base, own), rel)
         if record:
-            # Keyed by its own id: one inherited from the global document is shared.
-            record.native_key = str(own.get("id") or f"{rel}#{n}")
+            if record.language != "tetragon":
+                # Keyed by its own id: one inherited from the global document is shared.
+                record.native_key = str(own.get("id") or f"{rel}#{n}")
             records.append(record)
     return records
 
