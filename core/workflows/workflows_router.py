@@ -1,5 +1,6 @@
 """Workflows API endpoints for SOC workflow management and execution."""
 
+import asyncio
 import logging
 import re
 from typing import Annotated, Any, Dict, List, Optional, Tuple
@@ -63,6 +64,7 @@ from core.workflows.handoff_cases import (
     resolve_projection,
 )
 from core.workflows.hidden_run import hide_run_reply, resolve_typed
+from core.workflows.run_resume import run_kind_of
 from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
 from core.workflows.workflow_ai_generator import WorkflowAIGenerator
@@ -71,6 +73,7 @@ from core.workflows.workflows_service import (
     AGENT_RUN_PREFIX,
     AGENT_TRY_PREFIX,
     WorkflowsService,
+    is_hunt_like,
 )
 
 router = APIRouter()
@@ -825,7 +828,18 @@ async def get_workflow_run(
         session, current_user.user_id, _principal_of(current_user), run_id
     )
     folded = await read_projection(run_id, evidence_limit)
-    if catalog.is_hunt(workflows, row.get("workflow_id")):
+    run_kind = folded.get("run_kind") if isinstance(folded, dict) else None
+    if not run_kind:
+        try:
+            run_kind = await asyncio.to_thread(run_kind_of, run_id)
+        except Exception as exc:  # noqa: BLE001 — fall through to catalog.is_hunt
+            logger.warning("could not read run_kind for %s: %s", run_id, exc)
+    is_hunt = (
+        is_hunt_like(run_kind)
+        if run_kind
+        else await asyncio.to_thread(catalog.is_hunt, workflows, row.get("workflow_id"))
+    )
+    if is_hunt:
         _stamp_source_tiers(folded)
         origin = (row.get("trigger_context") or {}).get("case_id")
         cases = resolve_projection(folded, run_id, str(origin) if origin else None)
