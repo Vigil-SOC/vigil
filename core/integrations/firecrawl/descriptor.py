@@ -13,7 +13,7 @@ FIRECRAWL = register_descriptor(
         mcp_servers={
             "firecrawl": {
                 "command": "npx",
-                "args": ["-y", "firecrawl-mcp@3.45.0"],
+                "args": ["-y", "firecrawl-mcp@3.47.0"],
                 "env": {
                     "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}",
                 },
