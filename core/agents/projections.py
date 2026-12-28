@@ -86,12 +86,20 @@ async def _read_fold(
 # None means "nothing to report yet" and is not an error: a run enqueued a moment
 # ago has no ledger, and a supervisor must read that as still starting.
 async def read_projection(
-    run_id: str, evidence_limit: Optional[int] = None, strict: bool = False
+    run_id: str,
+    evidence_limit: Optional[int] = None,
+    strict: bool = False,
+    moves_limit: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
-    """``evidence_limit`` asks a hunt for more than its usual newest rows;
-    ``strict`` raises when the read failed, so a caller can tell it from none."""
-    params = {"evidence_limit": evidence_limit} if evidence_limit else None
-    return await _read_fold(run_id, "projection", params, strict)
+    """``evidence_limit`` and ``moves_limit`` ask a hunt for more than its usual
+    newest rows; ``strict`` raises when the read failed, so a caller can tell it
+    from none."""
+    params: Dict[str, Any] = {}
+    if evidence_limit:
+        params["evidence_limit"] = evidence_limit
+    if moves_limit:
+        params["moves_limit"] = moves_limit
+    return await _read_fold(run_id, "projection", params or None, strict)
 
 
 async def read_spend(run_id: str) -> Optional[Dict[str, Any]]:

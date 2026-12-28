@@ -56,6 +56,8 @@ EVIDENCE_HIDDEN = "The raw source event is hidden: your role hides identities."
 NO_DIRECTORY = "account, no directory data"
 NO_SITE = "host, no site data"
 
+# Typed Entity Key fields (`type:value`) collected and rewritten verbatim by kind.
+_ENTITY_KEY_FIELDS = ("entity_key", "entity_keys", "subjects")
 # Kinds hidden by name: the entity context's fields of these kinds, by every
 # spelling the two existing maps know. IPs and emails are hidden by pattern.
 _KINDS = ("user", "host", "email")
@@ -237,6 +239,15 @@ class _Hider:
                     self.known.setdefault(_norm(bare), (kind, entity_key(kind, bare)))
                     self.originals.setdefault(_norm(bare), bare.strip())
 
+    def _know_keys(self, value: Any) -> None:
+        for item in value if isinstance(value, list) else [value]:
+            if not isinstance(item, str) or ":" not in item:
+                continue
+            kind, _, raw = item.partition(":")
+            kind = kind.strip().lower()
+            if kind in _KINDS and raw.strip():
+                self._know(kind, raw)
+
     def _know_phones(self, value: Any) -> None:
         """An E.164 number in a phone-named field is known, so the same number in
         a title or description of this reply is hidden too."""
@@ -263,6 +274,9 @@ class _Hider:
         for name, kind in _FIELDS.items():
             if name in node:
                 self._know(kind, node[name])
+        for name in _ENTITY_KEY_FIELDS:
+            if name in node:
+                self._know_keys(node[name])
         for names, kind in ((_DEVICE_FIELDS, "device"), (_CITY_FIELDS, "city")):
             for name in names:
                 if name in node:
@@ -439,6 +453,8 @@ class _Hider:
         kind, key = self.known.get(_norm(value), ("", ""))
         if kind in ("user", "host"):
             return self.pseudonym(kind, key)
+        if kind == "email":
+            return f"EMAIL-{self._tok(key)}"
         if kind == "device":
             return f"DEVICE-{self._tok(key)}"
         if kind == "city":
@@ -567,7 +583,24 @@ class _Hider:
             return self._exact_all(value)
         if name in _FIELDS and isinstance(value, (str, list)):
             return self._exact_all(value)
+        if name in _ENTITY_KEY_FIELDS and isinstance(value, (str, list)):
+            return self._entity_key_all(value)
         return self.rewrite(value)
+
+    def _entity_key(self, item: str) -> str:
+        if ":" in item:
+            kind, _, raw = item.partition(":")
+            kind_lower = kind.strip().lower()
+            if kind_lower in _KINDS and raw.strip():
+                return f"{kind_lower}:{self.exact(raw)}"
+        return self.text(item)
+
+    def _entity_key_all(self, value: Any) -> Any:
+        items = [
+            self._entity_key(v) if isinstance(v, str) else self.rewrite(v)
+            for v in (value if isinstance(value, list) else [value])
+        ]
+        return items if isinstance(value, list) else items[0]
 
     def _exact_all(self, value: Any) -> Any:
         items = [
