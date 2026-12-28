@@ -1,6 +1,7 @@
 /* Watch a run: one run replayed step by step from its record. The page reads the run; it asks
    for nothing new except the investigate replay RunDetail already reads. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { HuntGraph, graphRefusal } from './HuntGraph'
 import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { endingText, runEnding } from '../../shared/runEnding'
@@ -29,8 +30,8 @@ const workflowTitle = (name: string) => {
 const HALT_CLOCK: Record<Halt['kind'], string> = { needs_you: 'waiting on you', paused: 'paused', failed: 'stopped', cancelled: 'stopped', rejected: 'rejected' }
 
 // A step at full size and the gap after it, and a folded stretch's chip: what the bar spends on each.
-const STEP_PX = 16
-const FOLD_PX = 72
+export const STEP_PX = 16
+export const FOLD_PX = 72
 // Before the bar has been measured, and where nothing measures it.
 const ASSUMED_PX = 960
 
@@ -117,7 +118,8 @@ function Segments({ n, cursor, playing, ended, onJump, labels }: { n: number; cu
 
 /** The player and the three columns. Owns the one selected step the panels read. */
 // `unit` names what a step counts: a hunt's are its turns, as its limit says.
-function Replay({ runId, steps, total, live, halt, note, panels, unit = 'Step' }: { runId: string; steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode; unit?: string }) {
+// `graph`, when given, draws in place of the steps list; it moves the same cursor the panels read.
+function Replay({ runId, steps, total, live, halt, note, panels, unit = 'Step', graph }: { runId: string; steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode; unit?: string; graph?: ((at: number, jump: (i: number) => void) => ReactNode) | null }) {
   const last = steps.length - 1
   const numberOf = (i: number) => steps[i]?.number ?? i + 1
   const of = Math.max(total ?? steps.length, numberOf(last))
@@ -182,8 +184,10 @@ function Replay({ runId, steps, total, live, halt, note, panels, unit = 'Step' }
         {/* truncated, not pushed out of the card, on a narrow screen */}
         <span className="min-w-0 truncate text-[12px] text-[var(--tx2)]" title={time ? `${time} · ${clock}` : clock}>{time ? `${time} · ${clock}` : clock}</span>
       </div>
+      {graph && graph(at, jump)}
       {/* under 700px of content the three columns read as one (DESIGN.md, reflow tier) */}
-      <div ref={columns} className={`grid ${width < 700 ? 'grid-cols-1' : 'grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)]'} gap-3.5 items-start`}>
+      <div ref={columns} className={`grid ${width < 700 ? 'grid-cols-1' : graph ? 'grid-cols-[minmax(0,1.1fr)_minmax(0,0.8fr)]' : 'grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)]'} gap-3.5 items-start`}>
+        {!graph && (
         <div className="flex flex-col gap-2 min-w-0">
           <Heading>What the lead agent did</Heading>
           {note && <span className="text-[12px] text-[var(--tx2)]">{note}</span>}
@@ -198,6 +202,7 @@ function Replay({ runId, steps, total, live, halt, note, panels, unit = 'Step' }
             ))}
           </div>
         </div>
+        )}
         {panels(at)}
       </div>
     </>
@@ -215,6 +220,7 @@ export function NoSteps({ live, halt }: { live: boolean; halt: Halt | null }) {
 }
 
 function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | null; live: boolean; halt: Halt | null }) {
+  const [view, setView] = useState<'list' | 'graph'>('list')
   // the run row is there before the projection is: a hunt just started is a hunt, not yet with moves
   if (!hunt) return <OneLine>{halt ? haltCaption(halt) : 'Starting…'}</OneLine>
   const steps = huntSteps(hunt)
@@ -237,7 +243,21 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   const panels = (at: number) => (
     <HuntPanels runId={d.run_id} hunt={hunt} iteration={steps[at].iteration} at={steps[at].at} decisionId={steps[at].key} last={at === steps.length - 1} />
   )
-  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} unit="Turn" live={live} halt={halt} note={cut ? `Showing the last ${steps.length} turns` : null} panels={panels} />
+  // the graph draws a whole run or nothing: too large or a partial read says so and keeps the list
+  const refused = view === 'graph' ? graphRefusal(hunt) : null
+  const graph = view === 'graph' && !refused
+    ? (at: number, jump: (i: number) => void) => <HuntGraph d={d} hunt={hunt} steps={steps.length} cursor={at} live={live} onJump={jump} />
+    : null
+  return (
+    <>
+      <div className="lim-seg self-start" role="group" aria-label="How the run is shown">
+        <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}>List</button>
+        <button type="button" aria-pressed={view === 'graph'} onClick={() => setView('graph')}>Graph</button>
+      </div>
+      {refused && <OneLine>{refused}</OneLine>}
+      <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} unit="Turn" live={live} halt={halt} note={cut ? `Showing the last ${steps.length} turns` : null} panels={panels} graph={graph} />
+    </>
+  )
 }
 
 function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
