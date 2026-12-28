@@ -130,7 +130,7 @@ export interface HuntGap {
   hypothesis_id?: string | null
 }
 /** One critic verdict. The text is model output, not a finding. */
-interface HuntReview {
+export interface HuntReview {
   iteration: number
   hypothesis_id: string
   survives: boolean
@@ -383,6 +383,8 @@ export interface HuntView {
   hypotheses: HuntStanding[]
   /** Every critic verdict, in ledger order; absent before the projection carried them. */
   reviews?: HuntReview[]
+  /** Every deployment and operator gap, uncapped; the same rows can also be in `evidence`. */
+  declared_gaps?: HuntEvidence[]
   open_checkpoint?: {
     checkpoint_id: string
     checkpoint_class?: string
