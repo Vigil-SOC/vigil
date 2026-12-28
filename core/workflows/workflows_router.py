@@ -34,7 +34,12 @@ from core.agents.run_limits import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import RUN_CONTENT_GATES, covered, permission_gate
+from core.auth.permissions import (
+    HIDE_SCOPE_KEY,
+    RUN_CONTENT_GATES,
+    covered,
+    permission_gate,
+)
 from core.config import get_settings
 from core.deps import (
     provide_custom_workflows,
@@ -860,6 +865,40 @@ async def get_workflow_run(
         link.replace("{run_id}", quote(run_id, safe="")) if link else None
     )
     return row
+
+
+@router.get("/workflows/runs/{run_id}/entities", dependencies=_RUN_READ)
+@covered(hides=True)
+async def get_workflow_run_entities(
+    run_id: str,
+    http: Request,
+    run_service: WorkflowRunService = Depends(provide_workflow_runs),
+):
+    """The Entity Keys this hunt holds, each with the declared subject naming it,
+    whether it is a crown jewel, the links in force and held display fields (#7549).
+
+    Names are what Vigil holds now, not what the hunt saw. A reader whose role
+    hides identities gets no names and no linked key outside this run. Calls no
+    source and stores nothing; an unread site or link store is an error, not "none".
+    """
+    from core.workflows.run_entities import read_run_entities
+
+    row = run_service.get_run(run_id, readable=True)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    await hide_run_reply(http, run_id)
+    origin = (row.get("trigger_context") or {}).get("case_id")
+    try:
+        return await read_run_entities(
+            run_id,
+            str(origin) if origin else None,
+            bool(http.scope.get(HIDE_SCOPE_KEY)),
+        )
+    except Exception as exc:  # noqa: BLE001 - unread is told apart from none
+        logger.error("run %s entities unread: %s", run_id, exc)
+        raise HTTPException(
+            status_code=503, detail="Entity names could not be read"
+        ) from None
 
 
 @router.post("/workflows/runs/{run_id}/cancel")
