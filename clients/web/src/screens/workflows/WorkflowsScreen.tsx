@@ -202,7 +202,7 @@ function CommandsTab({ agentCommands }: { agentCommands: LiveCommand[] }) {
  *  No seed: the hook will not poll until getRun says the run is in flight, so a
  *  missing run is asked for once. */
 function RunView({ runId, onBack }: { runId: string; onBack: () => void }) {
-  const { detail, dphase, setDphase, load } = useRunDetail(runId, true)
+  const { detail, dphase, setDphase, load } = useRunDetail(runId, true, undefined, 1000, 1000)
   useEffect(() => {
     setDphase('loading')
     void load()

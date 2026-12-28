@@ -103,6 +103,24 @@ export function resolveCheckpoint(
   };
 }
 
+export interface CheckpointRecord {
+  checkpoint_id: string;
+  class: Checkpoint["checkpoint_class"];
+  raised_iteration: number | undefined;
+  question: string;
+  resolution: Resolution | null;
+}
+
+export function checkpointRecords(projection: Projection): CheckpointRecord[] {
+  return [...projection.checkpoints.values()].map((checkpoint) => ({
+    checkpoint_id: checkpoint.checkpoint_id,
+    class: checkpoint.checkpoint_class,
+    raised_iteration: checkpoint.raised_iteration,
+    question: checkpoint.question,
+    resolution: resolutionOf(projection, checkpoint.checkpoint_id) ?? null,
+  }));
+}
+
 export function resolutionOf(projection: Projection, checkpointId: string): Resolution | undefined {
   // First wins: a second answer to a settled question is a duplicate, not a
   // change of mind, and reversing a decision is its own directive.

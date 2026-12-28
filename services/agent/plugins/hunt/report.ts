@@ -1,6 +1,7 @@
 import { costOf, roundCost } from "../../contracts/budget.js";
 import { overBy } from "./opening.js";
-import { resolutionOf, type Checkpoint, type Resolution } from "./checkpoints.js";
+import { checkpointRecords, type CheckpointRecord } from "./checkpoints.js";
+export type { CheckpointRecord };
 import { suppressedEntities } from "./frontier.js";
 import type { Projection } from "./ledger.js";
 import { citedTechniques, isGap, sensorAttested, unruledObservations } from "./strength.js";
@@ -50,16 +51,6 @@ export interface BacklogQuestion {
   question_id: string;
   question: string;
   reason: string;
-}
-
-// Every point a human was asked, and what happened — including the ones policy
-// answered. A supervised hunt that cannot show where it was supervised is a hunt
-export interface CheckpointRecord {
-  checkpoint_id: string;
-  class: Checkpoint["checkpoint_class"];
-  raised_iteration: number | undefined;
-  question: string;
-  resolution: Resolution | null;
 }
 
 export interface Suppression {
@@ -189,13 +180,7 @@ export function buildReport(projection: Projection): HuntReport {
         question: question.question,
         reason: question.closed_reason ?? (question.status === "open" ? "still on the frontier when the hunt stopped" : ""),
       })),
-    checkpoints: [...projection.checkpoints.values()].map((checkpoint) => ({
-      checkpoint_id: checkpoint.checkpoint_id,
-      class: checkpoint.checkpoint_class,
-      raised_iteration: checkpoint.raised_iteration,
-      question: checkpoint.question,
-      resolution: resolutionOf(projection, checkpoint.checkpoint_id) ?? null,
-    })),
+    checkpoints: checkpointRecords(projection),
     suppressions: [...suppressedEntities(projection)].map(([entity_key, actor]) => ({ entity_key, actor })),
     handoffs: [...projection.handoffs],
     ...(projection.hunt.spec.hypothesis_loop ? { unruled: unruledObservations(projection) } : {}),
