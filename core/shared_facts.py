@@ -160,6 +160,7 @@ ENTITY_TYPES = (
     "aws_key",
     "gcp_resource",
     "azure_resource",
+    "workload",
     "user",
     "process",
     "agent",

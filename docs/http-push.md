@@ -10,7 +10,8 @@ tool.
 Worked examples: [Canarytokens](#canarytokens-self-hosted) and
 [HoneyMCP](#honeymcp). Their declared files are in
 [`examples/http-push/`](examples/http-push/). OpenCanary, a network decoy, has
-its own page: [`examples/opencanary.md`](examples/opencanary.md).
+its own page: [`examples/opencanary.md`](examples/opencanary.md). A runtime
+sensor such as Falco posts the same way: [Runtime sensors](runtime-sensors.md).
 
 ## Declaring a source
 
@@ -75,6 +76,14 @@ a digit segment indexes a list: `memo`, `additional_data.src_ip`,
 `blocks.0.text.text`. No wildcards, no expressions, no spaces, no empty
 segments; at most 256 characters.
 
+**A key that holds dots** is written as it is: Falco's
+`{"output_fields": {"k8s.pod.name": "..."}}` is `output_fields.k8s.pod.name`.
+The path is first walked one key per segment. Only when that walk does not
+resolve are runs of segments tried as one literal key, longest first, at each
+level, backing off when the rest does not resolve. So a path that resolved
+before still resolves the same way, even in a body holding both `a.b` and
+`a` → `b`.
+
 | Map field | Fills | |
 |---|---|---|
 | `id_path` | the finding's external id | Text or a number. |
@@ -89,6 +98,12 @@ segments; at most 256 characters.
 | `arns_path` | `entity_context.arns` | AWS ARNs. Findings that share one are linked. |
 | `gcp_resources_path` | `entity_context.gcp_resources` | Google Cloud full resource names (`//storage.googleapis.com/...`), case kept. Findings that share one are linked. |
 | `azure_resources_path` | `entity_context.azure_resources` | Azure resource IDs (`/subscriptions/<guid>/resourceGroups/...`), compared without case. Findings that share one are linked. |
+| `processes_path` | `entity_context.processes` | `process` keys; an absolute path keeps its case. |
+| `techniques_path` | the finding's ATT&CK labels | Technique ids only (below). |
+| `namespace_path` | with a workload or pod, `entity_context.workloads` | A Kubernetes namespace. Not stored alone. |
+| `workload_path` | with a namespace, `entity_context.workloads` | A workload's name. |
+| `pod_path` | `entity_context.pods` | Pod names. |
+| `container_path` | `entity_context.containers` | Container names. |
 
 - **No `id_path`:** the id is the SHA-256 of the whole post. A retried post is
   stored once; two posts that differ anywhere are two findings.
@@ -98,7 +113,21 @@ segments; at most 256 characters.
   deeper) drops the post as `unmapped`.
 - A severity outside the four is stored as none, not dropped, unless
   `severity_bands` maps it (below).
-- On the list fields a single value becomes a one-item list.
+- On the list fields a single value becomes a one-item list. A null or empty
+  value is skipped, so a key that is present but null stores nothing.
+- **Techniques.** Each value is stripped and uppercased, and kept only when it
+  is an ATT&CK technique id: `T` and four digits, optionally `.` and three
+  (`T1059`, `T1059.004`). Other values, such as Falco's `mitre_execution` or
+  `container`, are dropped; the post is kept. With none left the finding has
+  no labels, and it is not `unmapped`. The kept ids are the finding's
+  technique labels, so the source becomes a layer on the coverage map by
+  layer for each.
+- **Workloads.** When the namespace and the workload, or failing that the
+  first pod, both have a value, `entity_context.workloads` is
+  `["<namespace>/<workload or pod>"]`, the key `workload:<namespace>/<name>`
+  (case and `/` kept). With no namespace, or no name, no workload is stored:
+  Vigil never guesses one. A case lists a linked alert's workloads beside its
+  hosts and users.
 - Vigil sets `data_source` to the source id, and builds the finding id as
   `push-<label>-<id>`, hashed when it would not fit.
 

@@ -1,7 +1,7 @@
 """What a case's linked alerts name, read from their ``entity_context``.
 
 A hunt links the alerts its evidence cites (#1916), so the case holds them by
-reference. Their hosts and users are the case's entities (their indicators are
+reference. Their hosts, users and workloads are the case's entities (their indicators are
 listed by ``CaseIOCService.list_iocs``). Read when asked and never stored:
 unlinking an alert takes its entities with it.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 # entity_context keys, as the sources write them, by what they name.
-ENTITY_KEYS = ("hostnames", "hosts", "usernames", "users")
+ENTITY_KEYS = ("hostnames", "hosts", "usernames", "users", "workloads")
 LINKED_SOURCE = "Linked alert"
 
 # What one alert names, by kind, as a model reads it in a page of findings (#2277).
@@ -30,6 +30,7 @@ SUMMARY_KEYS = {
     "arns": ("arns",),
     "gcp_resources": ("gcp_resources",),
     "azure_resources": ("azure_resources",),
+    "workloads": ("workloads",),
 }
 
 
@@ -42,7 +43,7 @@ def _values(context: Any, key: str) -> list[str]:
 
 
 def finding_entities(context: Any) -> list[str]:
-    """Hosts and users one alert names, in the order it names them, once each."""
+    """Hosts, users and workloads one alert names, in the order it names them, once each."""
     found = [v for key in ENTITY_KEYS for v in _values(context, key) if v]
     return list(dict.fromkeys(found))
 
@@ -84,6 +85,7 @@ _KEY_TYPES = {
     "arns": "arn",
     "gcp_resources": "gcp_resource",
     "azure_resources": "azure_resource",
+    "workloads": "workload",
 }
 
 
