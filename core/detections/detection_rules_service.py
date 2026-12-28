@@ -690,7 +690,7 @@ class DetectionRulesService:
         Args:
             name: Display name for the source
             source_type: 'local'
-            format: 'sigma', 'splunk', 'elastic', 'kql', 'wazuh' or 'auto'
+            format: 'sigma', 'splunk', 'elastic', 'kql', 'wazuh', 'falco', 'tetragon' or 'auto'
             url: Unused; kept for the request shape
             path: Local directory path
             subdirectory: Subdirectory within the path containing rules
