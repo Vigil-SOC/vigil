@@ -407,15 +407,14 @@ SECURITY_DETECTION_TOOLS = [
     {
         "name": "save_detection_rule",
         "description": (
-            "Save a new or changed rule into Vigil's overlay. Needs a SIEM copy"
-            " (splunk_yaml, elastic_toml or wazuh_xml) or a runtime sensor copy"
-            " (falco_yaml or tetragon_yaml); sigma_yaml is optional."
-            " Mark the technique on each copy. Lint refuses the save for a "
+            "Save a new or changed rule into Vigil's overlay: splunk_yaml,"
+            " elastic_toml, wazuh_xml, falco_yaml or tetragon_yaml, optional"
+            " sigma_yaml. Mark the technique on each copy. Lint refuses the save for a "
             "literal IP, environment host, single host or named account: write "
             "it on behaviour; an expected host only left out goes in "
             "exceptions. A Splunk or Elastic copy stays in shadow until proven "
             "by proven_event_ids (needs sigma_yaml). Keep a copy's id to change"
-            " that rule. Returns each copy's rule_id, version, stage. Full "
+            " that rule. Returns each copy's rule_id, version, stage. "
             'reference: read_skill("detection-evaluation", '
             'file="references/save_detection_rule.md").'
         ),
