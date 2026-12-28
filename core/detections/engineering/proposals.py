@@ -320,7 +320,16 @@ def _origin_shown(origin: Dict[str, Any], readable: Set[str]) -> Dict[str, Any]:
     if len(kept) == len(runs):
         return origin
     withheld = len(runs) - len(kept)
-    return {**origin, "gap": {**gap, "runs": kept, "runs_withheld": withheld}}
+    gap = {**gap, "runs": kept, "runs_withheld": withheld}
+    return {**origin, "gap": _found_by_of(gap, kept)}
+
+
+def _found_by_of(gap: Dict[str, Any], kept: Iterable[str]) -> Dict[str, Any]:
+    """``found_by`` holding only the run keys still shown."""
+    if not isinstance(gap.get("found_by"), dict):
+        return gap
+    found_by = gap["found_by"]
+    return {**gap, "found_by": {k: found_by[k] for k in kept if k in found_by}}
 
 
 def _without_gap_cases(value: Any, case_ids: Iterable[str]) -> Any:
@@ -517,6 +526,7 @@ def _gap_shown_to(
         kept = [k for k in runs if not k.startswith("case:")]
         if len(kept) != len(runs):
             gap["runs"] = kept
+            gap = _found_by_of(gap, kept)
             gap["runs_withheld"] = gap.get("runs_withheld", 0) + len(runs) - len(kept)
             hidden = _gap_case_ids([origin])
             view = {
@@ -1285,6 +1295,8 @@ def _gap_record(gap: gap_run.Gap, technique: str) -> Dict[str, Any]:
         # paper-only technique by finding id, and the intrusion sets and reports that
         # name an intel gap's technique.
         "runs": list(gap.evidence) if gap.kind == gap_run.MISSED else [],
+        # What found each missed run first: "loglm", or its kind. Shown, never read.
+        **({"found_by": dict(gap.found_by)} if gap.found_by else {}),
         "alerts": list(gap.evidence) if gap.kind == gap_run.PAPER else [],
         "sources": list(gap.sources),
         # A KEV gap carries its CVE and nothing of the hosts that led to it: its
@@ -1826,6 +1838,7 @@ def _proposal_rows(
     for p in proposals:
         link = links[p.proposal_id]
         keys = _gap_case_ids([p.origin], "hunt")
+        found_by = ((p.origin or {}).get("gap") or {}).get("found_by") or {}
         out.append(
             {
                 "proposal_id": p.proposal_id,
@@ -1853,6 +1866,12 @@ def _proposal_rows(
                     for rid in link["rule_ids"]
                 ],
                 "hunts": {h: hunts[h] for h in sorted(keys) if h in hunts},
+                # What found each of those hunts' attacks, by hunt id; none before it was kept.
+                "found_by": {
+                    h: found_by[f"hunt:{h}"]
+                    for h in sorted(keys)
+                    if f"hunt:{h}" in found_by
+                },
             }
         )
     return out
