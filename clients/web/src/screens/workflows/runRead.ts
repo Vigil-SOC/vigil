@@ -79,6 +79,8 @@ export interface HuntStanding {
   /** Techniques cited by evidence bearing on this belief — earned, not declared. */
   techniques_cited?: string[]
   resolution_reason?: string | null
+  /** Declared subjects as Entity Keys (`type:value`); absent when none are held. */
+  subjects?: string[]
   /** Subjects the start named that no entity could be read from, with why; absent when none were refused or the run predates them. */
   refused_subjects?: { key: string; reason: string }[]
   /** Every subject was refused, so the claim stays on the board but the hunt never took it up. */
@@ -113,6 +115,8 @@ export interface HuntEvidence {
    *  as telemetry, which makes this the only place an operator sees it. */
   gap_detail?: string | null
   bears_on?: { hypothesis_id: string; relation: string }[]
+  /** Normalized Entity Keys (`type:value`) extracted for this record. */
+  entity_keys?: string[]
   /** When the run recorded it: what places it before or after a step in a replay. */
   captured_at?: string
 }
@@ -138,7 +142,18 @@ export interface HuntCheckpoint {
   class: string
   raised_iteration?: number
   question: string
-  resolution?: { answer: string; actor: string; text?: string } | null
+  resolution?: { answer: string; actor: string; text?: string; resolved_at?: string; directive_id?: string | null } | null
+}
+export interface HuntDirective {
+  directive_id: string
+  actor: string
+  kind: string
+  text: string
+  created_at: string
+  checkpoint_id?: string
+  hypothesis_id?: string
+  question_id?: string
+  entity_key?: string
 }
 /** A lead opened and not yet taken; an operator pins one with a boost directive. */
 export interface HuntQuestion {
@@ -375,6 +390,10 @@ export interface HuntView {
     raised_at?: string
     context?: Record<string, unknown>
   } | null
+  /** Every operator directive in ledger order, uncapped (controller notes excluded). */
+  directives?: HuntDirective[]
+  /** Every raised checkpoint with its resolution when answered, live or finalized. */
+  checkpoints?: HuntCheckpoint[]
   report?: HuntReport | null
   report_markdown?: string | null
   narrative?: HuntNarrative | null
@@ -409,7 +428,7 @@ export const IN_FLIGHT: readonly string[] = RUN_STATUSES.filter((status) => RUN_
 
 /** One run's detail, refreshed while it is in flight. Shared by the start modal and
  *  the history row so one run has one poller. */
-export function useRunDetail(runId: string, watching: boolean, seed?: string, evidenceLimit?: number) {
+export function useRunDetail(runId: string, watching: boolean, seed?: string, evidenceLimit?: number, movesLimit?: number) {
   const [detail, setDetail] = useState<WfRunDetail | null>(null)
   const [dphase, setDphase] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
 
@@ -417,14 +436,14 @@ export function useRunDetail(runId: string, watching: boolean, seed?: string, ev
   current.current = runId
   const load = useCallback(
     () =>
-      (evidenceLimit ? workflowApi.getRun(runId, evidenceLimit) : workflowApi.getRun(runId))
+      (evidenceLimit || movesLimit ? workflowApi.getRun(runId, evidenceLimit, movesLimit) : workflowApi.getRun(runId))
         .then((res) => {
           if (current.current !== runId) return // a read for a run no longer shown
           setDetail(res.data as WfRunDetail)
           setDphase('ready')
         })
         .catch(() => setDphase((p) => (p === 'ready' ? p : 'error'))),
-    [runId, evidenceLimit],
+    [runId, evidenceLimit, movesLimit],
   )
 
   // Polls only while we know the run is in flight. A missing status is not

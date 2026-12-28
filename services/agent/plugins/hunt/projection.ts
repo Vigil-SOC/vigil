@@ -6,6 +6,9 @@ import { recalledPayloadOf, type RecallPayload } from "../../contracts/memory.js
 import { callViews, type CallView } from "../../core/call-view.js";
 import type { ChildLedger, ModelRow } from "../../core/agent-view.js";
 import { recordRows, type BearsOn, type RecordQuestion, type RecordRows, type RecordStanding } from "../../core/record.js";
+import { checkpointRecords, type CheckpointRecord } from "./checkpoints.js";
+import { key } from "./entities.js";
+import { CONTROLLER_ACTOR } from "./inbox.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { findingsCitedBy } from "./findings.js";
 import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
@@ -18,6 +21,8 @@ import { unhunted } from "./opening.js";
 import type {
   Budgets,
   DecisionRecord,
+  Directive,
+  DirectiveKind,
   EvidenceRecord,
   Handoff,
   HuntOutcome,
@@ -67,6 +72,10 @@ export interface HuntProjection {
   // they are a fact about the whole run that the newest-first window above drops.
   declared_gaps: EvidenceView[];
   open_checkpoint: OpenCheckpoint | null;
+  // Every operator directive in ledger order, uncapped (controller notes excluded).
+  directives: DirectiveView[];
+  // Every raised checkpoint with its resolution when answered, live or finalized.
+  checkpoints: CheckpointRecord[];
   // The deliverable, null until the hunt writes one. Rendered here because the
   // renderer is this side's: a reader that formatted the report itself would be a
   // second opinion about what a hunt found.
@@ -103,6 +112,18 @@ export interface HuntNarrative {
   next_steps: string[];
   model_id: string;
   written_at: string;
+}
+
+export interface DirectiveView {
+  directive_id: string;
+  actor: string;
+  kind: DirectiveKind;
+  text: string;
+  created_at: string;
+  checkpoint_id?: string;
+  hypothesis_id?: string;
+  question_id?: string;
+  entity_key?: string;
 }
 
 export interface QuestionView extends RecordQuestion {
@@ -187,6 +208,8 @@ export interface EvidenceView {
   call_refs: string[];
   // The call the row names as the one it was read from; null when it names none.
   read_ref: string | null;
+  // Normalized Entity Keys (`type:value`) extracted for this record.
+  entity_keys: string[];
   // Which beliefs it bears on and how. Evidence attached to nothing is worth seeing.
   bears_on: BearsOn[];
 }
@@ -199,6 +222,8 @@ export interface HypothesisStanding extends RecordStanding {
   attack_technique: string | null;
   // What evidence bearing on this belief actually cited: earned rather than asserted.
   techniques_cited: string[];
+  // Declared subjects as Entity Keys (`type:value`); absent when none are held.
+  subjects?: string[];
   // The subjects the caller named that no entity could be read from, with why. Absent on
   // a hypothesis that had none refused, and on every run written before they were kept.
   refused_subjects?: RefusedSubject[];
@@ -206,9 +231,10 @@ export interface HypothesisStanding extends RecordStanding {
   unhunted?: true;
 }
 
-// A reader may ask for more than EVIDENCE_SHOWN rows, to page back through a long hunt.
+// A reader may ask for more than EVIDENCE_SHOWN or MOVES_SHOWN rows, to page back through a long hunt.
 export interface ProjectionOptions {
   evidence_limit?: number;
+  moves_limit?: number;
   // The read's clock, for wall time used on a live run. Tests pin it.
   now?: number;
   // The run's judges and subagents, whose model calls' frames are on ledgers of their own.
@@ -255,6 +281,10 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
     reviews: [...view.evidence.values()].filter((record) => record.provenance === NULL_CHECK_PROVENANCE).map(reviewView),
     declared_gaps: [...view.evidence.values()].filter(declaredGap).map((one) => evidenceView(one, record.bears_on)),
     open_checkpoint: open === undefined ? null : openCheckpoint(open),
+    directives: view.directives
+      .filter((directive) => directive.origin !== "controller" && directive.actor !== CONTROLLER_ACTOR)
+      .map(directiveView),
+    checkpoints: checkpointRecords(view),
     report,
     // The finalized report froze its cost and end time when the hunt stopped
     // reasoning. The header follows the run record: spend through the terminal,
@@ -274,7 +304,10 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
       const { entity_key, spawned_iteration } = view.questions.get(question_id) as OpenQuestion;
       return { question_id, question, entity_key, hypothesis_id, spawned_iteration };
     }),
-    moves: [...view.decisions].reverse().slice(0, MOVES_SHOWN).map(moveView),
+    moves: [...view.decisions]
+      .reverse()
+      .slice(0, Math.max(MOVES_SHOWN, options.moves_limit ?? 0))
+      .map(moveView),
     calls: callViews(view.dispatches.values(), toolWords),
     recall: recalledPayloadOf(events),
   };
@@ -282,6 +315,20 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
 
 // Enough to read a whole hunt's reasoning, bounded for the reason the evidence is.
 export const MOVES_SHOWN = 50;
+
+function directiveView(directive: Directive): DirectiveView {
+  return {
+    directive_id: directive.directive_id,
+    actor: directive.actor,
+    kind: directive.kind,
+    text: directive.text,
+    created_at: directive.created_at,
+    ...(directive.checkpoint_id === undefined ? {} : { checkpoint_id: directive.checkpoint_id }),
+    ...(directive.hypothesis_id === undefined ? {} : { hypothesis_id: directive.hypothesis_id }),
+    ...(directive.question_id === undefined ? {} : { question_id: directive.question_id }),
+    ...(directive.entity_key === undefined ? {} : { entity_key: directive.entity_key }),
+  };
+}
 
 function moveView(record: DecisionRecord): MoveView {
   const { decision } = record;
@@ -362,6 +409,7 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
     served_by: record.served_by ?? null,
     call_refs: record.call_refs ?? [],
     read_ref: record.read_ref ?? null,
+    entity_keys: (record.entities ?? []).map(key),
     bears_on: bearsOn.get(record.evidence_id) ?? [],
   };
 }
@@ -397,13 +445,15 @@ function reviewView(record: EvidenceRecord): ReviewView {
 function standing(row: RecordStanding, view: Projection): HypothesisStanding {
   const { hypothesis_id, statement, status, resolution_reason, provenance, supports, weakens, neither } = row;
   const held = view.hypotheses.get(hypothesis_id);
+  const subjects = held?.subjects;
   const refused = held?.refused_subjects;
   return {
     hypothesis_id,
     statement,
     status,
-    attack_technique: view.hypotheses.get(hypothesis_id)?.attack_technique ?? null,
+    attack_technique: held?.attack_technique ?? null,
     techniques_cited: citedTechniques(view, hypothesis_id),
+    ...(subjects !== undefined && subjects.length > 0 ? { subjects: subjects.map(key) } : {}),
     resolution_reason,
     provenance,
     supports,

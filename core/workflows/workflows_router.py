@@ -809,6 +809,10 @@ async def get_workflow_run(
         Optional[int],
         Query(ge=1, description="Hunt evidence rows to return, newest first."),
     ] = None,
+    moves_limit: Annotated[
+        Optional[int],
+        Query(ge=1, description="Hunt moves to return, newest first."),
+    ] = None,
 ):
     """Fetch a single workflow run by id.
 
@@ -827,7 +831,7 @@ async def get_workflow_run(
     row["can_stop"] = may_stop_run(
         session, current_user.user_id, _principal_of(current_user), run_id
     )
-    folded = await read_projection(run_id, evidence_limit)
+    folded = await read_projection(run_id, evidence_limit, moves_limit=moves_limit)
     run_kind = folded.get("run_kind") if isinstance(folded, dict) else None
     if not run_kind:
         try:

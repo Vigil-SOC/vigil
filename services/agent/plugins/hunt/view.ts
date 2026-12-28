@@ -38,7 +38,7 @@ export function huntView(
   const moves = turns
     .map(moveOf)
     .reverse()
-    .slice(0, MOVES_SHOWN);
+    .slice(0, Math.max(MOVES_SHOWN, options.moves_limit ?? 0));
   // The Checked tab: what the hunt asked the estate, turn by turn, at each turn's cost. A
   // kernel hunt has no workers, so these are its own calls, bookkeeping left out. A turn
   // nobody priced carries no cost rather than a zero.

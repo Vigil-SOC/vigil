@@ -628,11 +628,16 @@ export function chatServer(state: State, ready: Ready, build: HarnessFactory = h
       } catch {
         return refuse(res, 400, `not a request path: ${url}`);
       }
-      // GET /runs/<id>/projection[?evidence_limit=N]: more than the usual newest rows of a hunt.
+      // GET /runs/<id>/projection[?evidence_limit=N&moves_limit=M]: more than the usual newest rows of a hunt.
       const run = req.method === "GET" ? PROJECTION.exec(parsed.pathname) : null;
       if (run !== null) {
-        const limit = Number(parsed.searchParams.get("evidence_limit"));
-        return readFold(state, run[1] as string, "projection", res, Number.isInteger(limit) && limit > 0 ? { evidence_limit: limit } : undefined);
+        const evidence = Number(parsed.searchParams.get("evidence_limit"));
+        const moves = Number(parsed.searchParams.get("moves_limit"));
+        const options: ProjectionOptions = {
+          ...(Number.isInteger(evidence) && evidence > 0 ? { evidence_limit: evidence } : {}),
+          ...(Number.isInteger(moves) && moves > 0 ? { moves_limit: moves } : {}),
+        };
+        return readFold(state, run[1] as string, "projection", res, Object.keys(options).length > 0 ? options : undefined);
       }
 
       const spent = req.method === "GET" ? SPEND.exec(parsed.pathname) : null;

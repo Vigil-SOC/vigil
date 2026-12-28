@@ -924,6 +924,15 @@ function ProviderDialog({
 }
 
 /* ---------------- Key editor ---------------- */
+function isHttpsUrl(v: string): boolean {
+  try {
+    const u = new URL(v)
+    return u.protocol === 'https:' && !!u.hostname
+  } catch {
+    return false
+  }
+}
+
 export function KeyDialog({
   provider,
   existing,
@@ -940,6 +949,7 @@ export function KeyDialog({
   const isVertex = provider === 'vertex'
   const isOllama = provider === 'ollama'
   const isBedrock = provider === 'bedrock'
+  const isAzure = provider === 'azure'
   const storedUrl = secretText(existing?.ollama_key_config?.url)
   const storedToken = secretText(existing?.value)
   const storedUrlEnv = secretEnvRef(existing?.ollama_key_config?.url)
@@ -971,6 +981,13 @@ export function KeyDialog({
     storedWorkload ? 'workload' : 'api_key',
   )
   const [bedrockRegion, setBedrockRegion] = useState(storedBedrockRegion)
+  // Azure: the endpoint reads back unmasked. An api_version set outside Vigil
+  // is sent back, or the whole-key PUT drops it.
+  const storedAzureEndpoint = secretText(existing?.azure_key_config?.endpoint)
+  const storedApiVersion = secretText(existing?.azure_key_config?.api_version)
+  const keepApiVersion =
+    storedApiVersion && !isMasked(storedApiVersion) ? { api_version: storedApiVersion } : {}
+  const [azureEndpoint, setAzureEndpoint] = useState(storedAzureEndpoint)
   const [aliases, setAliases] = useState<[string, string][]>(
     Object.entries(existing?.aliases || {}),
   )
@@ -1034,13 +1051,17 @@ export function KeyDialog({
           if (region) base.bedrock_key_config = { region, ...keepArn }
           if (secret.trim()) base.value = secret.trim()
         }
+      } else if (isAzure) {
+        // Always sent: Bifrost refuses an Azure key without its endpoint.
+        base.azure_key_config = { endpoint: azureEndpoint.trim(), ...keepApiVersion }
+        if (secret.trim()) base.value = secret.trim()
       } else if (secret.trim()) {
         // Omitted when left blank: the backend substitutes the stored
         // credential, since Bifrost has no models-only update.
         base.value = secret.trim()
       }
       // The key PUT replaces the whole key: aliases not sent are dropped.
-      if (isBedrock) {
+      if (isBedrock || isAzure) {
         base.aliases = Object.fromEntries(
           aliases.map(([k, v]) => [k.trim(), v.trim()] as const).filter(([k, v]) => k && v),
         )
@@ -1064,9 +1085,14 @@ export function KeyDialog({
     !bedrockWorkload &&
     !!existing &&
     (storedWorkload || storedStatic || bedrockRegion.trim() !== storedBedrockRegion)
+  // Likewise a stored Azure key goes only to the endpoint it was entered for.
+  const trimSlash = (u: string) => u.trim().replace(/\/+$/, '')
+  const azureKeyNeeded =
+    isAzure && !!existing && trimSlash(azureEndpoint) !== trimSlash(storedAzureEndpoint)
+  const badAzureEndpoint = isAzure && !isHttpsUrl(azureEndpoint.trim())
   const missingCredential =
     (!existing && !bedrockWorkload && !(isOllama ? url.trim() : secret.trim())) ||
-    (bedrockKeyNeeded && !secret.trim())
+    ((bedrockKeyNeeded || azureKeyNeeded) && !secret.trim())
   const missingBedrockRegion = bedrockWorkload && !bedrockRegion.trim()
   const missingOllamaToken =
     isOllama && ollamaAuth === 'api_key' && !existing && !secret.trim()
@@ -1317,21 +1343,48 @@ export function KeyDialog({
             )}
           </>
         ) : (
-          <Field
-            label="API key"
-            hint={
-              existing
-                ? 'Leave blank to keep the stored credential — a key configured directly in Bifrost has none held here yet, and saving will ask for it.'
-                : 'Stored encrypted in Vigil’s secret store and pushed to the gateway.'
-            }
-          >
-            <PasswordInput
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder={existing ? '•••••••• (unchanged)' : ''}
-              autoComplete="new-password"
-            />
-          </Field>
+          <>
+            {isAzure && (
+              <Field
+                label="Endpoint"
+                hint={
+                  existing
+                    ? 'Changing it means typing the key again: a stored key is not sent to another endpoint.'
+                    : 'Your Azure resource’s https endpoint, e.g. https://<resource>.openai.azure.com or https://<resource>.services.ai.azure.com.'
+                }
+              >
+                <TextInput
+                  value={azureEndpoint}
+                  onChange={(e) => setAzureEndpoint(e.target.value)}
+                  placeholder="https://my-resource.openai.azure.com"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {azureEndpoint.trim() && badAzureEndpoint && (
+                  <p className="text-xs mt-1.5" style={{ color: 'var(--high)' }}>
+                    Enter a full https:// URL.
+                  </p>
+                )}
+              </Field>
+            )}
+            <Field
+              label="API key"
+              hint={
+                azureKeyNeeded
+                  ? 'Enter the key again for this endpoint.'
+                  : existing
+                    ? 'Leave blank to keep the stored credential — a key configured directly in Bifrost has none held here yet, and saving will ask for it.'
+                    : 'Stored encrypted in Vigil’s secret store and pushed to the gateway.'
+              }
+            >
+              <PasswordInput
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+                placeholder={existing && !azureKeyNeeded ? '•••••••• (unchanged)' : ''}
+                autoComplete="new-password"
+              />
+            </Field>
+          </>
         )}
         <div className="settings-grid-2" style={{ gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)' }}>
           <Field label="Weight" hint="Share of traffic when a provider has several keys.">
@@ -1355,7 +1408,9 @@ export function KeyDialog({
             aliasNames={aliases.map(([k]) => k.trim()).filter(Boolean)}
           />
         )}
-        {isBedrock && <AliasList aliases={aliases} onChange={setAliases} />}
+        {(isBedrock || isAzure) && (
+          <AliasList kind={isAzure ? 'azure' : 'bedrock'} aliases={aliases} onChange={setAliases} />
+        )}
       </div>
       <div className="flex justify-end gap-2.5 mt-5">
         <button className="btn ghost" onClick={onClose} disabled={saving}>Cancel</button>
@@ -1367,7 +1422,8 @@ export function KeyDialog({
             missingCredential ||
             missingVertexScope ||
             missingOllamaToken ||
-            missingBedrockRegion
+            missingBedrockRegion ||
+            badAzureEndpoint
           }
           onClick={submit}
         >
@@ -1378,23 +1434,46 @@ export function KeyDialog({
   )
 }
 
-/* ---------------- Inference-profile aliases (Bedrock) ---------------- */
+/* ---------------- Key aliases (Bedrock profiles, Azure deployments) ---------------- */
 /* Bifrost's key-level `aliases`: the model name callers use -> the id the gateway
-   sends to Bedrock. Models that need an inference profile are refused on-demand
-   under their bare foundation id, so the alias maps a pickable name to the profile. */
+   sends upstream. Bedrock models that need an inference profile are refused
+   on-demand under their bare foundation id; Azure addresses a model by the
+   deployment name the operator chose. */
+const ALIAS_COPY = {
+  bedrock: {
+    label: 'Inference profiles',
+    namePh: 'claude-sonnet-4',
+    targetPh: 'us.anthropic.claude-sonnet-4-20250514-v1:0',
+    targetLabel: 'Inference profile ID or ARN',
+    noun: 'profile',
+    hint: 'Map a model name to an inference profile ID or ARN. The name is what the model picker offers; the gateway calls Bedrock with the profile.',
+  },
+  azure: {
+    label: 'Deployments',
+    namePh: 'gpt-4o',
+    targetPh: 'my-gpt4o-deployment',
+    targetLabel: 'Azure deployment name',
+    noun: 'deployment',
+    hint: 'Map a model name to your Azure deployment name. Without one, a model name must equal its deployment name.',
+  },
+} as const
+
 function AliasList({
+  kind,
   aliases,
   onChange,
 }: {
+  kind: keyof typeof ALIAS_COPY
   aliases: [string, string][]
   onChange: (next: [string, string][]) => void
 }) {
+  const copy = ALIAS_COPY[kind]
   const set = (i: number, at: 0 | 1, v: string) =>
     onChange(aliases.map((row, j) => (j === i ? (at === 0 ? [v, row[1]] : [row[0], v]) : row)))
   return (
     // A div, not Field: a <label> around several controls clicks the first one.
     <div className="field">
-      <span className="field-label">Inference profiles</span>
+      <span className="field-label">{copy.label}</span>
       <div className="flex flex-col gap-3">
         {aliases.map(([name, target], i) => (
           // Wraps on a narrow dialog: the name on its own line, the profile below.
@@ -1403,7 +1482,7 @@ function AliasList({
               style={{ flex: '1 1 0', minWidth: 120 }}
               value={name}
               onChange={(e) => set(i, 0, e.target.value)}
-              placeholder="claude-sonnet-4"
+              placeholder={copy.namePh}
               aria-label="Model name"
               spellCheck={false}
             />
@@ -1411,14 +1490,14 @@ function AliasList({
               style={{ flex: '2 1 0', minWidth: 200 }}
               value={target}
               onChange={(e) => set(i, 1, e.target.value)}
-              placeholder="us.anthropic.claude-sonnet-4-20250514-v1:0"
-              aria-label="Inference profile ID or ARN"
+              placeholder={copy.targetPh}
+              aria-label={copy.targetLabel}
               spellCheck={false}
             />
             <button
               type="button"
               className="btn ghost"
-              aria-label="Remove profile"
+              aria-label={`Remove ${copy.noun}`}
               onClick={() => onChange(aliases.filter((_, j) => j !== i))}
             >
               <Icon name="trash" size={14} />
@@ -1427,14 +1506,11 @@ function AliasList({
         ))}
         <div>
           <button type="button" className="btn ghost" onClick={() => onChange([...aliases, ['', '']])}>
-            <Icon name="plus" size={14} /> Add profile
+            <Icon name="plus" size={14} /> Add {copy.noun}
           </button>
         </div>
       </div>
-      <span className="field-hint">
-        Map a model name to an inference profile ID or ARN. The name is what the model picker
-        offers; the gateway calls Bedrock with the profile.
-      </span>
+      <span className="field-hint">{copy.hint}</span>
     </div>
   )
 }

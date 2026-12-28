@@ -1828,7 +1828,7 @@ export interface CoverageSiem {
 }
 
 export type CoverageState = 'proven' | 'unproven' | 'no_rule'
-export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender'
+export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender' | 'falco' | 'tetragon'
 
 /** One ATT&CK technique on the coverage heat map. */
 export interface CoverageCell {
@@ -2875,7 +2875,7 @@ export const detectionRulesApi = {
   addSource: (data: {
     name: string
     source_type: 'git' | 'local'
-    format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'auto'
+    format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'falco' | 'tetragon' | 'auto'
     url?: string
     path?: string
     subdirectory?: string
@@ -3177,9 +3177,13 @@ export const workflowApi = {
   // every prompt transcript
   listRuns: (id: string, params: { limit?: number; offset?: number; status?: string } = {}) =>
     api.get(`/workflows/${id}/runs`, { params }),
-  // A hunt lists its newest rows; evidenceLimit asks for more of them.
-  getRun: (runId: string, evidenceLimit?: number) =>
-    api.get(`/workflows/runs/${runId}`, evidenceLimit ? { params: { evidence_limit: evidenceLimit } } : undefined),
+  // A hunt lists its newest rows; evidenceLimit and movesLimit ask for more of them.
+  getRun: (runId: string, evidenceLimit?: number, movesLimit?: number) => {
+    const params: Record<string, number> = {}
+    if (evidenceLimit) params.evidence_limit = evidenceLimit
+    if (movesLimit) params.moves_limit = movesLimit
+    return api.get(`/workflows/runs/${runId}`, Object.keys(params).length > 0 ? { params } : undefined)
+  },
   // What one decision was shown, rebuilt against the record. Folds the whole ledger on
   // the agent side, so it is asked for on a click and never on the getRun poll.
   getReplay: (runId: string, decisionId: string) =>

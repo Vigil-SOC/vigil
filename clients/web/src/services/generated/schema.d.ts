@@ -53331,6 +53331,8 @@ export interface operations {
             query?: {
                 /** @description Hunt evidence rows to return, newest first. */
                 evidence_limit?: number | null;
+                /** @description Hunt moves to return, newest first. */
+                moves_limit?: number | null;
             };
             header?: {
                 authorization?: string | null;
