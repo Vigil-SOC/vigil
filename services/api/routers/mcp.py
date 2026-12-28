@@ -22,10 +22,7 @@ from core.integrations.mcp.reload import apply_catalog
 from core.integrations.mcp.service import MCPService
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
-from services.api.middleware.auth import (
-    get_current_active_user,
-    require_integrations_admin,
-)
+from services.api.middleware.auth import get_current_active_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -549,14 +546,12 @@ def _oauth_state(requested: bool, refusal: Optional[str], urls: dict) -> dict:
     }
 
 
-@router.put("/surface")
+@router.put("/surface", dependencies=_INTEGRATIONS_WRITE)
 async def set_surface(
     body: SurfaceToggle,
     current_user: User = Depends(get_current_active_user),
 ):
     """Open or close the surface. Takes effect without a restart."""
-    require_integrations_admin(current_user)
-
     from core.integrations.mcp.surface import set_enabled
 
     if not set_enabled(body.enabled, updated_by=str(current_user.user_id)):
@@ -570,15 +565,13 @@ async def set_surface(
     return {"enabled": body.enabled}
 
 
-@router.put("/surface/oauth")
+@router.put("/surface/oauth", dependencies=_INTEGRATIONS_WRITE)
 async def set_surface_oauth(
     body: SurfaceToggle,
     current_user: User = Depends(get_current_active_user),
 ):
     """Turn OAuth on the surface on or off. On is refused, with the reason,
     unless the surface is open and the public base URL is https or loopback."""
-    require_integrations_admin(current_user)
-
     from core.integrations.mcp.surface import (
         oauth_refusal,
         oauth_urls,
@@ -656,23 +649,19 @@ def _allowlist_state() -> dict:
     return {"uris": uris, "refused": _recently_refused(uris)}
 
 
-@router.get("/surface/oauth/redirects")
-async def get_redirect_allowlist(
-    current_user: User = Depends(get_current_active_user),
-):
+@router.get("/surface/oauth/redirects", dependencies=_INTEGRATIONS_WRITE)
+async def get_redirect_allowlist():
     """The redirect URIs registration allows beyond loopback, and recent refusals."""
-    require_integrations_admin(current_user)
     return await run_in_threadpool(_allowlist_state)
 
 
-@router.put("/surface/oauth/redirects")
+@router.put("/surface/oauth/redirects", dependencies=_INTEGRATIONS_WRITE)
 async def set_redirect_allowlist(
     body: RedirectAllowlist,
     current_user: User = Depends(get_current_active_user),
 ):
     """Replace the allowlist. Each entry is an absolute https URI without a
     fragment (loopback needs no entry), stored as registration will compare it."""
-    require_integrations_admin(current_user)
     from urllib.parse import urlsplit
 
     from mcp.shared.auth import OAuthClientMetadata
@@ -713,7 +702,7 @@ async def set_redirect_allowlist(
     return await run_in_threadpool(_allowlist_state)
 
 
-@router.put("/surface/oauth/dynamic-registration")
+@router.put("/surface/oauth/dynamic-registration", dependencies=_INTEGRATIONS_WRITE)
 async def set_dynamic_registration(
     body: SurfaceToggle,
     current_user: User = Depends(get_current_active_user),
@@ -721,8 +710,6 @@ async def set_dynamic_registration(
     """Offer ``/register`` (RFC 7591) or not. MCP 2026-07-28 deprecated it in
     favour of client ID metadata documents. Off stops new registrations;
     clients already registered and their grants keep working."""
-    require_integrations_admin(current_user)
-
     from core.integrations.mcp.surface import set_dynamic_registration as write
 
     if not write(body.enabled, updated_by=str(current_user.user_id)):
@@ -776,25 +763,20 @@ def _trusted_state() -> dict:
     return {"client_ids": ids, "refused": _recently_refused_clients(ids)}
 
 
-@router.get("/surface/oauth/clients")
-async def get_trusted_client_ids(
-    current_user: User = Depends(get_current_active_user),
-):
+@router.get("/surface/oauth/clients", dependencies=_INTEGRATIONS_WRITE)
+async def get_trusted_client_ids():
     """The client ID metadata document URLs whose https redirect URIs are trusted,
     and recently refused document clients."""
-    require_integrations_admin(current_user)
     return await run_in_threadpool(_trusted_state)
 
 
-@router.put("/surface/oauth/clients")
+@router.put("/surface/oauth/clients", dependencies=_INTEGRATIONS_WRITE)
 async def set_trusted_client_ids(
     body: TrustedClientIds,
     current_user: User = Depends(get_current_active_user),
 ):
     """Replace the trusted client IDs. Each is a client ID metadata document URL
     Vigil would fetch: https, a host name, a path, no query or fragment."""
-    require_integrations_admin(current_user)
-
     from core.auth.oauth_cimd import id_refusal
     from core.integrations.mcp.surface import set_oauth_client_id_allowlist
 

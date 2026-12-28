@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useAuth } from '../../contexts/AuthContext'
 import { Icon } from '../../shared/icons'
 import { EmptyState, TextInput, Toggle } from '../../shared/ui'
 import { mcpApi, type RedirectAllowlist, type TrustedClientIds } from '../../services/api'
+import { AccessNote, CHANGES_INTEGRATIONS, useWriteFailure } from './access'
 import type { SectionProps } from './types'
 
 type Surface = {
@@ -37,6 +39,11 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
   const [surface, setSurface] = useState<Surface | null>(null)
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canSurface = can('put /api/mcp/surface')
+  const canOAuth = can('put /api/mcp/surface/oauth')
+  const canRegistration = can('put /api/mcp/surface/oauth/dynamic-registration')
 
   const load = useCallback(() => {
     mcpApi
@@ -64,8 +71,8 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
           : 'MCP surface is off.',
       )
       load()
-    } catch {
-      notify('err', 'Could not change the MCP surface')
+    } catch (e) {
+      notify('err', writeFailure(e, CHANGES_INTEGRATIONS, () => 'Could not change the MCP surface').text)
     } finally {
       setBusy(false)
     }
@@ -78,8 +85,7 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
       notify('ok', enabled ? 'OAuth for MCP clients is on.' : 'OAuth for MCP clients is off.')
       load()
     } catch (e) {
-      const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      notify('err', typeof detail === 'string' ? detail : 'Could not change OAuth for MCP clients')
+      notify('err', writeFailure(e, CHANGES_INTEGRATIONS, () => errDetail(e, 'Could not change OAuth for MCP clients')).text)
     } finally {
       setBusy(false)
     }
@@ -92,7 +98,7 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
       notify('ok', enabled ? 'Dynamic client registration is on.' : 'Dynamic client registration is off.')
       load()
     } catch (e) {
-      notify('err', errDetail(e, 'Could not change dynamic client registration'))
+      notify('err', writeFailure(e, CHANGES_INTEGRATIONS, () => errDetail(e, 'Could not change dynamic client registration')).text)
     } finally {
       setBusy(false)
     }
@@ -130,7 +136,7 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
           <b>{surface.enabled ? 'Reachable from the network' : 'Not served'}</b>
           <span>When off, Vigil’s MCP server is not served at all</span>
         </span>
-        <Toggle checked={surface.enabled} label="Vigil MCP server" disabled={busy} onChange={toggle} />
+        <Toggle checked={surface.enabled} label="Vigil MCP server" disabled={busy || !canSurface} onChange={toggle} />
       </div>
 
       <div className="mcp-onoff">
@@ -141,7 +147,7 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
         <Toggle
           checked={surface.oauth.enabled}
           label="OAuth for MCP clients"
-          disabled={busy}
+          disabled={busy || !canOAuth}
           onChange={toggleOAuth}
         />
       </div>
@@ -158,10 +164,12 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
         <Toggle
           checked={surface.oauth.dynamic_registration}
           label="Allow dynamic client registration (deprecated)"
-          disabled={busy}
+          disabled={busy || !canRegistration}
           onChange={toggleRegistration}
         />
       </div>
+
+      {!(canSurface && canOAuth && canRegistration) && <AccessNote>{CHANGES_INTEGRATIONS}</AccessNote>}
 
       <RedirectAllowlistField notify={notify} />
 
