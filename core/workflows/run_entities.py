@@ -28,7 +28,8 @@ HIDDEN_SUBJECT = "declared subject"
 
 
 def run_keys(hunt: Optional[Dict[str, Any]]) -> List[str]:
-    """Every key the projection names, in first-seen order."""
+    """Every key the projection names, in first-seen order and as it holds them,
+    so the console matches them to its marks (a lead's key may be unnormalised)."""
     if not isinstance(hunt, dict):
         return []
     found: List[Any] = []
@@ -38,8 +39,7 @@ def run_keys(hunt: Optional[Dict[str, Any]]) -> List[str]:
         found += h.get("subjects") or []
     for item in [*(hunt.get("open_questions") or []), *(hunt.get("directives") or [])]:
         found.append(item.get("entity_key"))
-    keys = (normalise_key(str(k)) for k in found if isinstance(k, str) and k)
-    return [k for k in dict.fromkeys(keys) if k]
+    return list(dict.fromkeys(k for k in found if isinstance(k, str) and k))
 
 
 def _display(facts: Dict[str, Any]) -> Dict[str, Optional[str]]:
@@ -98,40 +98,43 @@ def run_entities(
     if not keys:
         return {"entities": [], "held_at": utcnow().isoformat()}
     site = applied_site(strict=True)
-    ours = set(keys)
-    links: Dict[str, List[Dict[str, Any]]] = {k: [] for k in keys}
+    # lookups by normalised key; the reply names each key as the run holds it
+    norm = {k: normalise_key(k) or k for k in keys}
+    held_as = {n: k for k, n in reversed(norm.items())}
+    links: Dict[str, List[Dict[str, Any]]] = {n: [] for n in held_as}
     subject: Dict[str, str] = {}
-    for link in linked(keys, now_only=True):
+    for link in linked(held_as, now_only=True):
         if link["refused"] is not None:
             continue  # a declared split: not in force
         other = link["linked_key"]
-        if hidden and other not in ours:
+        if hidden and other not in held_as:
             continue
         site_link = link["source"] == SITE_SOURCE
         if site_link and link.get("subject"):
             subject.setdefault(link["key"], link["subject"].get("name") or "")
         entry = {
-            "entity_key": other,
+            "entity_key": held_as.get(other, other),
             "source": link["source"],
             "said_by": HIDDEN_SUBJECT if hidden and site_link else said_by(link),
         }
-        if entry not in links[link["key"]]:
+        if entry not in links.setdefault(link["key"], []):
             links[link["key"]].append(entry)
-    facts = {} if hidden else _held_facts(keys, case_id)
+    facts = {} if hidden else _held_facts(list(held_as), case_id)
     out = []
     for key in keys:
+        n = norm[key]
         jewel = crown_jewel([key], site, exact=True)
-        held = facts.get(key) or {}
+        held = facts.get(n) or {}
         out.append(
             {
                 "entity_key": key,
                 "crown_jewel": jewel is not None,
                 "crown_jewel_name": None if hidden or not jewel else jewel.get("name"),
-                "subject": None if hidden else (subject.get(key) or None),
+                "subject": None if hidden else (subject.get(n) or None),
                 "display_name": held.get("name"),
                 "display_role": held.get("role"),
                 "display_source": held.get("source"),
-                "links": links[key],
+                "links": links.get(n, []),
             }
         )
     return {"entities": out, "held_at": utcnow().isoformat()}

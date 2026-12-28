@@ -897,7 +897,7 @@ async def get_workflow_run_entities(
     except Exception as exc:  # noqa: BLE001 - unread is told apart from none
         logger.error("run %s entities unread: %s", run_id, exc)
         raise HTTPException(
-            status_code=503, detail=f"Entity names could not be read: {exc}"
+            status_code=503, detail="Entity names could not be read"
         ) from None
 
 

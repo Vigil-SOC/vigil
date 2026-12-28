@@ -202,7 +202,8 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
   const asked = useRef<Set<string>>(new Set())
   const keySig = runKeysOf(hunt).sort().join('\n')
   const latest = useRef(0)
-  useEffect(() => () => { latest.current = -1 }, [])
+  // an unmount (StrictMode's too) drops the read in flight and forgets what was asked, so a remount asks again
+  useEffect(() => () => { latest.current = -1; asked.current = new Set() }, [])
   useEffect(() => {
     const keys = keySig ? keySig.split('\n') : []
     if (!keys.length || keys.every((k) => asked.current.has(k))) return
@@ -278,9 +279,9 @@ export function HuntGraph({ d, hunt, steps, cursor, live, onJump }: { d: WfRunDe
   // a hovered or focused explanation card lights its lines, as a picked one does
   const hotHyp = hot?.startsWith('hyp:') ? hot.slice(4) : pick?.kind === 'hypothesis' ? pick.id : null
   const rowsOn = (id: string) => marks.filter((m) => (m.kind === 'evidence' || m.kind === 'gap') && m.row.bears_on?.some((b) => b.hypothesis_id === id))
-  const open = (p: Pick) => setPick((cur) => (JSON.stringify(cur) === JSON.stringify(p) ? null : p))
+  const open = (p: Pick) => { setEntity(null); setPick((cur) => (JSON.stringify(cur) === JSON.stringify(p) ? null : p)) }
   const choose = (m: Mark) => {
-    if (m.kind === 'move') { setPick(null); onJump(m.step) } else open({ kind: 'mark', key: m.key })
+    if (m.kind === 'move') { setPick(null); setEntity(null); onJump(m.step) } else open({ kind: 'mark', key: m.key })
   }
   const dim = (on: boolean, m?: Mark) => (hot || hotHyp ? (on ? 1 : 0.12) : lit ? (m && names(keysOf(m)) ? 1 : 0.12) : 0.55)
 
