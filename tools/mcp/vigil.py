@@ -1975,7 +1975,11 @@ async def create_approval_action(
     Cloudflare Rules language, which must hold ``http.host eq "<host>"`` for a
     host listed as a test target, joined by ``and`` with no ``or``, ``xor``,
     ``||`` or ``^^`` outside brackets, e.g. ``http.host eq "shop.example.com"
-    and http.request.uri.path eq "/api/export"``), open_fix, custom.
+    and http.request.uri.path eq "/api/export"``), contain_workload (switch
+    one Kubernetes workload from observe to enforce under one named runtime
+    sensor policy, ``<namespace>/<name>@<policy>``: the namespace a DNS-1123
+    label, the name and the policy DNS-1123 subdomains, lower case, no ``*``,
+    e.g. ``payments/checkout@block-shell``), open_fix, custom.
 
     open_fix proposes the fix for a failing control on a cloud resource. The
     target is the resource's Entity Key, of a kind a tool bound to

@@ -1045,6 +1045,7 @@ PROPOSAL_TITLES = {
     "block_tool": "Block tool",
     "revoke_grant": "Revoke grant",
     "block_request": "Block requests matching",
+    "contain_workload": "Contain workload",
     "open_fix": "Open a fix for",
     "custom": "Act on",
 }
