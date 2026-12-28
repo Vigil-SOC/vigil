@@ -78,7 +78,14 @@ export interface BifrostKey {
     access_key?: BifrostSecret | string
     secret_key?: BifrostSecret | string
   }
-  /** Model name -> provider model id (a Bedrock inference profile ID or ARN).
+  /** Azure: the resource endpoint reads back unmasked. Bifrost refuses an
+      Azure key without it. */
+  azure_key_config?: {
+    endpoint?: BifrostSecret | string
+    api_version?: BifrostSecret | string
+  }
+  /** Model name -> provider model id (a Bedrock inference profile ID or ARN,
+      or an Azure deployment name).
       Reads back unmasked; the key PUT replaces the whole key, so an edit must
       send these back or they are lost. */
   aliases?: Record<string, string>
@@ -141,6 +148,9 @@ export interface BifrostKeyWrite {
   /** Bedrock only. Sent with `value: ""` it is a workload IAM role key; beside
       an omitted value, the stored API key is reused only for the same region. */
   bedrock_key_config?: { region: string; arn?: string }
+  /** Azure only. Always sent: the PUT replaces the whole key. A stored API key
+      is reused only for the same endpoint. */
+  azure_key_config?: { endpoint: string; api_version?: string }
   aliases?: Record<string, string>
 }
 
