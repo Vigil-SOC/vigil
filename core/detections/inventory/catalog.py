@@ -2011,11 +2011,11 @@ def _sensor_counts(
         stage, at = stages.get(r.id, (None, None))
         if r.source != OVERLAY_SOURCE or r.language not in RUNTIME_NAMES:
             continue
-        if stage not in ("shadow", "live") or at is None:
-            continue
-        first = at.astimezone(timezone.utc).date().isoformat()
-        days = ((r.checks or {}).get(stage) or {}).get("days") or {}
-        counted = [int(n or 0) for d, n in days.items() if d >= first]
+        counted: List[int] = []
+        if stage in ("shadow", "live") and at is not None:
+            first = at.astimezone(timezone.utc).date().isoformat()
+            days = ((r.checks or {}).get(stage) or {}).get("days") or {}
+            counted = [int(n or 0) for d, n in days.items() if d >= first]
         out[r.id] = {
             "findings": sum(counted),
             "busiest": max(counted, default=0),
@@ -2229,6 +2229,9 @@ def _false_split(checks: Dict[str, Any]) -> Optional[Dict[str, int]]:
     return out
 
 
+_UNCOUNTED = {"findings": 0, "busiest": 0}
+
+
 def _stage_fields(rule_id: int, copies: Dict[str, Any]) -> Dict[str, Any]:
     """A row's stage fields: its overlay copy's rollout stage and when its current
     stage row was written (days_in_shadow is worked out when read), and its stage
@@ -2246,12 +2249,12 @@ def _stage_fields(rule_id: int, copies: Dict[str, Any]) -> Dict[str, Any]:
         "unproven": (
             (copies.get("unproven") or {}).get(rule_id) if stage == "shadow" else None
         ),
-        # A runtime copy: its sensor's findings in this stage, and any acceptance;
-        # none after a move the copies were not read again for.
+        # A runtime copy in shadow or live: its sensor's findings in this stage and
+        # any acceptance; none counted yet after a move not read again since.
         "sensor": (
-            sensor
+            (sensor if sensor["stage"] == stage else {**sensor, **_UNCOUNTED})
             if (sensor := (copies.get("sensor") or {}).get(rule_id))
-            and sensor["stage"] == stage
+            and stage in ("shadow", "live")
             else None
         ),
         **(copies.get("moves") or {}).get(rule_id, {}),

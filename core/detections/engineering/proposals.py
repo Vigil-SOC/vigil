@@ -1049,9 +1049,14 @@ def accept_unproven(proposal_id: str, actor: str, reason: str) -> Dict[str, Any]
             and c.stage == "shadow"
             and not rollout.shown_to_fire(c.checks, c.language)
         ]
+        done = rollout.accepted_unproven(
+            session, [(t["rule_id"], t["version"]) for t in targets]
+        )
+        targets = [t for t in targets if (t["rule_id"], t["version"]) not in done]
         if not targets:
             raise Refused(
-                "It has no Falco or Tetragon copy in shadow left unproven to accept."
+                "It has no Falco or Tetragon copy in shadow left to accept: each "
+                "is proven by emulation or accepted already."
             )
         _note(
             proposal,

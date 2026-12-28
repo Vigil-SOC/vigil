@@ -987,7 +987,7 @@ class FindingProcessor:
 
     def _shadow_copy(self, finding: Dict[str, Any]) -> Optional[str]:
         """Why triage skips this finding, or None: it resolves to an overlay Falco
-        or Tetragon copy whose current stage is shadow. A live copy, a library
+        or Tetragon copy whose stage was shadow when it was stored. A live copy, a library
         rule, an unresolved finding or a failed read is handled as usual."""
         try:
             from core.detections.inventory import catalog, stages
@@ -996,7 +996,10 @@ class FindingProcessor:
             rule = catalog.rule_for_finding(finding)
             if not rule.get("resolved") or rule.get("source") != OVERLAY_SOURCE:
                 return None
-            if stages.stage_of(rule["rule_id"]) != "shadow":
+            # The stage it arrived under: a live copy's finding retried by the
+            # backfill after the copy went back to shadow is still triaged.
+            stage = stages.stage_when_stored(rule["rule_id"], finding.get("finding_id"))
+            if stage != "shadow":
                 return None
         except Exception as e:  # noqa: BLE001 - triage as usual
             logger.warning(

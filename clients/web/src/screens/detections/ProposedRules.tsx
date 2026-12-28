@@ -251,6 +251,14 @@ function copyName(r: RuleDetail, all: RuleDetail[]): string {
 
 type Decision = 'switch-off' | 'revert' | 'dismiss' | 'accept'
 
+/** "<rule id>:<version>" of each runtime copy version a person accepted unproven on the proposal. */
+function acceptedVersions(p: Proposal): Set<string> {
+  return new Set(p.events.flatMap((e) =>
+    e.evidence?.step === 'accept_unproven'
+      ? ((e.evidence.accepted_unproven as { targets?: { rule_id: number; version: number }[] } | undefined)?.targets ?? []).map((t) => `${t.rule_id}:${t.version}`)
+      : []))
+}
+
 const REFUSED = 'Your role can’t read proposed rules.'
 const REFUSED_RULES = 'your role can’t read detection rules.'
 
@@ -342,8 +350,11 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
     ? ended ? `The run ${ended} without saving a rule for this gap` : 'The run has not saved a rule for this gap yet'
     : 'No rule until a run drafts one'
   const changed = () => { setAsking(false); setAccepting(false); load(); onChanged() }
-  // A Falco or Tetragon copy in shadow no emulation has caught: a person may accept it unproven.
-  const acceptable = may.accept && proposal.state === 'shadow' && !!main && RUNTIME_LANGS.has(main.source) && !!row?.sensor && !!row.unproven
+  // A Falco or Tetragon copy in shadow no emulation has caught, and its version not accepted
+  // yet: a person may accept it unproven. Any attached copy, not only the one stages follow.
+  const accepted = acceptedVersions(proposal)
+  const acceptable = may.accept && proposal.state === 'shadow' && shown.some((r) =>
+    RUNTIME_LANGS.has(r.source) && r.stage === 'shadow' && r.checks?.caught?.result !== 'pass' && !accepted.has(`${r.rule_id}:${r.version}`))
 
   return (
     <div className="de-prop-detail">
@@ -603,8 +614,9 @@ function Checks({ proposal, rules, shown, main, moves }: {
   if (hitDays.length) since.push({ what: 'Hits per day', said: `at most ${Math.max(...hitDays).toLocaleString()}` })
   if (sees?.result) since.push({ what: `Sees · ${String(sees.data_source ?? 'its data')}`, said: passWord(sees, 'Data arriving', 'No data') ?? '', title: sees.reason ?? undefined })
   if (main && RUNTIME_LANGS.has(main.source)) {
-    // The sensor runs it: no daily runs, only where its pull request got.
-    since.push({ what: 'Runs', said: 'Waits for its sensor’s findings' })
+    // The sensor runs it: no daily runs. Proven only by emulation, or accepted unproven by a person.
+    const proof = main.checks.caught?.result === 'pass' ? 'Caught in emulation' : acceptedVersions(proposal).has(`${main.rule_id}:${main.version}`) ? 'Accepted unproven' : 'Not proven'
+    since.push({ what: 'Proof', said: proof, title: main.checks.caught?.reason ?? undefined })
     const deploy = main.checks.deploy as { pr_url?: string; in_repo?: string; error?: string; withdrawn?: unknown } | undefined
     const num = deploy?.pr_url && /\/pull\/(\d+)/.exec(deploy.pr_url)?.[1]
     const said = deploy?.pr_url ? `${num ? `PR #${num}` : 'Its PR'}${deploy.withdrawn ? ' withdrawn' : ' opened'}` : deploy?.in_repo ? 'Already in the repo' : deploy?.error ? 'PR not opened' : null

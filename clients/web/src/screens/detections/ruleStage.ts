@@ -231,7 +231,9 @@ export function unprovenNote(r: StageFields): string | null {
 export function sensorNote(r: StageFields): string | null {
   const c = r.sensor
   if (!c || (r.stage !== 'shadow' && r.stage !== 'live')) return null
-  const counted = `${findings(c.findings)} since it went ${r.stage}${c.findings ? `, at most ${c.busiest.toLocaleString()} in a day` : ''}`
+  // The sweep keeps its last 14 days of counts (rollout.KEEP_DAYS).
+  const old = !!r.stage_since && Date.now() - new Date(r.stage_since).getTime() > 14 * 24 * 60 * 60 * 1000
+  const counted = `${findings(c.findings)} ${old ? 'in the last 14 days' : r.stage === 'live' ? 'since it went live' : 'since it entered shadow'}${c.findings ? `, at most ${c.busiest.toLocaleString()} in a day` : ''}`
   if (r.stage === 'live') {
     return `Live: its sensor's findings reach triage and cases (${counted}). A day over the hit limit, or half its findings judged not real, moves it back to shadow.`
   }

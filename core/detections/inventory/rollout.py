@@ -155,12 +155,14 @@ from sqlalchemy import (
     and_,
     bindparam,
     case,
+    cast,
     exists,
     func,
     or_,
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 
 from core.detections import exceptions, github_auth, github_rest, reconstruction
@@ -954,15 +956,19 @@ def _write_unrunnable(copies: List[Tuple[Copy, str]], now: datetime) -> int:
 
 
 def _sensor_resolved(
-    session: Any, since: datetime, keys: Set[Tuple[int, int]]
+    session: Any, since: datetime, copies: List[Copy]
 ) -> Dict[Tuple[int, int], List[str]]:
     """Ids of the findings stored since ``since`` (naive UTC) that resolve to each
-    of these (rule id, version), through the one resolver; emulated ones left out."""
-    if not keys:
+    copy's (rule id, version), through the one resolver; emulated ones left out.
+    Only findings naming one of their keys (a Tetragon one's name after its
+    namespace) are read, so other sensor rules' alerts are never resolved."""
+    keys = {(c.rule_id, c.version) for c in copies}
+    names = {n for c in copies for n in (c.key, c.key.rsplit("/", 1)[-1]) if n}
+    if not keys or not names:
         return {}
     found = accurate._findings(
         session,
-        Finding.entity_context.has_key(catalog.SENSOR_RULE),
+        Finding.entity_context[catalog.SENSOR_RULE]["name"].astext.in_(names),
         Finding.emulation.is_(None),
         Finding.created_at >= since,
         sources=None,
@@ -985,7 +991,7 @@ def _noise(session: Any, copy: Copy) -> Tuple[int, int]:
     since = _naive(copy.stage_at)
     if copy.language in RUNTIME:
         key = (copy.rule_id, copy.version)
-        ids = _sensor_resolved(session, since, {key}).get(key, [])
+        ids = _sensor_resolved(session, since, [copy]).get(key, [])
         if not ids:
             return 0, 0
         named = Finding.finding_id.in_(ids)
@@ -1053,9 +1059,7 @@ def _count_sensor(copies: List[Copy], now: datetime) -> None:
     floor = now - timedelta(days=KEEP_DAYS)
     with get_db_manager().session_scope() as session:
         since = min(max(c.stage_at, floor) for c in copies)
-        found = _sensor_resolved(
-            session, _naive(since), {(c.rule_id, c.version) for c in copies}
-        )
+        found = _sensor_resolved(session, _naive(since), copies)
         ids = [f for fids in found.values() for f in fids]
         stored = dict(
             session.execute(
@@ -1082,15 +1086,23 @@ def _count_sensor(copies: List[Copy], now: datetime) -> None:
             if block == (c.checks.get(c.stage) or {}):
                 continue
             c.checks = {**c.checks, c.stage: block}
-            changed.append({"rid": c.rule_id, "ver": c.version, "new_checks": c.checks})
+            changed.append(
+                {"rid": c.rule_id, "ver": c.version, "patch": {c.stage: block}}
+            )
         if changed:
+            # Only the stage's key: a Caught or lint result written meanwhile stays.
+            checks = DetectionRuleVersion.checks
             session.connection().execute(
                 update(DetectionRuleVersion)
                 .where(
                     DetectionRuleVersion.rule_id == bindparam("rid"),
                     DetectionRuleVersion.version == bindparam("ver"),
                 )
-                .values(checks=bindparam("new_checks")),
+                .values(
+                    checks=func.coalesce(checks, cast({}, JSONB)).op("||")(
+                        bindparam("patch", type_=JSONB)
+                    )
+                ),
                 changed,
             )
 
@@ -1589,7 +1601,12 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         c for c in every if c.language in RUNTIME and c.stage in ("shadow", "live")
     ]
     every = [c for c in every if c.language not in RUNTIME]
-    _count_sensor(sensor, now)
+    moving = sensor  # runtime copies the sweep may move: counted this sweep
+    try:  # its own step: a failed count leaves the SIEM copies' moves and PRs
+        _count_sensor(sensor, now)
+    except Exception as exc:  # noqa: BLE001 -- counted again next sweep
+        logger.warning("detection rules: counting sensor findings failed: %s", exc)
+        moving = []
     copies = [c for c in every if c.stage in ("shadow", "live")]
     # A handed-off copy keeps its stage: Vigil no longer runs it.
     skip = handed_off([c.rule_id for c in copies])
@@ -1625,11 +1642,11 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         rows, live = [], [c for c in copies if c.stage == "live"]
         asking: List[Tuple[Copy, str, Dict[str, Any]]] = []
         accepted = accepted_unproven(
-            session, [(c.rule_id, c.version) for c in sensor if c.stage == "shadow"]
+            session, [(c.rule_id, c.version) for c in moving if c.stage == "shadow"]
         )
-        for c in sensor:
+        for c in moving:
             c.accepted = accepted.get((c.rule_id, c.version))
-        for copy in copies + sensor:
+        for copy in copies + moving:
             due = _due(session, copy, now, live_24h, limits)
             if due is None:
                 continue

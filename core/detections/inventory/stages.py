@@ -220,6 +220,30 @@ def stage_of(rule_id: int) -> Optional[str]:
         return latest.stage if latest is not None else None
 
 
+def stage_when_stored(rule_id: int, finding_id: str) -> Optional[str]:
+    """The overlay copy's stage when this finding was stored (now, when it is not
+    stored yet), None when it had none: a finding a later move finds is judged by
+    the stage it arrived under, as a backfill retry of a live copy's finding is."""
+    from sqlalchemy import func
+
+    from core.storage.models import Finding
+
+    with get_db_manager().session_scope() as session:
+        stored = session.scalar(
+            select(Finding.created_at).where(Finding.finding_id == finding_id)
+        )
+        at = (
+            func.timezone("UTC", stored) if stored is not None else func.now()
+        )  # created_at is naive UTC
+        s = DetectionRuleStage
+        return session.scalar(
+            select(s.stage)
+            .where(s.rule_id == rule_id, s.at <= at)
+            .order_by(s.at.desc(), s.id.desc())
+            .limit(1)
+        )
+
+
 def switch_off(
     rule_id: int, who: Tuple[str, str], reason: str, live: bool = True
 ) -> Dict[str, Any]:
