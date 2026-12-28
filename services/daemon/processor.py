@@ -30,7 +30,6 @@ from core.response.config import applied_values
 from core.storage.intake_queue import finding_has_intake_row
 from core.storage.service import DAEMON_ENRICHMENT_KEYS
 from core.time import utcnow
-from services.daemon.auth_outcome import ip_lookup_allowed
 from services.daemon.probes import ACTIONS as TRIAGE_ACTIONS
 from services.daemon.probes import PROBE_DATA_SOURCE
 from services.daemon.vendor_errors import (
@@ -398,6 +397,66 @@ def precedent_phrase(basis: Dict[str, Any]) -> str:
         f"{basis.get('false_person', 0)} of {basis.get('analyst', 0)} people's "
         f"determinations not real, bound {bound:.2f} "
         f"{'>=' if bound >= threshold else '<'} threshold {threshold:.2f}"
+    )
+
+
+# Wazuh rule groups marking an access attempt that did not get in.
+_WAZUH_FAILED_GROUPS = frozenset(
+    {
+        "authentication_failed",
+        "authentication_failures",
+        "invalid_login",
+        "win_authentication_failed",
+        "firewall_drop",
+        "firewall_block",
+        "multiple_drops",
+        "multiple_blocks",
+    }
+)
+
+
+def _failed_access_attempt(finding: Dict[str, Any]) -> bool:
+    """Whether a finding records only a failed or blocked access attempt.
+
+    Signals: Wazuh ``metadata.rule_groups``, and ECS ``event.*`` fields in
+    ``raw_data`` (nested, dotted, or under ``_source``). A recorded success
+    wins ("failures followed by a success" is not a failed attempt); a finding
+    with no signal is not one either.
+    """
+    groups = (finding.get("metadata") or {}).get("rule_groups") or []
+    if isinstance(groups, str):
+        groups = [groups]
+    groups = {str(g).strip().lower() for g in groups}
+    if "authentication_success" in groups:
+        return False
+
+    raw = finding.get("raw_data") or {}
+    if isinstance(raw, dict) and isinstance(raw.get("_source"), dict):
+        raw = raw["_source"]
+    event = raw.get("event") if isinstance(raw, dict) else None
+    event = event if isinstance(event, dict) else {}
+
+    def ecs(name: str) -> set:
+        value = event.get(
+            name, raw.get(f"event.{name}") if isinstance(raw, dict) else None
+        )
+        if value is None:
+            return set()
+        values = value if isinstance(value, list) else [value]
+        return {str(v).strip().lower() for v in values}
+
+    outcome = ecs("outcome")
+    category = ecs("category")
+    is_auth = "authentication" in category
+    if is_auth and "success" in outcome:
+        return False
+    # A denied connection or login is blocked; a denied file or process (say,
+    # malware stopped calling out) still deserves the address's reputation.
+    blocked = "denied" in ecs("type") and (
+        not category or category & {"network", "authentication"}
+    )
+    return bool(
+        groups & _WAZUH_FAILED_GROUPS or (is_auth and "failure" in outcome) or blocked
     )
 
 
@@ -1525,16 +1584,14 @@ REASONING: one sentence summing up the verdict
         if not dst_ips and entity_context.get("dst_ip"):
             dst_ips = [entity_context["dst_ip"]]
         ips = src_ips + dst_ips
-        # VirusTotal's IP quota is small: by default only an address that
-        # logged in successfully is looked up, never a failed or blocked one.
-        vt_scope = get_settings().virustotal_ip_lookup_scope
-        vt_allowed = ip_lookup_allowed(finding, vt_scope)
+        # VirusTotal's IP quota is small: an address that only failed to log in
+        # or was blocked is not worth a lookup (#7558). Everything else is.
+        vt_allowed = not _failed_access_attempt(finding)
         if not vt_allowed and ips:
             self.stats["vt_ip_skipped"] += 1
             logger.debug(
-                "VirusTotal IP lookup skipped for %s: scope %s, not a successful login",
+                "VirusTotal IP lookup skipped for %s: failed or blocked attempt",
                 finding.get("finding_id", "unknown"),
-                vt_scope,
             )
         for ip in ips[:5]:  # Limit to 5 IPs
             ip_enrichment = await self._enrich_ip(ip, virustotal=vt_allowed)
