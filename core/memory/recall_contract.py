@@ -304,12 +304,18 @@ DROPPED_REASONS: Tuple[str, ...] = ("per_key_cap", "overall_cap", "collapsed")
 # it. The exception is the half that breaks silently: an ARN's resource part and
 # an AWS key id are case-significant, so folding them makes two principals one
 # key and the join still returns rows, just the wrong ones. These types keep case
-# whole; `process` and `url` keep it in part (an absolute POSIX path, and a URL's
+# whole (so does a `workload`, `<namespace>/<name>`, as Kubernetes spells it);
+# `process` and `url` keep it in part (an absolute POSIX path, and a URL's
 # path, query and fragment), in `_fold` in core/memory/entity_keys.py (#4542).
 # `user` and `email` are case-folded on purpose, including keys a person types.
 # Adding either here, in both halves, passes the parity check and splits account
 # history. Why, and what that costs, is the Entity Key entry in CONTEXT.md.
-KEY_CASE_SENSITIVE_TYPES: Tuple[str, ...] = ("arn", "aws_key", "gcp_resource")
+KEY_CASE_SENSITIVE_TYPES: Tuple[str, ...] = (
+    "arn",
+    "aws_key",
+    "gcp_resource",
+    "workload",
+)
 
 # The entity types a key may name. Defined in services/agent/contracts/facts.json, which is
 # what the harness extracts and therefore what a Sighting can ever hold. A writer that mints

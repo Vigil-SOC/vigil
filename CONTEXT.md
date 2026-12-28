@@ -477,15 +477,18 @@ _Avoid_: not given, reason, disposition
 The `type:value` string an **Episodic Memory** row is written and queried on --
 `ip:10.0.0.5`, `host:dc01`. The types are `ENTITY_KEY_TYPES`: `ip`, `domain`,
 `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `gcp_resource`, `azure_resource`,
-`user`, `process` and `agent`. A `gcp_resource` is a Google Cloud full resource name,
+`workload`, `user`, `process` and `agent`. A `gcp_resource` is a Google Cloud full resource name,
 `//<service>.googleapis.com/<path>`. An `azure_resource` is an Azure Resource
 Manager ID, `/subscriptions/<guid>/...`, minted from text only on that GUID.
+A `workload` is a Kubernetes workload, `<namespace>/<name>`, minted only from an
+alert's `entity_context.workloads` (a runtime sensor's push map) or typed by a
+person; no text extraction pattern mints one.
 An AI agent is spelled `agent:<service.name>[/<gen_ai.agent.name>]`, minted by
 the hunt from a row carrying a `gen_ai.*` field, never from ECS `agent.*` (the
 log shipper) or `gen_ai.agent.id`; the identity it acts as stays `user:`.
 Minted by one rule, defang then case-fold, so a stored
-key and a queried key cannot be normalised two ways. `arn`, `aws_key` and
-`gcp_resource` keep case whole. `azure_resource` folds whole, since Azure
+key and a queried key cannot be normalised two ways. `arn`, `aws_key`,
+`gcp_resource` and `workload` keep case whole, a `workload` its `/` too. `azure_resource` folds whole, since Azure
 compares its IDs without case, and drops a trailing `/`. `process` keeps it for an absolute POSIX path, and `url` keeps it
 in its path, query and fragment. `agent` folds whole, its `/` included. `user`
 and `email` are case-folded by design,
@@ -971,7 +974,7 @@ _Avoid_: page, tab, view
   a screen as evidence of what a Finding *is* gets the domain wrong; `mappers.ts`
   is the only honest account of which fields survive the trip.
 - **`type:value` keys are minted by two rules that disagree.** An **Entity Key**
-  (`core/memory/entity_keys.py`) keeps case whole for `arn`, `aws_key` and `gcp_resource`, and
+  (`core/memory/entity_keys.py`) keeps case whole for `arn`, `aws_key`, `gcp_resource` and `workload`, and
   in part for `process` and `url`, and drops an `azure_resource`'s trailing `/`; a
   `shared_iocs` key (`core/storage/shared_ioc_repository.py`) folds everything,
   and spells a host `hostname` where memory spells it `host`. Both defang, by the

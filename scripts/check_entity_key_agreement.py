@@ -103,6 +103,7 @@ subject(
     "azure_resource:/subscriptions/0000AAAA-1111-2222-3333-444455556666/resourceGroups/RG/providers/Microsoft.Storage/storageAccounts/Acct",
     "AZURE_RESOURCE:/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg/", "azure_resource:/Subscriptions/X//",
     "azure_resource:/", "azure_resource:///",
+    "workload:Payments/Checkout-7C5D", "WORKLOAD:payments/checkout", "workload:ns/", "workload:/",
     "user:Alice@CORP", "host:WEB-01.Corp.Local", "email:Bob@Example.COM",
     "hash:D41D8CD98F00B204E9800998ECF8427E", "ip:2001:DB8::1", "domain:Evil.EXAMPLE.com",
     "IP:10.0.0.1", "Domain : x.com",

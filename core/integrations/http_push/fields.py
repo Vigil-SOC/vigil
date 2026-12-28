@@ -1,7 +1,10 @@
 """The push source's field map and limits: one rule for the declared parse and the Settings save.
 
 A path is dot-separated keys; a digit segment indexes a list
-(``additional_data.src_ip``, ``metadata.agents.0``). Nothing else: no
+(``additional_data.src_ip``, ``metadata.agents.0``). A key that itself holds
+dots, as Falco's ``output_fields`` do, is written as it is
+(``output_fields.k8s.pod.name``): when the one-key-per-segment walk fails, runs
+of segments are tried as literal keys, longest first. Nothing else: no
 wildcards, no expressions, no empty segments.
 """
 
@@ -25,6 +28,12 @@ PATH_FIELDS = {
     "arns_path": "arns",
     "gcp_resources_path": "gcp_resources",
     "azure_resources_path": "azure_resources",
+    "processes_path": "processes",
+    "techniques_path": "techniques",
+    "namespace_path": "namespace",
+    "workload_path": "workload",
+    "pod_path": "pods",
+    "container_path": "containers",
 }
 SEVERITIES = ("low", "medium", "high", "critical")
 PATH_MAX = 256
@@ -79,14 +88,47 @@ def field_refusal(field: str, value: Any) -> Optional[str]:
     return None
 
 
+_MISSING = object()
+
+
 def resolve_path(body: Any, path: str) -> Any:
-    """The value at ``path`` in ``body``; ``KeyError`` when it does not resolve."""
-    node = body
-    for seg in path.split("."):
-        if isinstance(node, dict) and seg in node:
-            node = node[seg]
-        elif isinstance(node, list) and seg.isdigit() and int(seg) < len(node):
-            node = node[int(seg)]
-        else:
-            raise KeyError(path)
-    return node
+    """The value at ``path`` in ``body``; ``KeyError`` when it does not resolve.
+
+    Depth-first, one key per segment before any dotted run, so a path that
+    resolved before dotted keys were read resolves the same way.
+    """
+    segs = path.split(".")
+    dead: set = set()  # (node, segment) pairs already known not to resolve
+
+    def walk(node: Any, i: int) -> Any:
+        if i == len(segs):
+            return node
+        if (id(node), i) in dead:
+            return _MISSING
+        found = _MISSING
+        if isinstance(node, dict):
+            # The plain key first, then a literal key holding dots, longest run first;
+            # only the node's own dotted keys are tried, so a long path stays cheap.
+            rest = ".".join(segs[i:])
+            dotted = (
+                k
+                for k in node
+                if isinstance(k, str)
+                and "." in k
+                and rest.startswith(k)
+                and (len(k) == len(rest) or rest[len(k)] == ".")
+            )
+            for key in (segs[i], *sorted(dotted, key=len, reverse=True)):
+                n = key.count(".") + 1
+                if key in node and (found := walk(node[key], i + n)) is not _MISSING:
+                    return found
+        elif isinstance(node, list) and segs[i].isdigit() and int(segs[i]) < len(node):
+            found = walk(node[int(segs[i])], i + 1)
+        if found is _MISSING:
+            dead.add((id(node), i))
+        return found
+
+    found = walk(body, 0)
+    if found is _MISSING:
+        raise KeyError(path)
+    return found

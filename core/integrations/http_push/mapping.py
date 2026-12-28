@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
@@ -30,7 +31,12 @@ LIST_KEYS = (
     "arns",
     "gcp_resources",
     "azure_resources",
+    "processes",
+    "pods",
+    "containers",
 )
+# An ATT&CK technique id, as a sensor's tags carry it among plain words.
+TECHNIQUE = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")
 LIST_MAX = 100
 VALUE_MAX = 512
 
@@ -61,6 +67,13 @@ def _severity(value: Any, bands: Any) -> Optional[str]:
     if not math.isfinite(n):
         return None
     return SEVERITIES[sum(n >= s for s in starts)]
+
+
+def _items(raw: Any) -> list:
+    """A mapped value's non-empty texts, cut to size; a single value is one item."""
+    values = raw if isinstance(raw, list) else [raw]
+    kept = [_text(v).strip()[:VALUE_MAX] for v in values if v is not None]
+    return [v for v in kept if v][:LIST_MAX]
 
 
 def _canonical_id(post: Any) -> str:
@@ -111,14 +124,26 @@ def to_finding(
     if "severity" in paths:
         # A vendor's own word (HoneyMCP's "warning") is stored as none, not dropped.
         rec["severity"] = _severity(at("severity"), config.get("severity_bands"))
+    if "techniques" in paths:
+        # Plain words among the ids are dropped, not the post; none left, no labels.
+        raw = at("techniques")
+        found = [
+            str(v).strip().upper() for v in (raw if isinstance(raw, list) else [raw])
+        ]
+        if ids := list(dict.fromkeys(t for t in found if TECHNIQUE.fullmatch(t)))[
+            :LIST_MAX
+        ]:
+            rec["mitre_predictions"] = ids
     context: Dict[str, Any] = {}
     for key in LIST_KEYS:
-        if key in paths:
-            raw = at(key)
-            values = raw if isinstance(raw, list) else [raw]  # a string is one item
-            kept = [_text(v).strip()[:VALUE_MAX] for v in values if v is not None]
-            if kept := [v for v in kept if v][:LIST_MAX]:
-                context[key] = kept
+        if key in paths and (kept := _items(at(key))):
+            context[key] = kept
+    # "<namespace>/<workload or pod>", only when both halves are named; never guessed.
+    namespace, workload = (
+        _items(at(key))[:1] if key in paths else [] for key in ("namespace", "workload")
+    )
+    if namespace and (name := workload or context.get("pods", [])[:1]):
+        context["workloads"] = [f"{namespace[0]}/{name[0]}"]
     rec["entity_context"] = context
     finding = feed_finding(rec, prefix, instance, data_source)
     if finding is None:
