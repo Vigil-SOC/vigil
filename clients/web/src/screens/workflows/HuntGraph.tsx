@@ -629,17 +629,21 @@ function Chips({ keys, entities, entity, onEntity, lights }: { keys: string[]; e
               <li key={key} className="min-w-0 max-w-full">
                 <button type="button" aria-pressed={on} aria-label={spoken} title={label !== key ? key : undefined} onClick={() => onEntity(key)}
                   className={`inline-flex items-center gap-1.5 max-w-full h-[22px] px-2.5 rounded-full border text-[12px] cursor-pointer ${on ? 'border-[var(--ac-ln)] bg-[var(--ac-bg)] text-[var(--ac)]' : 'border-[var(--ln2)] bg-transparent text-[var(--tx1)] hover:bg-[var(--bg3)]'}`}>
-                  {e?.crown_jewel && <span aria-hidden className="shrink-0 text-[11px] font-bold text-[var(--fair)]">◆ crown jewel</span>}
+                  {e?.crown_jewel && <span aria-hidden className="shrink-0 text-[11px] text-[var(--fair)]">◆</span>}
                   <span className={`truncate min-w-0 ${label === key ? 'font-mono text-[11px]' : ''}`}>{label}</span>
+                  {/* a named chip keeps its key's kind, so two keys of one subject read apart */}
+                  {label !== key && <span aria-hidden className={`shrink-0 font-mono text-[11px] ${on ? '' : 'text-[var(--tx2)]'}`}>{key.split(':')[0]}</span>}
                 </button>
               </li>
             )
           })}
         </ul>
+        {keys.some((k) => entities?.byKey.get(k)?.crown_jewel) && <span className="text-[12px] text-[var(--tx2)]"><span aria-hidden className="text-[var(--fair)]">◆</span> a declared crown jewel</span>}
         {picked && (
           <div role="status" className="flex flex-col gap-0.5 text-[12px] leading-[1.45] text-[var(--tx1)] min-w-0 break-words">
             <span>{`Lit: ${lights} mark${lights === 1 ? '' : 's'} naming ${entityLabel(picked.entity_key, picked)}${picked.links.length ? ' or a key linked to it' : ''}.`}</span>
-            {(picked.display_role || picked.display_source) && <span className="text-[var(--tx2)]">{[picked.display_role, picked.display_source && `held from ${picked.display_source}`].filter(Boolean).join(' · ')}</span>}
+            {picked.crown_jewel_name && <span>{`Crown jewel: ${picked.crown_jewel_name}`}</span>}
+            {picked.display_source && <span className="text-[var(--tx2)]">{[picked.display_name !== entityLabel(picked.entity_key, picked) && picked.display_name, picked.display_role, `held from ${picked.display_source}`].filter(Boolean).join(' · ')}</span>}
             {picked.links.map((l) => (
               <span key={`${l.entity_key}|${l.source}`}>Linked to <span className="font-mono text-[11px]">{l.entity_key}</span>{` · said by ${l.said_by}`}</span>
             ))}
