@@ -27,7 +27,7 @@ from core.agents.lost_reports import deliver_lost_reports
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
-from core.cases import slack_thread
+from core.cases import jira_readback, slack_thread
 from core.cases.case_handoff import record_conclusion_response
 from core.cases.case_sla_service import (
     attach_default_sla,
@@ -264,6 +264,9 @@ def _count_schedule_runs_in_flight() -> int:
         )
 
 
+# A CaseMatch key prefix: the alert named a ticket Vigil exported, ``ticket:<issue key>``.
+TICKET_TRIGGER = "ticket"
+TICKET_REASON = "ticket_on_open_case"
 MAX_CLOSED_LINKS = 5
 MAX_OPEN_LINKS = (
     5  # counted apart, so a long closed history can't crowd out an open Case
@@ -787,6 +790,8 @@ class CaseSpec:
     note: Optional[str] = None
     # One activity entry it opens with, ``(type, description, details)``.
     activity: Optional[tuple] = None
+    # The closed case whose exported ticket an alert named: the new case gets its own link to it.
+    ticket: Optional[jira_readback.Holder] = None
 
 
 # What the lead list's findings run under: their own trigger type per kind, so
@@ -1057,6 +1062,9 @@ def _mint_case(session, spec: CaseSpec) -> str:
         readers=spec.readers,
         reader_teams=spec.reader_teams,
     )
+    if spec.ticket is not None:
+        # In this transaction: no case opens without the link that keeps its ticket read.
+        jira_readback.reopen_link(session, case.case_id, spec.ticket)
     return case.case_id
 
 
@@ -1175,6 +1183,8 @@ def _link_note(match: CaseMatch) -> str:
     kind, _, value = match.key.partition(":")
     if kind == STORM_TRIGGER:
         return f"the same detection past the storm threshold for {value}"
+    if kind == TICKET_TRIGGER:
+        return f"the ticket {value} was named"
     if match.finding_type:
         return f"same GuardDuty finding type {match.finding_type} on {value}"
     if match.same_alert:
@@ -1196,6 +1206,11 @@ def _related_note(match: CaseMatch, new_case: str) -> str:
         "dst_ip": "was a destination",
         "ip": "was seen, its role not recorded,",
     }.get(kind)
+    if kind == TICKET_TRIGGER:
+        return (
+            f"an alert on {new_case} named the ticket {value}, "
+            f"which {match.case_id} holds"
+        )
     if match.same_alert or seen is None:
         return _link_note(match)
     return (
@@ -2002,9 +2017,20 @@ class Orchestrator:
                 held, lead = self._lead_or_attach(finding, row.get("id"))
                 row["_lead"] = lead
                 # A lead is never merged into an open case: it opens its own.
-                if held or (
-                    lead is None and self._merge_if_overlaps(finding, row.get("id"))
-                ):
+                if held:
+                    return None
+                # An alert that named an exported ticket joins only the case holding
+                # it, and never a storm case: with none open, it launches a new one.
+                ticket = (row.get("payload") or {}).get(jira_readback.ROW_KEY)
+                if lead is None and ticket:
+                    held, closed = self._join_ticket_case(
+                        finding, row.get("id"), ticket
+                    )
+                    if held:
+                        return None
+                    if closed is not None:
+                        return row
+                if lead is None and self._merge_if_overlaps(finding, row.get("id")):
                     return None
                 # An entity match wins; a storm member joins its storm case.
                 if lead is None:
@@ -2074,6 +2100,93 @@ class Orchestrator:
         self._count_dedup_prevented()
         self._decide_trigger(
             trigger_id, state="merged", reason=STORM_TRIGGER, merged_into=case_id
+        )
+        return True, None
+
+    def _join_ticket_case(
+        self, finding: Dict, trigger_id: Optional[int], ref: str
+    ) -> tuple[bool, Optional[jira_readback.Holder]]:
+        """For a row whose alert named an exported ticket: ``(held, closed)``.
+
+        The holders are read again here, not taken from the gate. ``held``: the row
+        is not launching (it joined the open case holding the ticket, or a read or
+        attach failed and it stays queued). ``closed``: no open case holds it, and this
+        is the closed one to open a linked case from; None when nothing holds it, and
+        the row goes the ordinary way. Never joins a case by entity, nor a storm case.
+        """
+        finding_id = finding.get("finding_id", "unknown")
+        try:
+            holding = open_case_holding(finding_id)
+            found = None if holding else jira_readback.holders(ref)
+        except Exception as e:
+            logger.error(
+                "Failed to read cases for ticket %s of finding %s; leaving queued: %s",
+                ref,
+                finding_id,
+                e,
+            )
+            return True, None
+        if holding:
+            self._count_dedup_prevented()
+            self._decide_trigger(
+                trigger_id,
+                state="merged",
+                reason="finding_on_open_case",
+                merged_into=holding,
+            )
+            return True, None
+        if not found.open:
+            return False, (found.closed or [None])[0]
+        target = found.open[0]
+        attached = _attach_finding(target.case_id, finding_id)
+        if attached is None:
+            return False, target  # closed since: a new case, linked to it
+        if not attached:
+            logger.warning(
+                "Finding %s names ticket %s on case %s but could not be attached; leaving queued",
+                finding_id,
+                ref,
+                target.case_id,
+            )
+            return True, None
+        match = CaseMatch(target.case_id, f"{TICKET_TRIGGER}:{target.ref}")
+        logger.info(
+            "Finding %s attached to case %s, %s",
+            finding_id,
+            target.case_id,
+            _link_note(match),
+        )
+        # One look at the case's own priority, whatever the alert repeats.
+        review = self._queue_review_if_new(target.case_id, finding, target.priority)
+        for what, write in (
+            (
+                "note it on the case",
+                lambda: _record_merge_activity(target.case_id, finding, match, review),
+            ),
+            (
+                "tell the people on it",
+                lambda: _notify_joined(target.case_id, finding, match),
+            ),
+        ):
+            try:
+                write()
+            except Exception as e:
+                logger.exception(
+                    "Finding %s merged into case %s but could not %s",
+                    finding_id,
+                    target.case_id,
+                    what,
+                )
+                if what == "note it on the case":
+                    _record_failure(
+                        target.case_id,
+                        f"Alert `{finding.get('title') or finding_id}` was added "
+                        f"({_link_note(match)}) but its note could not be written: {e}",
+                        {"finding_id": finding_id, "matched_key": match.key},
+                    )
+        self._count_dedup_prevented()
+        self._decide_trigger(
+            trigger_id, state="merged", reason=TICKET_REASON, merged_into=target.case_id
         )
         return True, None
 
@@ -2479,13 +2592,17 @@ class Orchestrator:
         )
         return True
 
-    def _queue_review_if_new(self, case_id: str, finding: Dict) -> Optional[str]:
+    def _queue_review_if_new(
+        self, case_id: str, finding: Dict, ticket_priority: Optional[str] = None
+    ) -> Optional[str]:
         """Raise the Case's priority to the merged alert's, and queue a second look
         when the alert is a new detection there, raised it, or brought the alerts
-        since the last run to ``case_review_threshold`` with the Case doubled. Why
-        it was queued, or None. Never raises: the merge stands either way."""
+        since the last run to ``case_review_threshold`` with the Case doubled. A
+        ``ticket_priority`` (the alert named the Case's ticket) always queues one, at
+        that priority. Why it was queued, or None. Never raises: the merge stands
+        either way."""
         finding_id = finding.get("finding_id", "unknown")
-        reasons = []
+        reasons = ["ticket named"] if ticket_priority else []
         try:
             if not _repeats_a_detection(case_id, finding):
                 reasons.append("new detection")
@@ -2526,8 +2643,12 @@ class Orchestrator:
                     session,
                     case_id,
                     [finding_id],
-                    intake_severity_band(
-                        "detection", finding_severity=finding.get("severity")
+                    (
+                        intake_severity_band("case", priority=ticket_priority)
+                        if ticket_priority
+                        else intake_severity_band(
+                            "detection", finding_severity=finding.get("severity")
+                        )
                     ),
                     route=lambda: _route_workflow(finding),
                 )
@@ -2616,7 +2737,11 @@ class Orchestrator:
             ):
                 return
             await self._create_investigation_for_finding(
-                finding, shutdown_event, trigger_id=trigger_id, lead=lead
+                finding,
+                shutdown_event,
+                trigger_id=trigger_id,
+                lead=lead,
+                ticket=(row.get("payload") or {}).get(jira_readback.ROW_KEY),
             )
         elif kind == "case_review":
             # Read again: this drain's merges may have added alerts to it.
@@ -2679,9 +2804,13 @@ class Orchestrator:
         shutdown_event: asyncio.Event,
         trigger_id: Optional[int] = None,
         lead: Optional[Lead] = None,
+        ticket: Optional[str] = None,
     ):
         """Create an investigation for a finding, with dedup checks. A ``lead`` (the
-        row's, checked before any merge) hunts on its keys in a case of its own."""
+        row's, checked before any merge) hunts on its keys in a case of its own. A
+        ``ticket`` (the exported one the alert named) takes the place of the entity
+        and storm matches: it joins the open case holding it, else opens a case
+        linked to the closed one."""
         # Same band the ranker uses: empty or a name that is not a rating
         # is unknown, not an invented medium. A detection can arrive from
         # Gate 1 or from a live feed hit; neither path invents a medium.
@@ -2725,6 +2854,15 @@ class Orchestrator:
             return
 
         open_links: List[CaseMatch] = []
+        if ticket and lead is None:
+            held, closed = self._join_ticket_case(finding, trigger_id, ticket)
+            if held:
+                return
+            if closed is not None:
+                await self._open_ticket_case(
+                    finding, closed, shutdown_event, trigger_id
+                )
+                return
         if self._merge_if_overlaps(finding, trigger_id, open_links):
             return
         # Asked again: a storm case may have opened since this row was resolved.
@@ -2754,6 +2892,44 @@ class Orchestrator:
             trigger_id=trigger_id,
             open_links=open_links,
             trigger_reason="; ".join(skipped) or None,
+        )
+
+    async def _open_ticket_case(
+        self,
+        finding: Dict,
+        closed: jira_readback.Holder,
+        shutdown_event: asyncio.Event,
+        trigger_id: Optional[int],
+    ) -> None:
+        """Open a case for an alert that named a closed case's exported ticket: at that
+        case's priority, restricted to its readers, linked to it, and holding its own link
+        to the issue (written as the case is minted) so the poller reads the ticket."""
+        workflow_id, skipped = await asyncio.to_thread(_route_workflow, finding)
+        finding_id = finding.get("finding_id")
+        note = "; ".join(
+            [
+                f"The alert named the ticket {closed.ref}, held by {closed.case_id}",
+                *skipped,
+            ]
+        )
+        await self._create_investigation(
+            workflow_id=workflow_id,
+            findings=[finding],
+            trigger_type="finding",
+            priority=intake_severity_band("case", priority=closed.priority),
+            mint_case=CaseSpec(
+                title=_infer_title(finding, workflow_id)[:200],
+                finding_ids=[finding_id] if finding_id else [],
+                priority=closed.priority,
+                readers=closed.readers,
+                reader_teams=closed.reader_teams,
+                note=note,
+                ticket=closed,
+            ),
+            shutdown_event=shutdown_event,
+            trigger_id=trigger_id,
+            open_links=[CaseMatch(closed.case_id, f"{TICKET_TRIGGER}:{closed.ref}")],
+            trigger_reason=note,
         )
 
     async def _open_storm_case(
@@ -3077,7 +3253,11 @@ class Orchestrator:
             # A storm links by its launching finding; its members share its detection.
             for finding in findings if trigger_type == "finding" else findings[:1]:
                 await self._link_related_cases(
-                    inv_record["case_id"], finding, open_links or []
+                    inv_record["case_id"],
+                    finding,
+                    open_links or [],
+                    # A ticket case links only to the case holding the ticket.
+                    entities=not (mint_case and mint_case.ticket),
                 )
             # The brief names the closed cases just linked (#7170).
             section = await asyncio.to_thread(
@@ -4532,7 +4712,11 @@ class Orchestrator:
     # -------------------------------------------------------------------------
 
     async def _link_related_cases(
-        self, case_id: str, finding: Dict, open_links: List[CaseMatch]
+        self,
+        case_id: str,
+        finding: Dict,
+        open_links: List[CaseMatch],
+        entities: bool = True,
     ):
         """Link a new Case to the Cases its finding matches without attaching.
 
@@ -4542,7 +4726,11 @@ class Orchestrator:
         recorded on the new Case.
         """
         try:
-            closed = await asyncio.to_thread(_matching_cases, finding, open=False)
+            closed = (
+                await asyncio.to_thread(_matching_cases, finding, open=False)
+                if entities
+                else []
+            )
         except Exception as e:
             logger.warning(
                 "Failed to look up closed cases for %s", case_id, exc_info=True

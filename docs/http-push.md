@@ -105,6 +105,7 @@ before still resolves the same way, even in a body holding both `a.b` and
 | `pod_path` | `entity_context.pods` | Pod names. |
 | `container_path` | `entity_context.containers` | Container names. |
 | `rule_path` | `entity_context.sensor_rule` | The Falco rule or Tetragon policy that fired (below). |
+| `ticket_path` | `entity_context.ticket_ref` | The ticket this alert is about, matched against tickets Vigil exported (below). |
 
 - **No `id_path`:** the id is the SHA-256 of the whole post. A retried post is
   stored once; two posts that differ anywhere are two findings.
@@ -143,6 +144,25 @@ before still resolves the same way, even in a body holding both `a.b` and
   emulated step cites it: a runtime rule is proven only that way, by emulation.
   An empty value stores no rule; a path that does not resolve drops the post
   as `unmapped`.
+- **Ticket.** `ticket_path` names the ticket the alert is about, such as a Jira
+  issue key (`VIG-12`). It is stored as one trimmed string,
+  `entity_context.ticket_ref` (the first item of a list; an empty value stores
+  none). Vigil compares it, trimmed and without case, with the issue keys it
+  exported for cases; Slack threads and OpenCTI reports never match. An alert
+  that names an exported ticket is queued for investigation whatever triage
+  recommended, whatever the severity list says and whatever people's dismissal
+  precedent says; triage still runs and its view is kept. It is queued at the
+  priority of the case that holds the ticket (the open one, else the one closed
+  last), never joins a storm case, and:
+  - joins the open case that holds the ticket (the one opened last when there
+    are several), and starts one look at it when automatic investigation is on;
+  - else opens a new case at the closed case's priority, linked to it and
+    restricted to the same readers, with its own link to the same issue so the
+    ticket is read while the new case is open.
+
+  The source's hourly cap, its severity floor and the queue's expiry still
+  apply, and with automatic investigation off no case opens (an open case is
+  still joined). A key Vigil never exported is an ordinary alert.
 - Vigil sets `data_source` to the source id, and builds the finding id as
   `push-<label>-<id>`, hashed when it would not fit.
 

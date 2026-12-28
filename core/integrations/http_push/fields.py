@@ -35,10 +35,14 @@ PATH_FIELDS = {
     "pod_path": "pods",
     "container_path": "containers",
     "rule_path": "rule",
+    "ticket_path": "ticket",
 }
 # Where rule_path's value lands in entity_context: {"name", "namespace"?}, which
 # catalog resolves to a Falco rule or Tetragon policy.
 RULE_KEY = "sensor_rule"
+# Where ticket_path's value lands in entity_context: one trimmed string, matched
+# against the tickets Vigil exported (core.cases.jira_readback.holders).
+TICKET_KEY = "ticket_ref"
 SEVERITIES = ("low", "medium", "high", "critical")
 PATH_MAX = 256
 # A segment is any run of characters but the dot and whitespace.

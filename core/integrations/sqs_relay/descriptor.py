@@ -91,6 +91,14 @@ _PATH_FORM = {
         "grade it; with Namespace Path, a namespaced policy is tried as "
         "<namespace>/<name> first.",
     ),
+    "ticket_path": (
+        "Ticket Path",
+        f"{_AS_TIME} The ticket this alert is about, such as a Jira issue key (VIG-12). "
+        "An alert that names a ticket Vigil exported is always queued for "
+        "investigation, whatever triage or the severity list says, and joins the "
+        "open case holding that ticket or opens a new case linked to the closed "
+        "one. A key Vigil never exported is an ordinary alert.",
+    ),
 }
 
 SQS_RELAY = register_descriptor(
