@@ -80,6 +80,11 @@ REASON_SENTENCES = {
         "the rule's host is not a listed test target"
         " (Settings → Limits & autonomy → Emulators)"
     ),
+    "target_not_a_workload": (
+        "the target is not a workload under a sensor policy"
+        " (<namespace>/<name>@<policy>: the namespace a DNS-1123 label, the name"
+        " and the policy DNS-1123 subdomains, lower case, no *)"
+    ),
     "fix_refused": (
         "a fix is proposed with create_approval_action, which carries its files"
         " or text and checks them"
@@ -99,6 +104,7 @@ ACTION_PHRASES = {
     "block_tool": "block a tool",
     "revoke_grant": "revoke a grant",
     "block_request": "block requests to an application",
+    "contain_workload": "contain a workload",
     "open_fix": "open a fix for a cloud resource",
     "custom": "take an action",
 }
@@ -279,6 +285,41 @@ def _cloud_resource(t: str) -> Optional[str]:
     if not value.strip():
         return "target_missing"
     return "target_is_a_pattern" if "*" in value else None
+
+
+# ---- contain_workload: <namespace>/<name>@<policy> (#7554) ------------------
+_DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
+
+
+def _dns_subdomain(v: str) -> bool:
+    return len(v) <= 253 and all(_DNS_LABEL.fullmatch(p) for p in v.split("."))
+
+
+def workload_target(t: str) -> Optional[Tuple[str, Optional[str]]]:
+    """``<namespace>/<name>[@<policy>]`` as (``<namespace>/<name>``, policy or
+    None), or None when it is not one. The namespace is a DNS-1123 label, the
+    name and the policy DNS-1123 subdomains, so ``*`` is never one."""
+    head, at, policy = t.partition("@")
+    namespace, slash, name = head.partition("/")
+    if not slash or not _DNS_LABEL.fullmatch(namespace) or not _dns_subdomain(name):
+        return None
+    if at and not _dns_subdomain(policy):
+        return None
+    return head, (policy if at else None)
+
+
+def _workload(t: str) -> Optional[str]:
+    if "*" in t:
+        return "target_is_a_pattern"
+    found = workload_target(t)
+    return None if found and found[1] else "target_not_a_workload"
+
+
+def workload_key(value: Any) -> Optional[str]:
+    """``workload:<namespace>/<name>`` for a workload target, with or without
+    its policy, or None: the key the crown-jewel hold and a Release's note read."""
+    found = workload_target(value.strip()) if isinstance(value, str) else None
+    return f"workload:{found[0]}" if found else None
 
 
 # ---- block_request: a Cloudflare Rules language expression (#7385) ----------
@@ -463,6 +504,8 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "open_fix": (2048, _cloud_resource),
     # The target is the whole expression, so two rules on one host are two acts.
     "block_request": (RULE_LIMIT, _request),
+    # A label (63), a subdomain (253) and a policy (253), with / and @.
+    "contain_workload": (571, _workload),
     "custom": (1000, _custom),
 }
 
@@ -514,6 +557,8 @@ def target_kind(target: Any) -> str:
         return "tool"
     if t.partition(":")[0] == "grant":
         return "grant"
+    if workload_target(t) and "@" in t:
+        return "workload"
     if t.startswith("arn:"):
         return "arn"
     if _GCP_RESOURCE.match(t):
@@ -571,6 +616,7 @@ TARGET_KIND_NOUNS = {
     "gcp_resource": "a Google Cloud resource's key",
     "azure_resource": "an Azure resource's key",
     "expression": "a rule expression",
+    "workload": "a workload under a policy",
 }
 
 
@@ -591,6 +637,7 @@ DONE_STATE = {
     "block_tool": "blocked",
     "revoke_grant": "revoked",
     "block_request": "blocked",
+    "contain_workload": "contained",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
 # reports it, and the lookup's word (a carrier's ``state``) for that state when
@@ -606,6 +653,7 @@ UNDONE_STATE = {
     "block_tool": "unblocked",
     "revoke_grant": "restored",
     "block_request": "unblocked",
+    "contain_workload": "released",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
 # The undo's verb on the case and in its row's title.
@@ -620,6 +668,7 @@ UNDO_VERBS = {
     "block_tool": "Unblock",
     "revoke_grant": "Restore",
     "block_request": "Unblock",
+    "contain_workload": "Release",
 }
 
 

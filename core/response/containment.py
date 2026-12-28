@@ -59,6 +59,7 @@ from core.response.proposal_targets import (
     rule_hosts,
     tool_target,
     unlisted_rule_hosts,
+    workload_target,
 )
 from core.time import utcnow
 
@@ -252,7 +253,8 @@ def _candidate(
     args = {entry["id_arg"]: vendor_id, entry["note_arg"]: _note(action)}
     if scope is not None:
         # A scoped block_tool (#6229): the identity goes beside the tool's key,
-        # and the vendor ID names both so each identity is its own candidate.
+        # and the vendor ID names both so each identity is its own candidate;
+        # contain_workload's policy likewise (#7554).
         args[entry["scope_arg"]] = scope
         vendor_id = f"{vendor_id}@{scope}"
     return {
@@ -451,6 +453,15 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                     _candidate(entry, action, key, f"{key} for {name}", None, identity)
                     for identity, name in found
                 ]
+            elif action.action_type == "contain_workload":
+                # The workload is the key, its policy the scope (#7554).
+                parts = workload_target(action.target)
+                if parts is None or parts[1] is None:
+                    refusals.append(REASON_SENTENCES["target_not_a_workload"])
+                    continue
+                candidates.append(
+                    _candidate(entry, action, parts[0], action.target, None, parts[1])
+                )
             elif action.action_type == "block_request" and (
                 why := await asyncio.to_thread(_rule_refusal, action.target)
             ):
@@ -1485,7 +1496,8 @@ def _lift(original: PendingAction, offered: set) -> Any:
             entry["note_arg"]: f"Vigil: {verb} {original.target}, undoing "
             f"{original.action_id}"[:500],
         }
-        # A scoped block_tool's undo takes the tool's key and identity it ran with.
+        # A scoped block_tool's undo takes the tool's key and identity it ran
+        # with; contain_workload's the workload and its policy.
         ran = _args_of(original.parameters or {})
         scope = ran.get(entry["scope_arg"]) if entry.get("scope_arg") else None
         if scope not in (None, ""):

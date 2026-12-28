@@ -2,7 +2,7 @@
 
 An act is a containment Vigil carries out once a person, or the autonomy
 ceiling, approves it: isolate a host, disable an account, block an address or a
-domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds, block requests to one application. Which integration carries
+domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds, block requests to one application, contain one Kubernetes workload under a sensor policy. Which integration carries
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
@@ -29,7 +29,7 @@ naming the part.
 | `carrier` | string | Optional. The label a case and a refusal show, such as `Cloudflare WAF`. The server's name otherwise. |
 | `id_arg` | string | The act tool's argument for the vendor's ID of the target. |
 | `note_arg` | string | The act tool's argument for Vigil's note (`Vigil <action id>: <title>`). |
-| `scope_arg` | string | Required on a `block_tool` carrier and refused on any other: the act tool's argument for the one literal identity a scoped block denies. |
+| `scope_arg` | string | Required on a `block_tool` or `contain_workload` carrier and refused on any other: the act tool's second argument, beside `id_arg`. On `block_tool`, the one literal identity a scoped block denies; on `contain_workload`, the sensor policy that enforces. |
 | `act_state` | reading | What the act's answer says. |
 | `state_read` | `{tool, arg}` | Optional. A tool that reads the act's state again, called with `arg` set to the act answer's field of the same name. |
 | `read_state` | reading | With `state_read`: what its answer says. |
@@ -53,7 +53,7 @@ and has no lookup:
 
 | Field | | |
 |---|---|---|
-| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key), `expression` (a rule expression). Any other target is refused on the row, in a sentence made from the label. |
+| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key), `expression` (a rule expression), `workload` (`<namespace>/<name>@<policy>`). Any other target is refused on the row, in a sentence made from the label. |
 
 ### A reading
 
@@ -90,6 +90,7 @@ on it, `failed` when it refused, or the act's own words below.
 | `block_tool` | `blocked` | `unblocked` | `unblocked` | Unblock |
 | `revoke_grant` | `revoked` | `restored` | `restored` | Restore |
 | `block_request` | `blocked` | `unblocked` | `unblocked` | Unblock |
+| `contain_workload` | `contained` | `released` | `released` | Release |
 
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
@@ -155,6 +156,38 @@ change to Vigil. The contract:
   block had one) and `note_arg`.
 - It reports `blocked`, through `act_state` or `read_state`, only once the deny
   is enforced; until then, `requested`.
+
+`contain_workload` (#7554) switches one Kubernetes workload from observe to
+enforce under one named runtime sensor policy: a containment smaller than
+`isolate_host`. Its target is `<namespace>/<name>@<policy>`: the namespace a
+DNS-1123 label, the name and the policy DNS-1123 subdomains (lower case), no
+`*` anywhere. Any other target is refused before it is asked, with the reason
+on the case or in the proposal's answer. The target is the carrier's key: one
+candidate, no lookup, its vendor ID the whole target. A person's reversal hold
+matches the workload under **any** policy, so a Release under one policy holds
+a new act on the same workload under another for 7 days. The crown-jewel hold
+reads `workload:<namespace>/<name>` without the policy, so a site can declare
+`workload:payments/*`. A person's Release, and a rejection, write their note on
+`workload:<namespace>/<name>`; a later run on a case whose finding names that
+workload recalls it through the case's linked entities. Vigil ships no carrier
+for it: until one is bound, a proposed containment stays a proposal for a
+person.
+
+### Carrying `contain_workload`
+
+Any MCP server can carry `contain_workload` once a person binds its tools, with
+no change to Vigil. The carrier is keyless (`takes: [workload]`) and needs
+`scope_arg`. The contract:
+
+- The act tool takes `id_arg`, set to `<namespace>/<name>`; `scope_arg`, set to
+  the policy; and `note_arg`. It switches that policy from observe to enforce
+  on that workload alone.
+- It reports `contained`, through `act_state` or `read_state`, only once
+  enforcement is active on that workload alone; until then, `requested`. Its
+  answer names the policy that enforces.
+- The undo returns the workload to observe and answers `released`. With
+  `undo_from` it is called with that field of the act's answer; without it, it
+  takes `id_arg`, `scope_arg` and `note_arg`, as the act does.
 
 `revoke_grant` takes `grant:<identity>/<grant>`, split at the first `/`. The
 identity is an account as `disable_user` takes one (an object id, an app id, a

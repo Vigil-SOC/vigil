@@ -35,8 +35,11 @@ from core.response.proposal_targets import (
     _is_ip,
     _tool,
     _user,
+    _workload,
     grant_identity,
     tool_scope,
+    workload_key,
+    workload_target,
 )
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.time import utcnow
@@ -86,6 +89,11 @@ def note_key(kind: str, target: Optional[str]) -> Optional[str]:
         if identity is None:
             return None
         key = f"{'email' if _UPN.fullmatch(identity) else 'user'}:{identity}"
+    elif shape is _workload:
+        # The workload's own key, under any policy (#7554).
+        key = workload_key(t)
+        if key is None:
+            return None
     elif _is_ip(t) and shape in (_host, _ip):
         key = f"ip:{t}"
     elif shape is _host:
@@ -320,12 +328,23 @@ def reversal_held(
     so another agent key that resolves to the same identity is held too
     (#5815). A ``block_tool`` row counts on its vendor ID when ``args`` name the
     same tool and identity, so a direct call with no target is held too (#6229).
-    ``kind`` names an act no tool carries (``open_fix``, #6587).
+    ``kind`` names an act no tool carries (``open_fix``, #6587). A
+    ``contain_workload`` row counts on its workload alone, so a Release under
+    one policy holds the same workload under any other (#7554).
     """
     kind = kind or _kind_of_act(tool)
     if kind is None:
         return None
     targets = sorted({v for v in values if isinstance(v, str) and v})
+    workload = kind == "contain_workload"
+
+    def same(t: str) -> str:
+        # The key a row or value is held on: a workload drops its @<policy>.
+        found = workload_target(t) if workload else None
+        return found[0] if found else t
+
+    if workload:
+        targets = sorted({f[0] for t in targets if (f := workload_target(t))})
     if not targets:
         return None
     from core.storage.unit_of_work import unit_of_work
@@ -351,6 +370,15 @@ def reversal_held(
                     continue
                 via[bare] = {**link, "value": asked.get(link["key"], link["key"])}
         matched = ApprovalActionRow.target.in_(targets + sorted(via))
+        if workload:
+            # DNS-1123 names hold no % or _, so the pattern is literal.
+            matched = or_(
+                matched,
+                *(
+                    ApprovalActionRow.target.like(f"{w}@%")
+                    for w in targets + sorted(via)
+                ),
+            )
         with unit_of_work() as session:
             rows = (
                 session.execute(
@@ -373,7 +401,7 @@ def reversal_held(
             )
             by_target: dict[str, list] = {}
             for row in rows:
-                keys = {row.target} & (set(targets) | set(via))
+                keys = {same(row.target)} & (set(targets) | set(via))
                 vid = str((row.execution_result or {}).get("vendor_id") or "")
                 if vid in by_vendor:
                     keys.add(vid)

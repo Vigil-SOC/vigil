@@ -330,6 +330,10 @@ def read(reading: Dict[str, Any], answer: Any) -> str:
     return reading["default"]
 
 
+# Acts whose carrier takes scope_arg beside id_arg.
+SCOPED_ACTS = ("block_tool", "contain_workload")
+
+
 def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
     """The carrier ``raw`` declares on ``server``'s act tool ``tool``, every part
     filled; or InvalidBinding naming the part missing or wrong."""
@@ -360,13 +364,16 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             raise InvalidBinding(f"{part} must be a bare tool name of {server}")
         return value
 
-    # The act tool's argument for one literal identity: a scoped block_tool
-    # needs it and no other act takes one (#6229).
+    # The act tool's second argument beside id_arg: a scoped block_tool's one
+    # literal identity (#6229), contain_workload's policy (#7554). Both need
+    # it and no other act takes one.
     scope_arg = raw.get("scope_arg")
-    if act == "block_tool":
+    if act in SCOPED_ACTS:
         scope_arg = need("scope_arg")
     elif scope_arg is not None:
-        raise InvalidBinding(f"scope_arg goes on a block_tool carrier only, not {act}")
+        raise InvalidBinding(
+            f"scope_arg goes on a block_tool or contain_workload carrier only, not {act}"
+        )
     label = raw.get("carrier")
     if label is not None and (not isinstance(label, str) or not label.strip()):
         raise InvalidBinding("carrier, the label, must be text")
@@ -425,8 +432,8 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             raise InvalidBinding("state_read needs tool and arg")
         out["state_read"] = {"tool": tool_read, "arg": state_read["arg"]}
         out["read_state"] = _reading(raw.get("read_state"), "read_state")
-    if act == "block_tool" and out["lookup"]:
-        raise InvalidBinding("block_tool takes its target as is: drop lookup")
+    if act in SCOPED_ACTS and out["lookup"]:
+        raise InvalidBinding(f"{act} takes its target as is: drop lookup")
     if scope_arg in (out["id_arg"], out["note_arg"]):
         raise InvalidBinding("scope_arg must differ from id_arg and note_arg")
     if out["undo"] and act not in UNDO_VERBS:
@@ -1608,7 +1615,8 @@ class BindingBody(BaseModel):
     carrier: Optional[str] = None
     id_arg: Optional[str] = None
     note_arg: Optional[str] = None
-    # block_tool only, and required there: the argument for the scoped identity.
+    # block_tool and contain_workload only, and required there: the argument
+    # for the scoped identity, or for the workload's policy.
     scope_arg: Optional[str] = None
     lookup: Optional[str] = None
     lookup_arg: Optional[str] = None
