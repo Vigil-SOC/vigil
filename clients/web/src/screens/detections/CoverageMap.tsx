@@ -185,7 +185,7 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
       {view === 'full' && cell && <CellDetail cell={cell} />}
       {view === 'layer' && <CoverageByLayer tactics={known.length ? known : null} />}
       {view !== 'layer' && <p className="de-note">
-        Proven: an active copy in a SIEM passes Runs and Sees, as the Rules page counts it. Caught: an active rule's latest version alerted on a real attack step; caught, stale: every such catch is older than {plural(coverage.caught_max_days, 'day')}, still counted as caught. A rule counts once however many SIEM copies it has. {plural(coverage.mapped, 'rule')} declare a technique, as on the Rules page; a disabled rule, one failing lint, one held from coverage (a new repo rule the import check has not passed and no person approved), or one switched off (its overlay copies' stage is off) is no coverage, so a technique only those declare shows as no active rule.
+        Proven: an active copy in a SIEM passes Runs and Sees, as the Rules page counts it; a Falco or Tetragon copy, which its sensor runs, is proven only by emulation, a Caught pass. Caught: an active rule's latest version alerted on a real attack step; caught, stale: every such catch is older than {plural(coverage.caught_max_days, 'day')}, still counted as caught. A rule counts once however many SIEM copies it has. {plural(coverage.mapped, 'rule')} declare a technique, as on the Rules page; a disabled rule, one failing lint, one held from coverage (a new repo rule the import check has not passed and no person approved), or one switched off (its overlay copies' stage is off) is no coverage, so a technique only those declare shows as no active rule.
       </p>}
     </div>
   )

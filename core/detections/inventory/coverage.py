@@ -282,7 +282,11 @@ def coverage() -> Dict[str, Any]:
                 siem, {"copies": 0, "proven": 0, "caught": 0, "failing": 0}
             )
             tally["copies"] += 1
-            if copy.runs == copy.sees == "pass":
+            # A runtime copy has no Runs or Sees: its sensor runs it, so emulation
+            # (a Caught pass on its resolved finding) is its only proof.
+            if copy.runs == copy.sees == "pass" or (
+                siem in RUNTIME_LENSES and copy.caught == "pass"
+            ):
                 tally["proven"] += 1
             if copy.caught == "pass":
                 tally["caught"] += 1
@@ -358,7 +362,8 @@ def coverage() -> Dict[str, Any]:
             "Active and disabled rules in the inventory (detection_rules, their "
             "latest version's checks) and alerts mapped to a technique "
             "(finding_mitre_predictions). Proven: an active SIEM copy passes Runs "
-            "and Sees. Caught: an active rule's latest version passed the caught "
+            "and Sees, or an active Falco or Tetragon copy passes Caught (emulation "
+            "is a runtime rule's only proof). Caught: an active rule's latest version passed the caught "
             "check (it alerted on a real attack step: a scored run, or a proven "
             "hunt or Case). Caught stale: every caught rule's pass is older than "
             "caught_max_days (the rollout limit), still counted as caught. Caught "

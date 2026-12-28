@@ -1,7 +1,8 @@
-"""Accurate: the share of each Kibana, Wazuh, Splunk, Sentinel and Defender rule's
-alerts judged real.
+"""Accurate: the share of each Kibana, Wazuh, Splunk, Sentinel, Defender, Falco
+and Tetragon rule's alerts judged real.
 
-Each elastic, splunk, azure_sentinel or microsoft_defender finding is resolved to
+Each elastic, splunk, azure_sentinel or microsoft_defender finding, and each push
+finding naming its sensor rule (``catalog.SENSOR_RULE``), is resolved to
 its rule version with ``rule_for_finding``'s own mapping
 (``catalog.resolve_findings``): a Defender alert only when it is a custom
 detection whose title exactly one rule publishes. Only findings of the latest
@@ -69,6 +70,19 @@ FINDING_SOURCES = ("elastic", "splunk")
 # which Caught and coverage's by_layer also read.
 GRADED = (*catalog.RESOLVES, *catalog.PROVIDER_SOURCES)
 GRADED_FINDINGS = (*FINDING_SOURCES, *catalog.PROVIDER_SOURCES)
+# Beside GRADED: runtime-language rules (overlay or library), whose findings are
+# push findings (http-push / sqs-relay and their instances) naming the rule.
+_GRADED_RULES = DetectionRule.source.in_(GRADED) | catalog.RUNTIME_RULES
+_GRADED_FINDINGS = Finding.data_source.in_(
+    GRADED_FINDINGS
+) | Finding.entity_context.has_key(catalog.SENSOR_RULE)
+
+
+def graded(rule: Any) -> bool:
+    """Whether ``judge`` grades this rule (its source, or a runtime language)."""
+    return rule.source in GRADED or rule.language in catalog.RUNTIME_NAMES
+
+
 # Judged-false causes. not_given is a count, not a stored cause. The five add
 # up to judged minus real, as do false_person and false_agent.
 FALSE_CAUSES = ("expected", "too_broad", "data", "other", "not_given")
@@ -182,8 +196,9 @@ def _findings(
 ) -> Dict[str, Dict[str, Any]]:
     """Findings matching ``where``, as much as resolving and a noise mark need.
 
-    ``entity_context`` is only ``source_evidence`` and ``detectionSource``, the slice
-    ``judge`` resolves (with ``title`` for Defender). A named overlay rule is not in it.
+    ``entity_context`` is only ``source_evidence``, ``detectionSource`` and a push
+    finding's sensor rule, the slice ``judge`` resolves (with ``title`` for
+    Defender). A named overlay rule is not in it.
     """
     rows = session.execute(
         select(
@@ -193,6 +208,7 @@ def _findings(
             Finding.title,
             Finding.entity_context["source_evidence"],
             Finding.entity_context["detectionSource"],
+            Finding.entity_context[catalog.SENSOR_RULE],
             Finding.noise_marked_at,
             Finding.noise_marked_by_kind,
             Finding.noise_reason,
@@ -207,10 +223,23 @@ def _findings(
             "entity_context": {
                 "source_evidence": evidence,
                 "detectionSource": detected,
+                catalog.SENSOR_RULE: sensor,
             },
             "noise": (marked, kind, reason, cause),
         }
-        for fid, source, ts, title, evidence, detected, marked, kind, reason, cause in rows
+        for (
+            fid,
+            source,
+            ts,
+            title,
+            evidence,
+            detected,
+            sensor,
+            marked,
+            kind,
+            reason,
+            cause,
+        ) in rows
     }
 
 
@@ -327,14 +356,14 @@ def judge(session: Any) -> Tuple[Dict[Tuple[int, int], Dict[str, int]], int]:
         (rid, ver): dict.fromkeys(COUNTS, 0)
         for rid, ver in session.execute(
             select(DetectionRule.id, DetectionRule.latest_version).where(
-                DetectionRule.source.in_(GRADED),
+                _GRADED_RULES,
                 DetectionRule.status == "active",
             )
         )
     }
-    findings = _findings(session, _NOT_EMULATED, sources=GRADED_FINDINGS)
+    findings = _findings(session, _NOT_EMULATED, _GRADED_FINDINGS, sources=None)
     resolved = catalog.resolve_findings(session, findings, full=False)
-    closes = _closes(session, sources=GRADED_FINDINGS)
+    closes = _closes(session, _GRADED_FINDINGS, sources=None)
     counted = 0
     for fid, rule in resolved.items():
         key = (rule.get("rule_id"), rule.get("version"))
@@ -373,10 +402,10 @@ def _false_of(session: Any, rule: Any) -> List[Dict[str, Any]]:
     version. An overlay copy takes findings that name it,
     any version, including a Wazuh copy's ``wazuh`` findings. A repo rule has none.
     """
-    if rule.source in GRADED:
-        findings = _findings(session, _NOT_EMULATED, sources=GRADED_FINDINGS)
+    if graded(rule):
+        findings = _findings(session, _NOT_EMULATED, _GRADED_FINDINGS, sources=None)
         resolved = catalog.resolve_findings(session, findings, full=False)
-        closes = _closes(session, sources=GRADED_FINDINGS)
+        closes = _closes(session, _GRADED_FINDINGS, sources=None)
         picked = []
         for fid, mapped in resolved.items():
             if (
@@ -436,9 +465,6 @@ def sweep() -> AccurateReport:
             counts, report.findings = judge(session)
             report.rules = len(counts)
             report.judged = sum(c["judged"] for c in counts.values())
-            last: Dict[tuple, tuple] = {}
-            for source in GRADED:
-                last.update(_last_results(session, source))
             rows = session.execute(
                 select(
                     DetectionRuleVersion.rule_id,
@@ -454,6 +480,10 @@ def sweep() -> AccurateReport:
                     ).in_(list(counts))
                 )
             ).all()
+            # Every graded source, a library runtime rule's git source included.
+            last: Dict[tuple, tuple] = {}
+            for source in {*GRADED, *(r[3] for r in rows)}:
+                last.update(_last_results(session, source))
             changed, changes = [], []
             for rid, ver, checks, source, level in rows:
                 wazuh_level = level if source == "wazuh" else None

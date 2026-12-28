@@ -18,6 +18,7 @@ from core.federation.adapters._base import parse_alert_time
 from core.integrations.http_feed.adapter import feed_finding
 from core.integrations.http_push.fields import (
     PATH_FIELDS,
+    RULE_KEY,
     SEVERITIES,
     parse_bands,
     resolve_path,
@@ -144,6 +145,12 @@ def to_finding(
     )
     if namespace and (name := workload or context.get("pods", [])[:1]):
         context["workloads"] = [f"{namespace[0]}/{name[0]}"]
+    # The sensor rule that fired, with the namespace a Tetragon namespaced policy is keyed by.
+    if "rule" in paths and (rule := _items(at("rule"))[:1]):
+        context[RULE_KEY] = {
+            "name": rule[0],
+            **({"namespace": namespace[0]} if namespace else {}),
+        }
     rec["entity_context"] = context
     finding = feed_finding(rec, prefix, instance, data_source)
     if finding is None:

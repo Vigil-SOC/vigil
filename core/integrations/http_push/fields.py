@@ -34,7 +34,11 @@ PATH_FIELDS = {
     "workload_path": "workload",
     "pod_path": "pods",
     "container_path": "containers",
+    "rule_path": "rule",
 }
+# Where rule_path's value lands in entity_context: {"name", "namespace"?}, which
+# catalog resolves to a Falco rule or Tetragon policy.
+RULE_KEY = "sensor_rule"
 SEVERITIES = ("low", "medium", "high", "critical")
 PATH_MAX = 256
 # A segment is any run of characters but the dot and whitespace.

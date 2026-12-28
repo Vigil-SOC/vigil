@@ -73,7 +73,8 @@ _PATH_FORM = {
     "namespace_path": (
         "Namespace Path",
         f"{_AS_TIME} A Kubernetes namespace. With Workload Path or Pod Path it "
-        "names the workload, <namespace>/<name>; nothing else is stored from it.",
+        "names the workload, <namespace>/<name>; with Rule Path, it keys a "
+        "namespaced Tetragon policy. Nothing else is stored from it.",
     ),
     "workload_path": (
         "Workload Path",
@@ -82,6 +83,14 @@ _PATH_FORM = {
     ),
     "pod_path": ("Pod Path", f"{_AS_TIME} Pod names. {_ONE_ITEM}"),
     "container_path": ("Container Path", f"{_AS_TIME} Container names. {_ONE_ITEM}"),
+    "rule_path": (
+        "Rule Path",
+        f"{_AS_TIME} The Falco rule (Falco's rule) or Tetragon policy "
+        "(process_kprobe.policy_name) that fired. Vigil resolves it to that rule's "
+        "version in the inventory, its Vigil copy first, so Caught and Accurate "
+        "grade it; with Namespace Path, a namespaced policy is tried as "
+        "<namespace>/<name> first.",
+    ),
 }
 
 SQS_RELAY = register_descriptor(
