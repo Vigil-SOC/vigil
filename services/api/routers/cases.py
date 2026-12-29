@@ -28,7 +28,12 @@ from core.auth.permissions import (
     permission_gate,
 )
 from core.cases import bulk_close as bulk_close_service
-from core.cases import case_journal_service, case_records_service, open_disagreements
+from core.cases import (
+    case_journal_service,
+    case_records_service,
+    case_standing,
+    open_disagreements,
+)
 from core.cases.agent_closure import closer_is_person
 from core.cases.assignee import (
     require_current_owner,
@@ -79,6 +84,7 @@ from core.storage.schemas.case_api import (
     CasePurgeResponse,
     CaseRecordResponse,
     CaseRelationshipsResponse,
+    CaseStandingResponse,
     CaseSuccessResponse,
     CaseTasksResponse,
     CaseWatchersResponse,
@@ -750,6 +756,23 @@ def get_tasks(case_id: str, session: OptionalUnitOfWorkSession):
     """Get all tasks for case, each with its owner's state."""
     tasks = CaseTaskSchema.dump_many(case_records_service.list_tasks(case_id))
     return {"tasks": with_owner_state(session, tasks)}
+
+
+@router.get(
+    "/{case_id}/standing",
+    response_model=Optional[CaseStandingResponse],
+    dependencies=[permission_gate("ai_decisions.read")],
+)
+@covered(hides=True)
+def get_standing(case_id: str, session: OptionalUnitOfWorkSession):
+    """Where the case stands: who has it, what containment is confirmed and what is
+    only asked for, what recovery would rest on, and what is owed next, by whom and
+    when. Null in demo mode, whose sample cases keep no steps or tasks to read."""
+    if data_service.is_demo_mode():
+        return None
+    if session is None:
+        raise HTTPException(status_code=503, detail="Database not initialized")
+    return case_standing.standing(session, case_id)
 
 
 class TaskUpdate(BaseModel):

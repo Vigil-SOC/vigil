@@ -4158,6 +4158,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/standing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Standing
+         * @description Where the case stands: who has it, what containment is confirmed and what is
+         *     only asked for, what recovery would rest on, and what is owed next, by whom and
+         *     when. Null in demo mode, whose sample cases keep no steps or tasks to read.
+         */
+        get: operations["get_api_cases_case_id_standing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/tasks": {
         parameters: {
             query?: never;
@@ -17474,6 +17496,28 @@ export interface components {
             updated_at?: string | null;
         };
         /**
+         * CaseStandingResponse
+         * @description Where a case stands for whoever picks it up next (#6990). Worked out at
+         *     each read from the case's own records; nothing is stored and it decides
+         *     nothing. ``next`` is overdue first, then failed steps and an attack nobody has,
+         *     then by due time.
+         */
+        CaseStandingResponse: {
+            /** As Of */
+            as_of?: string | null;
+            /** Case Id */
+            case_id: string;
+            /** Closed */
+            closed: boolean;
+            containment: components["schemas"]["StandingContainment"];
+            /** Next */
+            next: components["schemas"]["StandingOwed"][];
+            /** Outcome */
+            outcome?: string | null;
+            owner: components["schemas"]["StandingOwner"];
+            recovery: components["schemas"]["StandingRecovery"];
+        };
+        /**
          * CaseSuccessResponse
          * @description Mutation that only reports whether it landed.
          */
@@ -27660,6 +27704,51 @@ export interface components {
             detail: string;
         };
         /**
+         * StandingAct
+         * @description One containment on the case. ``confirmed`` only on the vendor's word;
+         *     ``unconfirmed`` was asked for, run by hand or can't be read back; ``words``
+         *     says which, as the containment lists do.
+         */
+        StandingAct: {
+            /** Action Id */
+            action_id: string;
+            /** Carried Out At */
+            carried_out_at?: string | null;
+            /** Confirmed At */
+            confirmed_at?: string | null;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "unconfirmed" | "confirmed" | "not_carried_out" | "proposed" | "released";
+            /** Kind */
+            kind: string;
+            /** Responsible */
+            responsible?: string | null;
+            /** Review At */
+            review_at?: string | null;
+            /** Target */
+            target?: string | null;
+            /** Title */
+            title: string;
+            /** Until */
+            until?: string | null;
+            /** Words */
+            words: string;
+        };
+        /** StandingAlertsAfter */
+        StandingAlertsAfter: {
+            /** Count */
+            count: number;
+            /** Last At */
+            last_at?: string | null;
+            /**
+             * Undated
+             * @default 0
+             */
+            undated: number;
+        };
+        /**
          * StandingConclusion
          * @description A person's conclusion that stands on the case in place of the caller's (#7004).
          *     ``closure_category`` is the old word; ``outcome`` the exact one (#7007).
@@ -27671,6 +27760,62 @@ export interface components {
             closure_category: string;
             /** Outcome */
             outcome?: string | null;
+        };
+        /** StandingContainment */
+        StandingContainment: {
+            /** Acts */
+            acts: components["schemas"]["StandingAct"][];
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * StandingOwed
+         * @description One thing owed next. ``who`` is null when no record names anyone.
+         */
+        StandingOwed: {
+            /** Action Id */
+            action_id?: string | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Overdue
+             * @default false
+             */
+            overdue: boolean;
+            /** Task Id */
+            task_id?: number | null;
+            /** What */
+            what: string;
+            /** Who */
+            who?: string | null;
+        };
+        /** StandingOwner */
+        StandingOwner: {
+            alarm?: components["schemas"]["CaseAlarmView"] | null;
+            handoff?: components["schemas"]["CaseHandoffView"] | null;
+            /** Name */
+            name?: string | null;
+            /** State */
+            state: ("current" | "not_current") | null;
+        };
+        /**
+         * StandingRecovery
+         * @description What a recovery check would rest on. Vigil gives no verdict (``note``).
+         */
+        StandingRecovery: {
+            alerts_after?: components["schemas"]["StandingAlertsAfter"] | null;
+            /** Last Containment At */
+            last_containment_at?: string | null;
+            /** Note */
+            note: string;
+            /** Tasks Done */
+            tasks_done: number;
+            /** Tasks Open */
+            tasks_open: number;
         };
         /** StartBody */
         StartBody: {
@@ -36492,6 +36637,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_cases_case_id_standing: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseStandingResponse"] | null;
                 };
             };
             /** @description Validation Error */

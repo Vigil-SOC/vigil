@@ -974,6 +974,88 @@ class CaseTasksResponse(BaseModel):
     tasks: list[CaseTaskRead]
 
 
+class StandingAct(BaseModel):
+    """One containment on the case. ``confirmed`` only on the vendor's word;
+    ``unconfirmed`` was asked for, run by hand or can't be read back; ``words``
+    says which, as the containment lists do."""
+
+    action_id: str
+    group: Literal[
+        "unconfirmed", "confirmed", "not_carried_out", "proposed", "released"
+    ]
+    kind: str
+    title: str
+    target: Optional[str] = None
+    words: str
+    carried_out_at: OptDateTime = None
+    confirmed_at: OptDateTime = None
+    until: OptDateTime = None
+    # Who answers for one with no end time, and when it is next reviewed.
+    responsible: Optional[str] = None
+    review_at: OptDateTime = None
+
+
+class StandingContainment(BaseModel):
+    acts: List[StandingAct]
+    # One count per group, zero included.
+    counts: dict[str, int]
+
+
+class StandingAlertsAfter(BaseModel):
+    count: int
+    last_at: OptDateTime = None
+    # Alerts on the case with no time, which can't be placed before or after.
+    undated: int = 0
+
+
+class StandingRecovery(BaseModel):
+    """What a recovery check would rest on. Vigil gives no verdict (``note``)."""
+
+    note: str
+    tasks_open: int
+    tasks_done: int
+    last_containment_at: OptDateTime = None
+    # The case's alerts timed after its newest containment; null when none ran.
+    alerts_after: Optional[StandingAlertsAfter] = None
+
+
+class StandingOwed(BaseModel):
+    """One thing owed next. ``who`` is null when no record names anyone."""
+
+    # handover, alarm, review, task, hidden, or a close_check kind.
+    kind: str
+    what: str
+    who: Optional[str] = None
+    due_at: OptDateTime = None
+    overdue: bool = False
+    action_id: Optional[str] = None
+    task_id: Optional[int] = None
+
+
+class StandingOwner(BaseModel):
+    name: Optional[str] = None
+    state: OwnerStateField
+    handoff: Optional[CaseHandoffView] = None
+    alarm: Optional[CaseAlarmView] = None
+
+
+class CaseStandingResponse(BaseModel):
+    """Where a case stands for whoever picks it up next (#6990). Worked out at
+    each read from the case's own records; nothing is stored and it decides
+    nothing. ``next`` is overdue first, then failed steps and an attack nobody has,
+    then by due time."""
+
+    case_id: str
+    as_of: OptDateTime = None
+    closed: bool
+    # A closed case's outcome, when its close stated one of the six.
+    outcome: Optional[str] = None
+    owner: StandingOwner
+    containment: StandingContainment
+    recovery: StandingRecovery
+    next: List[StandingOwed]
+
+
 class CaseRelatedSchema(CaseRelationshipSchema):
     """A link with the related Case's title and status, for the side panel."""
 
