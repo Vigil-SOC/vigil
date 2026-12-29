@@ -22,6 +22,9 @@ from core.integrations.ip_geolocation.descriptor import IP_GEOLOCATION
 
 # ip-api.com's free host has no TLS. Pro is the HTTPS endpoint.
 _PRO_URL = "https://pro.ip-api.com/json/{ip}"
+_FIELDS = (
+    "status,country,regionName,city,isp,org,lat,lon,as,asname,proxy,hosting,mobile"
+)
 _NOT_CONFIGURED = "IP Geolocation not configured"
 
 
@@ -35,7 +38,7 @@ def get_config():
 
 def _refused(ip: str):
     """Local answer for input that must not leave the install. None when public."""
-    if not isinstance(ip, str):
+    if not isinstance(ip, str) or "%" in ip:
         return {"ip": ip, "error": "invalid IP address"}
     try:
         parsed = ipaddress.ip_address(ip)
@@ -76,7 +79,7 @@ def lookup_ip(ip: str, api_key: str):
     try:
         resp = httpx.get(
             _PRO_URL.format(ip=parsed),
-            params={"key": api_key},
+            params={"key": api_key, "fields": _FIELDS},
             timeout=10,
         )
         if resp.status_code == 200:
@@ -91,6 +94,11 @@ def lookup_ip(ip: str, api_key: str):
                     "org": data.get("org"),
                     "lat": data.get("lat"),
                     "lon": data.get("lon"),
+                    "as": data.get("as"),
+                    "asname": data.get("asname"),
+                    "proxy": data.get("proxy"),
+                    "hosting": data.get("hosting"),
+                    "mobile": data.get("mobile"),
                 }
         return {"ip": ip, "error": "Lookup failed"}
     except Exception as e:
@@ -101,7 +109,7 @@ async def handle_list_tools():
     return [
         types.Tool(
             name="geolocate_ip",
-            description="Get geolocation for IP address",
+            description="Get location, ASN and network flags for a public IP. The proxy flag covers proxies, VPNs and Tor exits.",
             inputSchema={
                 "type": "object",
                 "properties": {"ip": {"type": "string"}},
@@ -110,7 +118,7 @@ async def handle_list_tools():
         ),
         types.Tool(
             name="geolocate_batch",
-            description="Geolocate multiple IPs",
+            description="Get location, ASN and network flags for up to 10 public IPs. The proxy flag covers proxies, VPNs and Tor exits.",
             inputSchema={
                 "type": "object",
                 "properties": {"ips": {"type": "array", "items": {"type": "string"}}},
