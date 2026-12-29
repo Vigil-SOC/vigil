@@ -196,20 +196,13 @@ def restarted(stack: RunEndingStack, c: Check, settled: dict) -> None:
 
     until("the daemon's first read of the run", lambda: activity() != "", 90)
     before = activity()
-    stack.compose("restart", "soc-daemon")
-    stack.intake_port = stack.port("soc-daemon", 8081)
-    until("the daemon back", lambda: _health(stack), 120)
+    stack.restart_daemon()
     # Its first passes after the restart read the record again, and change nothing.
     until("the daemon's pass after the restart", lambda: activity() > before, 90)
     waiting(c, stack, inv, "the orchestrator restarted")
+    c.expect(stack.look(inv)["opened"] == 1, f"{inv}: opened again after the restart")
     stack.seal(inv, "completed", "finished after the restart", "the report after a restart")
     settled[inv] = ended(c, stack, inv, "completed", None, "the report after a restart")
-
-
-def _health(stack: RunEndingStack) -> bool:
-    from tests.scale.stack import _status
-
-    return _status(stack.intake_port, "GET", "/health") == 200
 
 
 def unreadable(stack: RunEndingStack, c: Check, settled: dict) -> None:

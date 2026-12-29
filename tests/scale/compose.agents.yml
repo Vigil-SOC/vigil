@@ -1,0 +1,28 @@
+# Test-only override for the weekly scale run's agents step (tests/scale/), laid over
+# compose.scale.yml and tests/run_endings/compose.run_endings.yml. Never for installs.
+#
+# Adds what an agent run calls through: Bifrost from infra/docker/docker-compose.yml,
+# published on a loopback port Docker picks so agents.py can let its `openai` provider
+# reach a private address, and the model stand-in (standin.py) behind it as that
+# provider. agent-worker and agent-serve come from compose.run_endings.yml; agents.py
+# scales the workers and sets their VIGIL_RUN_CONCURRENCY and VIGIL_LLM_* through
+# the variables infra/docker/docker-compose.yml already passes. Nothing here leaves
+# the host: Bifrost reads the empty pricing sheets shipped beside its config.
+services:
+  bifrost:
+    container_name: !reset null
+    ports: !override ["127.0.0.1::8080"]
+    restart: "no"
+  standin:
+    image: python:3.12-slim
+    command: ["python", "-u", "/standin.py"]
+    environment:
+      STANDIN_DELAY_MS: ${SCALE_STANDIN_DELAY_MS:?}
+      STANDIN_TURNS: ${SCALE_STANDIN_TURNS:?}
+      STANDIN_MODEL: ${SCALE_STANDIN_MODEL:?}
+    volumes:
+      # Relative to the base file (infra/docker/), as compose.scale.yml's build is.
+      - ../../tests/scale/standin.py:/standin.py:ro
+    restart: "no"
+    networks:
+      - deeptempo-network
