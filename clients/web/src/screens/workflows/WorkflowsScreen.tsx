@@ -1,5 +1,6 @@
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Breadcrumb } from '../../shared/Breadcrumb'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { utcDay, utcWhen } from '../../shared/utc'
@@ -91,11 +92,11 @@ function useOpenItem(key: 'workflow' | 'agent' | 'skill', tab: WfTab): [string |
 }
 
 export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenProps) {
-  // ?tab= picks the opening tab, e.g. Home's "Add a custom skill" step
   const [searchParams, setSearchParams] = useSearchParams()
-  const [tab, setTab] = useState<WfTab>(() => tabFrom(searchParams.get('tab')))
-  // a link followed while the screen is open names its tab again
-  useEffect(() => setTab(tabFrom(searchParams.get('tab'))), [searchParams])
+  const tab = tabFrom(searchParams.get('tab'))
+  const setTab = (next: WfTab) => {
+    if (next !== tab) setSearchParams(next === 'workflows' ? {} : { tab: next })
+  }
   // lifted so the header's "New workflow" opens the same dialog from any tab; the text it opens with, null when closed
   const [describing, setDescribing] = useState<string | null>(null)
   const [drafted, setDrafted] = useState<{ description: string; draft: GeneratedDraft } | null>(null)
@@ -110,7 +111,6 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
   // ?run=<id> opens one run in place of the catalog, so a case activity can deep-link to it.
   const runId = searchParams.get('run')
   const saveDraft = () => workflowApi.createCustom(draftPayload(drafted!.draft)).then(() => { setDrafted(null); workflows.reload() })
-  const backToCatalog = useCallback(() => setSearchParams({}), [setSearchParams])
   // no chip while a list is loading or failed: a count of 0 would read as empty
   const count = (feed: { rows: unknown[]; phase: Phase }) => (feed.phase === 'ready' ? feed.rows.length : null)
   const tabs: [WfTab, string, number | null][] = [
@@ -120,7 +120,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
     ['commands', 'Commands', COMMANDS.length + agentCommands.length],
   ]
   // the Watch a run page carries its own header, as the board has it; the tab strip comes back with the catalog
-  const watching = tab === 'workflows' && runId !== null
+  const watching = tab === 'workflows' && !!runId
   // the agent builder is a page too: a custom agent, a new one, or /build
   const building = tab === 'agents' && (!!searchParams.get('agent')?.startsWith('custom-') || searchParams.has('new') || searchParams.has('build'))
   return (
@@ -152,7 +152,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
         </div>
       </div>
       {tab === 'workflows' && drafted && <WorkflowReaderPane draft={drafted.draft} grants={agents.grants} onBack={() => setDrafted(null)} onSave={saveDraft} onChangeDescription={() => setDescribing(drafted.description)} />}
-      {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} onBack={backToCatalog} /> : <WorkflowCatalog feed={workflows} onCreate={canNew ? () => setDescribing('') : undefined} goSettings={goSettings} />)}
+      {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} /> : <WorkflowCatalog feed={workflows} onCreate={canNew ? () => setDescribing('') : undefined} goSettings={goSettings} />)}
       {tab === 'agents' && <AgentsTab feed={agents} onToggled={workflows.reload} openChat={openChat} />}
       {tab === 'skills' && <SkillsTab feed={skills} workflows={workflows} agents={agents} />}
       {tab === 'commands' && <CommandsTab agentCommands={agentCommands} />}
@@ -205,23 +205,21 @@ function CommandsTab({ agentCommands }: { agentCommands: LiveCommand[] }) {
  *  than over the old detail.
  *  No seed: the hook will not poll until getRun says the run is in flight, so a
  *  missing run is asked for once. */
-function RunView({ runId, onBack }: { runId: string; onBack: () => void }) {
+function RunView({ runId }: { runId: string }) {
   const { detail, dphase, setDphase, load } = useRunDetail(runId, true, undefined, 1000, 1000)
   useEffect(() => {
     setDphase('loading')
     void load()
   }, [load, setDphase])
-  if (dphase === 'ready' && detail) return <WatchRun d={detail} onBack={onBack} onSteered={load} />
   return (
-    <>
-      <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line">
-        <button className="btn ghost" onClick={onBack}><Icon name="chevL" size={13} /> Workflows</button>
-        <span className="mono text-[11.5px] text-tx-3">{runId}</span>
-      </div>
-      <div className="px-[22px] py-5">
-        {dphase === 'error' ? <div className="muted">Couldn’t load run {runId}. It may have been removed, or the id may be wrong.</div> : <div className="muted">Loading run detail…</div>}
-      </div>
-    </>
+    <div className="flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
+      <Breadcrumb parent={<Link className="vg-side-link" to="/workflows">Workflows</Link>}>
+        Run <span className="mono">{runId}</span>
+      </Breadcrumb>
+      {dphase === 'ready' && detail ? <WatchRun d={detail} onSteered={load} /> : (
+        <div className="muted">{dphase === 'error' ? `Couldn’t load run ${runId}. It may have been removed, or the id may be wrong.` : 'Loading run detail…'}</div>
+      )}
+    </div>
   )
 }
 

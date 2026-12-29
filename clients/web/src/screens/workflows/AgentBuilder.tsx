@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../../shared/icons'
+import { Breadcrumb } from '../../shared/Breadcrumb'
 import { ConfirmDialog } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import { holdPopstate } from '../../routing/popstateHold'
@@ -1146,11 +1147,9 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
     <div className="vg-ab" aria-label={isCreate ? 'New custom agent' : `Agent ${openId}`}>
       <div className="vg-ab-head">
         <div className="flex flex-col gap-1 min-w-0">
-          <nav className="vg-ab-crumbs" aria-label="Breadcrumb">
-            <button type="button" className="vg-side-link" onClick={close}>Agents</button>
-            <span aria-hidden="true">›</span>
-            <span className={isCreate ? '' : 'mono'}>{isCreate ? 'New custom agent' : openId}</span>
-          </nav>
+          <Breadcrumb parent={<button type="button" className="vg-side-link" onClick={close}>Agents</button>}>
+            <span className={isCreate ? '' : 'mono'}>{title}</span>
+          </Breadcrumb>
           <span className="flex items-baseline gap-2 flex-wrap min-w-0">
             {/* inline weight: the shell's unlayered h1 rule would beat a utility class */}
             <h1 className={`vg-ab-h1${isCreate ? '' : ' mono'}`} style={{ fontWeight: 700 }}>{title}</h1>

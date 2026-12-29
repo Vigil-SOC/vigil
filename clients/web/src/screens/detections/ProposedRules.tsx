@@ -164,13 +164,14 @@ export default function ProposedRules() {
   }
 
   const pickedId = params.get('proposal')
-  const picked = rows.find((p) => p.proposal_id === pickedId) ?? rows[0]
-  const pick = (id: string) => setParams((now) => {
-    const next = new URLSearchParams(now)
+  const picked = pickedId ? rows.find((p) => p.proposal_id === pickedId) : rows[0]
+  const pick = (id: string) => {
+    if (id === pickedId) return
+    const next = new URLSearchParams(params)
     next.set('tab', 'proposed')
     next.set('proposal', id)
-    return next
-  }, { replace: true })
+    setParams(next)
+  }
   const onKey = (e: KeyboardEvent<HTMLLIElement>, id: string) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(id) }
   }
@@ -209,7 +210,7 @@ export default function ProposedRules() {
           {rows.map((p) => {
             const st = standing(p, listed)
             const rule = listed ? mainRule(p, listed) : null
-            const sel = p.proposal_id === picked.proposal_id
+            const sel = p.proposal_id === picked?.proposal_id
             return (
               <li
                 key={p.proposal_id}
@@ -233,13 +234,17 @@ export default function ProposedRules() {
           })}
         </ul>
       </section>
-      <ProposalDetail
-        key={picked.proposal_id}
-        id={picked.proposal_id}
-        row={picked.rule_id != null ? listed?.get(picked.rule_id) ?? null : null}
-        onChanged={() => readRules(rows)}
-        onDismissed={() => dismissed(picked.proposal_id)}
-      />
+      {picked ? (
+        <ProposalDetail
+          key={picked.proposal_id}
+          id={picked.proposal_id}
+          row={picked.rule_id != null ? listed?.get(picked.rule_id) ?? null : null}
+          onChanged={() => readRules(rows)}
+          onDismissed={() => dismissed(picked.proposal_id)}
+        />
+      ) : (
+        <Empty title="Proposal not in this list">Choose another proposed rule.</Empty>
+      )}
     </div>
   )
 }
