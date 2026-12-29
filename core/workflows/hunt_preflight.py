@@ -333,7 +333,17 @@ def preflight(
     checkpoints, checkpoints_note = _checkpoints(definition)
     # A hunt runs on the HUNT_DEFAULT_* settings, not the workflow wall.
     wall_note = hunt_setting_warning() if hunt_like else wall_setting_warning()
+    # The most parts a wide hunt may run at once, before its start (#7609): the
+    # site's max_concurrent_agents - 1, read as start_part reads it.
+    site_parts = None
+    if definition.run_kind == "wide_hunt":
+        from core.storage.connection import get_db_session
+        from core.workflows.wide_hunt import parts_at_once
+
+        with get_db_session() as session:
+            site_parts = parts_at_once(session, None)
     return {
+        **({"parts_at_once": site_parts} if site_parts else {}),
         **({"capabilities": report} if hunt_like or investigate else {}),
         **({"pricing": pricing(choice)} if hunt_like else {}),
         "roles": roles,

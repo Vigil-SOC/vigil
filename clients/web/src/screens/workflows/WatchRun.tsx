@@ -13,6 +13,7 @@ import {
   IN_FLIGHT, moveWord, recordOf, useInvestigateReplay,
   type HuntView, type InvestigateDecisionView, type RootCauseBudgets, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
+import { WideHuntRun } from './WideHuntRun'
 import { Heading, HuntExplanations, HuntPanels, InvestigatePanels, OtherPanels, PlaybookReport, RootCausePanels } from './WatchPanels'
 import {
   StepCard, haltCaption, haltOf, huntSteps, investigateSteps, markOf, rootCauseSteps, runKindOf, type Halt, type Step,
@@ -399,23 +400,24 @@ export function WaitingOnPerson({ d }: { d: WfRunDetail }) {
 }
 
 /** `d` is the run as getRun last saw it; RunView keeps it fresh while the run is in flight. */
-export function WatchRun({ d, onBack }: { d: WfRunDetail; onBack: () => void }) {
+export function WatchRun({ d, onBack, onSteered = () => {} }: { d: WfRunDetail; onBack: () => void; onSteered?: () => void }) {
   const live = IN_FLIGHT.includes(d.status)
   const halt = haltOf(d)
   const kind = runKindOf(d)
-  const tail = kind === 'playbook' ? null : live && !halt ? 'Live.' : 'Replayed step by step from the record.'
+  const tail = kind === 'playbook' ? null : kind === 'wide_hunt' ? (live && !halt ? 'Live.' : null) : live && !halt ? 'Live.' : 'Replayed step by step from the record.'
   const ending = runEnding(d.status, recordOf(d), d)
   const cause = ending?.cause ?? null
   // What the row's status does not already say: the record's disagreement, a ceiling, an outcome not recognised.
   const said = ending && (ending.disagrees || ending.kind === 'ceiling' || ending.kind === 'unrecognised') ? endingText(ending) : null
   return (
     <div className="flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
-      <Header d={d} hypothesis={kind === 'hunt' ? hypothesisOf(d) : null} tail={tail} onBack={onBack} />
+      <Header d={d} hypothesis={kind === 'hunt' || kind === 'wide_hunt' ? hypothesisOf(d) : null} tail={tail} onBack={onBack} />
       {said && <OneLine>{ending?.disagrees ? `Row: ${d.status} · ${said}` : `${said.charAt(0).toUpperCase()}${said.slice(1)}`}{ending?.from === 'row' ? ' (from the row)' : ''}</OneLine>}
       {cause && <StopLine cause={cause} raw={d.error || d.reason} />}
       {kind === 'hunt' && <HuntReplay d={d} hunt={d.hunt ?? null} live={live} halt={halt} />}
       {kind === 'investigate' && <InvestigateReplay d={d} live={live} halt={halt} />}
       {kind === 'root_cause' && <RootCauseReplay d={d} live={live} halt={halt} />}
+      {kind === 'wide_hunt' && <WideHuntRun d={d} onSteered={onSteered} />}
       {kind === 'playbook' && (
         <>
           <OneLine>{d.workflow_id?.startsWith('agent-run-') ? AGENT_RUN : PLAYBOOK}</OneLine>

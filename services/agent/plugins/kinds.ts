@@ -20,6 +20,7 @@ import type { RootCauseKinds } from "./rootcause/proof.js";
 import type { PluginHooks } from "../core/agent.js";
 import type { DirectiveQueue } from "./hunt/ports.js";
 import { wideHuntHooks } from "./widehunt/hooks.js";
+import { wideHuntView } from "./widehunt/view.js";
 
 // Which loop drives a kind, and what its workflow may act on. Named here rather
 // than switched on in the worker: an agent type is a file and an entry, not a branch.
@@ -121,6 +122,8 @@ const REGISTERED: Partial<Record<RunKind, ArchEntry>> = {
     actions: [],
     plugin: "widehunt",
     hooksWith: wideHuntHooks,
+    // The lead's own ledger; core joins its parts' state to it (core/workflows/wide_hunt.py).
+    projection: (runId, events) => wideHuntView(runId, events),
   },
   // No actions: the lead answers in prose, so there is no emission to constrain.
   // Served over SSE by serve.ts rather than the queue, so drive() never sees it.
