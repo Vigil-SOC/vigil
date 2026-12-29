@@ -3130,7 +3130,8 @@ select.vg-side-input {
   top: auto;
   bottom: 0;
   left: calc(100% + 8px);
-  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - var(--vg-top) - 16px);
+  overscroll-behavior: contain;
 }
 
 /* Collapsed: an icon tile with its label under it, the count on the icon's corner. */
