@@ -16,7 +16,7 @@ import { refusalOf } from '../../shared/decisionOffer'
 
 const STATES: Record<CoverageState, string> = {
   proven: 'Proven',
-  unproven: 'Rule, not proven',
+  unproven: 'Not proven',
   no_rule: 'No active rule',
 }
 const SIEMS: { id: CoverageSiemName; label: string }[] = [
@@ -31,7 +31,13 @@ const SIEMS: { id: CoverageSiemName; label: string }[] = [
 // Read-only provider inventories and runtime formats: listed in a cell's table only where they hold a copy.
 const OPTIONAL_LENSES: CoverageSiemName[] = ['azure_sentinel', 'microsoft_defender', 'falco', 'tetragon']
 type Lens = 'all' | CoverageSiemName
-type View = 'summary' | 'full' | 'next' | 'layer'
+const VIEWS = [
+  { id: 'summary', label: 'Summary' },
+  { id: 'full', label: 'Full map' },
+  { id: 'next', label: 'Emulate next' },
+  { id: 'layer', label: 'By layer' },
+] as const
+type View = typeof VIEWS[number]['id']
 
 /** A cell's state through the lens: every SIEM, or one SIEM's copies only. */
 function stateIn(cell: CoverageCell, lens: Lens): CoverageState {
@@ -97,7 +103,6 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
   const [lens, setLens] = useState<Lens>('all')
   const [selected, setSelected] = useState<string | null>(null)
   const [view, setView] = useState<View>('summary')
-  const toggleView = (next: View) => setView(view === next ? 'summary' : next)
   // Tactics to show; none picked means all of them.
   const [picked, setPicked] = useState<string[]>(readPicked)
   const pick = (next: string[]) => { setPicked(next); writePicked(next) }
@@ -139,34 +144,31 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
   const caught = inTactics.filter((t) => caughtIn(t, seen) > 0).length
   const toggleTactic = (tactic: string) => pick(known.includes(tactic) ? known.filter((t) => t !== tactic) : [...known, tactic])
   const select = (technique: string) => setSelected(selected === technique ? null : technique)
-  const cell = coverage.techniques.find((t) => t.technique === selected) ?? null
+  const cell = inTactics.find((t) => t.technique === selected) ?? null
   return (
     <div className="x1-card de-cov" data-testid="coverage-map">
+      <div className="de-cov-head">
+        <div className="de-seg" role="group" aria-label="Coverage view">
+          {VIEWS.map(({ id, label }) => (
+            <button key={id} type="button" className={view === id ? 'on' : ''} aria-pressed={view === id} onClick={() => setView(id)}>{label}</button>
+          ))}
+        </div>
+        <TacticMenu tactics={coverage.tactics} known={known} onAll={() => pick([])} onToggle={toggleTactic} />
+      </div>
       <div className="de-cov-head">
         <div className="de-cov-lens" role="group" aria-label="Coverage in">
           <button type="button" className={`de-cov-lens-b${seen === 'all' ? ' on' : ''}`} aria-pressed={seen === 'all'} disabled={lensOff} onClick={() => setLens('all')}>Every SIEM</button>
           {present.map((s) => (
             <button key={s.id} type="button" className={`de-cov-lens-b${seen === s.id ? ' on' : ''}`} aria-pressed={seen === s.id} disabled={lensOff} title={lensOff ? `${view === 'next' ? 'Emulate next' : 'By layer'} reads every SIEM` : undefined} onClick={() => setLens(s.id)}>{s.label}</button>
           ))}
-          <span className="de-cov-sep" aria-hidden="true" />
-          <button type="button" className={`de-cov-lens-b${view === 'full' ? ' on' : ''}`} aria-pressed={view === 'full'} onClick={() => toggleView('full')}>Full map</button>
-          <button type="button" className={`de-cov-lens-b${view === 'next' ? ' on' : ''}`} aria-pressed={view === 'next'} onClick={() => toggleView('next')}>Emulate next</button>
-          <button type="button" className={`de-cov-lens-b${view === 'layer' ? ' on' : ''}`} aria-pressed={view === 'layer'} onClick={() => toggleView('layer')}>By layer</button>
-          <TacticMenu tactics={coverage.tactics} known={known} onAll={() => pick([])} onToggle={toggleTactic} />
         </div>
         {view !== 'layer' && <div className="de-cov-legend">
+          <strong>{total.proven + total.unproven} of {plural(inTactics.length, 'technique')} with an active rule</strong>
           {ORDER.map((s) => (
             <span key={s}><span className={`de-swatch ${s}`} />{stateName(s, seen)} · {total[s]}</span>
           ))}
           <span className="de-cov-caught">Caught · {caught}</span>
         </div>}
-      </div>
-      <div className="de-cov-tactics" role="group" aria-label="Tactics shown">
-        <span className="x1-muted">Tactics</span>
-        <button type="button" className={`de-cov-tac-b${known.length === 0 ? ' on' : ''}`} aria-pressed={known.length === 0} onClick={() => pick([])}>All</button>
-        {coverage.tactics.map((tactic) => (
-          <button key={tactic} type="button" className={`de-cov-tac-b${known.includes(tactic) ? ' on' : ''}`} aria-pressed={known.includes(tactic)} onClick={() => toggleTactic(tactic)}>{tactic}</button>
-        ))}
       </div>
       {view === 'summary' && <TacticSummary coverage={coverage} tactics={tactics} lens={lens} selected={selected} onSelect={select} />}
       {view === 'next' && <EmulateNext coverage={coverage} tactics={tactics} selected={selected} onSelect={select} />}
@@ -182,44 +184,53 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
           ))}
         </div>
       </div>}
-      {view === 'full' && cell && <CellDetail cell={cell} />}
+      {view === 'full' && cell && <CellDetail cell={cell} lens={lens} />}
       {view === 'layer' && <CoverageByLayer tactics={known.length ? known : null} />}
-      {view !== 'layer' && <p className="de-note">
+      {view !== 'layer' && <details className="de-note de-cov-key">
+        <summary>How coverage is counted</summary>
         Proven: an active copy in a SIEM passes Runs and Sees, as the Rules page counts it; a Falco or Tetragon copy, which its sensor runs, is proven only by emulation, a Caught pass. Caught: an active rule's latest version alerted on a real attack step; caught, stale: every such catch is older than {plural(coverage.caught_max_days, 'day')}, still counted as caught. A rule counts once however many SIEM copies it has. {plural(coverage.mapped, 'rule')} declare a technique, as on the Rules page; a disabled rule, one failing lint, one held from coverage (a new repo rule the import check has not passed and no person approved), or one switched off (its overlay copies' stage is off) is no coverage, so a technique only those declare shows as no active rule.
-      </p>}
+      </details>}
     </div>
   )
 }
 
+function ruleCount(cell: CoverageCell, lens: Lens) {
+  if (lens === 'all') return plural(cell.rules, 'rule')
+  return plural(cell.siems[lens]?.copies ?? 0, 'copy', 'copies')
+}
+
 function Cell({ cell, lens, on, onSelect, extra }: { cell: CoverageCell; lens: Lens; on: boolean; onSelect: (technique: string) => void; extra?: string }) {
   const state = stateIn(cell, lens)
-  // Under one SIEM an empty cell says so, not the rules other SIEMs have.
-  const rules = state === 'no_rule' && lens !== 'all' ? stateName(state, lens) : cell.rules ? plural(cell.rules, 'rule') : ''
   const caught = caughtIn(cell, lens)
   return (
     <button type="button" className={`de-cell ${state}${on ? ' on' : ''}`} aria-pressed={on} title={stateName(state, lens)} onClick={() => onSelect(cell.technique)}>
       <b>{cell.name}</b>
-      <span className="x1-mono">{cell.technique}{rules ? ` · ${rules}` : ''}{caught > 0 && <span className="de-cell-caught"> · {caught} caught</span>}{caught > 0 && <StaleNote cell={cell} />}{extra ? ` · ${extra}` : ''}</span>
+      <span className="x1-mono">{cell.technique} · {state === 'no_rule' ? stateName(state, lens) : ruleCount(cell, lens)}{caught > 0 && <span className="de-cell-caught"> · {caught} caught</span>}{caught > 0 && <StaleNote cell={cell} />}{extra ? ` · ${extra}` : ''}</span>
     </button>
   )
 }
 
-/** Small screens: the tactic chips as one "Tactics" dropdown checklist beside the lens. */
+/** Filter all four views by the same set of tactics. */
 function TacticMenu({ tactics, known, onAll, onToggle }: { tactics: string[]; known: string[]; onAll: () => void; onToggle: (tactic: string) => void }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
     const away = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setOpen(false)
+      trigger.current?.focus()
+    }
     document.addEventListener('mousedown', away)
     document.addEventListener('keydown', esc)
     return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc) }
   }, [open])
   const label = known.length ? `${known.length} of ${tactics.length}` : 'All'
   return (
-    <div className="de-cov-tacmenu" ref={box}>
-      <button type="button" className={`de-cov-lens-b${known.length ? ' on' : ''}`} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(!open)}>
+    <div className="de-cov-tacmenu" ref={box} onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false) }}>
+      <button type="button" className={`de-cov-lens-b${known.length ? ' on' : ''}`} aria-expanded={open} ref={trigger} onClick={() => setOpen(!open)}>
         Tactics: {label} <span aria-hidden="true">▾</span>
       </button>
       {open && (
@@ -242,20 +253,28 @@ function TacticSummary({ coverage, tactics, lens, selected, onSelect }: { covera
   const [open, setOpen] = useState<string | null>(null)
   return (
     <div className="de-tac" data-testid="coverage-tactics">
+      <div className="de-tac-head de-tac-labels" aria-hidden="true">
+        <span>Tactic</span><span>Techniques with an active rule</span>
+        <span>Proven</span><span>Not proven</span><span>No active rule</span><span>Caught</span>
+      </div>
       {tactics.map((tactic) => {
         const cells = coverage.techniques.filter((t) => t.tactic === tactic)
         const n = countStates(cells, lens)
+        const active = n.proven + n.unproven
+        const caught = cells.filter((c) => caughtIn(c, lens) > 0).length
         const isOpen = open === tactic
         return (
           <div key={tactic} className={`de-tac-row${isOpen ? ' open' : ''}`}>
             <button type="button" className="de-tac-head" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : tactic)}>
               <span className="de-tac-name"><span aria-hidden="true">{isOpen ? '▾' : '▸'}</span> {tactic}</span>
-              <span className="de-tac-bar" aria-hidden="true">
-                {ORDER.map((s) => n[s] > 0 && <span key={s} className={`de-tac-seg ${s}`} style={{ flexGrow: n[s] }} />)}
+              <span className="de-tac-progress">
+                <span className="de-tac-bar" aria-hidden="true"><span style={{ width: `${100 * active / Math.max(cells.length, 1)}%` }} /></span>
+                {active} of {cells.length}<span className="de-tac-label"> with an active rule</span>
               </span>
-              <span className="de-tac-counts">
-                <span className="proven">{n.proven} proven</span> · <span className="caught">{cells.filter((c) => caughtIn(c, lens) > 0).length} caught</span> · <span className="unproven">{n.unproven} rule, not proven</span> · <span className="no_rule">{n.no_rule} no active rule{lens === 'all' ? '' : ` in ${siemLabel(lens)}`}</span>
-              </span>
+              <span>{n.proven}<span className="de-tac-label"> proven</span></span>
+              <span>{n.unproven}<span className="de-tac-label"> not proven</span></span>
+              <span>{n.no_rule}<span className="de-tac-label"> no active rule</span></span>
+              <span>{caught}<span className="de-tac-label"> caught</span></span>
             </button>
             {isOpen && <TacticTechniques cells={cells} lens={lens} selected={selected} onSelect={onSelect} />}
           </div>
@@ -265,78 +284,67 @@ function TacticSummary({ coverage, tactics, lens, selected, onSelect }: { covera
   )
 }
 
-/** A tactic's techniques, each parent with its sub-techniques folded under it. */
+/** Keep sub-techniques beside their parents without inventing rows for absent parents. */
 function TacticTechniques({ cells, lens, selected, onSelect }: { cells: CoverageCell[]; lens: Lens; selected: string | null; onSelect: (technique: string) => void }) {
-  const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set())
-  const groups = new Map<string, { parent: CoverageCell | null; subs: CoverageCell[] }>()
-  for (const c of cells) {
-    const key = parentOf(c.technique)
-    const group = groups.get(key) ?? { parent: null, subs: [] }
-    if (c.technique === key) group.parent = c
-    else group.subs.push(c)
-    groups.set(key, group)
-  }
-  const toggle = (key: string) => setUnfolded((u) => {
-    const next = new Set(u)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    return next
-  })
-  const cell = cells.find((t) => t.technique === selected) ?? null
+  const ids = new Set(cells.map((c) => c.technique))
   return (
     <div className="de-tac-body">
-      <div className="de-tac-groups">
-        {[...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, { parent, subs }]) => {
-          const isOpen = unfolded.has(key)
-          const subsLabel = subs.length ? plural(subs.length, 'sub-technique') : undefined
-          return (
-            <div key={key} className="de-tac-group">
-              {parent
-                ? <Cell cell={parent} lens={lens} on={selected === key} onSelect={onSelect} extra={subsLabel} />
-                : <span className="de-tac-orphan x1-mono">{key} · {subsLabel}</span>}
-              {subs.length > 0 && (
-                <button type="button" className="x1-link de-tac-fold" aria-expanded={isOpen} onClick={() => toggle(key)}>
-                  {isOpen ? 'Fold' : `Show ${subsLabel}`}
-                </button>
-              )}
-              {isOpen && <div className="de-tac-subs">{subs.map((t) => <Cell key={t.technique} cell={t} lens={lens} on={selected === t.technique} onSelect={onSelect} />)}</div>}
-            </div>
-          )
-        })}
-      </div>
-      {cell && <CellDetail cell={cell} />}
+      {[...cells].sort((a, b) => a.technique.localeCompare(b.technique)).map((cell) => {
+        const parent = parentOf(cell.technique)
+        const child = parent !== cell.technique && ids.has(parent)
+        const state = stateIn(cell, lens)
+        const caught = caughtIn(cell, lens)
+        const open = selected === cell.technique
+        return (
+          <div key={cell.technique}>
+            <button type="button" className={`de-technique${child ? ' child' : ''}`} aria-expanded={open} onClick={() => onSelect(cell.technique)}>
+              <span><b>{cell.name}</b> <span className="x1-mono">{cell.technique}</span></span>
+              <span><i className={`de-swatch ${state}`} />{stateName(state, lens)}</span>
+              <span>{ruleCount(cell, lens)}{caught > 0 && <> · {caught} caught<StaleNote cell={cell} /></>}</span>
+              <span>{plural(cell.seen, 'alert')}{lens !== 'all' && ' overall'}</span>
+            </button>
+            {open && <CellDetail cell={cell} lens={lens} />}
+          </div>
+        )
+      })}
     </div>
   )
 }
 
-function CellDetail({ cell }: { cell: CoverageCell }) {
+function CellDetail({ cell, lens = 'all' }: { cell: CoverageCell; lens?: Lens }) {
   return (
     <div className="de-cov-detail" data-testid="coverage-cell">
+      {lens !== 'all' && <strong>Across all SIEMs</strong>}
       <div className="de-cov-detail-head">
         <b>{cell.name} <span className="x1-mono x1-muted">{cell.technique}</span> · {STATES[cell.state]}{cell.caught > 0 && <span className="de-cell-caught"> · {plural(cell.caught, 'rule')} caught</span>}{cell.caught > 0 && <StaleNote cell={cell} />}</b>
         <Emulate key={cell.technique} className="btn ghost" goal={`Emulate ${cell.technique} (${cell.name}) on a listed host and report whether any rule caught it. On the coverage map it is ${STATES[cell.state].toLowerCase()}, ${plural(cell.rules, 'active rule')}, ${cell.caught} caught${cell.caught_stale ? ', every catch stale' : ''}.`} />
       </div>
       <span className="x1-muted">
-        {plural(cell.rules, 'active rule')} declare it{[cell.disabled > 0 && plural(cell.disabled, 'disabled rule'), cell.held > 0 && `${plural(cell.held, 'rule')} held from coverage`, cell.off > 0 && `${plural(cell.off, 'rule')} switched off`].filter(Boolean).map((part) => `, and ${part}`).join('')}. Seen on {plural(cell.seen, 'stored alert')}.
-        {cell.replayed > 0 && ` ${plural(cell.replayed, 'rule')} passed a replay on stored events.`}
+        {plural(cell.rules, 'active rule')} · {plural(cell.seen, 'stored alert')}
+        {cell.disabled > 0 && ` · ${plural(cell.disabled, 'disabled rule')}`}
+        {cell.held > 0 && ` · ${plural(cell.held, 'rule')} held from coverage`}
+        {cell.off > 0 && ` · ${plural(cell.off, 'rule')} switched off`}
+        {cell.replayed > 0 && ` · ${plural(cell.replayed, 'rule')} passed a replay on stored events`}
       </span>
-      <table className="de-cov-siems">
-        <thead><tr><th>SIEM</th><th>Copies</th><th>Proven</th><th>Caught</th><th>Failing Runs or Sees</th></tr></thead>
-        <tbody>
-          {SIEMS.filter((s) => !OPTIONAL_LENSES.includes(s.id) || cell.siems[s.id]).map((s) => {
-            const split = cell.siems[s.id]
-            return (
-              <tr key={s.id}>
-                <td>{s.label}</td>
-                <td>{split?.copies ?? 0}</td>
-                <td className={split?.proven ? 'proven' : undefined}>{split?.proven ?? 0}</td>
-                <td className={split?.caught ? 'proven' : undefined}>{split?.caught ?? 0}</td>
-                <td className={split?.failing ? 'failing' : undefined}>{split?.failing ?? 0}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
+      <div className="de-matrix-wrap">
+        <table className="de-cov-siems">
+          <thead><tr><th>SIEM</th><th>Copies</th><th>Proven</th><th>Caught</th><th>Failing Runs or Sees</th></tr></thead>
+          <tbody>
+            {SIEMS.filter((s) => !OPTIONAL_LENSES.includes(s.id) || cell.siems[s.id]).map((s) => {
+              const split = cell.siems[s.id]
+              return (
+                <tr key={s.id}>
+                  <td>{s.label}</td>
+                  <td>{split?.copies ?? 0}</td>
+                  <td className={split?.proven ? 'proven' : undefined}>{split?.proven ?? 0}</td>
+                  <td className={split?.caught ? 'proven' : undefined}>{split?.caught ?? 0}</td>
+                  <td className={split?.failing ? 'failing' : undefined}>{split?.failing ?? 0}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

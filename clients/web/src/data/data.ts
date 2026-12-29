@@ -174,7 +174,7 @@ export const TITLES: Record<ConsoleScreenKey, [string, string]> = {
   overview: ['Overview', 'What arrived today and where it went'],
   triage: ['Triage queue', 'What intake did with what arrived'],
   dashboard: ['Findings', 'Every finding, with ATT&CK and exclusions'],
-  detections: ['Detection engineering', 'The inventory and what is broken in it'],
+  detections: ['Detection engineering', 'Review rule health, alert activity and technique coverage'],
   home: ['Home', 'What needs a person'],
   cases: ['Cases', 'Manage investigation cases'],
   metrics: ['Metrics', 'Cases and findings over time'],
