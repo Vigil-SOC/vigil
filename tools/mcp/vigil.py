@@ -3269,6 +3269,14 @@ async def get_detection_coverage(
     check reads (noise marks, proven or false_positive Case closes; a person's
     latest wins over an agent's); result unknown under 20 judged, never pass or
     fail. ``unresolved_findings`` counts elastic/splunk findings on no SIEM row.
+    Each technique row carries ``real_attempts`` from the last 365 days' closed
+    cases that concluded real: ``blocked`` (the tool's own record of a block on
+    the alert), ``reached`` (the case closed attack_confirmed: its conclusion,
+    not a sensor), ``no_result`` (anything else), ``shared`` (alerts also on
+    another technique, so counts do not add up across rows) and the alerts
+    behind them (ids withheld, ``restricted``, on a Case you can't read). For
+    ordering work only: an attacker can shape what gets blocked, so they never
+    close a case or raise autonomy; no cell, measure or Day 1 record carries them.
     Evidence is the last 30 days' finished compose emulation runs and the
     engagements that ended in them (from their stored verdicts, named by
     ``engagement_id``, their paths one per campaign; ``get_engagement`` reads one

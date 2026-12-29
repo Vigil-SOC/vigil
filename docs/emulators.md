@@ -286,6 +286,45 @@ block counts on the map too, so one step can read prevented on the map and
 caught on a path. Verdicts, Caught, rule scores and the gaps run are unchanged,
 and nothing is stored: prevented is worked out when the read runs.
 
+### Real attempts: what a control blocked when somebody really tried
+
+The by-layer map also gives each technique `real_attempts`, apart from
+emulated steps and never added to them. It is read from the site's own closed
+cases in the last 365 days (by the alert's time, else when Vigil stored it),
+its own window rather than the emulation one, since real attacks are rarer. An
+alert counts when it is not practice data, not LogLM and not cited by an
+emulation or engagement step, and its winning determination (the one
+`judged_real` reads: the newest close by `concluded_at`, Jira closes and closes
+that determine neither left out, a newer noise mark overriding it) says real.
+Each reads one result:
+
+| Result | When |
+|---|---|
+| `blocked` | The alert's tool recorded a block on it (`entity_context.blocked`) |
+| `reached` | Else the deciding case closed `attack_confirmed` |
+| `no_result` | Otherwise, `attack_blocked` with no tool record included |
+
+An attempt goes on every technique the alert's own technique ids or its active
+rule's declared ones reach; a tactic label never places one. An alert on
+several techniques counts on each, marked shared, so counts do not add up
+across techniques; those no row in scope places are counted as `unplaced`. A
+line on a case the reader can't read is counted with its ids withheld. Real
+attempts never change a cell, the combined state, a measure, a path or the gaps
+run, a Day 1 record keeps none, and nothing is stored. A failed read says
+not checked, never zero.
+
+The limits:
+
+- Other tools join only when their ingestion fills `entity_context.blocked`;
+  today only Microsoft Defender's does, and that reading has not yet been run
+  against a real Microsoft Defender tenant.
+- `reached` rests on the case's conclusion. Vigil keeps no record of an
+  attack's effect.
+- A red-team alert older than the emulation window, and cited by no held step,
+  can count as real.
+- The counts are for ordering work. An attacker can shape what gets blocked, so
+  they never close a case or raise autonomy.
+
 ### Blocks without an alert: Defender's PsExec/WMI rule
 
 Defender's attack surface reduction rule "Block process creations originating
