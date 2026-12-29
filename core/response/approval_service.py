@@ -180,7 +180,11 @@ def _carried(old: Any, new: Dict[str, Any], action_type: str) -> Dict[str, Any]:
     """``new``, an answer to the claim now standing, as an act's next result, with
     the earlier unanswered start it carried kept until a later attempt is confirmed
     done: ``requested`` does not clear it. Merged, never replaced (#6977)."""
-    earlier = (old if isinstance(old, dict) else {}).get("unanswered")
+    old = old if isinstance(old, dict) else {}
+    # A capture asked for after the act (#7656) outlives every later answer.
+    if old.get("capture") and "capture" not in new:
+        new = {**new, "capture": old["capture"]}
+    earlier = old.get("unanswered")
     if not isinstance(earlier, dict) or new.get("state") == DONE_STATE.get(action_type):
         return new
     return {**new, "unanswered": earlier}
@@ -2069,6 +2073,7 @@ class ApprovalService:
                     "checked_at": now,
                     "unanswered": None,
                     FOUND_IN_PLACE: {"at": now},
+                    **({"capture": result["capture"]} if result.get("capture") else {}),
                 }
                 events.append("found_in_place")
             else:
@@ -2084,6 +2089,17 @@ class ApprovalService:
             row.execution_result = result
             session.flush()
             return _row_to_pending(row), events
+
+    def note_capture(self, action_id: str, capture: Dict[str, Any]) -> None:
+        """``execution_result.capture`` (#7656), merged under the row's lock: the
+        act's own record and status are left as they are."""
+        with get_db_manager().session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            if row is not None:
+                row.execution_result = {
+                    **(row.execution_result or {}),
+                    "capture": capture,
+                }
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,

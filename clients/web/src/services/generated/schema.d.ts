@@ -15316,6 +15316,10 @@ export interface components {
             address_arg?: string | null;
             /** Capability */
             capability?: string | null;
+            /** Capture */
+            capture?: {
+                [key: string]: unknown;
+            } | null;
             /** Carrier */
             carrier?: string | null;
             /** Emulation */
