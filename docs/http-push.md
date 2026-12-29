@@ -238,7 +238,11 @@ For a source on the decoy lead list that has declared decoys
 - **Reads past the cap and the allowance** are counted for each decoy, with
   the first and last time, in the stored row `decoys.unread`, written at most
   once a minute, for at most 500 decoys. The posts are not kept, and Vigil does
-  not know how many different readers sent them; the row says so.
+  not know how many different readers sent them; the row says so. The count
+  shows as `past_cap` (reads, first, last and that note) on the decoy's row in
+  the lead yield (the console's Declared decoys yield and `insider_leads` on
+  `/mcp`) and in `recent_decoy_reads` for a decoy last read in its 7 days. It
+  is never written on a Case, and is not a number of readers.
 - **A post that is neither** within the allowance nor tied to one declared
   decoy is dropped, as before.
 - **The answer to the sender does not change**: 202 `{"accepted": false}` when
