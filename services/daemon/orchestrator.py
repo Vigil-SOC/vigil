@@ -134,7 +134,11 @@ from core.threat_intel.mitre_lookup import (
     top_technique,
 )
 from core.workflows.enablement import is_enabled
-from core.workflows.hypothesis_subjects import kept_subjects, subject_refusal
+from core.workflows.hypothesis_subjects import (
+    kept_subjects,
+    statements_of,
+    subject_refusal,
+)
 from core.workflows.routing import (
     EMULATE_WORKFLOW,
     FALLBACK_WORKFLOW,
@@ -2525,6 +2529,7 @@ class Orchestrator:
         launching (a failed read or attach leaves it queued). Asked again at
         launch, so two leads on one key in one drain start one hunt."""
         from core.auth.permissions import builtin_reader, case_restricted
+        from core.decoys import bait_of
         from core.memory.prior_hunts import list_prior_hunts
         from core.storage.models import Case
 
@@ -2533,7 +2538,7 @@ class Orchestrator:
             # A Case this lead was taken off is not one to rejoin. A failed
             # read leaves it queued: attaching would also clear the removal.
             removed = _removed_from(finding_id) if finding.get("finding_id") else set()
-            if entry["kind"] == "decoy":
+            if bait_of(entry.get("decoy")):
                 removed |= _reader_removed_from(keys)
             # The built-in reader: a restricted run is what this must see.
             with builtin_reader():
@@ -2721,7 +2726,6 @@ class Orchestrator:
         failed read or write."""
         from core.agents.directives import RunAlreadyEnded, enqueue_directive
         from core.workflows import insider_lead
-        from core.workflows.hypothesis_subjects import statements_of
 
         finding_id = finding.get("finding_id", "unknown")
         proposal = insider_lead.lead_for(finding_id, finding, "decoy", entry)[
@@ -2733,6 +2737,8 @@ class Orchestrator:
             for c, ks in kept_subjects(proposal["hypothesis_subjects"], claims).items()
         }
         new = {c: ks for c, ks in new.items() if ks}
+        if not new:
+            return "listed"
 
         def merged(held: Dict) -> Optional[Dict]:
             have = {k for ks in held.values() if isinstance(ks, list) for k in ks}
@@ -2787,7 +2793,30 @@ class Orchestrator:
     def _hunt_due(
         self, case_id: str, finding: Dict, entry: Dict, keys: List[str], proposal: Dict
     ) -> str:
-        """A threat hunt on ``keys`` due on ``case_id``, started after this pass."""
+        """A threat hunt on ``keys`` due on ``case_id``, started after this pass.
+        One hunt per Case: a later reader joins the one already due, up to the
+        cap, else is ``listed``."""
+        for i, (due_case, first, held, asked) in enumerate(self._hunts_due):
+            if due_case != case_id:
+                continue
+            subjects = {
+                **asked["hypothesis_subjects"],
+                **proposal["hypothesis_subjects"],
+            }
+            if len({k for ks in subjects.values() for k in ks}) > MAX_BAIT_SUBJECTS:
+                return "listed"
+            lines = statements_of(asked["hypothesis"])
+            more = [c for c in statements_of(proposal["hypothesis"]) if c not in lines]
+            self._hunts_due[i] = (
+                case_id,
+                first,
+                list(dict.fromkeys(held + keys)),
+                {
+                    "hypothesis": "\n".join(lines + more),
+                    "hypothesis_subjects": subjects,
+                },
+            )
+            return "hunt"
         self._hunts_due.append((case_id, finding, keys, proposal))
         return "hunt"
 
@@ -2835,13 +2864,15 @@ class Orchestrator:
         from sqlalchemy import String, cast
 
         from core.auth.permissions import builtin_reader
+        from core.decoys import bait_of
         from core.memory.hunt_coverage import due_at
         from core.storage.models import Case, WorkflowRun
         from core.storage.models.episodic import EpisodicCoverageEntry as E
 
         finding_id = finding.get("finding_id", "unknown")
         removed = _removed_from(finding_id) if finding.get("finding_id") else set()
-        removed |= _reader_removed_from(keys)
+        if bait_of(entry.get("decoy")):
+            removed |= _reader_removed_from(keys)
         run_case = WorkflowRun.trigger_context["case_id"].astext
         with builtin_reader(), get_db_manager().session_scope() as session:
             # A hunt entry's Case is its run's; a Case entry names its Case; a
@@ -3173,7 +3204,7 @@ class Orchestrator:
                 finding, lead.keys, trigger_id, lead.entry
             ):
                 return
-            if lead is not None and lead.kind == "decoy" and not lead.link_to:
+            if lead is not None and lead.kind == "decoy":
                 try:
                     held, closed = self._attach_by_bait(
                         finding, lead.keys, trigger_id, lead.entry
@@ -3185,10 +3216,11 @@ class Orchestrator:
                     return
                 if held:
                     return
-                if closed:
+                if closed and closed[0] != lead.link_to:
                     lead = replace(
                         lead,
-                        why=f"{lead.why}. {closed[1]}",
+                        why=f"The decoy lead list opened this: its "
+                        f"{_matched(lead.entry)} matched. {closed[1]}",
                         link_to=closed[0],
                         link_note=closed[1],
                     )
