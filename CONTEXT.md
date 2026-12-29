@@ -29,6 +29,14 @@ lifecycle. `cases` owns case lifecycle + anything that writes into a Case
 (e.g. sandbox reports correlated into case evidence/IOCs).
 _Avoid_: incident, ticket
 
+**Case Standing** (`cases`):
+Where a **Case** stands for whoever picks it up next: its owner and handover,
+which containment is confirmed on the vendor's word and which is not, the facts
+a recovery check would rest on, and what is owed, by whom and when. Worked out at
+each read (`core/cases/case_standing.py`), never stored. It decides nothing and
+holds no close; Vigil keeps no recovery check, so it never says "recovered".
+_Avoid_: incident workflow, shift brief, status
+
 **Source Evidence**:
 Normalized, bounded evidence attached to a Finding (contract in
 [source evidence](https://vigilsoc.org/docs/source-evidence/)). A finding-level concept, not case-scoped.

@@ -599,6 +599,10 @@ export const casesApi = {
   withdrawIndicator: (id: string, stixId: string) =>
     api.delete<Schema<'CaseIndicatorConfirmationsResponse'>>(`/cases/${encodeURIComponent(id)}/indicator-confirmations/${encodeURIComponent(stixId)}`),
 
+  /** Where the case stands for the next shift; null in demo mode. */
+  getStanding: (id: string) =>
+    api.get<Schema<'CaseStandingResponse'> | null>(`/cases/${id}/standing`),
+
   getTasks: (id: string) =>
     api.get<Schema<'CaseTasksResponse'>>(`/cases/${id}/tasks`),
   addTask: (id: string, data: Schema<'TaskAdd'>) =>

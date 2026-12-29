@@ -348,6 +348,12 @@ def _containment(
     for a in acts:
         params = a.parameters or {}
         until = params.get("until")
+        # Asked for is not in force: say which one Vigil can speak for (#6990).
+        holds = (
+            "is in force"
+            if a.in_force["state"] == IN_FORCE
+            else "may be in force (Vigil can't tell)"
+        )
         if until:
             ends = _time(until)
             if attack or params.get("ended") or (ends and ends <= now):
@@ -357,11 +363,11 @@ def _containment(
                 for one in params.get(REVIEW_ANSWERS) or []
             ):
                 continue
-            why = f"{a.title} is in force until {until}"
+            why = f"{a.title} {holds} until {until}"
         elif a.action_id in answered:
             continue
         else:
-            why = f"{a.title} is in force with no end time and nobody answers for it"
+            why = f"{a.title} {holds}, with no end time and nobody answers for it"
         items.append(
             {
                 "kind": CONTAINMENT,

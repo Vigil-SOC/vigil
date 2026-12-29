@@ -104,6 +104,7 @@ import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import { GapsCard } from './GapsCard'
+import { CaseStanding } from './CaseStanding'
 import { LooksPanel } from './LooksPanel'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
@@ -2753,6 +2754,9 @@ export function CasePage({
   const containBlock = can('get /api/approvals') ? (
     <CaseRecommendations key={`recs-${id}`} caseId={id} closed={closed} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => { void loadNeeds(); onChanged() }} />
   ) : null
+  // Read again after anything the card is worked out from changes: a side write, a decision, a run's end, the owner or a close.
+  const standingKey = [recordKey, runStatusKey, combinedState, c?.ownerName, ...needsItems.map((it) => it.source_id)].join(' ')
+  const standing = can('get /api/cases/{case_id}/standing') ? <CaseStanding key={`stands-${id}`} caseId={id} refreshKey={standingKey} fold={fold} /> : null
 
   return (
     <CaseReopen.Provider value={reopenWith}>
@@ -2939,6 +2943,7 @@ export function CasePage({
           {tab === 'Summary' && (
             closed ? (
               <>
+                {standing}
                 {needsBlock}
                 {containBlock}
                 <section className="case-closed" aria-label="Closed summary">
@@ -3022,6 +3027,7 @@ export function CasePage({
               </>
             ) : (
               <>
+                {standing}
                 {needsBlock}
                 {containBlock}
                 {closure?.person_conclusion && (
