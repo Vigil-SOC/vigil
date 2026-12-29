@@ -49,17 +49,18 @@ PALO_ALTO = register_descriptor(
         ),
         name="Palo Alto Networks",
         description=(
-            "One PAN-OS firewall, vsys1: reads threat logs and blocks or "
-            "unblocks single IPv4/IPv6 addresses by registering them under the "
-            "User-ID tag 'vigil-block' (no commit, no expiry). One-time setup "
-            "on the firewall: a dynamic address group filtered on "
-            "'vigil-block', used by an enabled deny or drop security rule, and "
-            "an API key with User-ID and configuration read rights. Test fails "
-            "until that group and rule exist."
+            "One PAN-OS firewall, vsys1: reads threat logs, blocks single "
+            "IPv4/IPv6 addresses under the User-ID tag 'vigil-block' and marks "
+            "them for the site's own quiet handling under 'vigil-mark' (no "
+            "commit, no expiry). One-time setup on the firewall: a dynamic "
+            "address group filtered on the tag, used by an enabled deny or drop "
+            "security rule (block) or by any enabled security, PBF, NAT, DoS or "
+            "QoS rule (mark), and an API key with User-ID and configuration "
+            "read rights. Test fails until a block or a mark is set up."
         ),
         summary=(
-            "Read threat logs from one Palo Alto firewall (vsys1) and block single "
-            "IPs via the 'vigil-block' tag."
+            "Read threat logs from one Palo Alto firewall (vsys1), block single "
+            "IPs via the 'vigil-block' tag and mark them via 'vigil-mark'."
         ),
         functionality_type="Network Protection",
         docs_url="https://docs.paloaltonetworks.com/pan-os/10-0/pan-os-panorama-api",

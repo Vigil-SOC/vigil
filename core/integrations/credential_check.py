@@ -887,7 +887,9 @@ async def _strix(iid: Optional[str] = None) -> Check:
 
 async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     """Reads the running config only: blocking works once a dynamic address
-    group on the vigil-block tag is used by an enabled deny/drop rule."""
+    group on the vigil-block tag is used by an enabled deny/drop rule, marking
+    once one on vigil-mark is used by any enabled rule (#7597). Passes when
+    either works; a site with no mark group reads as it always has."""
     from core.integrations.palo_alto import tool as pan
 
     config = resolve(PALO_ALTO, iid)
@@ -895,42 +897,33 @@ async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     if absent:
         return _absent(absent)
     api, verify = pan.endpoint(config)
-
-    def show(xpath: str) -> httpx.Response:
-        # POST keeps the key out of any logged URL.
-        return httpx.post(
-            api,
-            data={
-                "type": "config",
-                "action": "show",
-                "key": config["api_key"],
-                "xpath": xpath,
-            },
-            verify=verify,
-            timeout=_REQUEST_TIMEOUT,
-        )
-
     try:
-        resp = await asyncio.to_thread(
-            show, f"/config/devices/entry/vsys/entry[@name='{pan.VSYS}']"
-        )
-        vsys, reason = pan.parse(resp)
-        if reason:
-            # A wrong key answers 403 or status="error": the key is rejected.
-            return failed(
-                f"Palo Alto rejected the call ({reason})", status=resp.status_code
-            )
-        # Shared groups count too. PAN-OS answers "No such node" when there are
-        # none, so a refusal here only means none are found.
-        shared, _ = pan.parse(
-            await asyncio.to_thread(show, "/config/shared/address-group")
+        vsys, shared, reason, status = await asyncio.to_thread(
+            pan.running_config, api, verify, config["api_key"], _REQUEST_TIMEOUT
         )
     except httpx.HTTPError as exc:
         return failed(f"Palo Alto could not be reached ({type(exc).__name__})", exc=exc)
+    if reason:
+        # A wrong key answers 403 or status="error": the key is rejected.
+        return failed(f"Palo Alto rejected the call ({reason})", status=status)
     ok, detail = pan.block_setup(vsys, shared)
-    if not ok:
-        return False, f"Palo Alto cannot enforce a block: {detail}"
-    return True, f"Palo Alto can block: {detail}"
+    marks, mark_detail, _ = pan.mark_setup(vsys, shared)
+    if marks is None:
+        if not ok:
+            return False, f"Palo Alto cannot enforce a block: {detail}"
+        return True, f"Palo Alto can block: {detail}"
+    block = f"can block: {detail}" if ok else f"cannot block: {detail}"
+    mark = f"can mark: {mark_detail}" if marks else f"cannot mark: {mark_detail}"
+    if not ok and not marks:
+        return (
+            False,
+            f"Palo Alto enforces neither a block nor a mark. It {block}; it {mark}",
+        )
+    return True, (
+        f"Palo Alto {mark}; it {block}"
+        if marks and not ok
+        else f"Palo Alto {block}; it {mark}"
+    )
 
 
 async def _agentgateway(iid: Optional[str] = None) -> Outcome:

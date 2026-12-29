@@ -866,7 +866,40 @@ def ot_role(
     Matched as :func:`crown_jewel` matches, over :func:`ot_roles`' selectors.
     """
     row = applied_site() if row is None else row
-    roles = ot_roles(row)
+    return _role_naming(values, ot_roles(row), row, exact=exact)
+
+
+# Shipped role names whose address many people share (#7597): a mark on it
+# moves each of them, so it waits for a person.
+SHARED_EXIT_ROLES = ("ProxyServer", "VPNServer", "Router", "Firewall")
+
+
+def shared_exit_role(
+    values: Iterable[str],
+    row: Optional[Dict[str, Any]] = None,
+    *,
+    exact: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """The first declared proxy, VPN, router or firewall role one of ``values``
+    names, with its revision, matched as :func:`ot_role` matches."""
+    row = applied_site() if row is None else row
+    if not declared(row):
+        return None
+    roles = [
+        r
+        for r in (row.get("items") or {}).get("roles") or []
+        if r.get("name") in SHARED_EXIT_ROLES
+    ]
+    return _role_naming(values, roles, row, exact=exact)
+
+
+def _role_naming(
+    values: Iterable[str],
+    roles: List[Dict[str, Any]],
+    row: Dict[str, Any],
+    *,
+    exact: bool,
+) -> Optional[Dict[str, Any]]:
     for value in dict.fromkeys(str(v) for v in values if isinstance(v, str)):
         keys, cidr = _value_keys(value)
         for role in roles:

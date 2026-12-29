@@ -29,12 +29,16 @@ logger = logging.getLogger(__name__)
 # One fixed tag. The operator's dynamic address group filters on it and a
 # deny/drop rule uses that group, so a registration blocks without a commit.
 BLOCK_TAG = "vigil-block"
+# The list for quiet handling (#7597): the site's own rule on a group filtering
+# on it decides what happens (a PBF route, a NAT, a DoS limit, a tighter rule).
+MARK_TAG = "vigil-mark"
 VSYS = "vsys1"
+# The vsys rulebases whose rules can match a source group. Panorama's
+# pre/post rulebases are not read.
+RULEBASES = ("security", "pbf", "nat", "dos", "qos")
 _DENY_ACTIONS = frozenset(
     {"deny", "drop", "reset-client", "reset-server", "reset-both"}
 )
-# A filter term the tag alone satisfies: the tag, quoted or not.
-_TAG_TERMS = {BLOCK_TAG, f"'{BLOCK_TAG}'", f'"{BLOCK_TAG}"'}
 # PAN-OS refuses a repeat register/unregister with these entry messages; the
 # firewall is then already in the asked-for state (pan-os-python reads them too).
 _NO_OP = {"register": "already exists", "unregister": "does not exist"}
@@ -101,25 +105,26 @@ def single_address(value) -> tuple[str | None, str | None]:
         )
 
 
-def _uid_message(op: str, ip: str) -> str:
+def _uid_message(op: str, ip: str, tag: str = BLOCK_TAG) -> str:
     # No timeout attribute: the registration lasts until it is unregistered.
     return (
         "<uid-message><version>2.0</version><type>update</type><payload>"
-        f'<{op}><entry ip="{ip}"><tag><member>{BLOCK_TAG}</member></tag></entry></{op}>'
+        f'<{op}><entry ip="{ip}"><tag><member>{tag}</member></tag></entry></{op}>'
         "</payload></uid-message>"
     )
 
 
-def _tag_admits(expr: str) -> bool:
-    """True when an address carrying only ``BLOCK_TAG`` matches the filter.
+def _tag_admits(expr: str, tag: str = BLOCK_TAG) -> bool:
+    """True when an address carrying only ``tag`` matches the filter.
 
     Only plain or-lists are read; an and/not filter counts as not matching,
     so the Test fails rather than passing a group the tag alone cannot join.
     """
+    terms = {tag, f"'{tag}'", f'"{tag}"'}  # the tag, quoted or not
     words = re.split(r"\s+", expr.replace("(", " ").replace(")", " ").strip())
     if {"and", "not"} & {w.lower() for w in words}:
         return False
-    return any(t.strip() in _TAG_TERMS for t in re.split(r"\s+or\s+", " ".join(words)))
+    return any(t.strip() in terms for t in re.split(r"\s+or\s+", " ".join(words)))
 
 
 def _no_op(resp: httpx.Response, op: str) -> bool:
@@ -132,41 +137,186 @@ def _no_op(resp: httpx.Response, op: str) -> bool:
     return bool(msgs) and all(_NO_OP[op] in m for m in msgs)
 
 
-def block_setup(vsys: ET.Element | None, shared: ET.Element | None) -> tuple[bool, str]:
-    """Whether the running config enforces ``BLOCK_TAG``, naming what is missing."""
+def running_config(
+    api: str, verify, key: str, timeout: float = 30
+) -> tuple[ET.Element | None, ET.Element | None, str | None, int]:
+    """``(vsys, shared, None, status)`` read from the running config, or
+    ``(None, None, reason, status)`` when the vsys read is refused. Raises
+    ``httpx.HTTPError`` when the firewall cannot be reached."""
+
+    def show(xpath: str) -> httpx.Response:
+        # POST keeps the key out of any logged URL.
+        return httpx.post(
+            api,
+            data={"type": "config", "action": "show", "key": key, "xpath": xpath},
+            verify=verify,
+            timeout=timeout,
+        )
+
+    resp = show(f"/config/devices/entry/vsys/entry[@name='{VSYS}']")
+    vsys, reason = parse(resp)
+    if reason:
+        return None, None, reason, resp.status_code
+    # Shared groups count too. PAN-OS answers "No such node" when there are
+    # none, so a refusal here only means none are found.
+    shared, _ = parse(show("/config/shared/address-group"))
+    return vsys, shared, None, resp.status_code
+
+
+def _action(rule: ET.Element) -> str:
+    """A rule's action as one word: security's text, a pbf/dos/qos choice
+    element (``forward``, ``protect``, ``class 4``), a NAT's translations."""
+    el = rule.find("action")
+    if el is None:
+        found = [
+            t
+            for t in (
+                "source-translation",
+                "destination-translation",
+                "dynamic-destination-translation",
+            )
+            if rule.find(t) is not None
+        ]
+        return ", ".join(found)
+    if (el.text or "").strip():
+        return el.text.strip()
+    child = next(iter(el), None)
+    if child is None:
+        return ""
+    return (
+        f"{child.tag} {child.text.strip()}" if (child.text or "").strip() else child.tag
+    )
+
+
+def tag_rules(
+    vsys: ET.Element | None,
+    shared: ET.Element | None,
+    tag: str,
+    rulebases: tuple[str, ...] = RULEBASES,
+) -> tuple[list[str], list[dict]]:
+    """The dynamic address groups ``tag`` alone joins, and each enabled rule in
+    ``rulebases`` using one, as ``{rulebase, name, action, group}`` in order."""
     groups = [
         g.get("name")
         for scope in (vsys, shared)
         if scope is not None
         for ag in scope.iter("address-group")
         for g in ag.findall("entry")
-        if _tag_admits(g.findtext("dynamic/filter") or "")
+        if _tag_admits(g.findtext("dynamic/filter") or "", tag)
     ]
+    found: list[dict] = []
+    for base in rulebases if groups and vsys is not None else ():
+        for rule in vsys.findall(f".//rulebase/{base}/rules/entry"):
+            if (rule.findtext("disabled") or "no").strip() == "yes":
+                continue
+            # A negated side matches everything but the group, so it does not count.
+            members = {
+                m.text
+                for side in ("source", "destination")
+                if (rule.findtext(f"negate-{side}") or "no").strip() != "yes"
+                for m in rule.findall(f"{side}/member")
+            }
+            group = next((g for g in groups if g in members), None)
+            if group:
+                found.append(
+                    {
+                        "rulebase": base,
+                        "name": rule.get("name"),
+                        "action": _action(rule),
+                        "group": group,
+                    }
+                )
+    return groups, found
+
+
+def _denies(rule: dict) -> bool:
+    return rule["action"] in _DENY_ACTIONS or rule["action"] == "discard"
+
+
+def block_setup(vsys: ET.Element | None, shared: ET.Element | None) -> tuple[bool, str]:
+    """Whether the running config enforces ``BLOCK_TAG``, naming what is missing."""
+    groups, rules = tag_rules(vsys, shared, BLOCK_TAG, ("security",))
     if not groups:
         return False, f"no dynamic address group filter matches tag '{BLOCK_TAG}' alone"
-    rules = vsys.findall(".//rulebase/security/rules/entry") if vsys is not None else []
-    for rule in rules:
-        # A negated side matches everything but the group, so it does not count.
-        members = {
-            m.text
-            for side in ("source", "destination")
-            if (rule.findtext(f"negate-{side}") or "no").strip() != "yes"
-            for m in rule.findall(f"{side}/member")
-        }
-        if (
-            (rule.findtext("action") or "").strip() in _DENY_ACTIONS
-            and (rule.findtext("disabled") or "no").strip() != "yes"
-            and members & set(groups)
-        ):
-            group = next(g for g in groups if g in members)
-            return (
-                True,
-                f"rule {rule.get('name')!r} denies group {group!r} (tag '{BLOCK_TAG}')",
-            )
+    deny = next((r for r in rules if _denies(r)), None)
+    if deny:
+        return (
+            True,
+            f"rule {deny['name']!r} denies group {deny['group']!r} (tag '{BLOCK_TAG}')",
+        )
     return False, (
         f"no enabled deny/drop security rule in {VSYS} uses "
         + ", ".join(repr(g) for g in groups)
     )
+
+
+def _rule_words(rules: list[dict]) -> str:
+    return "; ".join(
+        f"{r['rulebase']} rule {r['name']!r} ({r['action'] or 'no action'}) "
+        f"uses group {r['group']!r}"
+        for r in rules
+    )
+
+
+def mark_setup(
+    vsys: ET.Element | None, shared: ET.Element | None
+) -> tuple[bool | None, str, list[dict]]:
+    """``(ok, detail, rules)`` for ``MARK_TAG``: ok is None when no group
+    filters on the tag at all (the site has not set mark up), False when no
+    enabled rule uses one. A list only denied is listed, not refused."""
+    groups, rules = tag_rules(vsys, shared, MARK_TAG)
+    if not groups:
+        return (
+            None,
+            f"no dynamic address group filter matches tag '{MARK_TAG}' alone",
+            [],
+        )
+    if not rules:
+        return (
+            False,
+            (
+                f"no enabled {', '.join(RULEBASES)} rule in {VSYS} uses "
+                + ", ".join(repr(g) for g in groups)
+            ),
+            [],
+        )
+    words = f"{_rule_words(rules)} (tag '{MARK_TAG}')"
+    if all(_denies(r) for r in rules):
+        return True, f"the mark list is denied: it acts as a block ({words})", rules
+    return True, words, rules
+
+
+def _uid(api: str, verify, key: str, op: str, ip: str, tag: str) -> dict:
+    """Register or unregister ``ip`` under ``tag``: the tool's answer."""
+    # POST keeps the key out of the URL. httpx doesn't follow
+    # redirects, so a 3xx (wrong hostname) reads as a failure.
+    resp = httpx.post(
+        api,
+        data={
+            "type": "user-id",
+            "vsys": VSYS,
+            "key": key,
+            "cmd": _uid_message(op, ip, tag),
+        },
+        verify=verify,
+        timeout=30,
+    )
+    _, reason = parse(resp)
+    where = f"tag {tag} in {VSYS}"
+    if reason and _no_op(resp, op):
+        was = "already" if op == "register" else "not"
+        return {
+            "success": True,
+            "ip": ip,
+            "message": f"{ip} was {was} registered under {where}",
+        }
+    if reason:
+        return {"error": reason, "status_code": resp.status_code, "ip": ip}
+    return {
+        "success": True,
+        "ip": ip,
+        "message": f"{op}ed {ip} {'under' if op == 'register' else 'from'} {where}",
+    }
 
 
 async def handle_list_tools():
@@ -197,6 +347,22 @@ async def handle_list_tools():
             inputSchema=ip_schema,
         ),
         types.Tool(
+            name="pan_mark_ip",
+            description=(
+                f"Register one IPv4/IPv6 address under tag '{MARK_TAG}' in {VSYS} "
+                "via the User-ID API (no commit, no expiry), for the site's own "
+                "rules on a dynamic address group filtering on that tag. Refused "
+                "when no enabled security, pbf, nat, dos or qos rule uses such a "
+                "group; the answer lists each rule found and its action."
+            ),
+            inputSchema=ip_schema,
+        ),
+        types.Tool(
+            name="pan_unmark_ip",
+            description=f"Unregister one IPv4/IPv6 address from tag '{MARK_TAG}' in {VSYS}",
+            inputSchema=ip_schema,
+        ),
+        types.Tool(
             name="pan_get_threats",
             description="Get threat logs",
             inputSchema={
@@ -218,42 +384,35 @@ async def handle_call_tool(name: str, arguments: dict | None):
     args = arguments or {}
 
     try:
-        if name in ("pan_block_ip", "pan_unblock_ip"):
+        if name in ("pan_block_ip", "pan_unblock_ip", "pan_mark_ip", "pan_unmark_ip"):
             ip, why = single_address(args.get("ip"))
             if ip is None:
                 return result({"error": why})
-            op = "register" if name == "pan_block_ip" else "unregister"
-            # POST keeps the key out of the URL. httpx doesn't follow
-            # redirects, so a 3xx (wrong hostname) reads as a failure.
-            resp = httpx.post(
-                api,
-                data={
-                    "type": "user-id",
-                    "vsys": VSYS,
-                    "key": api_key,
-                    "cmd": _uid_message(op, ip),
-                },
-                verify=verify,
-                timeout=30,
-            )
-            _, reason = parse(resp)
-            where = f"tag {BLOCK_TAG} in {VSYS}"
-            if reason and _no_op(resp, op):
-                was = "already" if op == "register" else "not"
-                msg = f"{ip} was {was} registered under {where}"
-                return result({"success": True, "ip": ip, "message": msg})
+            op = "register" if name in ("pan_block_ip", "pan_mark_ip") else "unregister"
+            if name not in ("pan_mark_ip", "pan_unmark_ip"):
+                return result(_uid(api, verify, api_key, op, ip, BLOCK_TAG))
+            if op == "unregister":
+                return result(_uid(api, verify, api_key, op, ip, MARK_TAG))
+            # A mark no rule reads would do nothing while the case claims it:
+            # read the running config first, as the Test does.
+            vsys, shared, reason, status = running_config(api, verify, api_key)
             if reason:
                 return result(
-                    {"error": reason, "status_code": resp.status_code, "ip": ip}
+                    {
+                        "error": f"the running config could not be read: {reason}",
+                        "status_code": status,
+                        "ip": ip,
+                    }
                 )
-            return result(
-                {
-                    "success": True,
-                    "ip": ip,
-                    "message": f"{op}ed {ip} "
-                    f"{'under' if op == 'register' else 'from'} {where}",
-                }
-            )
+            ok, detail, rules = mark_setup(vsys, shared)
+            if not ok:
+                return result({"error": f"{ip} not marked: {detail}", "ip": ip})
+            answer = _uid(api, verify, api_key, op, ip, MARK_TAG)
+            if answer.get("success"):
+                # What a rule named when it was marked, not what the rule does.
+                answer.update({"list": MARK_TAG, "rules": rules})
+                answer["message"] += f"; {detail}"
+            return result(answer)
 
         elif name == "pan_get_threats":
             resp = httpx.get(
