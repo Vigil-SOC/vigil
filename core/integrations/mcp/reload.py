@@ -229,9 +229,10 @@ async def _connect_sources(
     connected: List[str] = []
     now = time.monotonic()
     for name, server in list(svc.servers.items()):
-        if not (
-            every or getattr(server, "source", False) or name in declared
-        ) or name in failed:
+        if (
+            not (every or getattr(server, "source", False) or name in declared)
+            or name in failed
+        ):
             continue
         if name in mcp_client.persistent_sessions and name in mcp_client.tools_cache:
             continue
