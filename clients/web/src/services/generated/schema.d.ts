@@ -13697,6 +13697,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/looks/record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Hunt Looks Record
+         * @description The site's record of looks (#7613, D12), worked out on read from each hunt's
+         *     start stamp and its looks' ledgers: per stakes reason, how often look 2 and
+         *     look 3 added something and the cost per added finding; per hunt, suggested vs
+         *     started and the Case's later person close.
+         */
+        get: operations["get_api_workflows_looks_record"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/looks/suggestion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suggest Hunt Looks
+         * @description How many looks a hunt is suggested before it starts (#7613): two when a
+         *     subject or zone key is a crown jewel or on a path to one, or the Case is
+         *     critical; else one. With the reason in plain words, the site's own rate once it
+         *     has 20 groups of that reason. A rule, no model call; the person chooses.
+         */
+        post: operations["post_api_workflows_looks_suggestion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -22284,6 +22330,20 @@ export interface components {
             user: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * LooksSuggestionRequest
+         * @description What a hunt start would be: the suggestion reads its stakes before it runs.
+         */
+        LooksSuggestionRequest: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Hypothesis Subjects */
+            hypothesis_subjects?: {
+                [key: string]: string[];
+            } | null;
+            /** Zone */
+            zone?: string | null;
         };
         /**
          * LooseningOut
@@ -53621,6 +53681,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["WorkflowGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_workflows_looks_record: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_workflows_looks_suggestion: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LooksSuggestionRequest"];
             };
         };
         responses: {
