@@ -822,16 +822,27 @@ def add_relationship(
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
 ):
-    """Link related case."""
+    """Link related case. ``related`` and ``duplicate`` are written both ways,
+    as the agent's link is (#7594); a pair a person removed is linked again."""
 
-    rel = case_records_service.add_relationship(
-        session,
-        case_id,
-        related_case_id=data.related_case_id,
-        relationship_type=data.relationship_type,
-        created_by=current_user.username,
-        notes=data.notes,
-    )
+    if data.relationship_type in case_records_service.TWO_WAY:
+        rel = case_records_service.link_both_ways(
+            session,
+            case_id,
+            data.related_case_id,
+            relationship_type=data.relationship_type,
+            created_by=current_user.username,
+            notes=data.notes,
+        )
+    else:
+        rel = case_records_service.add_relationship(
+            session,
+            case_id,
+            related_case_id=data.related_case_id,
+            relationship_type=data.relationship_type,
+            created_by=current_user.username,
+            notes=data.notes,
+        )
     return CaseRelationshipSchema.dump(rel)
 
 
@@ -852,6 +863,39 @@ async def get_relationships(case_id: str, session: UnitOfWorkSession):
             for rel, title, status in rows
         ],
     }
+
+
+class RelationshipRemove(BaseModel):
+    """Remove a case link: who removed it is the signed-in person."""
+
+    reason: str
+
+
+@router.post(
+    "/{case_id}/relationships/{relationship_id}/remove",
+    dependencies=_CASES_WRITE,
+    response_model=List[CaseRelationshipSchema],
+    responses=CLOSED_RESPONSE,
+)
+@covered(hides=True)
+def remove_relationship(
+    case_id: str,
+    relationship_id: int,
+    data: RelationshipRemove,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Remove a link, both ways when it is two-way, with a required reason. A
+    person only: a run's token or a service account is refused (#7594)."""
+
+    rows = case_records_service.remove_relationship(
+        session,
+        case_id,
+        relationship_id,
+        removed_by=current_user.username,
+        reason=data.reason,
+    )
+    return [CaseRelationshipSchema.dump(r) for r in rows]
 
 
 # Case Closure

@@ -3983,9 +3983,31 @@ export interface paths {
         put?: never;
         /**
          * Add Relationship
-         * @description Link related case.
+         * @description Link related case. ``related`` and ``duplicate`` are written both ways,
+         *     as the agent's link is (#7594); a pair a person removed is linked again.
          */
         post: operations["post_api_cases_case_id_relationships"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/relationships/{relationship_id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Relationship
+         * @description Remove a link, both ways when it is two-way, with a required reason. A
+         *     person only: a run's token or a service account is refused (#7594).
+         */
+        post: operations["post_api_cases_case_id_relationships_relationship_id_remove"];
         delete?: never;
         options?: never;
         head?: never;
@@ -16958,6 +16980,12 @@ export interface components {
             relationship_id?: number | null;
             /** Relationship Type */
             relationship_type?: string | null;
+            /** Removed At */
+            removed_at?: string | null;
+            /** Removed By */
+            removed_by?: string | null;
+            /** Removed Reason */
+            removed_reason?: string | null;
         };
         /**
          * CaseRelationshipSchema
@@ -16978,6 +17006,12 @@ export interface components {
             relationship_id?: number | null;
             /** Relationship Type */
             relationship_type?: string | null;
+            /** Removed At */
+            removed_at?: string | null;
+            /** Removed By */
+            removed_by?: string | null;
+            /** Removed Reason */
+            removed_reason?: string | null;
         };
         /** CaseRelationshipsResponse */
         CaseRelationshipsResponse: {
@@ -24529,6 +24563,14 @@ export interface components {
             related_case_id: string;
             /** Relationship Type */
             relationship_type: string;
+        };
+        /**
+         * RelationshipRemove
+         * @description Remove a case link: who removed it is the signed-in person.
+         */
+        RelationshipRemove: {
+            /** Reason */
+            reason: string;
         };
         /** ReleaseCheck */
         ReleaseCheck: {
@@ -35947,6 +35989,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseRelationshipSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_cases_case_id_relationships_relationship_id_remove: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                relationship_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RelationshipRemove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseRelationshipSchema"][];
                 };
             };
             /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */

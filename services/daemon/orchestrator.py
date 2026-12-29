@@ -380,6 +380,7 @@ def _link_cases(case_a: str, case_b: str, notes: str) -> None:
             notes=notes,
             wait=True,
             write=OPEN,
+            keep_removed=True,  # a person's removal holds against intake
         )
 
 

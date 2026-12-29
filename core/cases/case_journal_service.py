@@ -47,6 +47,7 @@ RESERVED_TYPES = frozenset(
         "proposal_rejected",
         "case_left_open",
         "case_merged",
+        "case_link_removed",
         "case_title_edited",
         "alert_added",
         "intake_failure",

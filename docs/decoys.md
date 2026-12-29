@@ -79,6 +79,25 @@ the host at that address (worked example:
 [OpenCanary](examples/opencanary.md)), and a second read from it while that
 hunt's coverage lasts joins its Case, as for an agent or an account.
 
+## Linking readers by time and order
+
+An agent hunting one decoy reader can list the other recent decoy reads with
+the `recent_decoy_reads` tool on `/mcp`: each read of a declared decoy in the
+last 7 days, oldest first, with its reader keys, the decoy, the time and its
+Case. Only a reader of the decoy lead list, or a run whose own Case is a
+restricted decoy Case, may read the list; any other run is refused.
+
+No rule links Cases by time or order: two scans can look alike and have no
+relation. The agent judges it, and links two Cases with `link_related_cases`,
+its evidence in the notes. A `related` or `duplicate` link shows on both
+Cases. A link changes no access, verdict or step.
+
+A person can remove a link, with a reason, from the Case's side panel
+(Related cases → Remove link). Both sides are marked removed and stay listed
+with who removed the link and why, each Case's trail and activity have an
+entry, and the next hunt reads it there. A run cannot remove a link, nor link
+again a pair a person removed; a person can, and the link is active again.
+
 ## Test reads
 
 A test read confirms a decoy end to end without starting a hunt. In the

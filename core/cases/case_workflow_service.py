@@ -303,7 +303,9 @@ def _carry_leftovers(
         }
         moved = []
         for r in links:
-            if source_id not in (r.case_id, r.related_case_id):
+            # A removed link stays on the merged-away case with its reason; one
+            # on the target holds there, as seen above (#7594).
+            if source_id not in (r.case_id, r.related_case_id) or r.removed_at:
                 continue
             ends = [
                 target_id if c == source_id else c

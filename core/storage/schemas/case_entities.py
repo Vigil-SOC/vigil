@@ -194,6 +194,9 @@ class CaseRelationshipSchema(ORMSchema):
     created_by: Optional[str] = None
     notes: Optional[str] = None
     created_at: OptDateTime = None
+    removed_at: OptDateTime = None
+    removed_by: Optional[str] = None
+    removed_reason: Optional[str] = None
 
 
 class CaseMetricsSchema(ORMSchema):
