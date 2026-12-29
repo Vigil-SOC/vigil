@@ -76,6 +76,10 @@ stopped the run, `vigil.run.stop_cause`. Each limiter retry of a model call is a
 `retry` event on its `chat` span, with `vigil.retry.attempt`,
 `vigil.retry.backoff_ms`, `http.response.status_code` (when the provider gave
 one) and `error.message`.
+`vigil.limiter.queued_ms` on a `chat` span is how long that request waited behind
+the limiter's concurrency gate and rate buckets before it was sent (backoff between
+retries is not included). The same wait rides on the call's `spend` event as
+`queued` and is excused from the run's `max_wall_ms`.
 
 The code-made searches of a root-cause trace (`root_cause` runs) go through the
 same `execute_tool` span but carry no `gen_ai.tool.call.id`: they are journaled
