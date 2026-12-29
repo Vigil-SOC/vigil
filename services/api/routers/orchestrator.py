@@ -237,26 +237,180 @@ class InvestigationCreateRequest(BaseModel):
 # ---- Status & Control ----
 
 
-async def _fleet_state() -> tuple[Optional[int], bool]:
-    """Workers running, and whether the record can be read. A read of a run that
-    does not exist is an answer (404) when the service is up, so it tests the same
-    path the orchestrator reads by and keeps _read_failing current."""
+# The model-call wait read: the median limiter wait of the model calls (spend
+# events) of the last 5 minutes. That holds several calls of every running run, and a queue
+# that has cleared drops out of it within minutes.
+MODEL_CALL_WAIT_WINDOW_S = 300
+# High when half the calls waited 5 s or more just to be sent: a model call takes
+# seconds itself, so past that the limiter, not the model, is what runs wait on.
+MODEL_CALL_WAIT_HIGH_MS = 5000
+
+# A spend event whose usage went unreported has an unknown cost (#5904): it adds
+# nothing, as an unpriced investigation adds nothing to the hourly figure (#985).
+_SPEND_COST = (
+    "CASE WHEN e.payload->>'usage_reported' = 'false' THEN NULL "
+    "ELSE (e.payload->>'cost_usd')::numeric END"
+)
+
+
+async def _fleet_state() -> Dict[str, Any]:
+    """Workers running, their capacity, the jobs none has taken, and whether the
+    record can be read. A read of a run that does not exist is an answer (404) when
+    the service is up, so it tests the same path the orchestrator reads by and keeps
+    _read_failing current."""
     from core.agents import projections
-    from core.agents.queue import workers_running
-
-    workers, _ = await asyncio.gather(
-        workers_running(), projections.read_projection(str(uuid.uuid4()))
+    from core.agents.queue import (
+        close_run_queue,
+        jobs_queued,
+        workers_capacity,
+        workers_running,
     )
-    return workers, projections._read_failing is True
+
+    try:
+        workers, capacity, waiting, _ = await asyncio.gather(
+            workers_running(),
+            workers_capacity(),
+            jobs_queued(),
+            projections.read_projection(str(uuid.uuid4())),
+        )
+    finally:
+        # Each status read runs its own loop; the queue's connection ends with it.
+        try:
+            await close_run_queue()
+        except Exception:  # noqa: BLE001 - a failed close leaves the figures read
+            pass
+    return {
+        "workers": workers,
+        "capacity": capacity,
+        "waiting": waiting,
+        "unreadable": projections._read_failing is True,
+    }
 
 
-@router.get("/status", dependencies=_AREA_READ)
-def get_orchestrator_status():
-    """Get orchestrator status: enabled state, active agents, stats, cost."""
+def _record_figures() -> Dict[str, Any]:
+    """From leases and the ledger: runs a worker holds now (chat aside; subagent
+    and tally runs never lease, and a parked run has no owner), the past hour's
+    spend of runs with no investigation, and the recent model-call wait. Each is
+    None when it could not be read."""
+    from sqlalchemy import text
+
+    from core.run_ids import RUNS
+    from core.storage.connection import get_db_manager
+
+    queries = {
+        "held": (
+            "SELECT count(*) FROM agent_run_leases WHERE owner IS NOT NULL "
+            "AND claim_until > now() AND run_kind <> 'chat'",
+            {},
+        ),
+        # An investigation's run id is derived from its id (core.run_ids), so its
+        # spend is already in the hourly figure and is left out here.
+        "other_cost": (
+            f"WITH r AS (SELECT e.run_id, sum({_SPEND_COST}) AS c FROM agent_events e "
+            "WHERE e.kind = 'spend' AND e.ts >= now() - interval '1 hour' "
+            "GROUP BY e.run_id) SELECT coalesce(sum(c), 0) FROM r WHERE r.run_id "
+            "NOT IN (SELECT uuid_generate_v5(CAST(:ns AS uuid), investigation_id) "
+            "FROM investigations)",
+            {"ns": str(RUNS)},
+        ),
+        # One wait per call: its queued intervals summed. A call that never waited
+        # carries no `queued` (services/agent/core/wire.ts) and counts as 0.
+        "wait": (
+            "SELECT count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY w) FROM "
+            "(SELECT coalesce((SELECT sum((q->>'ms')::numeric) FROM "
+            "jsonb_array_elements(CASE WHEN jsonb_typeof(e.payload->'queued') = "
+            "'array' THEN e.payload->'queued' ELSE '[]'::jsonb END) q "
+            "WHERE jsonb_typeof(q->'ms') = 'number'), 0) AS w FROM agent_events e "
+            "WHERE e.kind = 'spend' AND e.ts >= now() - make_interval(secs => :w)) c",
+            {"w": MODEL_CALL_WAIT_WINDOW_S},
+        ),
+    }
+    out: Dict[str, Any] = {}
+    for name, (sql, params) in queries.items():
+        try:
+            with get_db_manager().session_scope() as session:
+                out[name] = session.execute(text(sql), params).one()
+        except Exception as e:
+            logger.warning("orchestrator status: %s unread: %s", name, e)
+            out[name] = None
+    wait = out["wait"]
+    median = None if wait is None or wait[1] is None else round(float(wait[1]))
+    return {
+        "runs_held": None if out["held"] is None else int(out["held"][0]),
+        "other_hourly_cost": (
+            None if out["other_cost"] is None else round(float(out["other_cost"][0]), 4)
+        ),
+        "model_call_wait": {
+            "median_ms": median,
+            "calls": None if wait is None else int(wait[0]),
+            "window_s": MODEL_CALL_WAIT_WINDOW_S,
+            "high_ms": MODEL_CALL_WAIT_HIGH_MS,
+        },
+    }
+
+
+def _intake_hold(enabled: bool, cap: int, cost: Dict[str, Any]) -> Dict[str, bool]:
+    """Whether the daemon's intake is holding queued rows back by its slots or by
+    the budget, read by the rules _drain_intake launches by."""
+    from sqlalchemy import func
+
+    from core.storage.connection import get_db_manager
+    from core.storage.models import IntakeTrigger
+    from services.daemon.orchestrator import (
+        ALERT_SHARE_COST_FRACTION,
+        _count_investigations_running,
+        _count_non_alert_runs,
+        alert_slots,
+    )
+
+    # AutoOps off launches nothing: that is `enabled`, not a hold.
+    if not enabled:
+        return {"slots": False, "budget": False}
+    slots, budget = False, bool(cost.get("hourly_paused"))
+    with get_db_manager().session_scope() as session:
+        by_kind = dict(
+            session.query(IntakeTrigger.kind == "detection", func.count())
+            .filter(IntakeTrigger.state == "queued")
+            .group_by(IntakeTrigger.kind == "detection")
+            .all()
+        )
+    alerts, others = by_kind.get(True, 0), by_kind.get(False, 0)
+    reserved = alert_slots(cap)
+    if alerts or others:
+        slots = _count_investigations_running() >= cap
+    if others and not slots:
+        slots = _count_non_alert_runs() >= cap - reserved
+    if others and reserved and not budget:
+        spent, limit = cost.get("hourly_cost_usd"), cost.get("hourly_limit_usd")
+        budget = (
+            spent is not None
+            and limit is not None
+            and spent >= ALERT_SHARE_COST_FRACTION * limit
+        )
+    return {"slots": slots, "budget": budget}
+
+
+def _held_by(
+    wait_high: bool, waiting: Optional[int], hold: Dict[str, bool]
+) -> Optional[str]:
+    """What holds runs back, the one closest to the work first."""
+    if wait_high:
+        return "model_calls"
+    if waiting:
+        return "workers"
+    if hold["slots"]:
+        return "slots"
+    if hold["budget"]:
+        return "budget"
+    return None
+
+
+def orchestrator_status() -> Dict[str, Any]:
+    """The status route's body; /mcp's capacity tool reads the same."""
     orch = _get_orchestrator()
 
     investigations = []
-    cost_summary = {}
+    cost_summary: Dict[str, Any] = {}
     stats = {}
 
     if orch:
@@ -289,24 +443,82 @@ def get_orchestrator_status():
     with get_db_manager().session_scope() as session:
         queued = session.query(IntakeTrigger).filter_by(state="queued").count()
 
-    workers, unreadable = asyncio.run(_fleet_state())
+    fleet = asyncio.run(_fleet_state())
+    record = _record_figures()
+    capacity = fleet["capacity"]
+    # Sums only from workers that said; none saying is unknown, not 0.
+    known = capacity is not None and capacity["unknown"] < capacity["workers"]
+    known = known or (capacity is not None and capacity["workers"] == 0)
+    wait = record["model_call_wait"]
+    wait_high = (wait["median_ms"] or 0) >= MODEL_CALL_WAIT_HIGH_MS
+    try:
+        hold = _intake_hold(enabled, max_agents, cost_summary)
+    except Exception as e:
+        logger.warning("orchestrator status: intake hold unread: %s", e)
+        hold = {
+            "slots": False,
+            "budget": enabled and bool(cost_summary.get("hourly_paused")),
+        }
 
     return {
         "enabled": enabled,
         # How many workers ticked lately; null when Redis could not be asked, which
         # says nothing about workers. 0 is the degraded state: runs wait.
-        "workers_running": workers,
+        "workers_running": fleet["workers"],
         # The agent service's record could not be read: no run changes status until it can.
-        "record_unreadable": unreadable,
+        "record_unreadable": fleet["unreadable"],
         "active_agents": len(active),
         "max_concurrent_agents": max_agents,
         "queued": queued,
         "completed": len(completed),
         "failed": len(failed),
         "total_investigations": len(investigations),
-        "cost": cost_summary,
+        # Spend of runs with no investigation: shown, not counted against the limit.
+        "cost": {**cost_summary, "hourly_other_cost_usd": record["other_hourly_cost"]},
         "stats": stats,
+        # Every run a worker holds, hunts a person started included; the limit above
+        # counts only what the daemon starts.
+        "runs_held": record["runs_held"],
+        # Start jobs no worker has taken; null when Redis could not be asked.
+        "worker_queue_waiting": fleet["waiting"],
+        # Summed from the workers' presence keys; `unknown` workers gave no figure.
+        "worker_capacity": {
+            "workers": None if capacity is None else capacity["workers"],
+            "runs": capacity["runs"] if known else None,
+            "llm": capacity["llm"] if known else None,
+            "unknown": None if capacity is None else capacity["unknown"],
+        },
+        "model_call_wait": wait,
+        # model_calls, workers, slots, budget or null.
+        "held_by": _held_by(wait_high, fleet["waiting"], hold),
     }
+
+
+@router.get("/status", dependencies=_AREA_READ)
+def get_orchestrator_status():
+    """Get orchestrator status: enabled state, active agents, capacity, stats, cost."""
+    return orchestrator_status()
+
+
+# What /mcp's capacity tool returns of the status.
+CAPACITY_FIELDS = (
+    "enabled",
+    "workers_running",
+    "max_concurrent_agents",
+    "active_agents",
+    "queued",
+    "runs_held",
+    "worker_queue_waiting",
+    "worker_capacity",
+    "model_call_wait",
+    "held_by",
+    "cost",
+)
+
+
+def capacity_status() -> Dict[str, Any]:
+    status = orchestrator_status()
+    return {k: status[k] for k in CAPACITY_FIELDS}
 
 
 def _persist_orchestrator_enabled(

@@ -22,8 +22,12 @@ when the daemon is off).
 
 Two reads go through the gateway: `kafka_status` (`enabled`, `daemon_reachable`;
 `config` holds the broker and SASL settings and is never read) and
-`orchestrator_status` (`enabled`, `queued`, `cost.hourly_paused`) every 300 s,
-because that route loads every investigation twice. The orchestrator's
+`orchestrator_status` (`enabled`, `queued`, `cost.hourly_paused`, `held_by`
+(`model_calls`, `workers`, `slots`, `budget` or `none`), `runs_held`,
+`worker_queue_waiting`, `max_concurrent_agents`, `worker_capacity.runs`,
+`worker_capacity.llm`, `worker_capacity.unknown` and
+`model_call_wait.median_ms`) every 300 s, because that route loads every
+investigation twice. The orchestrator's
 counters come from the daemon's `/status` only: the route's `stats` are the API
 process's own orchestrator.
 
@@ -60,6 +64,8 @@ STATUS_SIGNALS = tuple(f"daemon_status.{part}" for part in (*COMPONENTS, "vendor
 KAFKA_CALL = GatewayCall("/api/kafka/status")
 ORCHESTRATOR_CALL = GatewayCall("/api/orchestrator/status")
 CALLS = (KAFKA_CALL, ORCHESTRATOR_CALL)
+# What the route says holds runs back, closest to the work first; null reads `none`.
+HELD_BY = frozenset({"model_calls", "workers", "slots", "budget", "none"})
 _BODY_CAP = 1 << 20  # /status is a few KiB
 
 
@@ -409,11 +415,30 @@ class OrchestratorStatus:
                     Reading("orchestrator_status", "backend", error=ReadError("parse"))
                 ]
             body = got.body
-        cost = body.get("cost") if isinstance(body.get("cost"), dict) else {}
+        cost = _part(body, "cost")
+        capacity = _part(body, "worker_capacity")
+        # A null held_by is "nothing holds runs back"; an absent key (an older
+        # API, a failed read) is unread.
+        held_by = body.get("held_by", "")
+        held_by = "none" if held_by is None else held_by
         values = [
             Value.flag("enabled", _flag(body.get("enabled"))),
             Value.gauge("queued", _int(body.get("queued"))),
             Value.flag("cost.hourly_paused", _flag(cost.get("hourly_paused"))),
+            Value.enum("held_by", held_by if held_by in HELD_BY else None),
+            Value.gauge("runs_held", _int(body.get("runs_held"))),
+            Value.gauge("worker_queue_waiting", _int(body.get("worker_queue_waiting"))),
+            Value.gauge(
+                "max_concurrent_agents", _int(body.get("max_concurrent_agents"))
+            ),
+            *(
+                Value.gauge(f"worker_capacity.{k}", _int(capacity.get(k)))
+                for k in ("runs", "llm", "unknown")
+            ),
+            Value.gauge(
+                "model_call_wait.median_ms",
+                _int(_part(body, "model_call_wait").get("median_ms")),
+            ),
         ]
         return [Reading("orchestrator_status", "backend", values=values)]
 

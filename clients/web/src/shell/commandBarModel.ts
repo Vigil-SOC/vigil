@@ -37,6 +37,8 @@ export interface BindEnv {
   can: (route: RouteKey) => boolean
   /** A model /hunt runs this one hunt on; absent is the site's assignment. */
   huntModel?: RunModel | null
+  /** How many independent looks /hunt starts (#7611); absent or 1 is one hunt. */
+  huntLooks?: number
 }
 
 /** The route a command calls, and the kind of access it takes in words, never a permission key or a role. */
@@ -180,6 +182,7 @@ export const COMMANDS: CommandDef[] = [
           approve_hypotheses: document.proposal.approve,
         }),
         ...(ctx.huntModel && { model: ctx.huntModel }),
+        ...((ctx.huntLooks ?? 1) > 1 && { looks: ctx.huntLooks }),
       })
       const caseId = started.data.case_id
       if (!caseId) throw new Error('The hunt started without a case')
@@ -187,7 +190,9 @@ export const COMMANDS: CommandDef[] = [
       if (document) await keepDocument(caseId, document, 'The hunt started', ctx)
       ctx.onOpenCase(caseId)
       ctx.dropSent()
-      ctx.notify('ok', `Hunt started on case "${huntTitle(hypothesis)}"`)
+      const looks = started.data.looks?.length ?? 1
+      ctx.notify('ok', `Hunt started${looks > 1 ? ` as ${looks} looks` : ''} on case "${huntTitle(hypothesis)}"`)
+      if (started.data.looks_error) ctx.notify('err', started.data.looks_error)
     },
   },
   {

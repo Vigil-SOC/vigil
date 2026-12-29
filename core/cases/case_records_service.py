@@ -369,7 +369,8 @@ def last_completed_run(session: Session, case_id: str) -> Optional[datetime]:
 
 def arrived_since(session: Session, case_id: str, since: datetime) -> Set[str]:
     """Alerts that joined the case after ``since``: merged in by the matcher (the
-    intake ledger) or moved onto it by a case merge."""
+    intake ledger) or moved onto it by a case merge. A decoy burst's read past
+    its limit is only counted on the case, not attached (#7593)."""
     arrived = _merged_in_finding_ids(session, case_id, since)
     arrived.update(
         row[0]
@@ -377,6 +378,7 @@ def arrived_since(session: Session, case_id: str, since: datetime) -> Set[str]:
             IntakeTrigger.merged_into == case_id,
             IntakeTrigger.state == "merged",
             IntakeTrigger.decided_at > since,
+            IntakeTrigger.reason.is_distinct_from("decoy_burst"),
         )
     )
     return arrived

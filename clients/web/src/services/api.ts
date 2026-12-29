@@ -3215,6 +3215,58 @@ export type DecoyCoverage =
       test_max_minutes: number
     }
 
+/** One look of a hunt run as independent looks (#7611): its run, number and model route (`<provider>/<model>`). */
+export interface HuntLookStarted {
+  run_id: string
+  look: number
+  model: string | null
+}
+
+/** A hunt run's place among its looks, on the run read: look n of m, each look's model, and whether they share one. */
+export interface HuntLooks {
+  look: number | null
+  of: number
+  looks_of: string
+  looks: (HuntLookStarted & { status: string; look: number | null })[]
+  shared_model: boolean
+}
+
+/** A look's proven or handed-off hypothesis, off its ledger, with its subjects' entity keys. */
+export interface LookProof {
+  hypothesis_id: string
+  statement: string
+  status: string
+  technique: string | null
+  keys: string[]
+}
+
+/** The join of a hunt's looks (#7612): what each look proved and added, worked out on read. No vote. */
+export interface LooksJoin {
+  looks_of: string
+  case_id: string | null
+  of: number
+  ended: boolean
+  /** a completed look cleared the case and another proved something */
+  disagree: boolean
+  /** looks that failed or were stopped */
+  unfinished: (number | null)[]
+  /** the one hunt that settles a disagreement or an unfinished look */
+  settling: { run_id: string; status: string } | null
+  looks: {
+    run_id: string
+    look: number | null
+    model: string | null
+    started_at: string | null
+    status: string
+    disposition: string | null
+    cost_usd: number | null
+    duration_ms: number | null
+    proved: LookProof[]
+    /** proven hypotheses naming a key or technique no earlier look's did; [] is "added nothing" */
+    added: string[]
+  }[]
+}
+
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
   /** The command bar's command names: the built-ins, and each custom agent's command that can run. */
@@ -3250,7 +3302,14 @@ export const workflowApi = {
     zone?: string
     /** A model for this hunt only, in place of the site's assignment; refused with its reason. */
     model?: { provider: string; model: string; effort?: string }
-  }) => api.post<{ run_id?: string; case_id?: string }>(`/workflows/${id}/execute`, params, { timeout: LLM_TIMEOUT }),
+    /** Independent looks of this hunt on one case (#7611), 1-5; the model above is look 1's. */
+    looks?: number
+  }) => api.post<{ run_id?: string; case_id?: string; looks?: HuntLookStarted[]; looks_error?: string }>(`/workflows/${id}/execute`, params, { timeout: LLM_TIMEOUT }),
+  /** One more look of the hunt a run is in (or is): the first look's case and parameters, its own model. */
+  addLook: (runId: string, model?: { provider: string; model: string } | null) =>
+    api.post<HuntLookStarted & { case_id?: string; of: number }>(`/workflows/runs/${runId}/looks`, model ? { model } : {}, { timeout: LLM_TIMEOUT }),
+  /** The join of the looks a run is one of: each look's record, what it added, and whether they disagree. */
+  looks: (runId: string) => api.get<LooksJoin>(`/workflows/runs/${runId}/looks`),
   /** Reads an attached file on the server and keeps nothing. Over 64 KB it is condensed, and says so on line one. */
   readHuntDocument: (file: File) => {
     const form = new FormData()
@@ -3400,7 +3459,18 @@ export interface OrchestratorStatus {
   /** The record could not be read, so no run changes status until it can. */
   record_unreadable?: boolean
   // Absent when the API has no orchestrator to ask; a banner then claims nothing.
-  cost: { hourly_paused?: boolean; hourly_cost_usd?: number; hourly_limit_usd?: number }
+  // hourly_other_cost_usd: runs with no investigation, shown but not counted against the limit.
+  cost: { hourly_paused?: boolean; hourly_cost_usd?: number; hourly_limit_usd?: number; hourly_other_cost_usd?: number | null }
+  max_concurrent_agents?: number
+  /** Every run a worker holds now, chat aside; null when unread. */
+  runs_held?: number | null
+  /** Start jobs no worker has taken; null when unread. */
+  worker_queue_waiting?: number | null
+  /** Summed from the workers; runs and llm are null when unknown, and `unknown` workers gave no figure. */
+  worker_capacity?: { workers: number | null; runs: number | null; llm: number | null; unknown: number | null }
+  model_call_wait?: { median_ms: number | null; calls: number | null; window_s: number; high_ms: number }
+  /** What holds runs back, closest to the work first. */
+  held_by?: 'model_calls' | 'workers' | 'slots' | 'budget' | null
 }
 
 export const orchestratorApi = {

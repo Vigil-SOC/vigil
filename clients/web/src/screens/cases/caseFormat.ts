@@ -6,6 +6,7 @@ import { refusalOf } from '../../shared/decisionOffer'
 import { responseStatus } from '../../shared/errorText'
 import type { CaseInvestigationRef } from './useCases'
 import type { CaseRecordRow } from '../../services/api'
+import { lookModelWords } from '../../shared/runModels'
 
 export function when(value?: string | null): string {
   if (!value) return '—'
@@ -20,11 +21,41 @@ export function timeLeft(due: string): string {
   return `${spanText(Math.round(Math.abs(ms) / 1000))} ${ms < 0 ? 'over' : 'left'}`
 }
 
-/** The one name for a run on the case page: its workflow and when it started, else a short id. */
-export function runLabel(ref: CaseInvestigationRef, names: Record<string, string>): string {
+/** One look of a hunt run as independent looks (#7611), read off its run's trigger context. */
+export interface RunLook {
+  n: number | null
+  of: number
+  model: string | null
+  /** another look of its group on this case runs on the same model */
+  shared: boolean
+}
+
+/** Each case run that is a look: look n of m (the looks listed on this case) and its model. */
+export function caseLooks(triggers: Record<string, Record<string, unknown> | null | undefined>): Record<string, RunLook> {
+  const groups = new Map<string, { id: string; n: number | null; model: string | null }[]>()
+  for (const [id, t] of Object.entries(triggers)) {
+    const first = t?.looks_of
+    if (typeof first !== 'string' || !first) continue
+    const one = { id, n: typeof t?.look === 'number' ? t.look : null, model: typeof t?.run_model === 'string' ? t.run_model : null }
+    groups.set(first, [...(groups.get(first) ?? []), one])
+  }
+  const looks: Record<string, RunLook> = {}
+  for (const group of groups.values()) {
+    const known = group.map((one) => one.model).filter((m): m is string => m !== null)
+    const shared = new Set(known).size < known.length
+    for (const one of group) looks[one.id] = { n: one.n, of: group.length, model: one.model, shared }
+  }
+  return looks
+}
+
+/** The one name for a run on the case page: its workflow and when it started, else a short id; a look adds which. */
+export function runLabel(ref: CaseInvestigationRef, names: Record<string, string>, look?: RunLook): string {
   const name = names[ref.workflow_id] || ref.workflow_name || ref.workflow_id || ref.run_id.slice(0, 8)
   const clock = utcWhen(ref.created_at) // refs carry naive UTC stamps, read as UTC
-  return clock ? `${name} · started ${clock} UTC` : name
+  // The look straight after the name, so a label cut short on a narrow page still says which look it is.
+  const named = look ? `${name} · look ${look.n ?? '?'} of ${look.of}` : name
+  const base = clock ? `${named} · started ${clock} UTC` : named
+  return look ? `${base} · ${lookModelWords(look.model)}` : base
 }
 
 export function errorDetail(error: unknown, fallback: string): string {

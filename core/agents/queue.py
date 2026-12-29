@@ -268,6 +268,22 @@ async def job_state(job_id: str) -> Optional[str]:
         return None
 
 
+# Jobs no worker has taken yet. None is "could not read", never 0.
+async def jobs_queued() -> Optional[int]:
+    try:
+        counts = await asyncio.wait_for(
+            _run_queue().getJobCounts(*QUEUED_JOB_STATES), WORKERS_READ_TIMEOUT_S
+        )
+        return sum(int(n) for n in counts.values())
+    except Exception as exc:  # noqa: BLE001 - an unreadable count is unknown
+        logger.warning("could not count queued jobs: %s", exc)
+        try:
+            await close_run_queue()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
 def _default_job_id(job: Dict[str, Any]) -> str:
     if job.get("reason") == "start":
         return str(job["run_id"])

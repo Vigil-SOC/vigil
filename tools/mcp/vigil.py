@@ -3694,6 +3694,7 @@ async def start_run(
     max_wall_minutes: Optional[int] = None,
     max_parts: Optional[int] = None,
     model: Optional[dict[str, str]] = None,
+    looks: Optional[int] = None,
 ) -> str:
     """Start a workflow or operator agent (``agent-run-<id>``) on a case. With
     ``restricted``, the case must be a restricted one, or omit ``case_id`` to open
@@ -3704,14 +3705,17 @@ async def start_run(
     zone, or no site declared, is refused. ``model`` (``{provider, model,
     effort?}``) runs one hunt on a model other than the site's assignment: an
     active provider's id and a model it lists, else refused with why; the
-    assignment is unchanged. A ``propose_lead_hunt`` proposal passes as-is.
-    ``wide-hunt`` starts a lead that splits its scope into threat hunts it starts
-    and steers: its scope is the ``hypothesis`` lines, ``zones`` (declared zones)
-    and the keys in ``hypothesis_subjects``; ``max_cost_usd`` and
-    ``max_wall_minutes`` bound the lead and all its hunts, ``max_parts`` how many
-    run at once (never more than the site's ``max_concurrent_agents`` - 1).
-    Returns ``run_id``, ``case_id`` and ``status``; re-read the run with
-    ``get_run``.
+    assignment is unchanged. ``looks`` (1-5, hunts only) starts the hunt as that
+    many independent looks on one case, each blind to the others' work; a named
+    ``model`` is look 1's and each other look takes an assigned model no earlier
+    look used. ``add_look`` adds one later. A ``propose_lead_hunt`` proposal
+    passes as-is. ``wide-hunt`` starts a lead that splits its scope into threat
+    hunts it starts and steers: its scope is the ``hypothesis`` lines, ``zones``
+    (declared zones) and the keys in ``hypothesis_subjects``; ``max_cost_usd``
+    and ``max_wall_minutes`` bound the lead and all its hunts, ``max_parts`` how
+    many run at once (never more than the site's ``max_concurrent_agents`` - 1).
+    Returns ``run_id``, ``case_id`` and ``status`` (and ``looks``, each look's
+    run and model); re-read the run with ``get_run``.
 
     One start needs no Case: ``agent-run-mitre_analyst`` with no ``case_id``, no
     ``finding_id`` and no ``restricted`` queues the console's Emulate, its brief
@@ -3725,12 +3729,19 @@ async def start_run(
     host runs nothing."""
     from core.agents.tool_registry import _restricter
     from core.auth import tool_principal
+    from core.workflows.looks import LooksRefused, check_looks, start_looks
     from core.workflows.routing import EMULATE_WORKFLOW
     from core.workflows.start_case import StartRefused, start_on_case
     from core.workflows.workflows_service import WorkflowsService
 
     if tool_principal.current_claims() is not None:
         return jdump(_OUTSIDE_ONLY)
+    service = WorkflowsService()
+    definition = service.get_workflow(workflow_id)
+    try:
+        count = check_looks(looks, definition.run_kind if definition else None)
+    except LooksRefused as refused:
+        return jdump({"error": refused.detail})
     if (
         workflow_id == EMULATE_WORKFLOW
         and not case_id
@@ -3764,19 +3775,14 @@ async def start_run(
         }
 
         async def execute(params: dict) -> dict:
-            # No session to tie the run to, as a scheduled start has none.
-            return await WorkflowsService().execute_workflow(
+            return await start_looks(
                 workflow_id,
                 params,
-                triggered_by=username,
-                principal=tool_principal.mint(
-                    username,
-                    person_id=principal,
-                    origin="person",
-                    ttl=tool_principal.RUN_TTL,
-                ),
-                zone=zone,
-                model=model,
+                count,
+                model,
+                definition.run_kind if definition else None,
+                zone,
+                _person_start(service, principal, username),
             )
 
         try:
@@ -3789,9 +3795,108 @@ async def start_run(
             "run_id": result.get("run_id"),
             "case_id": result.get("case_id"),
             "status": result.get("status"),
+            **{k: result[k] for k in ("looks", "looks_error") if k in result},
         }
 
     return await _acall(start)
+
+
+def _person_start(service: Any, principal: Optional[str], username: str) -> Any:
+    """A start as the /mcp caller, for one run or one look of a hunt."""
+    from core.auth import tool_principal
+
+    async def start(workflow_id, params, model, look, zone) -> dict:
+        # No session to tie the run to, as a scheduled start has none.
+        return await service.execute_workflow(
+            workflow_id,
+            params,
+            triggered_by=username,
+            principal=tool_principal.mint(
+                username,
+                person_id=principal,
+                origin="person",
+                ttl=tool_principal.RUN_TTL,
+            ),
+            zone=zone,
+            model=model,
+            look=look,
+        )
+
+    return start
+
+
+@tool("Add a look to a hunt")
+@requires("ai_chat.use", "findings.read", "cases.read")
+async def add_look(run_id: str, model: Optional[dict[str, str]] = None) -> str:
+    """Start one more independent look of a hunt: name any run of its looks, or a
+    plain hunt run, which becomes look 1. It runs on the first look's case with
+    its hypotheses, subjects, zone and budgets, and cannot recall what any other
+    look found. ``model`` (``{provider, model, effort?}``) names its model; else
+    it takes an assigned model no earlier look used. A hunt runs at most 5 looks;
+    a sixth is refused with why. Returns ``run_id``, ``case_id``, ``look``,
+    ``of`` and ``model``."""
+    from core.auth import tool_principal
+    from core.workflows import looks as hunt_looks
+    from core.workflows.workflow_run_service import WorkflowRunService
+    from core.workflows.workflows_service import WorkflowsService
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+
+    async def start() -> dict:
+        principal, username = _person()
+        runs = WorkflowRunService()
+        try:
+            result = await hunt_looks.add_look(
+                run_id,
+                model,
+                lambda one: runs.get_run(one, readable=True),
+                runs.mark_first_look,
+                _person_start(WorkflowsService(), principal, username),
+            )
+        except hunt_looks.LooksRefused as refused:
+            return {"error": refused.detail}
+        if not result.get("success"):
+            return {"error": result.get("error", "the look was not started")}
+        return {
+            k: result.get(k)
+            for k in ("run_id", "case_id", "status", "look", "of", "looks_of", "model")
+        }
+
+    return await _acall(start)
+
+
+@tool("Read a hunt's looks", reads=True)
+@requires("ai_chat.use", *RUN_CONTENT_READ)
+async def get_looks(run_id: str) -> str:
+    """Join the independent looks of a hunt: name any run of its looks. Per look:
+    ``run_id``, ``look``, ``model``, ``started_at``, ``status``, ``disposition``,
+    ``cost_usd``, ``duration_ms``, ``proved`` (its proven or handed-off hypotheses
+    with their entity ``keys`` and ``technique``) and ``added`` (the proven
+    hypotheses naming a key or technique no earlier look's did; [] is "added
+    nothing"). Also ``ended``, ``disagree`` (a completed look cleared the case and
+    another proved something), ``unfinished`` (looks that failed or were stopped)
+    and ``settling`` (the one hunt that settles a disagreement). No vote: read
+    each look's record."""
+    from core.auth.tool_principal import current_claims
+    from core.workflows import looks as hunt_looks
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    async def read() -> dict:
+        row = await asyncio.to_thread(
+            WorkflowRunService().get_run, run_id, readable=True
+        )
+        if row is None:
+            claims = current_claims()
+            raise tool_registry.missing(
+                "run", run_id, claims.run_id if claims else None
+            )
+        first = (row.get("trigger_context") or {}).get("looks_of")
+        if not first:
+            return {"error": f"Run {run_id} is not a look of a hunt"}
+        return await asyncio.to_thread(hunt_looks.join, first)
+
+    return await _acall(read)
 
 
 def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
@@ -3964,6 +4069,119 @@ def schedule_decoy_test(decoy: str, reader: str, minutes: int = 60) -> str:
         return jdump(schedule_test(decoy, reader, minutes))
     except TestRefused as refused:
         return jdump({"error": refused.detail})
+
+
+@tool("Make a listed reader a subject")
+@requires("cases.write")
+def make_listed_reader_subject(reader: str) -> str:
+    """From the live decoy hunt on a Case: make ``reader`` (one key, such as
+    ``ip:10.0.0.7``), a reader listed on that Case and not a subject (a later
+    reader of a decoy burst, or a planted bait's reader past the cap), a
+    subject of this hunt, up to 10 subject keys. The Case's ``lead`` entries
+    with ``listed: true`` name the listed readers; its ``decoy_burst`` entry
+    counts them. ``result``: ``subject`` (added, with one ``note`` to the
+    run), ``over cap`` (the hunt already has 10 keys) or ``listed`` (its keys
+    cannot be subjects). Only the run that is the live hunt on that Case may."""
+    from core.agents.directives import RunAlreadyEnded
+    from core.auth import tool_principal
+    from core.auth.permissions import builtin_reader
+    from core.cases.case_access import run_case_id
+    from core.storage.models import Case
+    from core.storage.service import OPEN, case_for_write, in_database, write_case
+    from core.time import utcnow
+    from core.workflows.decoy_readers import add_to_live_run, live_hunt, reader_claims
+
+    claims = tool_principal.current_claims()
+    run_id = claims.run_id if claims is not None else None
+    refused = {
+        "error": "Only the live decoy hunt on the Case may make its listed reader a subject"
+    }
+    if not run_id:
+        return jdump(refused)
+
+    def listed_on(case: Any) -> list:
+        return [
+            a
+            for a in case.activities or []
+            if isinstance(a, dict)
+            and a.get("activity_type") == "lead"
+            and (a.get("details") or {}).get("kind") == "decoy"
+            and (a.get("details") or {}).get("listed")
+            and reader in ((a.get("details") or {}).get("readers") or [])
+        ]
+
+    try:
+        # The run's own Case, read as Vigil: a restricted Case is what this must see.
+        with builtin_reader(), service_session() as session:
+            case_id = run_case_id(session, run_id) or ""
+            case = session.get(Case, case_id) if case_id else None
+            entries = listed_on(case) if case is not None else []
+        if not entries:
+            return jdump(
+                {"error": f"{reader} is not a listed reader on this run's case"}
+            )
+        details = entries[-1]["details"]
+        keys = list(details.get("readers") or [])
+        finding = {"finding_id": details.get("finding_id")}
+        if details.get("finding_id"):
+            from core.storage.schemas import FindingSchema
+            from core.storage.service import DatabaseService
+
+            with builtin_reader():
+                found = DatabaseService().get_finding(details["finding_id"])
+            finding = FindingSchema.dump(found) if found else finding
+        entry = {
+            k: details[k] for k in ("kind", "by", "value", "decoy") if k in details
+        }
+        _, new = reader_claims(finding, entry, keys)
+        if not new:
+            return jdump({"result": "listed", "reader": reader, "keys": keys})
+        note = (
+            f"{', '.join(keys)}, a reader listed on {case_id} (decoy "
+            f"{details.get('decoy')}), is now a subject of this hunt, made one by "
+            "this run. Listing grouped readers by decoy and hour; that shows no "
+            "relation between them."
+        )
+        with builtin_reader(), service_session() as session:
+            in_database(session)
+            # The case first, then the run row: case_for_write takes no lock after one.
+            case = case_for_write(session, case_id, wait=True, write=OPEN)
+            if not isinstance(case, Case):
+                return jdump(refused)
+            run, _ = live_hunt(session, case_id)
+            if run is None or str(run.run_id) != str(run_id):
+                return jdump(refused)
+            try:
+                added = add_to_live_run(session, run, new, note, actor())
+            except RunAlreadyEnded:
+                return jdump(refused)
+            if not added:
+                session.rollback()
+                return jdump({"result": "over cap", "reader": reader, "keys": keys})
+            # Off the list: a subject is not also shown as listed.
+            at = utcnow().isoformat() + "Z"
+            acts = []
+            for a in case.activities or []:
+                d = a.get("details") if isinstance(a, dict) else None
+                if (
+                    isinstance(d, dict)
+                    and a.get("activity_type") == "lead"
+                    and d.get("listed")
+                    and set(d.get("readers") or []) & set(keys)
+                ):
+                    d = {k: v for k, v in d.items() if k != "listed"}
+                    a = {
+                        **a,
+                        "details": {**d, "subject_at": at, "subject_by": run_id},
+                        "description": f"{str(a.get('description')).rstrip('.')}. "
+                        f"Made a subject of the hunt at {at} by run {run_id}.",
+                    }
+                acts.append(a)
+            write_case(session, case, {"activities": acts})
+        return jdump({"result": "subject", "reader": reader, "keys": keys})
+    except Exception as e:
+        logger.exception("make_listed_reader_subject failed")
+        return jdump({"error": str(e)})
 
 
 @tool("List runs", reads=True)
@@ -4683,6 +4901,41 @@ async def start_day1_report() -> str:
             "message": "Poll get_day1_report for status.latest_id.",
         }
     )
+
+
+# The orchestrator's capacity figures come from GET /api/orchestrator/status's own
+# code (services.api.routers.orchestrator), which tools/ cannot import. The API
+# that serves /mcp hands it in at startup.
+_capacity_reader: Optional[Callable[[], Any]] = None
+
+
+def serve_capacity(reader: Callable[[], Any]) -> None:
+    global _capacity_reader
+    _capacity_reader = reader
+
+
+@tool("Agent run capacity", reads=True)
+@requires("automation.read")
+async def get_run_capacity() -> str:
+    """What the install can run now, before planning a large hunt: ``runs_held``
+    (every run a worker holds, chat aside), ``worker_queue_waiting`` (start jobs no
+    worker has taken), ``worker_capacity`` (runs and model calls the workers take at
+    once, null when unknown; ``unknown`` workers gave no figure),
+    ``max_concurrent_agents`` (the limit on runs the orchestrator starts),
+    ``model_call_wait`` (median limiter wait of recent model calls), ``cost`` (the
+    hour's spend against its limit; ``hourly_other_cost_usd`` is runs with no
+    investigation, not counted against it) and ``held_by``: model_calls, workers,
+    slots, budget or null, the one closest to the work when several hold runs
+    back. Runs past capacity wait; they are not refused."""
+    if _capacity_reader is None:
+        return jdump({"error": "capacity cannot be read from this process"})
+    reader = _capacity_reader
+
+    async def read() -> Any:
+        # The route's code runs its own event loop for the Redis reads.
+        return await asyncio.to_thread(reader)
+
+    return await _acall(read)
 
 
 # --- Setup guide (#7213) ------------------------------------------------------

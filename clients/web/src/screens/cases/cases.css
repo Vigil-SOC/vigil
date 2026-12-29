@@ -2503,6 +2503,9 @@
 .case-page .case-other-state { color: var(--tx2); font-size: 12px; text-align: right; }
 .case-page .case-other-state b { color: var(--tx1); font-weight: 650; }
 .case-page .case-other-main { display: flex; flex-direction: column; min-width: 0; }
+/* a hunt's look and its model (#7611): wraps under the name rather than being cut off with it */
+.case-page .case-other-look { color: var(--tx2); font-size: 12px; overflow-wrap: anywhere; }
+.case-page .case-other-note { margin: 0; color: var(--tx2); font-size: 12px; }
 .case-page .case-other-origin { min-width: 0; overflow-wrap: anywhere; color: var(--tx2); font-size: 12px; }
 .case-page .case-other-origin a { color: var(--tx1); }
 
@@ -2801,3 +2804,29 @@ p.reader-pick-note { padding: 0; }
   .dg-list { padding: 12px 16px 20px; }
   .dg-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
+
+/* A hunt's looks (#7612): one record per look, side by side when they disagree. */
+.case-page .case-looks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  background: var(--bg1);
+  border: 1px solid var(--ln0);
+  border-radius: 14px;
+}
+.case-page .case-looks h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.case-page .case-looks-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.case-page .case-looks-list.side { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.case-page .case-look { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; background: var(--bg2); border: 1px solid var(--ln1); border-radius: 10px; font-size: 13px; }
+.case-page .case-look-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.case-page .case-look-head a { color: var(--tx0); font-weight: 650; }
+.case-page .case-look-state { color: var(--tx1); font-size: 12px; }
+.case-page .case-look-meta { color: var(--tx2); font-size: 12px; overflow-wrap: anywhere; }
+.case-page .case-look-proved { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.case-page .case-look-proved li { display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; color: var(--tx0); }
+.case-page .case-look-keys { color: var(--tx2); font-size: 12px; }
+.case-page .case-look-keys b { color: var(--good); font-weight: 650; }
+.case-page .case-look-added { align-self: flex-start; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--ln2); color: var(--tx2); }
+.case-page .case-look-added.yes { color: var(--good); background: var(--good-bg); border-color: var(--good-ln); }
+.case-page .case-looks .case-other-note a { color: var(--tx1); }

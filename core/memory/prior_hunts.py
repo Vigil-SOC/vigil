@@ -98,6 +98,8 @@ def _concluded_statement(predicate: str) -> Any:
               AND m.investigation_id = v.investigation_id
         WHERE v.investigation_kind = 'hunt' AND ({predicate})
           AND NOT (v.investigation_id = ANY(CAST(:hidden AS text[])))
+          AND (CAST(:as_of AS timestamptz) IS NULL
+               OR v.concluded_at <= CAST(:as_of AS timestamptz))
         ORDER BY v.concluded_at DESC, v.id DESC
         LIMIT :cap
         """).bindparams(*_ARRAY_PARAMS)
@@ -174,6 +176,7 @@ def _concluded(
     keys: Sequence[str],
     techniques: Sequence[str],
     expansion: Any = None,
+    as_of: Optional[datetime] = None,
 ) -> List[Row]:
     statement = _CONCLUDED[(bool(keys), bool(techniques))]
     joins = expansion.joins if expansion else []
@@ -187,6 +190,7 @@ def _concluded(
         # matched_techniques intersects with this, so it stays what was cited.
         "techniques": expand_techniques(techniques),
         "hidden": _hidden_hunts(session),
+        "as_of": as_of,
         "cap": LIST_RUNS_MAX,
     }
     rows: List[Row] = []
@@ -296,6 +300,15 @@ def in_flight_hunts(
     return _in_flight(runs or WorkflowRunService(), keys, techniques)
 
 
+def _caller_as_of() -> Optional[datetime]:
+    """The calling run's memory freeze (a look's group start), from its claims."""
+    from core.auth.tool_principal import current_claims
+    from core.workflows.redecision_hold import memory_as_of
+
+    claims = current_claims()
+    return memory_as_of(claims.run_id) if claims is not None else None
+
+
 def list_prior_hunts(
     entity_keys: Iterable[str],
     techniques: Iterable[str] = (),
@@ -321,14 +334,17 @@ def list_prior_hunts(
     if not keys and not t_ids:
         return result
 
+    # A look of a hunt (#7611) lists only what concluded before its group began,
+    # as its recall does, so a sibling that finished first is not among them.
+    as_of = _caller_as_of()
     expansion = None
     if keys:
         from core.memory.recall import follow
 
-        expansion = follow(keys, datetime.now(timezone.utc))
+        expansion = follow(keys, as_of or datetime.now(timezone.utc))
         # What the concluded half followed: links read, or unreadable.
         result["links"] = expansion.links
     with unit_of_work(session) as db:
-        result["concluded"] = _concluded(db, keys, t_ids, expansion)
+        result["concluded"] = _concluded(db, keys, t_ids, expansion, as_of)
     result["in_flight"] = in_flight_hunts(keys, t_ids, runs)
     return result

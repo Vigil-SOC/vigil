@@ -69,6 +69,11 @@ from core.workflows.handoff_cases import (
     resolve_projection,
 )
 from core.workflows.hidden_run import hide_run_reply, resolve_typed
+from core.workflows.looks import LooksRefused, Start, add_look, check_looks
+from core.workflows.looks import join as join_looks
+from core.workflows.looks import start_looks
+from core.workflows.looks import view as looks_view
+from core.workflows.redecision_hold import LOOKS_OF
 from core.workflows.run_resume import run_kind_of
 from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
@@ -169,6 +174,16 @@ class WorkflowExecuteRequest(BaseModel):
     zone: Optional[str] = Field(default=None, max_length=200)
     # A hunt run on a model other than the site's assignment, for this run only.
     # Refused with its reason when the provider or model is not configured.
+    model: Optional[RunModelChoice] = None
+    # The hunt as this many independent looks on one Case (#7611), each blind to
+    # the others' work; more than MAX_LOOKS, or more than one on a non-hunt, is
+    # refused with why. A named model is look 1's; the rest pick their own.
+    looks: Optional[int] = Field(default=None, description="Independent looks, 1-5.")
+
+
+class AddLookRequest(BaseModel):
+    """One more look of a hunt: every field but the model is the first look's."""
+
     model: Optional[RunModelChoice] = None
 
 
@@ -613,9 +628,12 @@ async def execute_workflow(
     methodologies, then executes it via ClaudeService.run_agent_task().
     """
     # A try is started only by POST /api/agents/custom/try.
-    if workflow_id.startswith(AGENT_TRY_PREFIX) or not service.get_workflow(
-        workflow_id
-    ):
+    definition = (
+        None
+        if workflow_id.startswith(AGENT_TRY_PREFIX)
+        else service.get_workflow(workflow_id)
+    )
+    if definition is None:
         raise HTTPException(
             status_code=404,
             detail=f"Workflow not found: {workflow_id}",
@@ -626,6 +644,11 @@ async def execute_workflow(
     zone = parameters.pop("zone", None)
     # Nor is this: execute_workflow checks it and puts it on the start job.
     model = parameters.pop("model", None)
+    # Nor this: each look is its own run of these parameters.
+    try:
+        looks = check_looks(parameters.pop("looks", None), definition.run_kind)
+    except LooksRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
 
     if not TARGET_PARAMS & parameters.keys():
         raise HTTPException(
@@ -636,8 +659,42 @@ async def execute_workflow(
             ),
         )
 
+    start = _person_start(service, user, http_request)
+
     # Every run starts on a case, so a run that stops at a limit has one to answer on.
+    # Its looks, when more than one, all start on that case.
     async def execute(params: Dict[str, Any]) -> Dict[str, Any]:
+        return await start_looks(
+            workflow_id, params, looks, model, definition.run_kind, zone, start
+        )
+
+    def restricter(session: Any) -> Any:
+        from core.cases.case_readers import http_restricter
+
+        return http_restricter(session, user)
+
+    try:
+        result = await start_on_case(workflow_id, parameters, restricter, execute)
+    except StartRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+    if not result.get("success"):
+        raise _start_error(result)
+
+    return result
+
+
+def _person_start(
+    service: WorkflowsService, user: User, http_request: Request
+) -> Start:
+    """A start as the signed-in person, for one run or one look of a hunt."""
+
+    async def start(
+        workflow_id: str,
+        params: Dict[str, Any],
+        model: Optional[Dict[str, Any]],
+        look: Optional[Dict[str, Any]],
+        zone: Optional[str],
+    ) -> Dict[str, Any]:
         # The row names the person. Daemon and handoff starts call the service
         # directly and pass their own marker; this door always has a session.
         return await service.execute_workflow(
@@ -654,29 +711,69 @@ async def execute_workflow(
             ),
             zone=zone,
             model=model,
+            look=look,
         )
 
-    def restricter(session: Any) -> Any:
-        from core.cases.case_readers import http_restricter
+    return start
 
-        return http_restricter(session, user)
 
+def _start_error(result: Dict[str, Any]) -> HTTPException:
+    error = result.get("error", "Unknown error during workflow execution")
+    if result.get("no_provider"):
+        return HTTPException(status_code=503, detail=NO_PROVIDER_DETAIL)
+    if result.get("disabled"):
+        status = 409
+    elif result.get("refused"):
+        status = 422
+    else:
+        status = 500
+    return HTTPException(status_code=status, detail=error)
+
+
+@router.get("/workflows/runs/{run_id}/looks", dependencies=_RUN_READ)
+async def get_hunt_looks(
+    run_id: str, run_service: WorkflowRunService = Depends(provide_workflow_runs)
+):
+    """The join of the looks ``run_id`` is one of (#7612): per look its model,
+    status, cost, time, what it proved and what it added; whether they disagree or
+    one did not finish, and the settling hunt. Worked out on read; no vote."""
+    row = await asyncio.to_thread(run_service.get_run, run_id, True)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    first = (row.get("trigger_context") or {}).get(LOOKS_OF)
+    if not first:
+        raise HTTPException(
+            status_code=404, detail=f"Run {run_id} is not a look of a hunt"
+        )
+    return await asyncio.to_thread(join_looks, first)
+
+
+@router.post("/workflows/runs/{run_id}/looks", dependencies=[*_CHAT, *_RUN_READ])
+async def add_hunt_look(
+    run_id: str,
+    request: AddLookRequest,
+    http_request: Request,
+    service: WorkflowsService = Depends(provide_workflows),
+    run_service: WorkflowRunService = Depends(provide_workflow_runs),
+    user: User = Depends(get_current_user),
+):
+    """One more independent look of the hunt ``run_id`` is a look of, or is (#7611).
+
+    It runs on the first look's Case with its parameters, zone and budgets, blind
+    to every other look's work. ``model`` names its model; else it takes an
+    assigned model no earlier look used. A sixth look is refused with why."""
     try:
-        result = await start_on_case(workflow_id, parameters, restricter, execute)
-    except StartRefused as refused:
+        result = await add_look(
+            run_id,
+            request.model.model_dump() if request.model else None,
+            lambda one: run_service.get_run(one, readable=True),
+            run_service.mark_first_look,
+            _person_start(service, user, http_request),
+        )
+    except LooksRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.detail) from None
     if not result.get("success"):
-        error = result.get("error", "Unknown error during workflow execution")
-        if result.get("no_provider"):
-            raise HTTPException(status_code=503, detail=NO_PROVIDER_DETAIL)
-        if result.get("disabled"):
-            status = 409
-        elif result.get("refused"):
-            status = 422
-        else:
-            status = 500
-        raise HTTPException(status_code=status, detail=error)
-
+        raise _start_error(result)
     return result
 
 
@@ -885,6 +982,10 @@ async def get_workflow_run(
         for field in ("result_summary", "reason", "error"):
             row[field] = resolve_cases(row.get(field), cases)
         row["hunt"] = folded
+        # Look n of m and each look's model, for a hunt run as looks (#7611).
+        row["looks"] = await asyncio.to_thread(
+            looks_view, run_id, row.get("trigger_context")
+        )
     else:
         row["projection"] = folded
     # The site's trace viewer at this run's traces, when the site names one.

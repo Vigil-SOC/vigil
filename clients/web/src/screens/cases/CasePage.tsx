@@ -103,11 +103,12 @@ import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import { GapsCard } from './GapsCard'
+import { LooksPanel } from './LooksPanel'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
 import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, movedParts, runLabel, when } from './caseFormat'
+import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, movedParts, runLabel, caseLooks, type RunLook, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -155,6 +156,7 @@ import './cases.css'
 import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase, useMergedInto } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
+import { lookModelWords } from '../../shared/runModels'
 
 const TABS = ['Summary', 'Explanations', 'Evidence', 'Checked', 'Memory and blind spots', 'Record'] as const
 type Tab = (typeof TABS)[number]
@@ -1326,12 +1328,19 @@ function RunOrigin({ id, gone }: { id?: string | null; gone?: boolean }) {
   )
 }
 
+/** Look n of m and its model, on its own line so a narrow page wraps it rather than cutting it off. */
+function LookLine({ look }: { look?: RunLook }) {
+  if (!look) return null
+  return <span className="case-other-look">Look {look.n ?? '?'} of {look.of} on {lookModelWords(look.model)}</span>
+}
+
 /** The other runs on the case, one head line each, under the primary run's cards. */
-function OtherRuns({ runs, withheld, names }: { runs: CaseRun[]; withheld: CaseInvestigationRef[]; names: Record<string, string> }) {
+function OtherRuns({ runs, withheld, names, looks }: { runs: CaseRun[]; withheld: CaseInvestigationRef[]; names: Record<string, string>; looks: Record<string, RunLook> }) {
   if (runs.length === 0 && withheld.length === 0) return null
   return (
     <section className="case-other-runs" aria-label="Other runs on this case">
       <h3>Other runs on this case</h3>
+      {Object.values(looks).some((one) => one.shared) && <p className="case-other-note">These looks share a model.</p>}
       <ul>
         {runs.map((run) => {
           const word = run.fold?.disposition
@@ -1341,6 +1350,7 @@ function OtherRuns({ runs, withheld, names }: { runs: CaseRun[]; withheld: CaseI
               <div className="case-other-main">
                 <Link className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
                 <RunOrigin id={run.ref.origin_case_id} />
+                <LookLine look={looks[run.ref.run_id]} />
               </div>
               <span className="case-other-state">
                 {state}
@@ -2114,7 +2124,21 @@ export function CasePage({
   }, [])
 
   // Each run is named once, on its tag, the filter, the cost lines and the Record's rows.
-  const runLabels = useMemo(() => Object.fromEntries(investigations.map((item) => [item.run_id, runLabel(item, workflowNames)])), [investigations, workflowNames])
+  // A hunt run as looks (#7611) names its look and model, from each run's own trigger.
+  const triggerKey = caseRuns.map((one) => `${one.run_id}:${String(reads[one.run_id]?.trigger?.looks_of ?? '')}`).join(' ')
+  const looks = useMemo(
+    () => caseLooks(Object.fromEntries(caseRuns.map((one) => [one.run_id, reads[one.run_id]?.trigger]))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on what caseLooks reads, not every read
+    [triggerKey],
+  )
+  const runLabels = useMemo(() => Object.fromEntries(investigations.map((item) => [item.run_id, runLabel(item, workflowNames, looks[item.run_id])])), [investigations, workflowNames, looks])
+  // One looks panel per group on the case (#7612), re-read as any run on the case moves.
+  const lookGroups = useMemo(
+    () => [...new Set(caseRuns.map((one) => reads[one.run_id]?.trigger?.looks_of).filter((first): first is string => typeof first === 'string' && first !== ''))],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on what it reads, as looks above
+    [triggerKey],
+  )
+  const runStatusKey = investigations.map((item) => `${item.run_id}:${item.status ?? ''}`).join(' ')
 
   // A live run may have added evidence the answer just cited; re-read without blanking the page.
   const refreshFold = useCallback(() => {
@@ -2688,7 +2712,7 @@ export function CasePage({
       .map((one) => ({
         disposition: one.ref.disposition ?? (one.ref.live ? null : one.fold?.disposition ?? null),
         fold: one.fold,
-        label: runLabel(one.ref, workflowNames),
+        label: runLabels[one.ref.run_id] ?? runLabel(one.ref, workflowNames),
         phase: one.phase,
       })),
   )
@@ -3042,7 +3066,8 @@ export function CasePage({
                     </div>
                   </section>
                 )}
-                <OtherRuns runs={runs.filter((one) => one.ref !== latest)} withheld={investigations.filter((item) => item.withheld)} names={workflowNames} />
+                {lookGroups.map((one) => <LooksPanel key={one} runId={one} refreshKey={runStatusKey} />)}
+                <OtherRuns runs={runs.filter((one) => one.ref !== latest)} withheld={investigations.filter((item) => item.withheld)} names={workflowNames} looks={looks} />
                 {runId !== null && (
                   <section className="case-card" aria-label="Findings so far">
                     <h3>Findings so far</h3>
