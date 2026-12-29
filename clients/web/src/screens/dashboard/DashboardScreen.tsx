@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isCancel } from 'axios'
 import ipaddr from 'ipaddr.js'
+import { useSearchParams } from 'react-router-dom'
+import './timeline.css'
 import { Icon } from '../../shared/icons'
 import { Pie, Hbars } from '../../shared/charts'
 import { useFindings, useDashboardKpis } from './useFindings'
@@ -33,7 +35,7 @@ import {
 type DashTab = 'findings' | 'attack' | 'timeline'
 
 export default function DashboardScreen({ openChat, goSettings }: ConsoleScreenProps) {
-  const [tab, setTab] = useState<DashTab>('findings')
+  const [params, setParams] = useSearchParams()
   const { can } = useAuth()
   // a view whose read the server refuses this person is not offered (#6994)
   const tabs = ([
@@ -41,6 +43,13 @@ export default function DashboardScreen({ openChat, goSettings }: ConsoleScreenP
     ['attack', 'ATT&CK', can('get /api/attack/techniques/rollup')],
     ['timeline', 'Timeline', can('get /api/timeline/range')],
   ] as [DashTab, string, boolean][]).filter(([, , ok]) => ok)
+  const tab = tabs.find(([key]) => key === params.get('tab'))?.[0] ?? 'findings'
+  const setTab = (key: DashTab) => {
+    const next = new URLSearchParams(params)
+    if (key === 'findings') next.delete('tab')
+    else next.set('tab', key)
+    setParams(next)
+  }
   return (
     <>
       <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line tabbar">
@@ -752,66 +761,58 @@ interface TLLayout {
   bars: TLBar[]
   ticks: { px: number; lab: string }[]
   grids: { px: number; h: number }[]
-  months: { px: number; lab: string }[]
+  dates: string
 }
 
 function computeLayout(events: TimelineEvent[], zoom: number, containerW: number): TLLayout {
   if (events.length === 0) {
-    return { min: 0, max: 1, pxPerDay: 1, innerW: containerW || 800, plotH: 200, bars: [], ticks: [], grids: [], months: [] }
+    return { min: 0, max: 1, pxPerDay: 1, innerW: containerW || 800, plotH: 200, bars: [], ticks: [], grids: [], dates: '' }
   }
   const times = events.map((e) => e.t)
-  const min = Math.min(...times) - DAY * 0.6
-  const max = Math.max(...times) + DAY * 0.6
-  const spanDays = (max - min) / DAY
-  const cw = containerW || 800
-  const pxPerDay = ((cw - 32) / spanDays) * zoom
+  const first = Math.min(...times)
+  const last = Math.max(...times)
+  const min = first - Math.max(1000, (last - first) * 0.025)
+  const max = last + (first - min)
+  const cw = Math.max(240, containerW)
+  const w = Math.min(198, cw * 0.57)
+  const innerW = cw * zoom
+  // Leave room for the last label at Fit, even for a very short burst.
+  const pxPerDay = (innerW - w - 32) * DAY / (max - min)
   const x = (t: number) => ((t - min) / DAY) * pxPerDay + 16
-  const innerW = spanDays * pxPerDay + 32
 
   const laneEnds: number[] = []
-  const rowH = 22
-  const gap = 8
-  const topPad = 54
-  const botPad = 28
-  const bars: TLBar[] = events.map((e) => {
-    const label = `${e.sev.toUpperCase()} · ${e.id}`
-    const w = Math.max(150, label.length * 6.5 + 26)
+  const bars = events.map((e) => {
     const left = x(e.t)
     let lane = 0
-    while (laneEnds[lane] !== undefined && laneEnds[lane] > left - 8) lane++
+    while (laneEnds[lane] !== undefined && laneEnds[lane] > left - 6) lane++
     laneEnds[lane] = left + w
-    return { e, left, w, lane: lane, label, top: 54 + lane * (rowH + gap) }
+    const d = new Date(e.t)
+    const time = d.toTimeString().slice(0, 8)
+    const date = `${d.getMonth() + 1}/${d.getDate()}`
+    const label = max - min >= DAY
+      ? `${date} ${time.slice(0, 5)} · ${e.sev}`
+      : `${time} · ${e.sev} · ${e.tech || e.id.slice(-6)}`
+    return { e, left, w, label, top: 56 + lane * 30 }
   })
-  const laneCount = Math.max(laneEnds.length, 1)
-  const plotH = topPad + laneCount * (rowH + gap) + botPad
-
-  const stepDays = Math.max(1, Math.ceil(64 / pxPerDay))
-  const ticks: { px: number; lab: string }[] = []
-  const grids: { px: number; h: number }[] = []
-  const d0 = new Date(min)
-  d0.setHours(0, 0, 0, 0)
-  let t0 = d0.getTime()
-  if (t0 < min) t0 += DAY
-  const gridH = plotH - 52 - botPad + 14
-  for (let t = t0; t <= max; t += DAY * stepDays) {
-    const px = x(t)
+  const plotH = 88 + laneEnds.length * 30
+  const ticks: TLLayout['ticks'] = []
+  const grids: TLLayout['grids'] = []
+  const minStep = 96 * DAY / pxPerDay
+  const step = [1000, 5000, 15000, 30000, 60000, 300000, 900000, 1800000, 3600000, 10800000, 21600000, 43200000]
+    .find((ms) => ms >= minStep) ?? Math.ceil(minStep / DAY) * DAY
+  const day = (d: Date) => `${TL_MONTHS[d.getMonth()]} ${d.getDate()}`
+  const sameDay = new Date(min).toDateString() === new Date(max).toDateString()
+  for (let t = Math.ceil(min / step) * step; t <= max; t += step) {
     const d = new Date(t)
-    const lab = `${d.getMonth() + 1}/${d.getDate()}`
+    const px = x(t)
+    const clock = d.toTimeString().slice(0, step < 60000 ? 8 : 5)
+    const lab = step >= DAY ? day(d) : sameDay ? clock : `${day(d)} ${clock}`
     ticks.push({ px, lab })
-    grids.push({ px, h: gridH })
+    grids.push({ px, h: plotH - 66 })
   }
-  const months: { px: number; lab: string }[] = []
-  const mi = new Date(min)
-  mi.setDate(1)
-  mi.setHours(0, 0, 0, 0)
-  for (let mt = mi.getTime(); mt <= max; ) {
-    const d = new Date(mt)
-    const px = Math.max(x(mt), 14)
-    months.push({ px, lab: `${TL_MONTHS[d.getMonth()]} ${d.getFullYear()}` })
-    d.setMonth(d.getMonth() + 1)
-    mt = d.getTime()
-  }
-  return { min, max, pxPerDay, innerW, plotH, bars, ticks, grids, months }
+  const caption = (t: number) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+  const dates = caption(first) === caption(last) ? caption(first) : `${caption(first)} – ${caption(last)}`
+  return { min, max, pxPerDay, innerW, plotH, bars, ticks, grids, dates }
 }
 
 type DateRange = { days: 1 | 7; asOf: number } | { from: string; to: string }
@@ -882,7 +883,7 @@ function DateControls({ scope, range, changeRange }: {
 
 function TimelineTab() {
   const { notify } = useToast()
-  const [filter, setFilter] = useState<'all' | 'finding'>('all')
+  const [filter, setFilter] = useState<'all' | TimelineEvent['sev']>('all')
   const [range, setRange] = useState<DateRange>(EMPTY_RANGE)
   const [speed, setSpeed] = useState(1)
   const [zoom, setZoom] = useState(1)
@@ -903,7 +904,7 @@ function TimelineTab() {
 
   const { dateStart, dateEnd, validDateRange, hasDateFilter } = dateBounds(range)
   const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, refused: tlRefused, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
-  const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.kind === 'finding'), [tlEvents, filter])
+  const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.sev === filter), [tlEvents, filter])
   const eventCountLabel = `${events.length} event${events.length === 1 ? '' : 's'}`
   const layout = useMemo(() => computeLayout(events, zoom, containerW), [events, zoom, containerW])
   const layoutRef = useRef(layout)
@@ -961,7 +962,7 @@ function TimelineTab() {
     const lo = layoutRef.current
     const dt = (ts - lastRef.current) / 1000
     lastRef.current = ts
-    playTRef.current += 4 * speedRef.current * DAY * dt
+    playTRef.current += (lo.max - lo.min) * speedRef.current * dt / 12
     if (playTRef.current >= lo.max) {
       playTRef.current = lo.max
       positionPlayhead()
@@ -1003,15 +1004,15 @@ function TimelineTab() {
     positionPlayhead()
   }
 
-  const changeFilter = (f: 'all' | 'finding') => {
+  const changeFilter = (f: typeof filter) => {
     pause()
     engagedRef.current = false
+    positionPlayhead()
     setFilter(f)
+    setZoom(1)
+    scrollRef.current?.scrollTo(0, 0)
   }
-  const resetTimelineState = () => {
-    pause()
-    engagedRef.current = false
-  }
+  const resetTimelineState = () => changeFilter('all')
   const changeRange = (next: DateRange) => {
     resetTimelineState()
     setRange(next)
@@ -1022,13 +1023,14 @@ function TimelineTab() {
     pause()
     engagedRef.current = false
     playTRef.current = layoutRef.current.min
+    if (scrollRef.current) scrollRef.current.scrollTo(0, 0)
     setZoom(1)
     positionPlayhead()
   }
   const exportCsv = async () => {
     if (!validDateRange) return
     try {
-      // the same range and limit as the tab, so the file holds the events it shows
+      // The server exports the date range before the local severity filter.
       const { data } = await timelineApi.exportCsv({ start: dateStart, end: dateEnd, limit: EVENT_LIMIT })
       saveText('timeline-events.csv', data.content, 'text/csv')
       notify('ok', `Exported ${data.rows.toLocaleString()} event${data.rows === 1 ? '' : 's'} as CSV${data.truncated ? ` (the latest ${data.rows.toLocaleString()}; narrow the date range for earlier ones)` : ''}.`)
@@ -1040,17 +1042,13 @@ function TimelineTab() {
   return (
     <>
       <div className="tl-controls">
-        <div className="tl-toggle">
-          <button className={filter === 'all' ? 'active' : ''} onClick={() => changeFilter('all')}>All</button>
-          <button className={filter === 'finding' ? 'active' : ''} onClick={() => changeFilter('finding')}>finding</button>
-        </div>
         <span className="tl-count">{tlPhase === 'loading' ? 'Loading…' : tlPhase === 'error' ? (tlRefused ? 'Not shown' : 'Couldn’t load') : eventCountLabel}</span>
         <DateControls scope="Timeline" range={range} changeRange={changeRange} />
         <div className="grow" />
-        <button className="tl-iconbtn" title="Zoom in" onClick={() => setZoomF(1.5)}><Icon name="zoomIn" /></button>
-        <button className="tl-iconbtn" title="Zoom out" onClick={() => setZoomF(1 / 1.5)}><Icon name="zoomOut" /></button>
-        <button className="tl-iconbtn" title="Fit all events" onClick={fit}><Icon name="fit" /></button>
-        <button className={`tl-iconbtn play${playing ? ' on' : ''}`} title="Play / pause" onClick={togglePlay}>
+        <button className="tl-iconbtn" title="Zoom in" disabled={!events.length || zoom >= 12} onClick={() => setZoomF(1.5)}><Icon name="zoomIn" /></button>
+        <button className="tl-iconbtn" title="Zoom out" disabled={zoom <= 1} onClick={() => setZoomF(1 / 1.5)}><Icon name="zoomOut" /></button>
+        <button className="tl-iconbtn" title="Fit all events" disabled={!events.length} onClick={fit}><Icon name="fit" /></button>
+        <button className={`tl-iconbtn play${playing ? ' on' : ''}`} title={playing ? 'Pause timeline' : 'Play timeline'} disabled={!events.length} onClick={togglePlay}>
           <Icon name={playing ? 'pause' : 'play'} />
         </button>
         <div className="tl-seg">
@@ -1058,17 +1056,27 @@ function TimelineTab() {
             <button key={s} className={speed === s ? 'active' : ''} onClick={() => { setSpeed(s); speedRef.current = s }}>{s}×</button>
           ))}
         </div>
-        <button className="tl-iconbtn" title="Export visible events (CSV)" onClick={() => void exportCsv()}><Icon name="download" /></button>
+        <button className="tl-iconbtn" title="Export date range, all severities (CSV)" disabled={!validDateRange} onClick={() => void exportCsv()}><Icon name="download" /></button>
       </div>
       {hasMore && (
         <div className="exclusions-banner" role="status">
-          Timeline shows the latest {tlEvents.length} events. The CSV holds the same events. Narrow the date range to see earlier activity.
+          Showing the latest {tlEvents.length} events before severity filtering. CSV includes all severities. Narrow the date range to see earlier activity.
         </div>
       )}
-      <div className="tl-hint">
-        {'days' in range && <>Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh · </>}
-        Drag anywhere to scrub · click a bar to investigate · scroll to pan
-      </div>
+      {tlPhase === 'ready' && tlEvents.length > 0 && (
+        <div className="tl-summary" role="group" aria-label="Filter displayed events by severity">
+          <button type="button" aria-pressed={filter === 'all'} onClick={() => changeFilter('all')}>All {tlEvents.length}</button>
+          {(Object.keys(SEV_COLOR) as TimelineEvent['sev'][]).map((sev) => {
+            const count = tlEvents.filter((e) => e.sev === sev).length
+            return count > 0 && (
+              <button key={sev} type="button" aria-pressed={filter === sev} onClick={() => changeFilter(filter === sev ? 'all' : sev)}>
+                <i style={{ background: SEV_COLOR[sev] }} />{sev} {count}
+              </button>
+            )
+          })}
+          <span>{filter !== 'all' && 'CSV includes all severities · '}{'days' in range && `Through ${new Date(range.asOf).toLocaleString()} · `}Drag to scrub · Select a finding to investigate</span>
+        </div>
+      )}
       {tlPhase === 'error' && tlRefused && <EmptyState icon="lock" title="Timeline not shown" body="Your role can’t read findings." />}
       {tlPhase === 'error' && !tlRefused && (
         <EmptyState error icon="alert" title="Couldn’t load the timeline" body={tlError} primary={{ label: 'Retry', onClick: () => { resetTimelineState(); reloadTimeline() }, icon: 'refresh' }} />
@@ -1076,12 +1084,12 @@ function TimelineTab() {
       {tlPhase === 'ready' && events.length === 0 && (
         <EmptyState
           icon="clock"
-          title={!validDateRange ? 'Invalid date range' : hasDateFilter ? 'No events match this date range' : filter === 'finding' ? 'No finding events in this window' : 'No timeline events yet'}
-          body={!validDateRange ? 'Choose a start date on or before the end date.' : hasDateFilter ? 'Try a wider date range or clear the filter.' : filter === 'finding' ? 'Switch to All events or load findings with timestamps.' : 'Create cases or ingest findings to build an investigation timeline.'}
-          primary={!validDateRange || hasDateFilter ? { label: 'Clear date range', onClick: clearDateRange, icon: 'filter' } : filter === 'finding' ? { label: 'Show all events', onClick: () => changeFilter('all'), icon: 'filter' } : undefined}
+          title={!validDateRange ? 'Invalid date range' : hasDateFilter ? 'No events match this date range' : 'No timeline events yet'}
+          body={!validDateRange ? 'Choose a start date on or before the end date.' : hasDateFilter ? 'Try a wider date range or clear the filter.' : 'Ingest findings to build an investigation timeline.'}
+          primary={hasDateFilter ? { label: 'Clear date range', onClick: clearDateRange, icon: 'filter' } : undefined}
         />
       )}
-      <div className="tl-scroll" ref={scrollRef}>
+      <div className="tl-scroll" hidden={!events.length} ref={scrollRef}>
         <div
           className="tl-inner"
           ref={innerRef}
@@ -1094,34 +1102,34 @@ function TimelineTab() {
             try { innerRef.current?.setPointerCapture(e.pointerId) } catch { /* noop */ }
           }}
           onPointerMove={(e) => { if (downRef.current) setFromX(e.clientX) }}
+          onLostPointerCapture={() => { downRef.current = false }}
           onPointerUp={() => { downRef.current = false }}
         >
           {layout.grids.map((g, i) => (
             <div key={`g${i}`} className="tl-grid" style={{ left: g.px, height: g.h }} />
           ))}
           <div className="tl-axis-line" />
-          {layout.months.map((m, i) => (
-            <div key={`m${i}`} className="tl-month" style={{ left: m.px }}>{m.lab}</div>
-          ))}
+          <div className="tl-month" style={{ left: 16 }}>{layout.dates} · Local time</div>
           {layout.ticks.map((t, i) => (
             <Fragment key={`t${i}`}>
               <div className="tl-tlabel" style={{ left: t.px }}>{t.lab}</div>
               <div className="tl-tlabel bottom" style={{ left: t.px }}>{t.lab}</div>
             </Fragment>
           ))}
-          {layout.bars.map((b, i) => (
-            <div
-              key={i}
-              className="tl-bar"
-              data-t={b.e.t}
-              style={{ left: b.left, top: b.top, width: b.w }}
-              title={`${b.e.id} · ${b.e.kind}`}
-              onClick={(ev) => { ev.stopPropagation(); if (b.e.kind === 'finding') setDetailId(b.e.id) }}
-            >
-              <i style={{ background: SEV_COLOR[b.e.sev] }} />
-              <span>{b.label}</span>
-            </div>
-          ))}
+          {layout.bars.map(({ e, left, top, w, label }) => {
+            const description = [e.sev, e.kind, e.id, e.tech, new Date(e.t).toLocaleString()].filter(Boolean).join(' · ')
+            return (
+              <button
+                type="button" key={e.id} className="tl-bar" data-t={e.t}
+                disabled={e.kind !== 'finding'} style={{ left, top, width: w }}
+                title={description} aria-label={description}
+                onClick={() => { pause(); setDetailId(e.id) }}
+              >
+                <i style={{ background: SEV_COLOR[e.sev] }} />
+                <span>{label}</span>
+              </button>
+            )
+          })}
           <div className="tl-playhead" ref={playheadRef} style={{ display: 'none' }} />
         </div>
       </div>

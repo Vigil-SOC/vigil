@@ -1,0 +1,17 @@
+.tl-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 22px; border-bottom: 1px solid var(--line-soft); }
+.tl-summary button { display: inline-flex; align-items: center; gap: 6px; background: var(--bg-2); color: var(--tx-2); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; font-size: 12px; text-transform: capitalize; cursor: pointer; font-variant-numeric: tabular-nums; }
+.tl-summary button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.tl-summary i { width: 8px; height: 8px; border-radius: 50%; }
+.tl-summary > span { color: var(--tx-3); font-size: 12px; margin-left: auto; }
+.tl-inner button.tl-bar { padding: 0; height: 25px; text-align: left; }
+.tl-inner .tl-bar:focus-visible, .tl-summary button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tl-inner .tl-bar:focus-visible { opacity: 1; }
+.tl-inner .tl-tlabel { transform: none; }
+.tl-scroll[hidden] { display: none; }
+.tl-controls .tl-iconbtn:disabled { opacity: .45; cursor: default; }
+@container main (max-width: 699px) {
+  .tl-summary > span { margin-left: 0; flex-basis: 100%; }
+  .tl-controls .tl-date-filter { flex-wrap: wrap; }
+  .tl-controls .grow { display: none; }
+  .tl-controls { gap: 6px; padding-inline: 14px; }
+}
