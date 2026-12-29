@@ -508,10 +508,20 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
 
 const STEP_PLACES: [DecoyPlace, string][] = [['off_path', 'Off path'], ['path', 'On a path'], ['jewel', 'At a crown jewel']]
 const STEP_READERS: [DecoyReader, string][] = [['agent', 'Agent'], ['account', 'Account'], ['host', 'Host']]
-const STEP_WORDS: Record<DecoyStep, string> = { watch: 'Watch', slow: 'Slow (24 hours)', stop: 'Stop' }
-// The server refuses the same cells on save, with this reason.
+const STEP_WORDS: Record<DecoyStep, string> = { watch: 'Watch', slow: 'Slow (24 hours)', mark: 'Mark (24 hours)', stop: 'Stop' }
+// The server refuses the same cells on save, with these reasons.
 const SLOW_ONLY_AGENT = 'Slow is for an agent only: no act slows an account or a host.'
-const slowRefused = (m: DecoySteps) => STEP_PLACES.flatMap(([p, w]) => STEP_READERS.filter(([r]) => r !== 'agent' && m[p][r] === 'slow').map(([, rw]) => `${w}, ${rw.toLowerCase()}`))
+const MARK_ONLY_HOST = 'Mark is for a host only: mark_ip takes an address.'
+const cellRefusal = (r: DecoyReader, st: DecoyStep) => (st === 'slow' && r !== 'agent' ? SLOW_ONLY_AGENT : st === 'mark' && r !== 'host' ? MARK_ONLY_HOST : null)
+// Each refusal with the cells it names, e.g. [[SLOW_ONLY_AGENT, ['On a path, host']]].
+const slowRefused = (m: DecoySteps): [string, string[]][] => {
+  const by = new Map<string, string[]>()
+  for (const [p, w] of STEP_PLACES) for (const [r, rw] of STEP_READERS) {
+    const why = cellRefusal(r, m[p][r])
+    if (why) by.set(why, [...(by.get(why) ?? []), `${w}, ${rw.toLowerCase()}`])
+  }
+  return [...by]
+}
 
 /** The decoy step map (#6421): the step proposed on a decoy read's reader, by where the read
  *  landed and what read it. A repeat read on the same case steps up; read-only without automation.write. */
@@ -539,9 +549,9 @@ function DecoyStepMap({ steps, onChange }: { steps: DecoySteps; onChange?: (m: D
           ))}
         </div>
       ))}
-      {refused.length > 0 && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{SLOW_ONLY_AGENT} Change {refused.join('; ')}.</p>}
+      {refused.map(([why, cells]) => <p key={why} role="alert" className="m-0 text-[12px] text-[var(--poor)]">{why} Change {cells.join('; ')}.</p>)}
       <span className="text-[11px] leading-[1.5] text-tx-3">
-        Stop blocks the agent, disables the account or isolates the host. A later read on the same case proposes the next step up. A noisy reader, or one a person reversed in the last 7 days, stays at watch, and the case says why.
+        Mark puts the host's address on the site's quiet-handling tag for 24 hours. Stop blocks the agent, disables the account or isolates the host. A later read on the same case proposes the next step up. A noisy reader, or one a person reversed in the last 7 days, stays at watch, and the case says why.
       </span>
     </div>
   )

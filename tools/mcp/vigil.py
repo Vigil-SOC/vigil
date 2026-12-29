@@ -3859,9 +3859,10 @@ def insider_leads() -> str:
 def set_decoy_steps(steps: dict[str, dict[str, str]]) -> str:
     """Change the decoy lead list's step map: ``{place: {reader: step}}`` with
     place ``off_path``, ``path`` or ``jewel``, reader ``agent``, ``account`` or
-    ``host`` and step ``watch``, ``slow`` or ``stop``. A cell left out keeps
-    its saved step. ``slow`` is for an agent only, and is refused for an
-    account or host. The decoy step rule reads it on the next decoy read; the
+    ``host`` and step ``watch``, ``slow``, ``mark`` or ``stop``. A cell left
+    out keeps its saved step. ``slow`` is for an agent only, and is refused for
+    an account or host; ``mark`` (``mark_ip`` on the address, 24 hours) is for
+    a host only, and is refused for an agent or account. The decoy step rule reads it on the next decoy read; the
     rest of the list is left as saved. Not from inside a Vigil run."""
     from core.agents.tool_registry import _restricter
     from core.auth import tool_principal

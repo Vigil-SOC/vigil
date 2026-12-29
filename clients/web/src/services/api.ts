@@ -3072,7 +3072,7 @@ interface HuntDocument {
 export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy' | 'credential'>>
 export type DecoyPlace = 'off_path' | 'path' | 'jewel'
 export type DecoyReader = 'agent' | 'account' | 'host'
-export type DecoyStep = 'watch' | 'slow' | 'stop'
+export type DecoyStep = 'watch' | 'slow' | 'mark' | 'stop'
 /** The step a decoy read's reader gets proposed, by where the read landed and what read it (#6421). */
 export type DecoySteps = Record<DecoyPlace, Record<DecoyReader, DecoyStep>>
 /** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872);
