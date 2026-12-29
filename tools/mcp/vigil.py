@@ -3846,7 +3846,12 @@ def insider_leads() -> str:
     is off. A person sets the rest in the console. ``lead_yield`` is, per
     kind and entry, how many leads it produced, how their hunts ended and which
     matching findings started nothing, read as the caller: an entry they may not
-    see all of is ``not_shown_to_you``."""
+    see all of is ``not_shown_to_you``. Each decoy row also has ``readers`` and
+    ``times``: per reader, its first read, steps, last activity (the newest
+    finding naming it while its Case is open), ``active`` and ``cut_short``, and
+    the medians in seconds; a planted bait's row has ``bait``, its links, their
+    reasons, a person's removals and how the linked Cases ended. These are
+    times Vigil observed in findings, not time the reader spent."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return jdump(
