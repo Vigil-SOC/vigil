@@ -246,23 +246,62 @@ function Alerts({ caseId, items }: { caseId: string; items: CaseLinkedFinding[] 
   )
 }
 
-type Related = { id: number; caseId: string; title: string; status: string; notes: string }
+type Related = {
+  id: number
+  caseId: string
+  title: string
+  status: string
+  type: string
+  notes: string
+  removed: { by: string; at: string; reason: string } | null
+}
 
 /** Other Cases linked to this one, of any link type; hidden while loading or when there are none, and a failed read says so.
- *  Links to restricted cases the reader can't see are a count only: never which ones. */
+ *  Links to restricted cases the reader can't see are a count only: never which ones. A person removes a link with a
+ *  reason; a removed link stays listed, after the others, with who removed it and why (#7594). */
 function RelatedCases({ caseId }: { caseId: string }) {
-  const { data, phase } = useResource<{ rows: Related[]; hidden: number }>(caseId, () =>
+  const { can, refreshUser } = useAuth()
+  const canRemove = can('post /api/cases/{case_id}/relationships/{relationship_id}/remove')
+  const [removing, setRemoving] = useState<number | null>(null)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const { data, phase, reload } = useResource<{ rows: Related[]; hidden: number }>(caseId, () =>
     casesApi.getRelationships(caseId).then((res) => ({
       hidden: res.data.hidden ?? 0,
-      rows: (res.data.relationships || []).map((row) => ({
-        id: row.relationship_id ?? 0,
-        caseId: row.related_case_id ?? '',
-        title: row.related_title || '',
-        status: row.related_status || '',
-        notes: row.notes || '',
-      })),
+      rows: (res.data.relationships || [])
+        .map((row) => ({
+          id: row.relationship_id ?? 0,
+          caseId: row.related_case_id ?? '',
+          title: row.related_title || '',
+          status: row.related_status || '',
+          type: row.relationship_type || '',
+          notes: row.notes || '',
+          removed: row.removed_at ? { by: row.removed_by || '—', at: row.removed_at, reason: row.removed_reason || '' } : null,
+        }))
+        .sort((a, b) => Number(!!a.removed) - Number(!!b.removed)),
     })),
   )
+  const open = (id: number | null) => {
+    setRemoving(id)
+    setReason('')
+    setError(null)
+  }
+  const remove = async (e: FormEvent) => {
+    e.preventDefault()
+    if (removing === null || !reason.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await casesApi.removeRelationship(caseId, removing, reason.trim())
+      open(null)
+      reload()
+    } catch (err) {
+      setError(refusedText(err, 'Couldn’t remove the link', refreshUser, reload))
+    } finally {
+      setBusy(false)
+    }
+  }
   if (phase === 'error') return <Block title="Related cases"><p className="muted">Couldn’t load related cases.</p></Block>
   if (phase !== 'ready' || !data || (!data.rows.length && !data.hidden)) return null
   return (
@@ -270,13 +309,39 @@ function RelatedCases({ caseId }: { caseId: string }) {
       {data.rows.length > 0 && (
         <ul className="case-linked case-related">
           {data.rows.map((row) => (
-            <li key={row.id}>
+            <li key={row.id} className={row.removed ? 'case-related-removed' : undefined}>
               <span className="case-related-head">
                 {row.title && <span className="side-clamp" title={row.title}>{row.title}</span>}
                 {row.status && <StatePill state={row.status} />}
               </span>
               <Link className="mono case-related-id" to={`/cases?case=${encodeURIComponent(row.caseId)}`}>{row.caseId}</Link>
               {row.notes && <span className="side-meta side-clamp" title={row.notes}>{row.notes}</span>}
+              {row.removed && (
+                <span className="side-meta side-clamp" title={row.removed.reason}>
+                  {`Link removed by ${row.removed.by}, ${utcDay(row.removed.at) ?? '—'}: ${row.removed.reason}`}
+                </span>
+              )}
+              {!row.removed && canRemove && row.type !== 'merged_into' && removing !== row.id && (
+                <button type="button" className="side-more" disabled={busy} onClick={() => open(row.id)}>Remove link</button>
+              )}
+              {removing === row.id && (
+                <form className="side-note-form" onSubmit={remove}>
+                  <textarea
+                    className={`${inputCls} resize-none`}
+                    rows={2}
+                    aria-label="Why remove this link"
+                    placeholder="Why these cases are not related; the next hunt reads it"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    autoFocus
+                  />
+                  <div className="side-note-actions">
+                    <button type="submit" className="btn primary" disabled={busy || !reason.trim()}>{busy ? 'Removing…' : 'Remove'}</button>
+                    <button type="button" className="btn" onClick={() => open(null)} disabled={busy}>Cancel</button>
+                  </div>
+                  {error && <p role="alert" className="text-crit">{error}</p>}
+                </form>
+              )}
             </li>
           ))}
         </ul>

@@ -1654,7 +1654,10 @@ def link_related_cases(
     notes: Optional[str] = None,
 ) -> str:
     """
-    Link two related cases together.
+    Link two related cases together, with your evidence in ``notes``.
+    ``related`` and ``duplicate`` links show on both cases; parent, child,
+    blocks and blocked_by on ``case_id`` only. A link a person removed is
+    refused: read its reason on the case before arguing for it again.
 
     Args:
         case_id: Primary case ID
@@ -1673,33 +1676,44 @@ def link_related_cases(
     try:
         from core.cases import case_records_service
 
+        two_way = relationship_type in case_records_service.TWO_WAY
         with service_session() as session:
-            relationship = case_records_service.add_relationship(
-                session,
-                case_id,
-                related_case_id=related_case_id,
-                relationship_type=relationship_type,
-                created_by=actor(),
-                notes=notes,
-            )
+            if two_way:
+                relationship = case_records_service.link_both_ways(
+                    session,
+                    case_id,
+                    related_case_id,
+                    relationship_type=relationship_type,
+                    created_by=actor(),
+                    notes=notes,
+                )
+            else:
+                relationship = case_records_service.add_relationship(
+                    session,
+                    case_id,
+                    related_case_id=related_case_id,
+                    relationship_type=relationship_type,
+                    created_by=actor(),
+                    notes=notes,
+                )
             payload = CaseRelationshipSchema.dump(relationship)
 
         # After the link has committed, so a failure to note it cannot undo it.
-        add_case_activity(
-            case_id,
-            "case_linked",
-            f"Linked to {related_case_id} ({relationship_type})",
-            {
-                "related_case_id": related_case_id,
-                "relationship_type": relationship_type,
-            },
-        )
+        sides = [(case_id, related_case_id)]
+        for one, other in sides + ([sides[0][::-1]] if two_way else []):
+            add_case_activity(
+                one,
+                "case_linked",
+                f"Linked to {other} ({relationship_type})",
+                {"related_case_id": other, "relationship_type": relationship_type},
+            )
 
         return jdump(
             {
                 "success": True,
                 "relationship_id": payload.get("relationship_id"),
-                "message": f"Linked {case_id} to {related_case_id} as {relationship_type}",
+                "message": f"Linked {case_id} to {related_case_id} as {relationship_type}"
+                + (" (both ways)" if two_way else ""),
                 "relationship": payload,
             }
         )
@@ -3874,6 +3888,22 @@ def decoy_coverage() -> str:
     from core.decoys import coverage
 
     return jdump(coverage())
+
+
+@tool("Recent decoy reads", reads=True)
+@requires("automation.read")
+def recent_decoy_reads() -> str:
+    """The reads of declared decoys in the last 7 days, oldest first: each
+    read's reader keys, decoy, time and Case. No rule links Cases by time or
+    order: when reads share decoys in the same order, or fall close in time,
+    you judge it, and ``link_related_cases`` with that evidence. Only a decoy
+    lead list reader, or a run on a restricted decoy Case, may read it."""
+    from core.decoys import TestRefused, recent_reads
+
+    try:
+        return jdump(recent_reads())
+    except TestRefused as refused:
+        return jdump({"error": refused.detail})
 
 
 @tool("Schedule a decoy test")

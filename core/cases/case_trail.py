@@ -62,6 +62,8 @@ IOC_EXPORT = "case.ioc.export"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"
 LINK = "case.link"
+# A person removed a link, with a reason that stays (#7594).
+LINK_REMOVE = "case.link.remove"
 MERGE = case_merges.MERGE_ACTION
 SLA_ASSIGN = "case.sla.assign"
 SLA_PAUSE = "case.sla.pause"

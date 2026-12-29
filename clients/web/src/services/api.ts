@@ -649,6 +649,13 @@ export const casesApi = {
   getRelationships: (id: string) =>
     api.get<Schema<'CaseRelationshipsResponse'>>(`/cases/${id}/relationships`),
 
+  /** A person removes a link (both ways when two-way) with a reason that stays on it. */
+  removeRelationship: (id: string, relationshipId: number, reason: string) =>
+    api.post<Schema<'CaseRelationshipSchema'>[]>(
+      `/cases/${encodeURIComponent(id)}/relationships/${relationshipId}/remove`,
+      { reason },
+    ),
+
   // The merged record. There is no audit-log route; this read replaced it.
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),

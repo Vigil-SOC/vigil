@@ -927,6 +927,7 @@ def _link_handoff_case(
                 notes=notes or f"Handed off by run {run_id} after this case was closed",
                 wait=True,
                 write=OPEN,
+                keep_removed=True,  # a person's removal holds against intake
             )
         return True
     except Exception:  # noqa: BLE001 - the next arrival links it again

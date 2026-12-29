@@ -651,6 +651,13 @@ def _link(p: Mapping[str, Any]) -> str:
     return f"Linked the case to {related}" + (f" ({kind})" if kind else "")
 
 
+def _link_remove(p: Mapping[str, Any]) -> str:
+    related, kind = p.get("related_case_id"), _word(p.get("relationship_type"))
+    if not related:
+        return "Removed a link to another case"
+    return f"Removed the link to {related}" + (f" ({kind})" if kind else "")
+
+
 def _merge(p: Mapping[str, Any]) -> str:
     moved = p.get("findings_moved")
     count = f", moving {moved} finding{'' if moved == 1 else 's'}"
@@ -1229,6 +1236,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.task": "Added a task",
     "case.task.update": _task_update,
     "case.link": _link,
+    "case.link.remove": _link_remove,
     "case.merge": _merge,
     "case.conclusion.chosen": _conclusion_chosen,
     "case.sla.assign": _sla_assign,
