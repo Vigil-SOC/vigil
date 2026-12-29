@@ -3363,7 +3363,18 @@ export interface OrchestratorStatus {
   /** The record could not be read, so no run changes status until it can. */
   record_unreadable?: boolean
   // Absent when the API has no orchestrator to ask; a banner then claims nothing.
-  cost: { hourly_paused?: boolean; hourly_cost_usd?: number; hourly_limit_usd?: number }
+  // hourly_other_cost_usd: runs with no investigation, shown but not counted against the limit.
+  cost: { hourly_paused?: boolean; hourly_cost_usd?: number; hourly_limit_usd?: number; hourly_other_cost_usd?: number | null }
+  max_concurrent_agents?: number
+  /** Every run a worker holds now, chat aside; null when unread. */
+  runs_held?: number | null
+  /** Start jobs no worker has taken; null when unread. */
+  worker_queue_waiting?: number | null
+  /** Summed from the workers; runs and llm are null when unknown, and `unknown` workers gave no figure. */
+  worker_capacity?: { workers: number | null; runs: number | null; llm: number | null; unknown: number | null }
+  model_call_wait?: { median_ms: number | null; calls: number | null; window_s: number; high_ms: number }
+  /** What holds runs back, closest to the work first. */
+  held_by?: 'model_calls' | 'workers' | 'slots' | 'budget' | null
 }
 
 export const orchestratorApi = {

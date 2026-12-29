@@ -4667,6 +4667,41 @@ async def start_day1_report() -> str:
     )
 
 
+# The orchestrator's capacity figures come from GET /api/orchestrator/status's own
+# code (services.api.routers.orchestrator), which tools/ cannot import. The API
+# that serves /mcp hands it in at startup.
+_capacity_reader: Optional[Callable[[], Any]] = None
+
+
+def serve_capacity(reader: Callable[[], Any]) -> None:
+    global _capacity_reader
+    _capacity_reader = reader
+
+
+@tool("Agent run capacity", reads=True)
+@requires("automation.read")
+async def get_run_capacity() -> str:
+    """What the install can run now, before planning a large hunt: ``runs_held``
+    (every run a worker holds, chat aside), ``worker_queue_waiting`` (start jobs no
+    worker has taken), ``worker_capacity`` (runs and model calls the workers take at
+    once, null when unknown; ``unknown`` workers gave no figure),
+    ``max_concurrent_agents`` (the limit on runs the orchestrator starts),
+    ``model_call_wait`` (median limiter wait of recent model calls), ``cost`` (the
+    hour's spend against its limit; ``hourly_other_cost_usd`` is runs with no
+    investigation, not counted against it) and ``held_by``: model_calls, workers,
+    slots, budget or null, the one closest to the work when several hold runs
+    back. Runs past capacity wait; they are not refused."""
+    if _capacity_reader is None:
+        return jdump({"error": "capacity cannot be read from this process"})
+    reader = _capacity_reader
+
+    async def read() -> Any:
+        # The route's code runs its own event loop for the Redis reads.
+        return await asyncio.to_thread(reader)
+
+    return await _acall(read)
+
+
 # --- Setup guide (#7213) ------------------------------------------------------
 # The setup state and the three changes the setup guide agent may make. Each
 # calls the function its route calls (core.setup_steps, core.ingestion.

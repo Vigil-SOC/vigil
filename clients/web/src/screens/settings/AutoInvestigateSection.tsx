@@ -8,6 +8,7 @@ import { factReadText } from '../../shared/factRead'
 import { formatDuration } from '../../shared/duration'
 import { Icon } from '../../shared/icons'
 import { ScrubField } from '../../shared/ScrubField'
+import { useOrchestratorStatus } from '../../shared/useOrchestratorStatus'
 import { ConfirmDialog, Field, NumberInput, Select, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { utcDayClock, utcWhen } from '../../shared/utc'
@@ -45,6 +46,7 @@ import {
   type BandAgreement,
   type StepBand,
   type EffectClass,
+  type OrchestratorStatus,
   type OverlayOnlyRule,
   type ToolBindingBody,
   type ToolClass,
@@ -817,6 +819,49 @@ const FLEET_ROWS: LimitRow[] = [
   { field: 'unclaimed_alarm_minutes', title: 'Minutes to take a handover, a confirmed attack or a challenge', hint: 'Unacknowledged this long, a handover tells whoever assigned it, or the team when that wasn’t a current person. A confirmed attack nobody has taken this long is followed up once with its owner, its team and the SOC lead, and paged. It also sets how long an agent’s challenge to a person’s conclusion may wait for an answer: then its author, the team and the SOC lead are told again, and it is paged. Applies to timers already running. 0 turns all of these follow-ups off', label: 'Alarm', unit: 'minutes' },
 ]
 
+// What the orchestrator status says holds runs back, in the Fleet row's words
+const HELD_BY_TEXT: Record<NonNullable<OrchestratorStatus['held_by']>, string> = {
+  model_calls: 'model calls waiting their turn',
+  workers: 'busy workers',
+  slots: 'this limit',
+  budget: 'the hourly spend cap',
+}
+
+/** The workers' capacity, only when every running worker gave it: a part-known sum warns of nothing. */
+const knownCapacity = (s: OrchestratorStatus | null) => {
+  const c = s?.worker_capacity
+  return c && c.runs != null && c.llm != null && c.unknown === 0 && (c.workers ?? 0) > 0 ? { runs: c.runs, llm: c.llm } : null
+}
+
+/** Said before a Fleet value past what the workers take is saved; the save still goes through. */
+const capacityWarning = (s: OrchestratorStatus | null, limit: number): string | null => {
+  const c = knownCapacity(s)
+  return c && (limit > c.runs || limit > c.llm)
+    ? `Your workers take ${c.runs} ${c.runs === 1 ? 'run' : 'runs'} and allow ${c.llm} model ${c.llm === 1 ? 'call' : 'calls'} at once; more than that wait.`
+    : null
+}
+
+/** Runs now, the limit, the wait and what holds runs back; null until the status is read. */
+const fleetNow = (s: OrchestratorStatus | null, limit: number): string | null => {
+  if (!s) return null
+  const parts: string[] = []
+  if (s.runs_held != null) parts.push(`${s.runs_held} ${s.runs_held === 1 ? 'run' : 'runs'} held now, hunts included`)
+  parts.push(`limit ${limit}`)
+  if (s.worker_queue_waiting != null) parts.push(`${s.worker_queue_waiting} waiting for a worker`)
+  if (s.held_by !== undefined) parts.push(s.held_by ? `held back by ${HELD_BY_TEXT[s.held_by]}` : 'nothing holding runs back')
+  return `Now: ${parts.join(' · ')}`
+}
+
+const dollars = (v: number) => `$${v.toFixed(2)}`
+
+/** The last hour's spend, and what runs with no case spent beside it. */
+const hourNow = (s: OrchestratorStatus | null): string | null => {
+  const c = s?.cost
+  if (c?.hourly_cost_usd == null || c.hourly_limit_usd == null) return null
+  const other = c.hourly_other_cost_usd ? `; ${dollars(c.hourly_other_cost_usd)} more on runs with no case, not counted` : ''
+  return `Last hour: ${dollars(c.hourly_cost_usd)} of ${dollars(c.hourly_limit_usd)}${other}`
+}
+
 // Beside the alarm row while an untaken attack would page nobody (#7020)
 const PAGING_OFF = 'PagerDuty paging is off, so nothing is paged: connect PagerDuty in Integrations and set DAEMON_PAGERDUTY_ENABLED, which also turns on containment pages'
 
@@ -872,6 +917,7 @@ export default function AutoInvestigateSection(props: SectionProps) {
 
 function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   const { config, setConfig, defaults, bounds, profiles, pagingOn, phase, reload, save } = useOrchestrator()
+  const status = useOrchestratorStatus()
   const ceiling = useCeiling()
   const investigate = useInvestigateWorkflows()
   // The investigation model's newest succeeded replay, shown per workflow apart from live
@@ -1299,7 +1345,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
     return { text: `Changed · default ${was}`, fair: false }
   }
 
-  const row = (title: string, hint: string, field: keyof OrchestratorConfig, control: ReactNode) => {
+  const row = (title: string, hint: ReactNode, field: keyof OrchestratorConfig, control: ReactNode) => {
     const t = tag(field)
     return (
       <div className="lim-row" key={field}>
@@ -1310,6 +1356,26 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
         <span className={`lim-row-tag${t.fair ? ' fair' : ''}`}>{t.text}</span>
         <span className="lim-row-ctl">{control}</span>
       </div>
+    )
+  }
+
+  // The Fleet and hourly rows carry the orchestrator's live figures under their hint.
+  const fleetHint = (r: LimitRow): ReactNode => {
+    if (r.field === 'unclaimed_alarm_minutes' && !pagingOn) return `${r.hint}. ${PAGING_OFF}`
+    const fleet = r.field === 'max_concurrent_agents'
+    const now = fleet ? fleetNow(status, config.max_concurrent_agents) : r.field === 'max_total_hourly_cost' ? hourNow(status) : null
+    const warn = fleet ? capacityWarning(status, config.max_concurrent_agents) : null
+    if (!now && !warn) return r.hint
+    return (
+      <>
+        {r.hint}
+        {now && <span className="lim-now">{now}</span>}
+        {warn && (
+          <span className="lim-now fair" role="status">
+            <Icon name="alert" size={12} /> {warn}
+          </span>
+        )}
+      </>
     )
   }
 
@@ -2134,7 +2200,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
               readOnly={!canRaise}
             />,
           )}
-        {FLEET_ROWS.map((r) => row(r.title, r.field === 'unclaimed_alarm_minutes' && !pagingOn ? `${r.hint}. ${PAGING_OFF}` : r.hint, r.field, scrub(r)))}
+        {FLEET_ROWS.map((r) => row(r.title, fleetHint(r), r.field, scrub(r)))}
       </SettingsCard>
 
       <RolloutLimitsCard notify={notify} canWrite={canRaise} />
@@ -2477,7 +2543,12 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
           ) : stopping && overlayOnly.length > 0 ? (
             <StopOverlayOnly rules={overlayOnly} deploying={deploying} onDeploy={deployOverlay} />
           ) : (
-            dialog?.body ?? ''
+            <>
+              {dialog?.body ?? ''}
+              {pending?.kind === 'config' && capacityWarning(status, pending.next.max_concurrent_agents) && (
+                <span className="block mt-2">{capacityWarning(status, pending.next.max_concurrent_agents)} The limit saves anyway.</span>
+              )}
+            </>
           )
         }
         confirmDisabled={pending?.kind === 'workflow' && !floorValid}
