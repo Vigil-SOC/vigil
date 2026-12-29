@@ -80,6 +80,7 @@ export interface Graph {
   theories?: Theory[]; // every round's stories; the live ones are the latest round's
   theorizeCount?: number;
   rare?: string; // the rare-activity sweep (rare.ts), computed once per run and kept for resume
+  gaps?: CoverageGap[]; // sources found not recording what an empty search looked for (coverage.ts), kept for resume
   conclusion?: Conclusion; // the model's closing verdict (conclude move), written when the run ends
   theorizedTurn?: number;
 }
@@ -99,6 +100,9 @@ export interface Prediction {
   toolCallIds?: string[];
   testedTurn?: number;
 }
+// A source an empty search could not speak for: it never held the entities, or it was silent in the searched window
+// (silentFrom: its last event before the window; until: its first event after it).
+export interface CoverageGap { sourcetype: string; entities: string[]; kind: "never-recorded" | "silent"; silentFrom?: string; until?: string; turn?: number }
 export interface Conclusion { text: string; rootCause?: string; chain: string[]; openQuestions: string[]; turn: number }
 export interface Theory {
   id: string; // R<round>.H<n>
@@ -167,6 +171,7 @@ export interface GraphPatch {
   setTheories?: Theory[]; // a new round: replaces the live stories (empty: the round failed, the count still moves)
   predictionResult?: { id: string; status: Prediction["status"]; result: string; toolCallIds: string[]; supports: string[]; weakens: string[] };
   addProbe?: Prediction; // a rare record the model chose to read (lead.ts), filed under the PROBES pseudo-story
+  addGaps?: CoverageGap[];
 }
 
 export const emptyPatch = (): GraphPatch => ({ addNodes: [], addEdges: [], addEvidence: [] });
@@ -276,6 +281,12 @@ export function applyPatch(g: Graph, patch: GraphPatch, turn: number, cfg: Agent
   for (const id of patch.incrementBranch ?? []) if (g.nodes[id]) { g.nodes[id].branchAttempts = (g.nodes[id].branchAttempts ?? 0) + 1; g.nodes[id].updatedTurn = turn; }
   for (const id of patch.incrementConnect ?? []) if (g.nodes[id]) g.nodes[id].connectAttempts = (g.nodes[id].connectAttempts ?? 0) + 1;
   if (patch.setConclusion) g.conclusion = patch.setConclusion;
+  // One record per source and kind of gap: entities pile up, the latest silence is kept.
+  for (const x of patch.addGaps ?? []) {
+    const k = (g.gaps ??= []).find((y) => y.sourcetype === x.sourcetype && y.kind === x.kind);
+    if (!k) g.gaps.push({ ...x, entities: [...x.entities], turn });
+    else Object.assign(k, { entities: [...new Set([...k.entities, ...x.entities])], silentFrom: [k.silentFrom, x.silentFrom].filter(Boolean).sort().pop(), until: k.until ?? x.until });
+  }
   if (patch.setTheories) {
     g.theorizeCount = (g.theorizeCount ?? 0) + 1;
     g.theorizedTurn = turn;
