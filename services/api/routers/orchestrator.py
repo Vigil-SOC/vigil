@@ -237,8 +237,8 @@ class InvestigationCreateRequest(BaseModel):
 # ---- Status & Control ----
 
 
-# The model-call wait read: the median of the limiter waits on the spend events of
-# the last 5 minutes. That holds several calls of every running run, and a queue
+# The model-call wait read: the median limiter wait of the model calls (spend
+# events) of the last 5 minutes. That holds several calls of every running run, and a queue
 # that has cleared drops out of it within minutes.
 MODEL_CALL_WAIT_WINDOW_S = 300
 # High when half the calls waited 5 s or more just to be sent: a model call takes
@@ -313,13 +313,15 @@ def _record_figures() -> Dict[str, Any]:
             "FROM investigations)",
             {"ns": str(RUNS)},
         ),
+        # One wait per call: its queued intervals summed. A call that never waited
+        # carries no `queued` (services/agent/core/wire.ts) and counts as 0.
         "wait": (
-            "SELECT count(*), percentile_cont(0.5) WITHIN GROUP "
-            "(ORDER BY (q->>'ms')::numeric) FROM agent_events e, "
+            "SELECT count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY w) FROM "
+            "(SELECT coalesce((SELECT sum((q->>'ms')::numeric) FROM "
             "jsonb_array_elements(CASE WHEN jsonb_typeof(e.payload->'queued') = "
             "'array' THEN e.payload->'queued' ELSE '[]'::jsonb END) q "
-            "WHERE e.kind = 'spend' AND e.ts >= now() - make_interval(secs => :w) "
-            "AND jsonb_typeof(q->'ms') = 'number'",
+            "WHERE jsonb_typeof(q->'ms') = 'number'), 0) AS w FROM agent_events e "
+            "WHERE e.kind = 'spend' AND e.ts >= now() - make_interval(secs => :w)) c",
             {"w": MODEL_CALL_WAIT_WINDOW_S},
         ),
     }

@@ -5330,6 +5330,8 @@
 
    /* The orchestrator's live figures under a limit's hint, and the capacity warning */
    .lim-row-title .lim-now {
+      display: block;
+      margin-top: 2px;
       color: var(--tx1);
    }
 

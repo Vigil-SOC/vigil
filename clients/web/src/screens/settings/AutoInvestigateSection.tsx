@@ -845,7 +845,7 @@ const capacityWarning = (s: OrchestratorStatus | null, limit: number): string | 
 const fleetNow = (s: OrchestratorStatus | null, limit: number): string | null => {
   if (!s) return null
   const parts: string[] = []
-  if (s.runs_held != null) parts.push(`${s.runs_held} ${s.runs_held === 1 ? 'run' : 'runs'} held now, hunts included`)
+  if (s.runs_held != null) parts.push(`${s.runs_held} ${s.runs_held === 1 ? 'run' : 'runs'} held, hunts included`)
   parts.push(`limit ${limit}`)
   if (s.worker_queue_waiting != null) parts.push(`${s.worker_queue_waiting} waiting for a worker`)
   if (s.held_by !== undefined) parts.push(s.held_by ? `held back by ${HELD_BY_TEXT[s.held_by]}` : 'nothing holding runs back')
