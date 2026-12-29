@@ -6,7 +6,7 @@ import { HoldButton } from '../../shared/HoldButton'
 import { ConfirmDialog, EmptyState, Popup } from '../../shared/ui'
 import { utcDayClock } from '../../shared/utc'
 import { FixTypes } from './FixTypes'
-import type { PackFacts, PackState } from './medicTypes'
+import type { PackFacts, PackState, SuppliedAddon } from './medicTypes'
 import { safeText } from './safeText'
 import { importPack, packProblem, removeAddon, revertPack, switchToBundled, usePack } from './useMedic'
 import './medic.css'
@@ -42,6 +42,7 @@ const REASON: Record<string, string> = {
   'P-COUNTS': "The manifest's counts don't match the files.",
   'P-SLOT': 'An add-on holds rules only; this file carries a suppression list, catalog or runbook.',
   'P-RULE-CLASH': "A rule id, or the pack id, is the base pack's.",
+  'P-NOT-ADDON': "The file doesn't declare slot: addon.",
   'P-NO-ADDON': 'No add-on is stored; a broken add-on file is replaced by importing a good add-on.',
 }
 const PROBLEM: Record<string, string> = {
@@ -67,14 +68,18 @@ function Expiry({ p }: { p: PackFacts }) {
   return <span className={`mdc-expiry${d <= 30 ? ' fair' : ''}`}>expires in {d} d</span>
 }
 
-function Facts({ title, p, state, note, empty }: { title: string; p: PackFacts | null; state: PackState; note?: ReactNode; empty?: ReactNode }) {
+const sourceText = (p: PackFacts, addon: boolean) =>
+  p.source === 'bundled' ? (addon ? `came with the install, loaded on ${when(p.activated_at)}` : 'bundled')
+    : p.imported_by ? `imported by ${safeText(p.imported_by)} on ${when(p.activated_at)}` : 'origin not recorded'
+
+function Facts({ title, p, state, note, empty, addon }: { title: string; p: PackFacts | null; state: PackState; note?: ReactNode; empty?: ReactNode; addon?: boolean }) {
   return (
     <section className="mdc-card" aria-label={title}>
       <h3>{title}</h3>
       {!p ? (empty ?? <p className="mdc-quiet">None.</p>) : (
         <dl className="mdc-facts">
           <dt>Pack</dt><dd>{safeText(p.pack.id)} {safeText(p.pack.version)} · {safeText(p.pack.channel)}{isWithdrawn(state, p) && <span className="mdc-expiry poor"> · Withdrawn on this site</span>}</dd>
-          <dt>Source</dt><dd>{p.source === 'bundled' ? 'bundled' : `imported by ${safeText(p.imported_by)} on ${when(p.activated_at)}`}</dd>
+          <dt>Source</dt><dd>{sourceText(p, !!addon)}</dd>
           <dt>Created</dt><dd>{when(p.pack.created_at)}</dd>
           <dt>Expires</dt><dd><Expiry p={p} /></dd>
           <dt>Vigil range</dt><dd>{safeText(p.vigil.min)} to {safeText(p.vigil.max_exclusive)}{!p.in_vigil_range && <span className="mdc-expiry poor"> · this Vigil is outside it</span>}</dd>
@@ -84,6 +89,36 @@ function Facts({ title, p, state, note, empty }: { title: string; p: PackFacts |
       {note}
     </section>
   )
+}
+
+/** The add-on file supplied with the install, as the card says it: what it is, and what the next start does with it. */
+function SuppliedNote({ s }: { s: SuppliedAddon }) {
+  const file = s.pack ? `${safeText(s.pack.id)} ${safeText(s.pack.version)}, ${safeText(s.pack.channel)}` : 'the file'
+  const unreadable = s.removals_unreadable && (
+    <p className="mdc-addon-refused">Medic couldn't read which versions were removed here before its last start, so the file loaded as on a first start.</p>
+  )
+  switch (s.status) {
+    case 'refused':
+      return <>
+        <p className="mdc-addon-refused">
+          The file supplied with the install was refused at the last start: {s.refused.map((c) => <span key={c}><span className="mdc-mono">{safeText(c)}</span>: {safeText(REASON[c] ?? 'Medic refused it.')} </span>)}
+        </p>{unreadable}
+      </>
+    case 'no_base':
+      return <><p className="mdc-addon-refused">The file supplied with the install ({file}) was not loaded: Medic has no usable base pack to run it beside. It loads at the next start once there is one.</p>{unreadable}</>
+    case 'held_back':
+      return <><p className="mdc-addon-refused">The file supplied with the install ({file}) is held back, because an admin removed this version or imported an older one. It does not load at the next start. Importing it by hand lifts the hold.</p>{unreadable}</>
+    case 'other_line':
+      return <><p className="mdc-addon-refused">The file supplied with the install ({file}) has another id or channel than the stored add-on, so the stored one stays. It loads at the next start if the stored add-on is removed first.</p>{unreadable}</>
+    case 'older':
+      return <><p className="mdc-addon-note">The file supplied with the install ({file}) is older than the stored add-on, so the stored one stays.</p>{unreadable}</>
+    case 'different':
+      return <><p className="mdc-addon-note">The file supplied with the install has the version of the stored add-on but other content, so the stored one stays. A changed file needs a new version.</p>{unreadable}</>
+    case 'loads_next_start':
+      return <><p className="mdc-addon-note">The file supplied with the install ({file}) is not stored yet. It loads at the next start of Medic.</p>{unreadable}</>
+    default:
+      return <>{unreadable}</>
+  }
 }
 
 type Peeked = { id: string; version: string; channel: string; addon: boolean }
@@ -144,6 +179,13 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
 
   const { active, previous, bundled, addon } = pack
   const addonRefused = pack.addon_refused ?? []
+  // what the next start does with the supplied file once the add-on is removed (a removal holds back only its version)
+  const supplied = pack.supplied_addon
+  const nextStart = !supplied?.pack || !addon ? null
+    : supplied.pack.id === addon.pack.id && supplied.pack.channel === addon.pack.channel && supplied.pack.version === addon.pack.version
+      ? <span>The file supplied with the install is this version. It won't come back at the next start while Medic's data lasts. A lasting removal also takes the file out of the deployment.</span>
+      : ['refused', 'no_base', 'held_back'].includes(supplied.status) ? null
+      : <span>The file supplied with the install is {label(supplied.pack)}. It loads at the next start unless it is taken out of the deployment.</span>
   const canSwitch = !!active && active.in_vigil_range === false && !!bundled
   const showActions = may.import || may.revert || may.switch || may.remove || lost
 
@@ -220,14 +262,17 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
         <Facts title="Active pack" p={active} state={pack} />
         <Facts title="Previous pack (last known good)" p={previous} state={pack} />
         <Facts
-          title="Add-on pack" p={addon} state={pack}
+          title="Add-on pack" p={addon} state={pack} addon
           empty={addonRefused.length ? <></> : <p className="mdc-quiet">None. The base pack runs alone.</p>}
-          note={addonRefused.length > 0 && (
-            <p className="mdc-addon-refused">
-              Not loaded: <span className="mdc-mono">{addonRefused.map(safeText).join(', ')}</span>; the base pack runs alone.
-              {!addon && ' The stored file cannot be read; importing a good add-on replaces it.'}
-            </p>
-          )}
+          note={<>
+            {addonRefused.length > 0 && (
+              <p className="mdc-addon-refused">
+                Not loaded: <span className="mdc-mono">{addonRefused.map(safeText).join(', ')}</span>; the base pack runs alone.
+                {!addon && ' The stored file cannot be read; importing a good add-on replaces it.'}
+              </p>
+            )}
+            {pack.supplied_addon && <SuppliedNote s={pack.supplied_addon} />}
+          </>}
         />
       </div>
 
@@ -296,6 +341,7 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
           <span>Removes: {addon ? label(addon.pack) : 'none'}</span>
           <span>Then runs: {active ? label(active.pack) : 'no pack'} alone</span>
           <span>Open incidents of its rules resolve. There is no add-on revert; to go back, import the file again.</span>
+          {nextStart}
         </span>}
         onConfirm={() => run('remove')} onClose={() => !busy && setAction(null)}
       />

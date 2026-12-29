@@ -33,6 +33,8 @@ class PackAdmin:
         assert loaded.context is not None
         self.context: PackContext = loaded.context
         self.shape, self.data_dir, self.clock = shape, data_dir, clock
+        # The supplied add-on file as the last start read it; never read again.
+        self.supplied = loaded.supplied
         self._take(loaded)
         self.bridge = PackBridge(self.context.vigil)
         self._monotonic = monotonic or time.monotonic
@@ -62,6 +64,7 @@ class PackAdmin:
                 vigil_version=ctx.vigil,
                 now=now,
                 addon_refused=self.addon_refused,
+                supplied=self.supplied,
             ),
             "suppression_7d": self._suppression[1],
         }
@@ -97,7 +100,9 @@ class PackAdmin:
             "by": req.by,
         }
         if req.op == "import":
-            out = lifecycle.import_pack(req.data, override=req.override, **kw)
+            out = lifecycle.import_pack(
+                req.data, override=req.override, supplied=self.supplied, **kw
+            )
         elif req.op == "revert":
             out = lifecycle.revert(bundled=ctx.bundled, **kw)
         elif req.op == "remove-addon":

@@ -117,12 +117,27 @@ export interface PackFacts {
   pack: { id: string; version: string; channel: string; created_at: string; expires_at: string; publisher: string; slot?: 'base' | 'addon' }
   sha256: string
   vigil: { min: string; max_exclusive: string }
+  /** `bundled`: not an admin's import (on the add-on, it came with the install). `admin_import` with a null `imported_by`: origin not recorded. */
   source: 'bundled' | 'admin_import' | string
   imported_by: string | null
   activated_at: string
   stale: boolean
   in_vigil_range: boolean
   rules_skipped: number
+}
+
+/** What becomes of the add-on file supplied with the install, set against the slot as it is now (PackState.supplied_addon). */
+export type SuppliedStatus = 'loads_next_start' | 'same' | 'refused' | 'no_base' | 'held_back' | 'other_line' | 'older' | 'different'
+
+export interface SuppliedAddon {
+  /** The file's identity; null when it could not be read as a pack. */
+  pack: { id: string; channel: string; version: string } | null
+  sha256: string | null
+  status: SuppliedStatus | string
+  /** The checks that refused it at the last start (status `refused`). */
+  refused: string[]
+  /** Pack state could not be read at the last start: earlier removals were unknown. */
+  removals_unreadable: boolean
 }
 
 export type FixLevelName = 'L0' | 'L1' | 'L2'
@@ -157,6 +172,8 @@ export interface PackState {
   addon: PackFacts | null
   /** The codes that kept the stored add-on from running at start; empty when loaded or none is stored. */
   addon_refused: string[]
+  /** The add-on file that came with the install; null when none is supplied. */
+  supplied_addon?: SuppliedAddon | null
   withdrawn: { id: string; channel: string; version: string }[]
   suppression_7d: { rule: string; suppressed: number }[]
 }

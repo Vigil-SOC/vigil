@@ -27,6 +27,7 @@ import yaml
 from services.medic.api.incidents import _folds
 from services.medic.app.policy_probe import Policy, PolicyCheck
 from services.medic.app.trace import TraceCapture
+from services.medic.contracts.pack_check import MAX_PACK_BYTES
 from services.medic.engine import (
     Engine,
     LoadedRule,
@@ -66,6 +67,9 @@ TICK_S = 15  # semantics.md §1
 PACK_DIR = Path(__file__).resolve().parents[1] / "packs" / "medic-core"  # dev mode only
 # The image's bundled pack: a fixed name, no setting.
 BUNDLED_DIR = Path(__file__).resolve().parents[1] / "packs" / "bundled"
+# The add-on pack file supplied with the install: a fixed path in a directory of its
+# own, outside the data dir and the bundled one, so a mount hides nothing.
+SUPPLIED_FILE = Path("/etc/vigil-medic/addon/addon.json")
 VERSION_FILE = Path(__file__).resolve().parents[3] / "VERSION"
 # Several Helm series share this signal. Ungrouped, the newest read is
 # ambiguous_series and the rule never fires. Compose and host-native have no
@@ -101,6 +105,8 @@ class Loaded(NamedTuple):
     addon: dict[str, Any] | None = None
     addon_loaded: bool = False
     addon_refused: Sequence[str] = ()
+    # The supplied add-on file's facts from this start (None: no file); see lifecycle.start.
+    supplied: dict[str, Any] | None = None
 
 
 def load_pack(
@@ -178,6 +184,21 @@ def _assemble(shape, pack, rules, suppression_doc, catalog_doc, **extra) -> Load
     return Loaded(rules, suppression, catalog, **extra)
 
 
+def _read_supplied() -> bytes | None:
+    """The supplied add-on file's bytes; None when there is none. Never raises: a
+    directory, an unreadable file or a read error is empty bytes (the pack check
+    refuses it with P-JSON), and one past the pack limit is read one byte over it
+    (P-SIZE)."""
+    try:
+        with SUPPLIED_FILE.open("rb") as f:
+            return f.read(MAX_PACK_BYTES + 1)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        log.error("supplied add-on pack unreadable: %s", type(exc).__name__)
+        return b""
+
+
 def _load_active(
     shape: str, data_dir: Path, now: datetime, vigil_version: str | None
 ) -> Loaded:
@@ -188,10 +209,12 @@ def _load_active(
     vigil = vigil_version or VERSION_FILE.read_text().strip()
     # Seed errors are logged by the lifecycle, once per code.
     started = lifecycle.start(
-        data_dir=data_dir, bundled=bundled, vigil_version=vigil, now=now
-    )
+        data_dir=data_dir, bundled=bundled, vigil_version=vigil, now=now,
+        supplied=_read_supplied(),
+    )  # fmt: skip
     context = PackContext(bundled, vigil)
-    return reload_active(shape, data_dir, now, context, started.events)
+    loaded = reload_active(shape, data_dir, now, context, started.events)
+    return loaded._replace(supplied=started.supplied)
 
 
 def reload_active(
@@ -290,7 +313,9 @@ def _addon(data_dir, now, vigil, base: bytes, base_ids: set[str], events):
     shadowed = sorted(set(res.rules) & base_ids)
     for rid in shadowed:
         log.warning("add-on rule %s skipped: the base pack has the same id", rid)
-    if shadowed and any(e.get("slot", "base") == "base" for e in events):
+    if shadowed and any(
+        e["event"] in ("imported", "override", "reverted") for e in events
+    ):  # a pack event of this load: the base's, or the add-on's own
         events = [*events, *lifecycle._skipped(
             ref, shadowed, "shadowed_by_base", slot="addon"
         )]  # fmt: skip

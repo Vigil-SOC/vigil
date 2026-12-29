@@ -5,7 +5,7 @@ everything as a parameter: no env, no clock, no config, no decision log, no engi
 Each operation returns an Outcome: refusal codes, or the `pack_event` dicts
 (decision-record.schema.json) for the caller to record.
 
-    start()               bundled seed/upgrade
+    start()               bundled seed/upgrade, then the add-on supplied with the install
     import_pack()         admin import, to the slot the file declares; a withdrawn
                           version needs `override`
     remove_addon()        the stored add-on is deleted
@@ -15,10 +15,11 @@ Each operation returns an Outcome: refusal codes, or the `pack_event` dicts
 
 Every pack is held to pack_check, on start, revert and switch as on import; a stored
 pack is not re-hashed against anything. The add-on (slot: addon, loader.py's addon.json)
-has its own lineage and no last-known-good, revert or withdrawn list: an older one
-goes back by remove, then import. On disk, next to loader.py's active.json /
+has its own lineage and no last-known-good or revert: an older one goes back by remove,
+then import. Its `addon_withdrawn` list (state.json) holds the versions start must not
+load from the supplied file (see `_standing`). On disk, next to loader.py's active.json /
 last-known-good.json / addon.json, under <data_dir>/packs/ (0600):
-    state.json            withdrawn, and per-pack provenance (source, imported_by,
+    state.json            withdrawn, addon_withdrawn, and per-pack provenance (source, imported_by,
                           activated_at) keyed by the sha256 of the pack file
 A pre-2.0 install may leave a trust-root.dsse.json there, a revoked_notice in
 state.json and a medic.signed-pack/v1 active file: the first two are ignored, and the
@@ -48,7 +49,7 @@ from pathlib import Path
 
 import yaml
 
-from services.medic.contracts.pack_check import Lineage, _ts, check_pack
+from services.medic.contracts.pack_check import MAX_PACK_BYTES, Lineage, _ts, check_pack
 from services.medic.packs import loader
 from services.medic.packs.loader import (
     ACTIVE,
@@ -72,12 +73,14 @@ log = logging.getLogger("services.medic")
 STATE_FILE = "state.json"
 TOLERATED = frozenset({"P-EXPIRED", "P-VIGIL"})  # all the bundled pack may be let off
 WITHDRAWN_CAP = 50
+_REF = ("id", "channel", "version")
 # Lifecycle refusal codes (#2026 adds them to the OpenAPI refusal codes).
 WITHDRAWN = "P-WITHDRAWN"
 NO_TARGET = "P-NO-TARGET"
 NO_ACTIVE = "P-NO-ACTIVE"
 BUNDLED_ACTIVE = "P-BUNDLED-ACTIVE"
 RULE_CLASH = "P-RULE-CLASH"
+NOT_ADDON = "P-NOT-ADDON"  # a supplied file that isn't `slot: addon`
 NO_ADDON = "P-NO-ADDON"
 SIGNED_PACK = "medic.signed-pack/v1"  # pre-2.0 active file: read as no active pack
 
@@ -86,6 +89,9 @@ SIGNED_PACK = "medic.signed-pack/v1"  # pre-2.0 active file: read as no active p
 class Outcome:
     errors: list[tuple[str, str]] = field(default_factory=list)  # (code, message)
     events: list[dict] = field(default_factory=list)  # pack_event dicts, in order
+    supplied: dict | None = (
+        None  # start(): the supplied add-on file's facts (None: none)
+    )
 
     @property
     def ok(self) -> bool:
@@ -164,27 +170,42 @@ def is_addon(data: bytes) -> bool:
 # ---- state file ----------------------------------------------------------------
 
 
-def _load_state(data_dir: Path) -> dict:
+def _read_state(data_dir: Path) -> tuple[dict, bool]:
+    """state.json as a dict, and whether it could be read (absent is readable)."""
     try:
         raw = json.loads((packs_dir(data_dir) / STATE_FILE).read_bytes())
-        raw = raw if isinstance(raw, dict) else {}
     except FileNotFoundError:
-        raw = {}
-    except (OSError, ValueError):
+        return {}, True
+    except (OSError, ValueError, RecursionError):
+        return {}, False
+    if not isinstance(raw, dict):
+        return {}, False
+    held = raw.get("addon_withdrawn", [])  # holds of the wrong shape are lost holds
+    return raw, isinstance(held, list) and len(_refs(held)) == len(held)
+
+
+def _refs(raw: object) -> list[dict]:
+    # an entry without a channel (an old state file) can match nothing: dropped
+    return [
+        w
+        for w in (raw if isinstance(raw, list) else [])
+        if isinstance(w, dict) and all(isinstance(w.get(k), str) for k in _REF)
+    ]
+
+
+def _load_state(data_dir: Path) -> dict:
+    raw, readable = _read_state(data_dir)
+    if not readable:
         log.error("pack state file unreadable; starting from empty state")
-        raw = {}
     st = {
         **raw,  # keys this version doesn't read (a pre-2.0 revoked_notice) are kept
-        "withdrawn": list(raw.get("withdrawn") or []),
-        "packs": dict(raw.get("packs") or {}),
+        "withdrawn": _refs(raw.get("withdrawn")),
+        "addon_withdrawn": _refs(raw.get("addon_withdrawn")),
+        "packs": raw["packs"] if isinstance(raw.get("packs"), dict) else {},
     }
     active = read_active(data_dir)
     if active:  # see the module docstring: the active pack is never withdrawn
         st["withdrawn"] = [w for w in st["withdrawn"] if w != _ref(active.lineage)]
-    # an entry without a channel (an old state file) can match nothing: dropped
-    st["withdrawn"] = [
-        w for w in st["withdrawn"] if isinstance(w, dict) and "channel" in w
-    ]
     return st
 
 
@@ -202,12 +223,18 @@ def _save_state(data_dir: Path, st: dict, *also_keep: bytes) -> None:
     keep |= {_sha(b) for b in also_keep}
     out = {**st, "packs": {k: v for k, v in st["packs"].items() if k in keep}}
     out["withdrawn"] = out["withdrawn"][-WITHDRAWN_CAP:]
+    out["addon_withdrawn"] = out["addon_withdrawn"][-WITHDRAWN_CAP:]
     _replace(_dir(data_dir), STATE_FILE, json.dumps(out, indent=2).encode())
 
 
 def _withdraw(st: dict, lin: Lineage) -> None:
     ref = _ref(lin)
     st["withdrawn"] = [w for w in st["withdrawn"] if w != ref] + [ref]
+
+
+def _hold(st: dict, ref: dict) -> None:
+    """The add-on version `ref` is held back: start won't load it from the supplied file."""
+    st["addon_withdrawn"] = [w for w in st["addon_withdrawn"] if w != ref] + [ref]
 
 
 def _provenance(data: bytes, st: dict, bundled: bytes | None, path: Path) -> dict:
@@ -226,20 +253,35 @@ def _provenance(data: bytes, st: dict, bundled: bytes | None, path: Path) -> dic
 
 
 def start(
-    *, data_dir: Path, bundled: bytes | None, vigil_version: str, now: datetime
+    *,
+    data_dir: Path,
+    bundled: bytes | None,
+    vigil_version: str,
+    now: datetime,
+    supplied: bytes | None = None,
 ) -> Outcome:
     """Run once at startup. Errors are why the bundled pack was not seeded or
-    upgraded; the active pack, or only the watcher.* rules, keep running."""
+    upgraded; the active pack, or only the watcher.* rules, keep running. Then the
+    add-on file supplied with the install (None: none), which never adds an error."""
     d = _dir(data_dir)
     for tmp in d.glob(".pack.*"):  # temp files a crash left behind
         tmp.unlink(missing_ok=True)
     if _is_signed_pack(d / ACTIVE):
         log.warning("active pack is a pre-2.0 signed pack; read as no active pack")
+    unreadable = not _read_state(data_dir)[1]  # before a save replaces it
     out = Outcome()
     _seed_or_upgrade(data_dir, bundled, out, vigil_version=vigil_version, now=now)
     for code in dict.fromkeys(out.codes):  # once per code
         msg = next(m for c, m in out.errors if c == code)
         log.error("bundled pack not seeded: %s %s", code, msg)
+    if supplied is not None:
+        try:
+            _supplied_addon(
+                data_dir, supplied, out, unreadable=unreadable,
+                vigil_version=vigil_version, now=now,
+            )  # fmt: skip
+        except Exception as exc:  # noqa: BLE001 (a bad file never stops Medic)
+            log.error("supplied add-on pack not loaded: %s", type(exc).__name__)
     return out
 
 
@@ -297,6 +339,102 @@ def _activated(
     return [ev, *_skipped(pack, res.rule_skipped)]
 
 
+def _standing(sup: dict, stored: loader.StoredPack | None, *, base: bool,
+              held: list[dict], broken: bool, unreadable: bool = False) -> str:  # fmt: skip
+    """What becomes of the supplied file at the next start, given the slot as it is.
+    `stored`: the add-on if readable; `unreadable`: a stored file has no readable
+    manifest (any valid file replaces it, a held-back version too); `broken`: it
+    is readable but fails its checks (P-*)."""
+    if sup["refused"]:
+        return "refused"
+    if not base:
+        return "no_base"
+    ref = sup["pack"]
+    if stored is not None and sup["sha256"] == _sha(stored.data):
+        return "same"
+    if unreadable:
+        return "loads_next_start"
+    if ref in held:
+        return "held_back"
+    if stored is None:
+        return "loads_next_start"
+    if (stored.lineage.id, stored.lineage.channel) != (ref["id"], ref["channel"]):
+        return "other_line"
+    have, got = _sv(stored.lineage.version), _sv(ref["version"])
+    if got > have or (got == have and broken):
+        return "loads_next_start"
+    return "different" if got == have else "older"
+
+
+def _supplied_addon(
+    data_dir: Path, data: bytes, out: Outcome, *, unreadable: bool,
+    vigil_version: str, now: datetime,
+) -> None:  # fmt: skip
+    """Load the supplied add-on file into the slot when `_standing` says so. Checked
+    like the base pack at start (expired or out of range runs); a refusal is logged
+    once per code and changes nothing. State is written before the file, so an
+    interrupted start never leaves an add-on without its origin."""
+    base = read_active(data_dir)
+    errors, res = vet_pack(
+        data, vigil_version=vigil_version, now=now, lineage=None,
+        tolerate=TOLERATED, base_catalog=catalog_entries(base and base.data),
+    )  # fmt: skip
+    lin = loader._lineage(data)
+    reached = lin is not None and not _PRE_IDENTITY.intersection(c for c, _ in errors)
+    sup = out.supplied = {
+        "pack": _ref(lin) if reached else None,  # only a schema-checked identity
+        "sha256": _sha(data) if 0 < len(data) <= MAX_PACK_BYTES else None,
+        "refused": [],
+        "removals_unreadable": unreadable,
+    }
+    if base is None:  # as an import is refused then; the file is not judged yet
+        errors = [e for e in errors if e[0] in _PRE_IDENTITY]
+    elif not errors:
+        pack = res.manifest["pack"]
+        if pack.get("slot") != "addon":
+            errors = [(NOT_ADDON, "the file does not declare slot: addon")]
+        elif pack["id"] == base.lineage.id:
+            errors = [(RULE_CLASH, f"add-on id {pack['id']} is the base pack's")]
+    if errors:
+        sup["refused"] = list(dict.fromkeys(c for c, _ in errors))[:32]
+        for code in sup["refused"]:
+            log.error("supplied add-on pack not loaded: %s %s", code,
+                      next(m for c, m in errors if c == code))  # fmt: skip
+        return
+    if base is None:
+        log.warning("supplied add-on pack not loaded: no usable base pack")
+        return
+    stored, st = read_addon(data_dir), _load_state(data_dir)
+    bad, _ = (
+        vet_pack(stored.data, vigil_version=vigil_version, now=now, lineage=None,
+                 tolerate=TOLERATED, base_catalog=catalog_entries(base.data))
+        if stored else ([], None)
+    )  # fmt: skip
+    gone = (
+        stored is None and (packs_dir(data_dir) / ADDON).exists()
+    )  # no readable manifest
+    if _standing(sup, stored, base=True, held=st["addon_withdrawn"], broken=bool(bad),
+                 unreadable=gone) != "loads_next_start":  # fmt: skip
+        return
+    ref = _ref(pack)
+    st["packs"][sup["sha256"]] = {
+        "source": "bundled",
+        "imported_by": None,
+        "activated_at": _iso(now),
+    }
+    try:
+        _save_state(data_dir, st, data)
+        persist_addon(data_dir, data)
+    except OSError as exc:  # a full disk: the stored add-on, if any, stays
+        log.error("supplied add-on pack not stored: %s", type(exc).__name__)
+        return
+    log.info("add-on supplied with the install loaded %s/%s %s", ref["id"], ref["channel"], ref["version"])  # fmt: skip
+    ev = {"event": "imported", "pack": ref, "slot": "addon",
+          "previous": stored and _ref(stored.lineage), "source": "bundled",
+          "sha256": sup["sha256"], "publisher": pack["publisher"]}  # fmt: skip
+    out.events += [ev, *_skipped(ref, res.skipped_rules, slot="addon")]
+
+
 # ---- admin operations ------------------------------------------------------------
 
 
@@ -308,6 +446,7 @@ def import_pack(
     now: datetime,
     by: str,
     override: bool = False,
+    supplied: dict | None = None,
 ) -> Outcome:
     """Admin import. A version on `withdrawn` is refused unless `override`; so is a
     pack of another (id, channel) than the active one (P-LINEAGE, from the check).
@@ -316,7 +455,7 @@ def import_pack(
     if is_addon(data):
         return _import_addon(
             data, data_dir=data_dir, vigil_version=vigil_version, now=now, by=by,
-            override=override,
+            override=override, supplied=supplied,
         )  # fmt: skip
     st = _load_state(data_dir)
     lin = loader._lineage(data)
@@ -369,9 +508,11 @@ def _import_addon(
     now: datetime,
     by: str,
     override: bool,
+    supplied: dict | None,
 ) -> Outcome:
     """The add-on replaces the stored add-on, its only lineage; its log signals reach
-    the active base pack's catalog; no rule id (nor its pack id) may be the base's."""
+    the active base pack's catalog; no rule id (nor its pack id) may be the base's.
+    `supplied`: the file Medic read at its last start (see `_standing`)."""
     stored, base = read_addon(data_dir), read_active(data_dir)
     if base is None:
         return _refuse(NO_ACTIVE, "no active pack to run an add-on beside")
@@ -398,15 +539,25 @@ def _import_addon(
     if clash:
         return _refuse(RULE_CLASH, f"the base pack also has rule(s) {clash}")
     st = _load_state(data_dir)
-    persist_addon(data_dir, data)
+    ref = _ref(pack)
+    st["addon_withdrawn"] = [w for w in st["addon_withdrawn"] if w != ref]
+    if line_change:  # an override counts as removing the add-on it replaces
+        _hold(st, _ref(stored.lineage))
+    sup = supplied and not supplied["refused"] and supplied["pack"]
+    if (
+        sup
+        and (sup["id"], sup["channel"]) == (ref["id"], ref["channel"])
+        and _sv(ref["version"]) < _sv(sup["version"])
+    ):  # older than the file: hold the file's version too
+        _hold(st, sup)
     st["packs"][_sha(data)] = {
         "source": "admin_import",
         "imported_by": by,
         "activated_at": _iso(now),
     }
-    _save_state(data_dir, st)
+    _save_state(data_dir, st, data)  # state first: a crash never loses a hold
+    persist_addon(data_dir, data)
     log.info("add-on imported %s %s/%s", pack["version"], pack["id"], pack["channel"])
-    ref = _ref(pack)
     head = {"pack": ref, "slot": "addon",
             "previous": stored and _ref(stored.lineage)}  # fmt: skip
     common = {"sha256": _sha(data), "publisher": pack["publisher"], "by": by}
@@ -418,7 +569,8 @@ def _import_addon(
 
 
 def remove_addon(*, data_dir: Path, by: str, **_: object) -> Outcome:
-    """The stored add-on is deleted: the base pack runs alone from the next tick."""
+    """The stored add-on is deleted: the base pack runs alone from the next tick. Its
+    version is held back, so a start doesn't load it again from the supplied file."""
     stored = read_addon(data_dir)
     if stored is None:
         return _refuse(NO_ADDON, "no add-on pack is stored")
@@ -426,10 +578,13 @@ def remove_addon(*, data_dir: Path, by: str, **_: object) -> Outcome:
         publisher = json.loads(stored.data)["manifest"]["pack"]["publisher"]
     except (ValueError, KeyError, TypeError, RecursionError):
         publisher = "unknown"  # a hand-edited file: the event still needs an id
+    st = _load_state(data_dir)
+    _hold(st, _ref(stored.lineage))
+    _save_state(data_dir, st)  # state first: a crash never loses the hold
     d = packs_dir(data_dir)
     (d / ADDON).unlink(missing_ok=True)
     _fsync_dir(d)
-    _save_state(data_dir, _load_state(data_dir))  # its provenance goes with it
+    _save_state(data_dir, st)  # its provenance goes with it
     log.info("add-on removed: %s", _ref(stored.lineage))
     ev = {"event": "removed", "pack": _ref(stored.lineage), "slot": "addon",
           "sha256": _sha(stored.data), "publisher": publisher, "by": by}  # fmt: skip
@@ -584,11 +739,14 @@ def pack_state(
     vigil_version: str,
     now: datetime,
     addon_refused: Iterable[str] = (),
+    supplied: dict | None = None,
 ) -> dict:
     """PackState from medic-api.openapi.yaml, without `suppression_7d` (a decision-store
     read, the API's). `bundled` is null while it is the active pack; its activated_at is
     the pack's created_at, as it has not been activated. `addon_refused`: the codes that
-    kept the stored add-on out of the last load (the loader's, not recomputed here)."""
+    kept the stored add-on out of the last load (the loader's, not recomputed here).
+    `supplied`: the supplied add-on file's facts from the last start (`start`'s
+    Outcome), set against the slot as it is now; the file is not read again."""
     st = _load_state(data_dir)
     d = packs_dir(data_dir)
 
@@ -617,11 +775,28 @@ def pack_state(
                 yaml.YAMLError):  # fmt: skip
             shadowed = set()
         addon_facts["rules_skipped"] += len(shadowed)
+    refused = list(dict.fromkeys(addon_refused))[:32]
     return {
         "active": stored(active, ACTIVE),
         "previous": stored(read_last_known_good(data_dir), LAST_KNOWN_GOOD),
         "bundled": bundled_facts,
         "addon": addon_facts,
-        "addon_refused": list(dict.fromkeys(addon_refused))[:32],
+        "addon_refused": refused,
+        "supplied_addon": supplied
+        and {
+            "pack": supplied["pack"],
+            "sha256": supplied["sha256"],
+            "status": _standing(
+                supplied,
+                addon,
+                base=active is not None and NO_ACTIVE not in refused,
+                held=st["addon_withdrawn"],
+                broken=bool(refused),
+                unreadable=addon is None
+                and bool(refused),  # (addon_refused, no add-on)
+            ),
+            "refused": supplied["refused"],
+            "removals_unreadable": supplied["removals_unreadable"],
+        },
         "withdrawn": st["withdrawn"][-WITHDRAWN_CAP:],
     }
