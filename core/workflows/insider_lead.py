@@ -1277,7 +1277,8 @@ def _bait_yield(
     the caller cannot read one of those Cases."""
     from sqlalchemy import select
 
-    from core.storage.models import Case, CaseRelationship as Rel
+    from core.storage.models import Case
+    from core.storage.models import CaseRelationship as Rel
 
     mine = [r for n in names for r in reads.get(n, [])]
     if not all(r[1] for r in mine):
