@@ -13708,7 +13708,8 @@ export interface paths {
          * Hunt Looks Record
          * @description The site's record of looks (#7613, D12), worked out on read from each hunt's
          *     start stamp and its looks' ledgers: per stakes reason, how often look 2 and
-         *     look 3 added something and the cost per added finding; per hunt, suggested vs
+         *     look 3 added something and the cost per added finding; per shape (#7635),
+         *     suggested against started with cost and wall time; per hunt, suggested vs
          *     started and the Case's later person close.
          */
         get: operations["get_api_workflows_looks_record"];
@@ -13731,10 +13732,14 @@ export interface paths {
         put?: never;
         /**
          * Suggest Hunt Looks
-         * @description How many looks a hunt is suggested before it starts (#7613): two when a
-         *     subject or zone key is a crown jewel or on a path to one, or the Case is
-         *     critical; else one. With the reason in plain words, the site's own rate once it
-         *     has 20 groups of that reason. A rule, no model call; the person chooses.
+         * @description The shape a hunt start is suggested (#7635): ``queue`` (no hypothesis is
+         *     shared across zones or keys), ``one_agent`` (the site's or the cost limit
+         *     leaves no room to split, or too few parts) or ``wide_hunt`` (four or more
+         *     parts), with ``reasons`` in plain words. For ``one_agent``, ``count`` is the
+         *     looks (#7613): two when a subject or zone key is a crown jewel or on a path to
+         *     one, or the Case is critical; else one. ``reason`` and ``text`` are the
+         *     stakes', with the site's own rate once it has 20 groups of that reason. A
+         *     rule, no model call; the person chooses.
          */
         post: operations["post_api_workflows_looks_suggestion"];
         delete?: never;
@@ -22342,8 +22347,12 @@ export interface components {
             hypothesis_subjects?: {
                 [key: string]: string[];
             } | null;
+            /** Max Cost Usd */
+            max_cost_usd?: number | null;
             /** Zone */
             zone?: string | null;
+            /** Zones */
+            zones?: string[] | null;
         };
         /**
          * LooseningOut

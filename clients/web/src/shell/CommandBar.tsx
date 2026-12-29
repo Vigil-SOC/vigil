@@ -40,7 +40,7 @@ import {
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
-import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, useLooksSuggestion, useRunModels, type RunModel } from '../shared/runModels'
+import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, suggestionLine, useLooksSuggestion, useRunModels, type RunModel } from '../shared/runModels'
 
 interface SearchRound {
   query: string
@@ -790,7 +790,7 @@ export default function CommandBar({
                     {huntModel && <span className="vg-command-model-on">on {huntModel.provider}{huntLooks > 1 ? ', look 1' : ''}</span>}
                   </label>}
                   {huntRefused && <span className="vg-command-note is-refused" role="alert">{huntRefused}</span>}
-                  <span className="vg-command-note">{looksSuggestion ? `${looksSuggestion.text} ` : ''}{SEQUENCE_LINE}</span>
+                  <span className="vg-command-note">{looksSuggestion ? `${suggestionLine(looksSuggestion)} ` : ''}{SEQUENCE_LINE}</span>
                 </div>
               )}
               {((binding.state === 'bound' && binding.note) || alreadyRunning) && (

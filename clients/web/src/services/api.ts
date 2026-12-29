@@ -3275,10 +3275,21 @@ export interface LooksJoin {
 /** A hunt's stakes reason (#7613): the first that holds. */
 export type LooksStakes = 'crown_jewel' | 'path_to_crown_jewel' | 'critical_case' | 'none'
 
-/** How many looks a hunt is suggested before it starts, and why in plain words. A rule, no model call. */
+/** What a hunt start would be, for its suggestion: zones and a cost limit size a split (#7635). */
+export interface LooksSuggestionBody { case_id?: string; zone?: string; hypothesis_subjects?: Record<string, string[]>; zones?: string[]; max_cost_usd?: number }
+
+/** The shape a hunt start is suggested (#7635): separate hunts, one agent, or a wide hunt. */
+export type HuntShape = 'queue' | 'one_agent' | 'wide_hunt'
+
+/** The shape a hunt is suggested before it starts and, for one agent, how many looks; why in plain words. A rule, no model call. */
 export interface LooksSuggestion {
+  shape: HuntShape
+  /** why this shape, in plain words */
+  reasons: string[]
   reason: LooksStakes
-  count: number
+  /** the looks, for one agent only */
+  count: number | null
+  /** the stakes reason in words */
   text: string
 }
 
@@ -3300,11 +3311,25 @@ export interface LooksRecord {
     cost_per_added_usd: number | null
     text: string
   }[]
+  /** per shape (#7635): suggested against started, with what started as it cost and took */
+  shapes: {
+    shape: HuntShape
+    suggested: number
+    followed: number
+    overridden: number
+    started: number
+    cost_usd: number
+    wall_minutes: number
+  }[]
   groups: {
     run_id: string
     case_id: string | null
     started_at: string | null
     reason: LooksStakes | null
+    /** the shape suggested; null on a stamp from before #7635 */
+    shape: HuntShape | null
+    reasons: string[]
+    started_shape: HuntShape
     suggested: number | null
     started: number | null
     text: string | null
@@ -3356,8 +3381,8 @@ export const workflowApi = {
     api.post<HuntLookStarted & { case_id?: string; of: number }>(`/workflows/runs/${runId}/looks`, model ? { model } : {}, { timeout: LLM_TIMEOUT }),
   /** The join of the looks a run is one of: each look's record, what it added, and whether they disagree. */
   looks: (runId: string) => api.get<LooksJoin>(`/workflows/runs/${runId}/looks`),
-  /** How many looks a hunt would be suggested before it starts: its stakes reason, count and why. */
-  suggestLooks: (body: { case_id?: string; zone?: string; hypothesis_subjects?: Record<string, string[]> }) =>
+  /** The shape a hunt would be suggested before it starts and, for one agent, its looks: shape, reasons, stakes, count. */
+  suggestLooks: (body: LooksSuggestionBody) =>
     api.post<LooksSuggestion>('/workflows/looks/suggestion', body),
   /** The site's record of looks: per stakes reason and per hunt. */
   looksRecord: () => api.get<LooksRecord>('/workflows/looks/record'),

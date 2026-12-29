@@ -42,7 +42,7 @@ import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
 import { LooksRecordPanel } from './LooksRecord'
-import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, useLooksSuggestion, useRunModels, type RunModel } from '../../shared/runModels'
+import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, suggestionLine, useLooksSuggestion, useRunModels, type RunModel } from '../../shared/runModels'
 import type { AIModelInfo, LooksSuggestion } from '../../services/api'
 import {
   IN_FLIGHT, STOP_NEEDS_APPROVER, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
@@ -1028,7 +1028,7 @@ function ModelField({ models, assigned, value, onChange, refused }: {
 }
 
 /** Independent looks (#7611): each a full hunt of the same question on one case, blind to the others until they end.
- *  The suggested count (#7613) is preselected with its reason; the person may pick another. */
+ *  The suggested shape (#7635) and, for one agent, count (#7613) show with their reasons; the person may pick another. */
 function LooksField({ value, onChange, named, suggestion }: { value: number; onChange: (v: number) => void; named: boolean; suggestion: LooksSuggestion | null }) {
   return (
     <label className="flex flex-col gap-1.5">
@@ -1036,7 +1036,7 @@ function LooksField({ value, onChange, named, suggestion }: { value: number; onC
       <select className={INPUT_CLS} value={value} onChange={(e) => onChange(Number(e.target.value))}>
         {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 — one hunt' : `${n} independent looks`}{suggestion?.count === n ? ' (suggested)' : ''}</option>)}
       </select>
-      {suggestion && <span className="text-[12px] leading-[1.5] break-words text-tx-2">{suggestion.text}</span>}
+      {suggestion && <span className="text-[12px] leading-[1.5] break-words text-tx-2">{suggestionLine(suggestion)}</span>}
       <span className="text-[11px] leading-[1.5] break-words text-tx-3">
         {value === 1
           ? 'One hunt. More looks run the same question as separate hunts on one case, none seeing another’s work until they end.'
@@ -1709,6 +1709,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     ...(caseId.trim() && { case_id: caseId.trim() }),
     ...(zones.length > 0 && zone && { zone }),
     ...(Object.keys(asked).length > 0 && { hypothesis_subjects: asked }),
+    ...(!costBad && maxCost.trim() && { max_cost_usd: cost }),
   }, isHuntLike && !agent, setLooks)
   // Checked on Run, not per keystroke: a button dead through a sentence reads as an argument.
   const needsHypothesis = isHuntLike && hypothesis.trim() === ''
