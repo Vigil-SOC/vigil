@@ -5,7 +5,8 @@ import { configApi, consoleApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { Icon } from '../../shared/icons'
 import { EmptyState } from '../../shared/ui'
-import { Hbars, Pie } from '../../shared/charts'
+import { Link, useSearchParams } from 'react-router-dom'
+import './runHealth.css'
 import type { ConsoleScreenProps } from '../../shared/types'
 import {
   PROBE_OUTCOMES, PROBE_TALLY_DAYS, RUNS_PER_WORKFLOW, RUN_STATUSES, usePendingApprovals, useProbeScores, useRunOutcomes,
@@ -15,6 +16,7 @@ import {
 const STATUS_COLOR: Record<RunStatus, string> = {
   completed: 'var(--ok)',
   failed: 'var(--crit)',
+  rejected: 'var(--tx-2)',
   cancelled: 'var(--tx-faint)',
   running: 'var(--accent)',
   paused: 'var(--high)',
@@ -85,7 +87,7 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
       </div>
 
       <div className="px-[22px] pb-6">
-        <Card title="Recent workflow runs by kind" note={`most recent ${RUNS_PER_WORKFLOW} runs per workflow, not lifetime totals`}>
+        <Card title="Recent workflow runs by kind" note={`Up to ${RUNS_PER_WORKFLOW} recent runs per workflow`}>
           {runs.phase === 'loading' && <EmptyState loading compact icon="flow" title="Loading runs…" />}
           {runs.phase === 'refused' && <EmptyState compact icon="info" title="Runs are not shown" body="Your role can’t read workflow runs." />}
           {runs.phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load runs" body={runs.error} primary={{ label: 'Retry', onClick: runs.reload, icon: 'refresh' }} />}
@@ -240,35 +242,63 @@ function VerdictPart({ value, allowed }: { value?: string | null; allowed: strin
 }
 
 function RunsBody({ rows }: { rows: RunKindOutcomes[] }) {
-  const total = rows.reduce((acc, r) => acc + r.total, 0)
-  const byStatus = RUN_STATUSES.map((s) => ({ status: s, count: rows.reduce((acc, r) => acc + r.byStatus[s], 0) })).filter((s) => s.count > 0)
+  const [params, setParams] = useSearchParams()
+  const selected = params.get('failedKind')
+  const toggle = (kind: string) => {
+    const next = new URLSearchParams(params)
+    if (selected === kind) next.delete('failedKind')
+    else next.set('failedKind', kind)
+    setParams(next, { replace: true })
+  }
+  const total = rows.reduce((sum, row) => sum + row.total, 0)
   return (
-    <div className="grid gap-6 grid-cols-[1fr_auto]">
-      <Hbars
-        items={rows.map((r) => ({
-          label: `${r.runKind} · ${r.workflows} workflow${r.workflows === 1 ? '' : 's'}`,
-          val: `${r.byStatus.completed} ok · ${r.byStatus.failed} failed · ${r.total} total`,
-          // bar length is the kind's own completion rate; the text carries the counts
-          pct: Math.round((r.byStatus.completed / r.total) * 100),
-          cls: r.byStatus.failed > r.byStatus.completed ? 'c-crit' : 'c-ok',
-        }))}
-      />
-      <div className="donut-wrap">
-        {/* the legend carries the numbers; the pie is decoration for readers */}
-        <div aria-hidden="true">
-          <Pie segs={byStatus.map((s) => ({ v: s.count / total, color: STATUS_COLOR[s.status], label: s.status }))} size={140} />
-        </div>
-        <div className="legend">
-          {byStatus.map((s) => (
-            <div className="li" key={s.status}>
-              <span className="sw" style={{ background: STATUS_COLOR[s.status] }} />
-              <span className="capitalize">{s.status}</span>
-              <span className="v">{s.count}</span>
-            </div>
-          ))}
-        </div>
+    <>
+      <div className="run-health-totals">
+        <strong>{total.toLocaleString()} {total === 1 ? 'run' : 'runs'}</strong>
+        {RUN_STATUSES.map((status) => {
+          const count = rows.reduce((sum, row) => sum + row.byStatus[status], 0)
+          return count > 0 && <span key={status}><i style={{ background: STATUS_COLOR[status] }} />{count} {status}</span>
+        })}
       </div>
-    </div>
+      {rows.map(({ runKind, total, workflows, byStatus, failures }) => {
+        const open = selected === runKind
+        const label = runKind.replace(/_/g, ' ')
+        const statuses = RUN_STATUSES.filter((s) => byStatus[s] > 0)
+        return (
+          <div key={runKind} className="run-health-row">
+            <div className="run-health-kind">
+              <strong>{label}</strong>
+              <small>{total} {total === 1 ? 'run' : 'runs'} · {workflows} {workflows === 1 ? 'workflow' : 'workflows'}</small>
+            </div>
+            <div className="run-health-outcomes">
+              <div className="run-health-bar" aria-hidden="true">
+                {statuses.map((s) => <i key={s} style={{ flex: byStatus[s], background: STATUS_COLOR[s] }} />)}
+              </div>
+              <div className="run-health-counts">
+                {statuses.map((s) => <span key={s}>{byStatus[s]} {s}</span>)}
+              </div>
+            </div>
+            {failures.length > 0 && (
+              <button type="button" className="btn ghost" aria-label={`${open ? 'Hide' : 'Review'} failed ${label} runs`} aria-expanded={open} onClick={() => toggle(runKind)}>
+                {open ? 'Hide failures' : 'Review failures'}
+              </button>
+            )}
+            {open && failures.length > 0 && (
+              <ul className="run-health-list" aria-label={`Failed ${label} runs`}>
+                {failures.map(({ id, name, started }) => (
+                  <li key={id}>
+                    <Link to={`/workflows?run=${encodeURIComponent(id)}`} state={{ healthKind: runKind }}>
+                      {name} <code>{id}</code>
+                      {started != null && <time dateTime={new Date(started).toISOString()}>{new Date(started).toLocaleString()}</time>}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )
+      })}
+    </>
   )
 }
 

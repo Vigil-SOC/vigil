@@ -1,0 +1,17 @@
+.run-health-totals, .run-health-counts { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--tx-2); font-variant-numeric: tabular-nums; }
+.run-health-totals { padding-bottom: 14px; align-items: center; font-size: 13px; }
+.run-health-totals i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
+.run-health-row { display: grid; grid-template-columns: minmax(140px, 1fr) 3fr 140px; gap: 14px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line-soft); font-size: 13px; }
+.run-health-kind { display: grid; gap: 3px; text-transform: capitalize; overflow-wrap: anywhere; }
+.run-health-kind small { color: var(--tx-3); text-transform: none; font-size: 12px; }
+.run-health-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin-bottom: 6px; }
+.run-health-row > button { justify-self: end; }
+.run-health-list { grid-column: 1 / -1; margin: 0; list-style: none; padding: 0; max-height: 260px; overflow: auto; background: var(--bg-2); border-radius: 8px; }
+.run-health-list a { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; color: var(--accent); text-decoration: none; padding: 10px 12px; overflow-wrap: anywhere; }
+.run-health-list a:hover { background: var(--bg-3); }
+.run-health-list time { margin-left: auto; color: var(--tx-2); }
+@container main (max-width: 779px) {
+  .run-health-row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+  .run-health-outcomes { grid-column: 1 / -1; grid-row: 2; }
+  .run-health-list time { flex-basis: 100%; }
+}

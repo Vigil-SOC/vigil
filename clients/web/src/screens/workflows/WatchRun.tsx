@@ -263,6 +263,15 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   )
 }
 
+function ReplayError({ halt, message }: { halt: Halt | null; message: string }) {
+  return (
+    <OneLine>
+      {halt && <div>{haltCaption(halt)}</div>}
+      Couldn’t read the steps — {message}
+    </OneLine>
+  )
+}
+
 function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
   const read = useInvestigateReplay(d.run_id, live)
   // a failed poll must not tear down a player that already has steps
@@ -270,8 +279,8 @@ function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; h
   if (read.kind === 'investigate') held.current = read.decisions
   if (read.kind === 'failed' && held.current) return <InvestigateSteps decisions={held.current} live={live} halt={halt} d={d} />
   if (read.kind === 'pending') return <OneLine>Loading steps…</OneLine>
-  if (read.kind === 'absent' || read.kind === 'root_cause') return <OneLine>{UNSUPPORTED}</OneLine>
-  if (read.kind === 'failed') return <OneLine>Couldn’t read the steps — {read.message}</OneLine>
+  if (read.kind === 'absent' || read.kind === 'root_cause') return <OneLine>{halt ? haltCaption(halt) : UNSUPPORTED}</OneLine>
+  if (read.kind === 'failed') return <ReplayError halt={halt} message={read.message} />
   return <InvestigateSteps decisions={read.decisions} live={live} halt={halt} d={d} />
 }
 
@@ -291,7 +300,9 @@ function RootCauseReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; hal
   // an agent service that cannot replay this run still gets the run as it stands
   return (
     <>
-      <OneLine>{read.kind === 'failed' ? `Couldn’t read the steps — ${read.message}` : UNSUPPORTED}</OneLine>
+      {read.kind === 'failed'
+        ? <ReplayError halt={halt} message={read.message} />
+        : <OneLine>{halt ? haltCaption(halt) : UNSUPPORTED}</OneLine>}
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3.5 items-start"><OtherPanels d={d} /></div>
     </>
   )
@@ -413,7 +424,7 @@ export function WatchRun({ d, onSteered = () => {} }: { d: WfRunDetail; onSteere
         <>
           <OneLine>{d.workflow_id?.startsWith('agent-run-') ? AGENT_RUN : PLAYBOOK}</OneLine>
           <WaitingOnPerson d={d} />
-          {halt?.kind === 'rejected' && !cause && <OneLine>{haltCaption(halt)}</OneLine>}
+          {(halt?.kind === 'rejected' || halt?.kind === 'failed') && !cause && <OneLine>{haltCaption(halt)}</OneLine>}
           <PlaybookReport d={d} />
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3.5 items-start"><OtherPanels d={d} /></div>
         </>

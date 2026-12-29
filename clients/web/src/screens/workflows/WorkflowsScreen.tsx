@@ -206,6 +206,8 @@ function CommandsTab({ agentCommands }: { agentCommands: LiveCommand[] }) {
  *  No seed: the hook will not poll until getRun says the run is in flight, so a
  *  missing run is asked for once. */
 function RunView({ runId }: { runId: string }) {
+  const { state } = useLocation()
+  const health = typeof state?.healthKind === 'string' ? `/health?failedKind=${encodeURIComponent(state.healthKind)}` : null
   const { detail, dphase, setDphase, load } = useRunDetail(runId, true, undefined, 1000, 1000)
   useEffect(() => {
     setDphase('loading')
@@ -213,7 +215,7 @@ function RunView({ runId }: { runId: string }) {
   }, [load, setDphase])
   return (
     <div className="flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
-      <Breadcrumb parent={<Link className="vg-side-link" to="/workflows">Workflows</Link>}>
+      <Breadcrumb parent={<Link className="vg-side-link" to={health ?? '/workflows'} replace={!!health}>{health ? 'Health' : 'Workflows'}</Link>}>
         Run <span className="mono">{runId}</span>
       </Breadcrumb>
       {dphase === 'ready' && detail ? <WatchRun d={detail} onSteered={load} /> : (
