@@ -89,6 +89,13 @@ def _semver(v: str) -> tuple[int, int, int]:
     return a, b, c
 
 
+def _vigil_release(v: str) -> tuple[int, int, int]:
+    """The x.y.z a running Vigil counts as against a pack's range. A pre-release
+    is the release it leads to (1.5.0-beta.20261220.32 is 1.5.0): it carries that
+    release's code. Pack versions have no suffix (pack-manifest.schema.json)."""
+    return _semver(v.partition("+")[0].partition("-")[0])
+
+
 def _ts(s: str) -> datetime:
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
@@ -210,7 +217,7 @@ def check_pack(
     lo, hi = _semver(m["vigil"]["min"]), _semver(m["vigil"]["max_exclusive"])
     if not lo < hi:
         err(("P-VIGIL", "vigil.min must be below vigil.max_exclusive"))
-    elif not lo <= _semver(vigil_version) < hi:
+    elif not lo <= _vigil_release(vigil_version) < hi:
         err(
             (
                 "P-VIGIL",

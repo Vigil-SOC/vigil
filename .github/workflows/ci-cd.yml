@@ -1014,7 +1014,8 @@ jobs:
         # #4839. agent-serve and agent-worker keep the ConfigMap and name the
         # keys the agent layer reads. The whole app Secret stays on the backend.
         # Chart-rendered, operator-supplied and ExternalSecret are the three
-        # ways that Secret comes about; defaults omit the three optional keys.
+        # ways that Secret comes about; defaults generate the internal token (#6433)
+        # and omit the two other optional keys.
         run: |
           chart="$RUNNER_TEMP/chart"
           # secret.yaml renders nothing when an existing Secret or ExternalSecret
@@ -1176,7 +1177,8 @@ jobs:
               "default",
               load("agent-env-default.yaml"),
               both,
-              absent=optional_keys,
+              present=("AGENT_INTERNAL_TOKEN",),
+              absent=("AGENT_INTERNAL_TOKEN_PREVIOUS", "BIFROST_API_KEY"),
           )
           overridden = {
               "agent-serve": (

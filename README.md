@@ -344,13 +344,15 @@ export REDIS_PASSWORD="$(cat ~/.vigil/redis_password)"
 export POSTGRES_PASSWORD="$(cat ~/.vigil/postgres_password)"
 export POSTGRES_APP_PASSWORD="$(cat ~/.vigil/postgres_app_password)"
 export POSTGRES_AGENT_PASSWORD="$(cat ~/.vigil/postgres_agent_password)"
-scripts/medic/enable-compose.sh --secrets-only   # with Medic only
+scripts/medic/enable-compose.sh   # with Medic only
 docker compose --env-file .env --env-file ~/.vigil-medic/secrets/compose.env \
   -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \
   --profile daemon --profile medic up -d --no-build
 ```
 
-Without Medic, leave out its `compose.env`, its Compose file and `--profile medic`. `--no-build` makes a missing image an error that names it (`No such image: …`) instead of a build. `scripts/medic/enable-compose.sh` builds no Medic image while any of the three Medic variables is set.
+Run `scripts/medic/enable-compose.sh` in full, not with `--secrets-only`: it starts the backend and Medic, mints Medic's token, and on Linux hands each secret file to the container that reads it. With `--secrets-only` the containers start and read healthy, but the console shows Medic as Down.
+
+Without Medic, leave out that script, its `compose.env`, its Compose file and `--profile medic`. `--no-build` makes a missing image an error that names it (`No such image: …`) instead of a build. `scripts/medic/enable-compose.sh` builds no Medic image while any of the three Medic variables is set.
 
 **On Compose, an image's integrity holds when it is loaded, not when it runs.** Compose starts whatever the tag points at when the container is created, and anyone with Docker on the host can retag it afterwards. Verify each image when you load it (`cosign verify`, see [SECURITY.md](SECURITY.md)), and name it by digest (`ghcr.io/vigil-soc/vigil-backend@sha256:…`) to make a retag visible.
 
