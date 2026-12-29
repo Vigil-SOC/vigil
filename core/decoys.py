@@ -641,6 +641,29 @@ def note_unread(counts: Dict[str, Dict[str, Any]]) -> None:
             raise RuntimeError("Could not save the decoy reads past the cap")
 
 
+def unread(session: Any, since: str = "") -> Dict[str, Dict[str, Any]]:
+    """``{decoy: {reads, first, last}}`` from ``decoys.unread``, those last read
+    at or after ``since`` (a ``stamp``), each with ``UNREAD_NOTE``."""
+    from sqlalchemy import select
+
+    from core.storage.models import SystemConfig
+
+    value = session.scalar(
+        select(SystemConfig.value).where(SystemConfig.key == UNREAD_KEY)
+    )
+    held = (value or {}).get("decoys") if isinstance(value, dict) else None
+    return {
+        str(name): {
+            "reads": int(c.get("reads") or 0),
+            "first": c.get("first"),
+            "last": c.get("last"),
+            "note": UNREAD_NOTE,
+        }
+        for name, c in (held or {}).items()
+        if isinstance(c, dict) and str(c.get("last") or "") >= since
+    }
+
+
 # --- Coverage ----------------------------------------------------------------
 
 # A suggestion's kind -> the worked example that fits, and where it is.
@@ -928,7 +951,9 @@ def recent_reads() -> Dict[str, Any]:
     """The decoy reads of the last ``RECENT_READS_DAYS`` days, oldest first: each
     with its reader keys, decoy, time and Case, from the ``lead`` entries on
     decoy Cases. ``TestRefused`` 403 for a caller that may not list them. No
-    rule relates them: the agent reading the list judges time and order."""
+    rule relates them: the agent reading the list judges time and order.
+    ``past_cap``: per decoy last read in those days, the reads past a push
+    source's cap that were counted and not kept (``UNREAD_NOTE``); not readers."""
     from datetime import datetime
 
     from sqlalchemy import select
@@ -945,6 +970,7 @@ def recent_reads() -> Dict[str, Any]:
     with unit_of_work() as session:
         if not _may_list_reads(session):
             raise TestRefused(403, READER_MUST_LIST)
+        past_cap = unread(session, stamp(cutoff))
         rows = session.execute(
             select(Case.case_id, Case.activities, case_read_clause()).where(
                 Case.activities.contains([{"activity_type": "lead"}])
@@ -993,4 +1019,5 @@ def recent_reads() -> Dict[str, Any]:
         "count": total,
         **({"more_than": RECENT_READS_MAX} if total > RECENT_READS_MAX else {}),
         "reads": reads,
+        "past_cap": past_cap,
     }

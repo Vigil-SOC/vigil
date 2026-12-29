@@ -11,7 +11,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyReaderTimes, type DecoyMeasure, type DecoyBait, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyPastCap, type DecoyReaderTimes, type DecoyMeasure, type DecoyBait, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -509,6 +509,17 @@ function BaitLinks({ b }: { b: DecoyBait }) {
   )
 }
 
+/** Reads past a push source's cap (#7631): a count of posts, never of readers, none of them kept. */
+function PastCap({ p }: { p: DecoyPastCap }) {
+  const first = utcWhen(p.first) ?? 'unknown'
+  const last = utcWhen(p.last, p.first) ?? 'unknown'
+  return (
+    <span className="min-w-0 break-words text-[12px] text-tx-3" title={p.note}>
+      {p.reads.toLocaleString()} more {p.reads === 1 ? 'read' : 'reads'} past the source's cap, {first === last ? first : `${first}–${last}`}, not kept; readers unknown
+    </span>
+  )
+}
+
 /** Each declared decoy a decoy entry reports, from the reads tied to it (#6354). */
 function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
   return (
@@ -530,6 +541,7 @@ function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
           {d.shown === 'counted' && (d.readers?.length ?? 0) > 0 && <ReaderTimes readers={d.readers} times={d.times} />}
           {d.shown !== 'not_shown_to_you' && d.readers_shown === 'not_shown_to_you' && <span className="text-[12px] text-tx-3">Reader times: not shown to you</span>}
           {d.shown !== 'not_shown_to_you' && d.bait && <BaitLinks b={d.bait} />}
+          {d.shown !== 'not_shown_to_you' && d.past_cap && <PastCap p={d.past_cap} />}
           {d.shown !== 'not_shown_to_you' && <NotStarts n={d.not_starts} />}
         </li>
       ))}

@@ -173,6 +173,13 @@ crown jewels included:
 The five and the 200 are constants, not settings. A planted bait keeps its own
 join (above) and is not grouped by hour.
 
+A push source past its hourly cap stores each decoy's first five readers in
+the hour and only counts the reads after them
+([A decoy past the cap](http-push.md#a-decoy-past-the-cap)). That count shows
+as `past_cap` on the decoy's row in the lead yield and in the agent's
+`recent_decoy_reads`, with the first and last time, and never on a Case: the
+posts were not kept, and their readers are unknown.
+
 A push source on the decoy lead list also keeps room for each decoy past its
 hourly cap: see [HTTP push sources](http-push.md#a-decoy-past-the-cap).
 

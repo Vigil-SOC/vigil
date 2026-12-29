@@ -1382,8 +1382,11 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
     Cases holding reads of that bait, each with its reason and a person's
     removal, ``readers_linked`` (readers on a Case a kept link joins), and each
     linked Case's status and outcome; ``not_shown_to_you`` when the caller
-    cannot read one of those Cases."""
-    from core.decoys import _reports, applied_decoys, sharing_bait
+    cannot read one of those Cases. ``past_cap`` (#7631): reads of the decoy that
+    reached a push source past its cap and the decoy's allowance, counted from
+    ``decoys.unread`` and not kept, with ``first``, ``last`` and the row's note;
+    keyed by decoy, so every entry reporting it shows the same. Not readers."""
+    from core.decoys import _reports, applied_decoys, sharing_bait, unread
     from core.response.step_confidence import (
         _bound,
         _finding_kind,
@@ -1440,6 +1443,7 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
         subjects = _case_subjects(session, cases, outcomes) if decoy_reads else {}
         declared = applied_decoys().get("decoys") or [] if decoy_reads else []
         timed = _reader_times(session, timed_reads, acts) if timed_reads else {}
+        past_cap = unread(session) if decoy_reads else {}
         baits = {
             b: _bait_yield(session, b, reads, sharing_bait(b))
             for b in {d.get("bait") for d in declared if d.get("bait")}
@@ -1518,6 +1522,11 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                                 },
                             ),
                             **({"bait": baits[d["bait"]]} if d.get("bait") else {}),
+                            **(
+                                {"past_cap": past_cap[d["name"]]}
+                                if d["name"] in past_cap
+                                else {}
+                            ),
                         }
                     )
             shown.append(row)

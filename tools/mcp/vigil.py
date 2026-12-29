@@ -3956,7 +3956,9 @@ def insider_leads() -> str:
     finding naming it while its Case is open), ``active`` and ``cut_short``, and
     the medians in seconds; a planted bait's row has ``bait``, its links, their
     reasons, a person's removals and how the linked Cases ended. These are
-    times Vigil observed in findings, not time the reader spent."""
+    times Vigil observed in findings, not time the reader spent. A decoy row's
+    ``past_cap`` counts reads that reached a push source past its cap and were
+    not kept: not a number of readers, who are unknown."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return jdump(
@@ -4032,7 +4034,10 @@ def recent_decoy_reads() -> str:
     read's reader keys, decoy, time and Case. No rule links Cases by time or
     order: when reads share decoys in the same order, or fall close in time,
     you judge it, and ``link_related_cases`` with that evidence. Only a decoy
-    lead list reader, or a run on a restricted decoy Case, may read it."""
+    lead list reader, or a run on a restricted decoy Case, may read it.
+    ``past_cap``: per decoy last read in those days, the reads that reached a
+    push source past its cap, counted with first and last time and not kept;
+    who sent them is unknown, so it is not a number of readers."""
     from core.decoys import TestRefused, recent_reads
 
     try:

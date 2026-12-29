@@ -3118,6 +3118,8 @@ export type DecoyBait = { value: string } & (
   | { shown: 'not_shown_to_you' }
   | { shown: 'counted'; readers_linked: number; links: DecoyBaitLink[]; removed: number; cases: { case_id: string; status: string | null; outcome: LeadOutcome }[] }
 )
+/** Reads past a push source's cap, counted and not kept; readers unknown (#7631). */
+export type DecoyPastCap = { reads: number; first: string; last: string; note: string }
 export type DecoyYieldRow = { name: string } & (
   | { shown: 'not_shown_to_you' }
   | (LeadCounts & {
@@ -3128,6 +3130,7 @@ export type DecoyYieldRow = { name: string } & (
       readers_shown?: 'not_shown_to_you'
       times: { read_to_last_activity: DecoyMeasure; step_to_last_activity: DecoyMeasure }
       bait?: DecoyBait
+      past_cap?: DecoyPastCap
     })
 )
 export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
