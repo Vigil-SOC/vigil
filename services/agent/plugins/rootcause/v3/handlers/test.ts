@@ -12,7 +12,7 @@ import { candidatePatch, merge, noteSuspicious, tempId, Vetter, withBaseline, ty
 
 export const test: Handler = async (d, g, ctx) => {
   const id = d.targetId;
-  const body = [snapshot(g), instructions.test(g, id), constraints(ctx.cfg, ctx.range, ctx.domains, ctx.domains, gapNote(ctx), ctx.cfg.strengthenSearches, ctx.tools.coverage, ctx.sizes)].join("\n\n");
+  const body = [snapshot(g), instructions.test(g, id), constraints(ctx.cfg, ctx.range, ctx.domains, ctx.domains, gapNote(g), ctx.cfg.strengthenSearches, ctx.tools.coverage, ctx.sizes)].join("\n\n");
   const r = await ctx.model.runTurn({ move: "test", correlationId: id, submitTool: "submit_test", allowedDomains: ctx.domains, maxSearches: ctx.cfg.strengthenSearches, trace: ctx.trace, userContent: body });
   const sub = r.submission as SubmitTest | null;
   if (!sub) return merge({ predictionResult: { id, status: "unclear", result: "no valid report", toolCallIds: [], supports: [], weakens: [] } });
