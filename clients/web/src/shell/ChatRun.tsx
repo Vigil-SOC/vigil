@@ -26,7 +26,7 @@ import { Steer, useHuntDetections } from '../screens/workflows/WorkflowsScreen'
 type CaseRun = Schema<'CaseInvestigationRef'>
 type CaseRead = { kind: 'loading' } | { kind: 'refused'; message: string } | { kind: 'ready'; runs: CaseRun[] }
 
-const KIND_WORD: Record<RunKind, string> = { hunt: 'Threat hunt', investigate: 'Investigation', root_cause: 'Root cause', playbook: 'Run' }
+const KIND_WORD: Record<RunKind, string> = { hunt: 'Threat hunt', investigate: 'Investigation', root_cause: 'Root cause', wide_hunt: 'Wide hunt', playbook: 'Run' }
 const CASE_POLL_MS = 15_000
 const runHref = (runId: string) => `/workflows?run=${encodeURIComponent(runId)}`
 const caseHref = (caseId: string) => `/cases?case=${encodeURIComponent(caseId)}`
@@ -126,6 +126,7 @@ function RunBody({ d, kind, live, caseId, reload }: { d: WfRunDetail; kind: RunK
       {kind === 'hunt' && <HuntBody d={d} hunt={d.hunt ?? null} live={live} halt={halt} />}
       {kind === 'investigate' && <ReplayBody d={d} live={live} halt={halt} kind="investigate" />}
       {kind === 'root_cause' && <ReplayBody d={d} live={live} halt={halt} kind="root_cause" />}
+      {kind === 'wide_hunt' && <PlaybookReport d={d} plain />}
       {kind === 'playbook' && (
         <>
           <OneLine>{d.workflow_id?.startsWith('agent-run-') ? AGENT_RUN : PLAYBOOK}</OneLine>

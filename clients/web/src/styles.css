@@ -9316,3 +9316,32 @@
    outline: 2px solid var(--tx);
    outline-offset: 1px;
 }
+
+/* A wide hunt's run page (#7609): its parts and lists beside the limits and the lead's
+   changes; one column under 1100px of content. */
+.wh-grid {
+   display: grid;
+   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+   gap: 14px;
+   align-items: start;
+}
+
+@container main (max-width: 1099px) {
+   .wh-grid {
+      grid-template-columns: minmax(0, 1fr);
+   }
+}
+
+/* Prose in a row with a link stops at two lines; the clamp lifts while keyboard focus is in the row. */
+.wh-clamp {
+   display: -webkit-box;
+   -webkit-box-orient: vertical;
+   -webkit-line-clamp: 2;
+   overflow: hidden;
+}
+
+.wh-row:has(:focus-visible) .wh-clamp {
+   display: block;
+   -webkit-line-clamp: unset;
+   overflow: visible;
+}

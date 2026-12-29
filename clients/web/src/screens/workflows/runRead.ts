@@ -422,6 +422,56 @@ export interface WfRunDetail extends WfRun {
   trace_link?: string | null
   /** Whether the signed-in person may stop this run; the server decides, the console only reads it. */
   can_stop?: boolean
+  /** A wide hunt's parts joined to its lead's ledger (#7609); null when it could not be read. */
+  wide_hunt?: WideHuntRead | null
+}
+
+/** One part of a wide hunt and its hunt's run. state: not_started, a live run's status, done,
+ *  ended_by_lead, stopped_at_budget, stopped (by a person), failed or out_of_budget. */
+export interface WideHuntPart {
+  part_id: string
+  hypothesis: string
+  zone: string | null
+  entity_keys: string[]
+  state: string
+  why: string | null
+  ended?: boolean
+  run_id?: string
+  cost_usd?: number
+  max_cost_usd?: number
+  started_at?: string | null
+  ended_at?: string | null
+  verdicts?: { hypothesis_id: string; statement: string; status: string; subjects?: string[] | null }[]
+  evidence_count?: number | null
+}
+
+export interface WideHuntChange {
+  at: string
+  tool: string
+  ok: boolean
+  refused: string | null
+  part_id: string | null
+  steer: string | null
+  parts: string[] | null
+  reason: string | null
+}
+
+export interface WideHuntRead {
+  scope: { hypotheses: string[]; zones: string[]; entity_keys: string[] }
+  limits: {
+    cost_usd: number; lead_spent_usd: number; remainder_usd: number; minutes: number; minutes_left: number
+    parts_at_once: { limit: number; held_by: string }; running: number
+  }
+  parts: WideHuntPart[]
+  runs_not_in_split: WideHuntPart[]
+  not_covered: ({ kind: 'part'; part_id: string; state: string; run_id: string | null; zone: string | null; entity_keys: string[]; hypothesis: string; why: string }
+    | { kind: 'zone' | 'entity_key' | 'hypothesis'; name: string; why: string })[]
+  cost: { limit_usd: number; lead_spent_usd: number; parts_spent_usd: number; spent_usd: number; remainder_usd: number; note: string }
+  facts_passed: { at: string; source_part: string; source_run: string | null; record: string; text: string; entity_key: string | null; to: { part_id: string; run_id: string | null }[] }[]
+  disagreements: { entity_key: string; hypothesis: string; sides: { part_id: string; run_id: string; status: string }[] }[]
+  changes: WideHuntChange[]
+  directions: { at: string; actor: string; kind: string; text: string; followed_by: WideHuntChange[] }[]
+  ledger_read: boolean
 }
 
 const RUN_POLL_MS = 5_000

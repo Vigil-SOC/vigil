@@ -4302,7 +4302,10 @@ async def get_run(run_id: str) -> str:
     ``proposed_actions`` lists the actions its conclusion proposed (a try's
     included), [] when none. ``guide`` lists the rule guide questions the
     conclusion accounted for, as the run wrote them; the open ones are also in
-    declared_gaps, prefixed "Rule guide:". [] when none."""
+    declared_gaps, prefixed "Rule guide:". [] when none. A wide hunt, live or
+    ended, also has ``wide_hunt``: its parts and their state, not_covered, facts
+    passed, disagreements, cost against its limit, parts_at_once, and the lead's
+    changes grouped under the person's direction each followed."""
     from core.agents.projections import read_projection
     from core.auth.tool_principal import current_claims
     from core.workflows.handoff_cases import filed_cases, handoff_keys, resolve_cases
@@ -4332,6 +4335,18 @@ async def get_run(run_id: str) -> str:
                     status=ActionStatus.PENDING, workflow_run_id=row.get("run_id")
                 )
             ]
+        context = row.get("trigger_context") or {}
+        # A wide hunt's parts, not covered, facts passed and changes, live or ended.
+        if context.get("run_kind") == "wide_hunt":
+            from core.workflows.wide_hunt import wide_hunt_view
+
+            try:
+                out["wide_hunt"] = await wide_hunt_view(
+                    run_id, await read_projection(run_id)
+                )
+            except Exception as exc:  # noqa: BLE001 — the run's own fields still answer
+                out["wide_hunt"] = None
+                out["wide_hunt_error"] = f"could not read its parts: {exc}"
         if row.get("status") in LIVE_RUN_STATUSES:
             return out
         folded = await read_projection(run_id) or {}

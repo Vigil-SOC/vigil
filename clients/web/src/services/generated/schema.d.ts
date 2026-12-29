@@ -29091,6 +29091,8 @@ export interface components {
             looks?: number | null;
             /** Max Cost Usd */
             max_cost_usd?: number | null;
+            /** Max Parts */
+            max_parts?: number | null;
             /** Max Wall Minutes */
             max_wall_minutes?: number | null;
             model?: components["schemas"]["RunModelChoice"] | null;
@@ -29098,6 +29100,8 @@ export interface components {
             restricted?: boolean | null;
             /** Zone */
             zone?: string | null;
+            /** Zones */
+            zones?: string[] | null;
         };
         /** WorkflowGenerateRequest */
         WorkflowGenerateRequest: {

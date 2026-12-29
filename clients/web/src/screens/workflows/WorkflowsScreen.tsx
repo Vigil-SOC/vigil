@@ -211,7 +211,7 @@ function RunView({ runId, onBack }: { runId: string; onBack: () => void }) {
     setDphase('loading')
     void load()
   }, [load, setDphase])
-  if (dphase === 'ready' && detail) return <WatchRun d={detail} onBack={onBack} />
+  if (dphase === 'ready' && detail) return <WatchRun d={detail} onBack={onBack} onSteered={load} />
   return (
     <>
       <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line">
@@ -1170,6 +1170,8 @@ interface WfLimits {
   pricing?: { model: string | null; source: string }
   /** the investigation assignment's display name, which a hunt runs on unless it names another */
   model?: string | null
+  /** A wide hunt's: the most parts the site lets it run at once, and what holds it. */
+  parts_at_once?: { limit: number; held_by: string }
 }
 
 /** The ceiling, not an estimate: per-call cost varies several-fold as the transcript
@@ -1586,13 +1588,15 @@ export interface RunSeed {
   documentName?: string
   /** What the seed left out and why, shown above the fields. */
   note?: string
+  /** A wide hunt's objective, declared zones and parts at once (#7609). */
+  objective?: string
+  zones?: string[]
+  maxParts?: number
 }
 
 const seeded = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '')
 
-/** Run a workflow — collects a target, starts it on the agent layer, then hands
-    off to History, which reports phases, beliefs and anything the run waits on. */
-export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose }: {
+interface RunModalProps {
   wf: Pick<Workflow, 'id' | 'name' | 'huntLike' | 'runKind'>
   /** One agent on its own: there is no claim to test, and the run opens straight in Watch it run. */
   agent?: boolean
@@ -1601,7 +1605,182 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   onStarted: () => void
   onWatch?: (runId: string) => void
   onClose: () => void
-}) {
+}
+
+/** Run a workflow — collects a target, starts it on the agent layer, then hands
+    off to History, which reports phases, beliefs and anything the run waits on.
+    A wide hunt has its own form: a scope and shared limits rather than a target. */
+export function RunModal(props: RunModalProps) {
+  return props.wf.runKind === 'wide_hunt' ? <WideHuntStart {...props} /> : <RunTarget {...props} />
+}
+
+/** A wide hunt's start (#7609): objective, Case, scope (declared zones and Entity Keys per
+ *  hypothesis) and the limits every part shares. Opens filled from `seed`. */
+function WideHuntStart({ wf, seed, onStarted, onWatch, onClose }: RunModalProps) {
+  const [objective, setObjective] = useState(seed?.objective ?? '')
+  const [caseId, setCaseId] = useState(seed?.caseId ?? '')
+  const [hypothesis, setHypothesis] = useState(seed?.hypothesis ?? '')
+  const [subjects, setSubjects] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(seed?.subjects ?? {}).map(([line, keys]) => [line, keys.join(', ')])))
+  const [picked, setPicked] = useState<string[]>(seed?.zones ?? (seed?.zone ? [seed.zone] : []))
+  const [maxCost, setMaxCost] = useState(seeded(seed?.maxCost))
+  const [maxWall, setMaxWall] = useState(seeded(seed?.maxWall))
+  const [maxParts, setMaxParts] = useState(seeded(seed?.maxParts))
+  const [zones, setZones] = useState<{ name: string; selectors: string[]; description?: string | null }[] | null>(null)
+  const [caseOpts, setCaseOpts] = useState<{ id: string; label: string }[]>([])
+  const [limits, setLimits] = useState<WfLimits | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [startedId, setStartedId] = useState<string | null>(null)
+  const failText = useFailText()
+  const mayRun = useAuth().can('post /api/workflows/{workflow_id}/execute')
+
+  useEffect(() => {
+    let cancelled = false
+    // The same zone source the hunt's Zone field reads: the applied site's.
+    configApi.getSite().then((r) => { if (!cancelled) setZones(r.data.declared ? r.data.zones ?? [] : []) }).catch(() => { if (!cancelled) setZones([]) })
+    casesApi.getAll().then((r) => {
+      if (!cancelled) setCaseOpts(r.data.cases.filter((c): c is typeof c & { case_id: string } => Boolean(c.case_id)).map((c) => ({ id: c.case_id, label: c.title || '' })))
+    }).catch(() => {})
+    workflowApi.preflight(wf.id).then((r) => { if (!cancelled) setLimits(r.data as WfLimits) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [wf.id])
+
+  const cost = Number(maxCost)
+  const costBad = maxCost.trim() !== '' && (!Number.isFinite(cost) || cost <= 0 || cost > 100)
+  const wall = Number(maxWall)
+  const wallBad = maxWall.trim() !== '' && (!Number.isInteger(wall) || wall < 1 || wall > 1440)
+  const parts = Number(maxParts)
+  const partsBad = maxParts.trim() !== '' && (!Number.isInteger(parts) || parts < 1)
+  const site = limits?.parts_at_once?.limit
+  const asked = subjectsAsked(hypothesis, subjects)
+  const malformed = malformedSubjects(hypothesis, subjects)
+  const canRun = mayRun && !costBad && !wallBad && !partsBad && !starting
+  const toggle = (name: string) => setPicked((held) => (held.includes(name) ? held.filter((z) => z !== name) : [...held, name]))
+
+  const partsHint = partsBad
+    ? 'A whole number of at least 1.'
+    : site === undefined
+      ? 'Held to the site’s limit on agents running together, minus one kept for alerts.'
+      : maxParts.trim() && parts > site
+        ? `${parts} asked, but the site holds it to ${site}: its limit on agents running together, minus one kept for alerts.`
+        : `At most ${site} here: the site’s limit on agents running together, minus one kept for alerts. Blank takes ${site}.`
+
+  const run = async () => {
+    if (parsedHypotheses(hypothesis).length === 0) {
+      setError('A wide hunt tests what you state. Put at least one hypothesis in, one per line; each part tests one of them.')
+      return
+    }
+    if (malformed.length > 0) {
+      setError(`Fix or remove these subjects before running: ${malformed.join('; ')}.`)
+      return
+    }
+    const cid = pickId(caseId, caseOpts)
+    if (cid === null) {
+      setError(`“${caseId.trim()}” is not one case. Pick it from the list, or paste its ID.`)
+      return
+    }
+    setStarting(true)
+    setError(null)
+    try {
+      const res = await workflowApi.execute(wf.id, {
+        hypothesis: hypothesis.trim(),
+        ...(objective.trim() && { context: objective.trim() }),
+        ...(cid && { case_id: cid }),
+        ...(picked.length > 0 && { zones: picked }),
+        ...(Object.keys(asked).length > 0 && { hypothesis_subjects: asked }),
+        ...(maxCost.trim() && { max_cost_usd: cost }),
+        ...(maxWall.trim() && { max_wall_minutes: wall }),
+        ...(maxParts.trim() && { max_parts: parts }),
+      })
+      const started = (res.data as { run_id?: string })?.run_id ?? null
+      setStarting(false)
+      if (started !== null && onWatch) onWatch(started)
+      else if (started === null) onStarted()
+      else setStartedId(started)
+    } catch (e) {
+      setError(failText(e, 'start agent runs'))
+      setStarting(false)
+    }
+  }
+
+  if (startedId !== null) {
+    return (
+      <Popup open onClose={onClose} title={`Run · ${wf.name}`}>
+        <StartedRun runId={startedId} onView={onStarted} onClose={onClose} />
+      </Popup>
+    )
+  }
+
+  return (
+    <Popup open onClose={onClose} title={`Run · ${wf.name}`}>
+      <div className="flex flex-col gap-3.5">
+        <p className="text-[12.5px] text-tx-3 leading-[1.5]">
+          A lead splits the scope into parts, starts a threat hunt on each a few at a time, passes facts between them and gives one answer, all inside the limits below. Each part tests one hypothesis on one zone or on Entity Keys from the scope.
+        </p>
+        {error && <div className="text-[12.5px] leading-[1.5]" role="alert" style={{ color: 'var(--crit)' }}>{error}</div>}
+        {seed?.note && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{seed.note}</div>}
+        {limits?.roles_note && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{limits.roles_note}</div>}
+        <Field label="Objective" value={objective} onChange={setObjective} placeholder="Find each host this intruder’s account reached…" textarea />
+        <ComboField label="Case ID" value={caseId} onChange={setCaseId} placeholder="case-2026-0142" options={caseOpts} hint="The parts run on this Case, and the answer comes back onto it." />
+        <fieldset className="flex flex-col gap-1.5 m-0 p-0 border-0 min-w-0">
+          <legend className="text-[11px] uppercase tracking-[0.06em] text-tx-3 mb-1.5">Zones</legend>
+          {zones === null
+            ? <span className="text-[11px] text-tx-3">Reading the site’s zones…</span>
+            : zones.length === 0
+              ? <span className="text-[11px] text-tx-3 leading-[1.5]">The applied site declares no zones. Name Entity Keys on each hypothesis below.</span>
+              : (
+                <div className="flex flex-col gap-1">
+                  {zones.map((z) => (
+                    <label key={z.name} className="flex items-start gap-2 text-[12.5px] leading-[1.5] text-tx-2 cursor-pointer min-w-0">
+                      <input type="checkbox" className="mt-1" checked={picked.includes(z.name)} onChange={() => toggle(z.name)} />
+                      <span className="min-w-0 break-words">
+                        <b className="text-tx font-semibold">{z.name}</b>{' '}
+                        <span className="font-mono break-all text-[11.5px]">{z.selectors.join(', ')}</span>
+                        {z.description ? ` — ${z.description}` : ''}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+          {zones !== null && zones.length > 0 && <span className="text-[11px] text-tx-3">Each zone picked is part of the scope; a part may take one.</span>}
+        </fieldset>
+        <Field
+          label="Hypotheses"
+          value={hypothesis}
+          onChange={setHypothesis}
+          placeholder="The intruder’s account logged on to another host…"
+          textarea
+          hint="One per line. Say what each is about below: those Entity Keys are part of the scope too."
+        />
+        <HypothesisPreview text={hypothesis} subjects={subjects} onSubject={(belief, raw) => setSubjects((held) => ({ ...held, [belief]: raw }))} />
+        <Field
+          label="Cost limit"
+          value={maxCost}
+          onChange={setMaxCost}
+          placeholder="30.00"
+          hint={costBad ? 'A dollar amount above 0 and no more than 100.' : 'For the lead and every part together. Each part’s ceiling comes out of what remains, and a running hunt can go over its ceiling by about one model call.'}
+        />
+        <Field
+          label="Time limit"
+          value={maxWall}
+          onChange={setMaxWall}
+          placeholder="180"
+          hint={wallBad ? 'Whole minutes from 1 to 1440.' : 'Minutes for the whole wide hunt; no part may ask for more than is left.'}
+        />
+        <Field label="Parts at once" value={maxParts} onChange={setMaxParts} placeholder={site !== undefined ? String(site) : ''} hint={partsHint} />
+        <div className="flex justify-end gap-2.5 pt-1">
+          <button className="btn ghost" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={!canRun} onClick={run}>
+            <Icon name="play" /> {starting ? 'Starting…' : 'Run workflow'}
+          </button>
+        </div>
+      </div>
+    </Popup>
+  )
+}
+
+function RunTarget({ wf, agent = false, seed, onStarted, onWatch, onClose }: RunModalProps) {
   const [findingId, setFindingId] = useState('')
   const [caseId, setCaseId] = useState(seed?.caseId ?? '')
   const [context, setContext] = useState('')
@@ -2528,7 +2707,7 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
         {IN_FLIGHT.includes(d.status) && (
           <>
             <span className="sep" />
-            <StopRun runId={d.run_id} canStop={d.can_stop} onStopped={onSteered} />
+            <StopRun runId={d.run_id} canStop={d.can_stop} onStopped={onSteered} what={d.trigger_context?.run_kind === 'wide_hunt' ? 'wide hunt and its running parts' : 'run'} />
           </>
         )}
       </div>
@@ -3252,7 +3431,8 @@ function QuestionsTab({ questions, homeOf, onOpenEvent }: { questions: V3Questio
 
 /** Ending a run cannot be undone, so it asks first. Goes through cancel, not steer:
  *  a queued abort needs a live worker, and cancel escalates behind one that cannot. */
-function StopRun({ runId, canStop, onStopped }: { runId: string; canStop?: boolean; onStopped: () => void }) {
+// `what` names what Stop ends, where that is more than this run: a wide hunt's running parts too.
+export function StopRun({ runId, canStop, onStopped, what = 'run' }: { runId: string; canStop?: boolean; onStopped: () => void; what?: string }) {
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
@@ -3278,7 +3458,7 @@ function StopRun({ runId, canStop, onStopped }: { runId: string; canStop?: boole
   }
   return (
     <div className="flex items-center gap-2 flex-wrap">
-      <span className="text-[11.5px] text-tx-2">Stop this run? It cannot be resumed.</span>
+      <span className="text-[11.5px] text-tx-2">Stop this {what}? It cannot be resumed.</span>
       <button className="btn danger solid" disabled={busy} onClick={stop}>
         {busy ? 'Stopping…' : 'Confirm'}
       </button>

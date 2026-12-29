@@ -529,11 +529,11 @@ export function StepCard({ step, i, mark, error, selected, open, onPick, onToggl
   )
 }
 
-export type RunKind = 'hunt' | 'investigate' | 'root_cause' | 'playbook'
+export type RunKind = 'hunt' | 'investigate' | 'root_cause' | 'wide_hunt' | 'playbook'
 
 /** The kind the definition declared, which the run row records at start, before any projection exists. */
 export function runKindOf(d: WfRunDetail): RunKind {
   const recorded = d.trigger_context?.run_kind ?? (d.projection as { run_kind?: unknown } | null | undefined)?.run_kind
   return typeof recorded === 'string' && HUNT_LIKE_RUN_KINDS.includes(recorded) ? 'hunt'
-    : recorded === 'investigate' ? 'investigate' : recorded === 'root_cause' ? 'root_cause' : d.hunt ? 'hunt' : 'playbook'
+    : recorded === 'investigate' ? 'investigate' : recorded === 'root_cause' ? 'root_cause' : recorded === 'wide_hunt' ? 'wide_hunt' : d.hunt ? 'hunt' : 'playbook'
 }

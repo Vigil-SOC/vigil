@@ -179,6 +179,10 @@ class WorkflowExecuteRequest(BaseModel):
     # the others' work; more than MAX_LOOKS, or more than one on a non-hunt, is
     # refused with why. A named model is look 1's; the rest pick their own.
     looks: Optional[int] = Field(default=None, description="Independent looks, 1-5.")
+    # A wide hunt's scope and its parts at once (#7609), as /mcp start_run takes
+    # them; execute_workflow checks each zone, and other kinds read neither.
+    zones: Optional[List[str]] = Field(default=None, max_length=50)
+    max_parts: Optional[int] = Field(default=None, ge=1)
 
 
 class LooksSuggestionRequest(BaseModel):
@@ -1022,6 +1026,15 @@ async def get_workflow_run(
         )
     else:
         row["projection"] = folded
+    # A wide hunt's parts and what they came to, joined to the lead's ledger (#7609).
+    if run_kind == "wide_hunt":
+        from core.workflows.wide_hunt import wide_hunt_view
+
+        try:
+            row["wide_hunt"] = await wide_hunt_view(run_id, folded)
+        except Exception as exc:  # noqa: BLE001 — the run still reads without it
+            logger.warning("could not read wide hunt %s: %s", run_id, exc)
+            row["wide_hunt"] = None
     # The site's trace viewer at this run's traces, when the site names one.
     link = get_settings().vigil_trace_link.strip()
     row["trace_link"] = (
