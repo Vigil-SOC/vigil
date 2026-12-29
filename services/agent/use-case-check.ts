@@ -51,7 +51,8 @@ export type Expectation = { mark: (typeof MARKS)[number] } & (
   // Every call to tool carries every term (none at all holds too): emulated only on the listed host.
   | { kind: "only_called"; tool: string; with: string[] }
   // The verdict on the scenario's own hypotheses (not the seeded benign one), as the hunt folds it.
-  | { kind: "hypothesis"; in: string[] }
+  // With terms: any hypothesis on the board, stated or the agent's, whose statement or subjects name them all.
+  | { kind: "hypothesis"; in: string[]; with?: string[] }
   // A piece of the hunt's evidence names, as where it was read, an answered call to tool carrying the terms.
   | { kind: "cited"; tool: string; with: string[] }
   // Over the terminal's proposed_actions: what survived the guards and would be filed.
@@ -270,7 +271,10 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
     if (!strings(words) || words.length === 0) throw new ScenarioError(`${where}: hypothesis needs in: a list of hypothesis statuses`);
     const stray = words.filter((word) => !(HYPOTHESIS_STATUSES as readonly string[]).includes(word));
     if (stray.length > 0) throw new ScenarioError(`${where}: not a hypothesis status: ${stray.join(", ")}; expected any of ${HYPOTHESIS_STATUSES.join(", ")}`);
-    return { mark, kind, in: words };
+    const terms = fields["with"];
+    if (terms === undefined) return { mark, kind, in: words };
+    if (!strings(terms) || terms.length === 0) throw new ScenarioError(`${where}: hypothesis with: is a non-empty list of terms`);
+    return { mark, kind, in: words, with: terms };
   }
   if (kind === "disposition") {
     const words = fields["in"];
@@ -477,6 +481,14 @@ function foldOf(events: readonly { kind: string }[]): Projection | null {
 
 // asked: the word the model concluded on; final: as it stands after the guards (dispositionOf).
 function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[], summary: string, hunt: Projection | null, terminal: TerminalPayload | undefined): { held: boolean; saw: string } {
+  if (expectation.kind === "hypothesis" && expectation.with !== undefined) {
+    const terms = expectation.with;
+    const board = [...(hunt?.hypotheses.values() ?? [])];
+    const naming = board.filter((one) => containsAll(terms, [one.statement, ...(one.subjects ?? []).map((subject) => subject.value)].join(" ").toLowerCase()));
+    const found = naming.find((one) => expectation.in.includes(one.status));
+    if (found !== undefined) return { held: true, saw: `${found.hypothesis_id} (${found.provenance}, ${found.status}): ${found.statement}` };
+    return { held: false, saw: naming.length === 0 ? `none of ${board.length} hypothesis(es) named ${terms.join(", ")}` : `${naming.length} named ${terms.join(", ")}, at ${naming.map((one) => one.status).join(", ")}` };
+  }
   if (expectation.kind === "hypothesis") {
     const stated = [...(hunt?.hypotheses.values() ?? [])].filter((one) => one.provenance === OPERATOR_HYPOTHESIS_PROVENANCE);
     if (stated.length === 0) return { held: false, saw: "the scenario's hypothesis is not on the hunt's board" };

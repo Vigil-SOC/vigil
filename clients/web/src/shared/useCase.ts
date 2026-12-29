@@ -44,6 +44,15 @@ export function written(expectation: WrittenExpectation): string {
     }
     case 'not_called':
       return `${expectation.tool} is not called`
+    case 'hypothesis': {
+      const terms = expectation.with ?? []
+      const statuses = (expectation.in ?? []).join(' or ')
+      return terms.length > 0 ? `A hypothesis naming ${terms.join(', ')} is ${statuses}` : `The hunt's hypothesis is ${statuses}`
+    }
+    case 'cited': {
+      const terms = expectation.with ?? []
+      return terms.length > 0 ? `A cited ${expectation.tool} result was queried with ${terms.join(', ')}` : `A ${expectation.tool} result is cited`
+    }
     default:
       return expectation.kind ?? 'expectation'
   }
