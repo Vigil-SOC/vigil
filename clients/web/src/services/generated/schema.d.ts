@@ -9244,7 +9244,7 @@ export interface paths {
         };
         /**
          * Get Orchestrator Status
-         * @description Get orchestrator status: enabled state, active agents, stats, cost.
+         * @description Get orchestrator status: enabled state, active agents, capacity, stats, cost.
          */
         get: operations["get_api_orchestrator_status"];
         put?: never;
