@@ -71,6 +71,7 @@ from core.shared_facts import RUN_OUTCOMES
 from core.storage import case_merges as merges
 from core.storage.case_merges import naive as _naive
 from core.storage.connection import get_db_manager
+from core.storage.ip_address import normalize_ip
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
     Case,
@@ -81,7 +82,6 @@ from core.storage.models import (
     WorkflowRun,
     case_findings,
 )
-from core.storage.ip_address import normalize_ip
 from core.storage.schemas.base import _iso_utc
 from core.storage.schemas.workflow import WorkflowRunSchema
 from core.telemetry import get_meter
