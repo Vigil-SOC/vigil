@@ -7,6 +7,8 @@ import { Icon } from '../../shared/icons'
 import { endingText, runEnding } from '../../shared/runEnding'
 import { StopLine } from '../../shared/StopLine'
 import { utcWhen } from '../../shared/utc'
+import { lookModelWords } from '../../shared/runModels'
+import type { HuntLooks } from '../../services/api'
 import {
   IN_FLIGHT, moveWord, recordOf, useInvestigateReplay,
   type HuntView, type InvestigateDecisionView, type RootCauseBudgets, type RootCauseEntry, type WfRunDetail,
@@ -349,6 +351,7 @@ function Header({ d, hypothesis, tail, onBack }: { d: WfRunDetail; hypothesis: s
         </h2>
         {hypothesis && <span className="text-[13px] leading-[1.4] text-[var(--tx1)] line-clamp-2 break-words" title={hypothesis}>{hypothesis}</span>}
         <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">{subtitle}</span>
+        {d.looks && <LooksLine looks={d.looks} runId={d.run_id} />}
         {/* the site's own viewer (VIGIL_TRACE_LINK); it keeps what it keeps, the bundled Jaeger only in memory */}
         {d.trace_link && (
           <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words">
@@ -360,6 +363,25 @@ function Header({ d, hypothesis, tail, onBack }: { d: WfRunDetail; hypothesis: s
         )}
       </div>
     </div>
+  )
+}
+
+/** Look n of m (#7611), each look's model and a link to the others, and whether they share a model. */
+function LooksLine({ looks, runId }: { looks: HuntLooks; runId: string }) {
+  return (
+    <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words" aria-label="Looks of this hunt">
+      <b className="text-[var(--tx1)] font-semibold">Look {looks.look ?? '?'} of {looks.of}</b>
+      {looks.looks.map((one) => (
+        <span key={one.run_id}>
+          {' · '}
+          {one.run_id === runId
+            ? <span title={one.run_id}>this look on {lookModelWords(one.model)}</span>
+            : <Link className="text-[var(--ac)] underline-offset-2 hover:underline" to={`/workflows?run=${encodeURIComponent(one.run_id)}`} title={`${one.run_id} · ${one.status}`}>look {one.look ?? '?'}</Link>}
+          {one.run_id !== runId && <> on {lookModelWords(one.model)}</>}
+        </span>
+      ))}
+      {looks.shared_model && <> · These looks share a model.</>}
+    </span>
   )
 }
 

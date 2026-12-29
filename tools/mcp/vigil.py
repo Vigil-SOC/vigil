@@ -3690,6 +3690,7 @@ async def start_run(
     approve_hypotheses: bool = False,
     zone: Optional[str] = None,
     model: Optional[dict[str, str]] = None,
+    looks: Optional[int] = None,
 ) -> str:
     """Start a workflow or operator agent (``agent-run-<id>``) on a case. With
     ``restricted``, the case must be a restricted one, or omit ``case_id`` to open
@@ -3700,9 +3701,12 @@ async def start_run(
     zone, or no site declared, is refused. ``model`` (``{provider, model,
     effort?}``) runs one hunt on a model other than the site's assignment: an
     active provider's id and a model it lists, else refused with why; the
-    assignment is unchanged. A ``propose_lead_hunt`` proposal passes as-is.
-    Returns ``run_id``, ``case_id`` and ``status``; re-read the run with
-    ``get_run``.
+    assignment is unchanged. ``looks`` (1-5, hunts only) starts the hunt as that
+    many independent looks on one case, each blind to the others' work; a named
+    ``model`` is look 1's and each other look takes an assigned model no earlier
+    look used. ``add_look`` adds one later. A ``propose_lead_hunt`` proposal
+    passes as-is. Returns ``run_id``, ``case_id`` and ``status`` (and ``looks``,
+    each look's run and model); re-read the run with ``get_run``.
 
     One start needs no Case: ``agent-run-mitre_analyst`` with no ``case_id``, no
     ``finding_id`` and no ``restricted`` queues the console's Emulate, its brief
@@ -3716,12 +3720,19 @@ async def start_run(
     host runs nothing."""
     from core.agents.tool_registry import _restricter
     from core.auth import tool_principal
+    from core.workflows.looks import LooksRefused, check_looks, start_looks
     from core.workflows.routing import EMULATE_WORKFLOW
     from core.workflows.start_case import StartRefused, start_on_case
     from core.workflows.workflows_service import WorkflowsService
 
     if tool_principal.current_claims() is not None:
         return jdump(_OUTSIDE_ONLY)
+    service = WorkflowsService()
+    definition = service.get_workflow(workflow_id)
+    try:
+        count = check_looks(looks, definition.run_kind if definition else None)
+    except LooksRefused as refused:
+        return jdump({"error": refused.detail})
     if (
         workflow_id == EMULATE_WORKFLOW
         and not case_id
@@ -3751,19 +3762,14 @@ async def start_run(
         }
 
         async def execute(params: dict) -> dict:
-            # No session to tie the run to, as a scheduled start has none.
-            return await WorkflowsService().execute_workflow(
+            return await start_looks(
                 workflow_id,
                 params,
-                triggered_by=username,
-                principal=tool_principal.mint(
-                    username,
-                    person_id=principal,
-                    origin="person",
-                    ttl=tool_principal.RUN_TTL,
-                ),
-                zone=zone,
-                model=model,
+                count,
+                model,
+                definition.run_kind if definition else None,
+                zone,
+                _person_start(service, principal, username),
             )
 
         try:
@@ -3776,6 +3782,72 @@ async def start_run(
             "run_id": result.get("run_id"),
             "case_id": result.get("case_id"),
             "status": result.get("status"),
+            **{k: result[k] for k in ("looks", "looks_error") if k in result},
+        }
+
+    return await _acall(start)
+
+
+def _person_start(service: Any, principal: Optional[str], username: str) -> Any:
+    """A start as the /mcp caller, for one run or one look of a hunt."""
+    from core.auth import tool_principal
+
+    async def start(workflow_id, params, model, look, zone) -> dict:
+        # No session to tie the run to, as a scheduled start has none.
+        return await service.execute_workflow(
+            workflow_id,
+            params,
+            triggered_by=username,
+            principal=tool_principal.mint(
+                username,
+                person_id=principal,
+                origin="person",
+                ttl=tool_principal.RUN_TTL,
+            ),
+            zone=zone,
+            model=model,
+            look=look,
+        )
+
+    return start
+
+
+@tool("Add a look to a hunt")
+@requires("ai_chat.use", "findings.read", "cases.read")
+async def add_look(run_id: str, model: Optional[dict[str, str]] = None) -> str:
+    """Start one more independent look of a hunt: name any run of its looks, or a
+    plain hunt run, which becomes look 1. It runs on the first look's case with
+    its hypotheses, subjects, zone and budgets, and cannot recall what any other
+    look found. ``model`` (``{provider, model, effort?}``) names its model; else
+    it takes an assigned model no earlier look used. A hunt runs at most 5 looks;
+    a sixth is refused with why. Returns ``run_id``, ``case_id``, ``look``,
+    ``of`` and ``model``."""
+    from core.auth import tool_principal
+    from core.workflows import looks as hunt_looks
+    from core.workflows.workflow_run_service import WorkflowRunService
+    from core.workflows.workflows_service import WorkflowsService
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+
+    async def start() -> dict:
+        principal, username = _person()
+        runs = WorkflowRunService()
+        try:
+            result = await hunt_looks.add_look(
+                run_id,
+                model,
+                lambda one: runs.get_run(one, readable=True),
+                runs.mark_first_look,
+                _person_start(WorkflowsService(), principal, username),
+            )
+        except hunt_looks.LooksRefused as refused:
+            return {"error": refused.detail}
+        if not result.get("success"):
+            return {"error": result.get("error", "the look was not started")}
+        return {
+            k: result.get(k)
+            for k in ("run_id", "case_id", "status", "look", "of", "looks_of", "model")
         }
 
     return await _acall(start)

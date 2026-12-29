@@ -3215,6 +3215,22 @@ export type DecoyCoverage =
       test_max_minutes: number
     }
 
+/** One look of a hunt run as independent looks (#7611): its run, number and model route (`<provider>/<model>`). */
+export interface HuntLookStarted {
+  run_id: string
+  look: number
+  model: string | null
+}
+
+/** A hunt run's place among its looks, on the run read: look n of m, each look's model, and whether they share one. */
+export interface HuntLooks {
+  look: number | null
+  of: number
+  looks_of: string
+  looks: (HuntLookStarted & { status: string; look: number | null })[]
+  shared_model: boolean
+}
+
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
   /** The command bar's command names: the built-ins, and each custom agent's command that can run. */
@@ -3250,7 +3266,12 @@ export const workflowApi = {
     zone?: string
     /** A model for this hunt only, in place of the site's assignment; refused with its reason. */
     model?: { provider: string; model: string; effort?: string }
-  }) => api.post<{ run_id?: string; case_id?: string }>(`/workflows/${id}/execute`, params, { timeout: LLM_TIMEOUT }),
+    /** Independent looks of this hunt on one case (#7611), 1-5; the model above is look 1's. */
+    looks?: number
+  }) => api.post<{ run_id?: string; case_id?: string; looks?: HuntLookStarted[]; looks_error?: string }>(`/workflows/${id}/execute`, params, { timeout: LLM_TIMEOUT }),
+  /** One more look of the hunt a run is in (or is): the first look's case and parameters, its own model. */
+  addLook: (runId: string, model?: { provider: string; model: string } | null) =>
+    api.post<HuntLookStarted & { case_id?: string; of: number }>(`/workflows/runs/${runId}/looks`, model ? { model } : {}, { timeout: LLM_TIMEOUT }),
   /** Reads an attached file on the server and keeps nothing. Over 64 KB it is condensed, and says so on line one. */
   readHuntDocument: (file: File) => {
     const form = new FormData()

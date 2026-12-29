@@ -45,3 +45,13 @@ export function byProvider(models: AIModelInfo[]): [string, AIModelInfo[]][] {
 
 /** A picked model in words, naming its provider: a closed <select> hides its group, and two providers may list one model. */
 export const runModelWords = (m: RunModel) => `${m.model} on ${m.provider}`
+
+/** How many independent looks a hunt can start as (#7611); the server's MAX_LOOKS. */
+export const LOOK_COUNTS = [1, 2, 3, 4, 5] as const
+
+/** A look's model route (`<provider_type>/<model>`) as the console words it. */
+export function lookModelWords(route: string | null | undefined): string {
+  const at = route ? route.indexOf('/') : -1
+  if (!route) return 'model not recorded'
+  return at < 0 ? route : `${route.slice(at + 1)} on ${route.slice(0, at)}`
+}

@@ -30,7 +30,8 @@ from core.workflows.hypothesis_subjects import (
     kept_subjects,
     statements_of,
 )
-from core.workflows.redecision_hold import NOT_STARTED_HERE, WORKFLOW_ID
+from core.workflows.looks import LOOK, RUN_MODEL
+from core.workflows.redecision_hold import LOOKS_OF, NOT_STARTED_HERE, WORKFLOW_ID
 from core.workflows.workflow_run_service import WorkflowRunService
 
 logger = logging.getLogger(__name__)
@@ -748,6 +749,9 @@ class WorkflowsService:
         # A model named for this run only ({provider, model, effort?}); hunts only.
         # The site's assignment is untouched.
         model: Optional[Dict[str, Any]] = None,
+        # A look of a hunt (#7611): ``{"of": first run id or None, "n": look}``.
+        # None for "of" makes this run its group's first; core/workflows/looks.py.
+        look: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Start a workflow as a compose run on the agent layer.
 
@@ -791,11 +795,18 @@ class WorkflowsService:
             chosen = check_run_model(model, workflow.run_kind)
         except target.ModelChoiceRefused as exc:
             return {"success": False, "error": str(exc), "refused": True}
-        if chosen is None and target.resolve_component("investigation") is None:
+        assigned = None if chosen else target.resolve_component("investigation")
+        if chosen is None and assigned is None:
             return {
                 "success": False,
                 "error": target.NO_PROVIDER_DETAIL["message"],
                 "no_provider": True,
+            }
+        if look is not None and not is_hunt_like(workflow.run_kind):
+            return {
+                "success": False,
+                "error": "Only a hunt can run as several looks",
+                "refused": True,
             }
         # Caught here as well as in the resolver, so a definition with nothing to
         # run is refused before it leaves a run record behind. The two loops read
@@ -900,7 +911,8 @@ class WorkflowsService:
                 check_overrides(overrides)
             except OverrideRefused as exc:
                 return {"success": False, "error": str(exc), "refused": True}
-        prompt = self._build_target_context(parameters)
+        # A look's brief leaves out what a sibling look can change (#7611).
+        prompt = self._build_target_context(parameters, look=look is not None)
         # A try's case or finding reaches it through the prompt alone: with no
         # case_id the bridge files no report, proposal, retitle, close or link.
         # The source_* keys are read, never written: the run's read rule follows
@@ -921,6 +933,16 @@ class WorkflowsService:
             if trial
             else {**dict(parameters or {}), "run_kind": workflow.run_kind}
         )
+        if not trial and is_hunt_like(workflow.run_kind):
+            # What a later look reads back (core/workflows/looks.py): the model this
+            # hunt starts on and its zone. Neither is a run parameter.
+            context[RUN_MODEL] = target.choice_route(chosen) or "/".join(assigned)
+            if zone:
+                context["zone"] = zone
+            if look is not None:
+                # The first look names itself, so its own reads freeze at its start too.
+                context[LOOKS_OF] = look.get("of") or run_id
+                context[LOOK] = look["n"]
         agents = phase_actors(workflow.phases)
         if agents:
             context["phase_agents"] = agents
@@ -1059,8 +1081,13 @@ class WorkflowsService:
             "executed_at": datetime.now().isoformat(),
         }
 
-    def _build_target_context(self, parameters: Dict[str, Any]) -> str:
-        """Build a context string from execution parameters."""
+    def _build_target_context(
+        self, parameters: Dict[str, Any], look: bool = False
+    ) -> str:
+        """Build a context string from execution parameters.
+
+        ``look``: a look of a hunt (#7611) gets no Case title, status or finding
+        count, which an earlier look's retitle, close or linked alerts would set."""
         parts = []
 
         finding_id = parameters.get("finding_id")
@@ -1117,13 +1144,23 @@ class WorkflowsService:
                 data_service = DatabaseDataService()
                 case = data_service.get_case(case_id)
                 if case:
+                    # A look's brief leaves out what an earlier look's retitle,
+                    # close or linked alerts would set.
+                    mutable = (
+                        ""
+                        if look
+                        else f"\n- Title: {case.get('title')}"
+                        f"\n- Status: {case.get('status')}"
+                    )
+                    count = (
+                        ""
+                        if look
+                        else f"\n- Finding Count: {len(case.get('finding_ids', []))}"
+                    )
                     parts.append(f"""**Target Case:**
-- Case ID: {case.get('case_id')}
-- Title: {case.get('title')}
-- Status: {case.get('status')}
+- Case ID: {case.get('case_id')}{mutable}
 - Priority: {case.get('priority')}
-- Description: {case.get('description', 'N/A')}
-- Finding Count: {len(case.get('finding_ids', []))}""")
+- Description: {case.get('description', 'N/A')}{count}""")
                     # Another case's run disagrees: a claim to test (#7513).
                     from core.cases.open_disagreements import brief_section
 

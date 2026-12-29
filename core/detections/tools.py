@@ -356,6 +356,14 @@ class SecurityDetectionsTools:
         elif run_id:
             # A run on a case the caller can't read (#4359) reads as no run.
             hidden = await asyncio.to_thread(run_unreadable, run_id)
+            # Nor does another look of the caller's own hunt (#7611): blind until done.
+            if not hidden:
+                from core.auth.tool_principal import current_claims
+                from core.workflows.looks import is_sibling
+
+                claims = current_claims()
+                caller = claims.run_id if claims else None
+                hidden = await asyncio.to_thread(is_sibling, caller, run_id)
             projection = None if hidden else await read_projection(run_id)
             if projection is None:
                 return {

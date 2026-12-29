@@ -1,4 +1,5 @@
-"""The mark on a re-decision run, and the close time it stores.
+"""The mark on a re-decision run, and the close time it stores; and the moment a
+run's memory reads are frozen at (``memory_as_of``), which a look of a hunt shares.
 
 Nothing here imports the starter. The run listing, recall, and the search
 ceiling all read this module, and the starter imports them back.
@@ -18,8 +19,14 @@ MARK = "re_decision"
 WORKFLOW_ID = "re-decision"
 NOT_STARTED_HERE = "this workflow is not started here"
 
+# A look of a hunt (#7611) names its group's first run on its trigger_context.
+LOOKS_OF = "looks_of"
+
 _MISSING = object()
 _CLOSES: Dict[str, Optional[datetime]] = {}
+# Only a found freeze is kept: a plain hunt can become look 1 later, so "not a
+# look" is read again each time rather than remembered.
+_LOOK_STARTS: Dict[str, datetime] = {}
 
 
 def as_utc(moment: datetime) -> datetime:
@@ -73,3 +80,37 @@ def _read_close(run_id: str) -> Optional[datetime]:
     if not isinstance(context, dict) or not marked(context):
         return None
     return _parse_close(context.get("closed_at"))
+
+
+def memory_as_of(run_id: Optional[str]) -> Optional[datetime]:
+    """The moment this run's memory reads are frozen at, else None.
+
+    A re-decision's close; for a look (``looks_of`` on its context), its group's
+    first look's start, so no look recalls what a sibling concluded. Memory reads
+    only: the search ceiling stays ``redecision_close``, as looks search live.
+    """
+    close = redecision_close(run_id)
+    if close is not None or not run_id:
+        return close
+    if run_id in _LOOK_STARTS:
+        return _LOOK_STARTS[run_id]
+    start = _read_look_start(run_id)
+    if start is not None:
+        if len(_LOOK_STARTS) > 256:
+            _LOOK_STARTS.clear()
+        _LOOK_STARTS[run_id] = start
+    return start
+
+
+def _read_look_start(run_id: str) -> Optional[datetime]:
+    with unit_of_work() as session:
+        context = session.scalar(
+            select(WorkflowRun.trigger_context).where(WorkflowRun.run_id == run_id)
+        )
+        first = context.get(LOOKS_OF) if isinstance(context, dict) else None
+        if not isinstance(first, str) or not first:
+            return None
+        started = session.scalar(
+            select(WorkflowRun.started_at).where(WorkflowRun.run_id == first)
+        )
+    return as_utc(started) if started is not None else None
