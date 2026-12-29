@@ -9,7 +9,7 @@ import { errorText } from '../../shared/errorText'
 export type Phase = 'loading' | 'ready' | 'error' | 'refused'
 
 /** `other` catches a status the console does not know, so every run still lands in a bucket. */
-export const RUN_STATUSES = ['completed', 'failed', 'cancelled', 'running', 'paused', 'other'] as const
+export const RUN_STATUSES = ['completed', 'failed', 'rejected', 'cancelled', 'running', 'paused', 'other'] as const
 export type RunStatus = (typeof RUN_STATUSES)[number]
 
 /** How many recent runs are read per workflow — the route caps at 200. */
@@ -20,9 +20,13 @@ export interface RunKindOutcomes {
   workflows: number
   total: number
   byStatus: Record<RunStatus, number>
+  failures: { id: string; name: string; started: number | null }[]
 }
 
 interface RunSummary {
+  rated_status?: string | null
+  run_id?: string
+  started_at?: string | null
   workflow_id?: string
   status?: string
 }
@@ -32,7 +36,7 @@ interface RunsResponse {
 }
 
 function emptyStatuses(): Record<RunStatus, number> {
-  return { completed: 0, failed: 0, cancelled: 0, running: 0, paused: 0, other: 0 }
+  return { completed: 0, failed: 0, rejected: 0, cancelled: 0, running: 0, paused: 0, other: 0 }
 }
 
 function toRunStatus(s: string | undefined): RunStatus {
@@ -47,14 +51,21 @@ function bucketRunOutcomes(
   const kinds = new Map<string, RunKindOutcomes>()
   for (const wf of workflows) {
     const runKind = wf.run_kind || 'compose'
-    const entry = kinds.get(runKind) ?? { runKind, workflows: 0, total: 0, byStatus: emptyStatuses() }
+    if (!runsByWorkflow[wf.id]) continue
+    const entry: RunKindOutcomes = kinds.get(runKind) ?? { runKind, workflows: 0, total: 0, byStatus: emptyStatuses(), failures: [] }
     entry.workflows += 1
     for (const run of runsByWorkflow[wf.id] ?? []) {
       entry.total += 1
-      entry.byStatus[toRunStatus(run.status)] += 1
+      const status = toRunStatus(run.rated_status ?? run.status)
+      entry.byStatus[status] += 1
+      if (status === 'failed' && run.run_id) {
+        const started = Date.parse(run.started_at ?? '')
+        entry.failures.push({ id: run.run_id, name: wf.name || wf.id, started: Number.isFinite(started) ? started : null })
+      }
     }
     kinds.set(runKind, entry)
   }
+  for (const row of kinds.values()) row.failures.sort((a, b) => (b.started ?? 0) - (a.started ?? 0))
   return [...kinds.values()].sort((a, b) => b.total - a.total || a.runKind.localeCompare(b.runKind))
 }
 
