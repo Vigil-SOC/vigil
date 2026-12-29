@@ -453,13 +453,16 @@ def matches(finding: Dict[str, Any], kind: str = "insider") -> bool:
     return _entry(finding, leads(kind)) is not None
 
 
-def lead_entry(finding: Dict[str, Any]) -> Optional[Dict[str, str]]:
+def lead_entry(
+    finding: Dict[str, Any], rows: Optional[Dict[str, Dict]] = None
+) -> Optional[Dict[str, str]]:
     """The kind and entry a finding is on, ``{kind, by, value}``, or None.
 
     A rule name beats a source (#5863 decision 5); one matcher is on one kind
-    only, so no tie is left within a type.
+    only, so no tie is left within a type. ``rows``: the lists, read once by
+    a caller asking for many findings.
     """
-    rows = {kind: leads(kind) for kind in LIST_KEYS}
+    rows = rows or {kind: leads(kind) for kind in LIST_KEYS}
     for by in ("rule_name", "source"):
         for kind, row in rows.items():
             if _entry(finding, row) == by:

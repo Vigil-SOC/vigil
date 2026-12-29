@@ -612,6 +612,55 @@ def _last_reads(
     return out
 
 
+# --- Reads past a push source's cap (#7593) ----------------------------------
+
+UNREAD_KEY = "decoys.unread"
+UNREAD_NOTE = (
+    "Reads of each decoy that reached a push source past its hourly cap and the "
+    "decoy's allowance of five readers an hour. The posts were not kept, and "
+    "Vigil does not know how many different readers sent them."
+)
+
+
+def note_unread(counts: Dict[str, Dict[str, Any]]) -> None:
+    """Add ``{decoy: {reads, first, last}}`` to the ``decoys.unread`` row under
+    a row lock, keeping the ``MAX_DECOYS`` decoys read last. Raises on a
+    failed read or write."""
+    from sqlalchemy import select
+
+    from core.storage.config_service import get_config_service
+    from core.storage.models import SystemConfig
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        row = session.scalar(
+            select(SystemConfig).where(SystemConfig.key == UNREAD_KEY).with_for_update()
+        )
+        value = row.value if row is not None and isinstance(row.value, dict) else {}
+        held = {
+            str(k): dict(v)
+            for k, v in (value.get("decoys") or {}).items()
+            if isinstance(v, dict)
+        }
+        for name, c in counts.items():
+            h = held.get(name) or {"reads": 0, "first": c["first"], "last": c["last"]}
+            held[name] = {
+                "reads": int(h.get("reads") or 0) + c["reads"],
+                "first": min(str(h["first"]), c["first"]),
+                "last": max(str(h["last"]), c["last"]),
+            }
+        newest = sorted(held.items(), key=lambda kv: kv[1]["last"], reverse=True)
+        if not get_config_service().set_system_config(
+            key=UNREAD_KEY,
+            value={"decoys": dict(newest[:MAX_DECOYS]), "note": UNREAD_NOTE},
+            description="Decoy reads past a push source's cap, counted and not kept",
+            config_type="workflows",
+            change_reason="Decoy reads past the push cap",
+            session=session,
+        ):
+            raise RuntimeError("Could not save the decoy reads past the cap")
+
+
 # --- Coverage ----------------------------------------------------------------
 
 # A suggestion's kind -> the worked example that fits, and where it is.
