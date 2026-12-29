@@ -60,6 +60,7 @@ from core.shared_facts import RUN_OUTCOME_PROPS
 from core.storage.connection import get_db_manager, get_db_session
 from core.storage.schemas.base import _iso_utc
 from core.time import utcnow
+from core.workflows import looks as hunt_looks
 from core.workflows.handoff_cases import (
     filed_cases,
     handoff_case_id,
@@ -449,7 +450,15 @@ def deliver_terminal(
         if not held:
             logger.info("run %s: its terminal is being delivered elsewhere", run_id)
             return False
-        _deliver(run_id, update, principal, run_service, approvals, registry)
+        # A look's group delivers one look at a time, so a sibling cannot end between
+        # this look's close check and its close (#7612). Unread: delivered alone.
+        try:
+            first = hunt_looks.looks_of(run_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("could not read the looks of %s", run_id)
+            first = None
+        with hunt_looks.group_held(first, "deliver"):
+            _deliver(run_id, update, principal, run_service, approvals, registry)
         return True
 
 
@@ -662,6 +671,9 @@ def _deliver(
         # Any run finishing may settle a waiting close on its case (#7149), its own
         # included: a failed or stopped one too, which is one less live run.
         settle_case(origin)
+        # The last look of a group to end starts its settling hunt when they
+        # disagree or one did not finish (#7612). A forced ending lands here too.
+        step("settle_looks", hunt_looks.settle, run_id)
         # Closed after the read above: the one note a late run leaves, as if late.
         if sealed:
             step("after_close", _after_close, origin, run_id, update)
@@ -879,13 +891,25 @@ def _process_handoff(
         if opened:
             run_service.set_case(run_id, opened)
         case_id = opened or handoff.case_id
-    if not start_rca or _rca_exists(run_id, handoff, run_service):
+    if not start_rca:
         return ok
-    unserved = _root_cause_unserved(registry)
-    if unserved:
-        _record_root_cause_not_started(case_id, run_id, handoff, unserved)
-        return ok
-    _start_root_cause(run_id, handoff, case_id)
+    # One look's RCA at a time, so two looks proving one attack start one (#7612).
+    try:
+        first = hunt_looks.looks_of(run_id)
+    except Exception:  # noqa: BLE001 - unread: its own RCA, as before
+        logger.exception("could not read the looks of %s", run_id)
+        first = None
+    with hunt_looks.group_held(first, "rca"):
+        if _rca_exists(run_id, handoff, run_service):
+            return ok
+        if joined := _rca_joined(run_id, handoff, run_service):
+            _record_root_cause_not_started(case_id, run_id, handoff, joined)
+            return ok
+        unserved = _root_cause_unserved(registry)
+        if unserved:
+            _record_root_cause_not_started(case_id, run_id, handoff, unserved)
+            return ok
+        _start_root_cause(run_id, handoff, case_id)
     return ok
 
 
@@ -2181,6 +2205,8 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
     quoted = quote(step_score)
+    # A look whose ended siblings did not all agree stays open (#7612).
+    held = held or _looks_drop(run_id, disposition)
     # Closing is a reversible act; under Assist a person decides.
     held = held or close_held(
         run_id,
@@ -2846,6 +2872,9 @@ def _dropped_by(case_id: str, run_id: str, hold: Dict[str, Any]) -> Optional[str
         )
     if held_at is None:
         return None
+    # A look's close stands only when every look of its group agrees (#7612).
+    if why := _looks_drop(run_id, disposition):
+        return why
     # A run that finished after it and did not reach the same conclusion, whichever
     # started first. A failed or stopped run leaves it standing.
     with service_session() as session:
@@ -2867,6 +2896,36 @@ def _dropped_by(case_id: str, run_id: str, hold: Dict[str, Any]) -> Optional[str
         ):
             return f"run {other} finished after it and concluded {said_}"
     return None
+
+
+def _looks_drop(run_id: str, disposition: Optional[str]) -> Optional[str]:
+    """For a look (#7612): why its close cannot stand, naming each ended look that
+    did not complete with a close agreeing with it. None for a plain run, and while
+    the rest are still live (they hold the close as any live run does)."""
+    from core.cases.closure import same_conclusion
+    from core.workflows import looks
+
+    first = looks.looks_of(run_id)
+    if not first:
+        return None
+    against = [
+        looks.said_of(one)
+        for one in looks.join(first)["looks"]
+        if one["run_id"] != run_id
+        and one["status"] not in LIVE_RUN_STATUSES
+        and not (
+            one["status"] == "completed"
+            and one["disposition"] in CLOSES
+            and not one["proved"]
+            and (
+                not disposition
+                or same_conclusion(
+                    CLOSES[one["disposition"]][0].value, CLOSES[disposition][0].value
+                )
+            )
+        )
+    ]
+    return "; ".join(against) or None
 
 
 def _end_hold(
@@ -3166,7 +3225,11 @@ def _source_is_hunt(run_id: str) -> bool:
 # The join key tying a backward root-cause run to the handoff it traces back from.
 # One spelling, since both the dedup check and the enqueue key off it.
 def _triggered_by(source_run_id: str, handoff: TerminalHandoff) -> str:
-    return f"handoff:{source_run_id}:{handoff.case_id}"
+    return _rca_key(source_run_id, handoff.case_id)
+
+
+def _rca_key(source_run_id: str, handoff_id: str) -> str:
+    return f"handoff:{source_run_id}:{handoff_id}"
 
 
 # A run row that exists but never ran. execute_workflow persists the row before it
@@ -3184,14 +3247,35 @@ DEAD_RUN_STATUSES = STOPPED_RUN_STATUSES
 def _rca_exists(
     source_run_id: str, handoff: TerminalHandoff, run_service: WorkflowRunService
 ) -> bool:
+    return _live_rca(source_run_id, handoff.case_id, run_service) is not None
+
+
+def _live_rca(
+    source_run_id: str, handoff_id: str, run_service: WorkflowRunService
+) -> Optional[Dict[str, Any]]:
     try:
-        run = run_service.find_run_by_trigger(_triggered_by(source_run_id, handoff))
+        run = run_service.find_run_by_trigger(_rca_key(source_run_id, handoff_id))
     except Exception:  # noqa: BLE001 — a missed dedup is better than no RCA
         logger.exception("could not check for an existing root-cause run")
-        return False
-    if not run:
-        return False
-    return run.get("status") not in DEAD_RUN_STATUSES
+        return None
+    return run if run and run.get("status") not in DEAD_RUN_STATUSES else None
+
+
+# A look's handoff whose hypothesis shares a subject with one another look of its
+# group already has a live RCA on: that RCA traces this attack too (#7612).
+def _rca_joined(
+    source_run_id: str, handoff: TerminalHandoff, run_service: WorkflowRunService
+) -> Optional[Dict[str, Any]]:
+    try:
+        joined = hunt_looks.rca_joined(
+            source_run_id,
+            handoff.case_id,
+            lambda run, hid: _live_rca(run, hid, run_service),
+        )
+    except Exception:  # noqa: BLE001 — unread, as today: its own RCA
+        logger.exception("could not read the looks of %s", source_run_id)
+        return None
+    return {"reason": JOINED_RCA, **joined} if joined else None
 
 
 # A proven hunt hands off; the RCA that traces how it started is teed up here rather
@@ -3369,6 +3453,12 @@ ROOT_CAUSE_NOT_STARTED_UNREADABLE = (
     "only {reads} so far. Once a supported SIEM is connected, run Root cause "
     "analysis on this case from Workflows."
 )
+# Another look of the same hunt already has an RCA on the same attack (#7612):
+JOINED_RCA = "joined_rca"
+ROOT_CAUSE_JOINED = (
+    "Root cause was not started for this handoff: look {look}'s root cause analysis "
+    "(run {rca}) already traces the same attack, through {keys}."
+)
 # Root cause analysis is turned off on Workflows:
 WORKFLOW_DISABLED = "workflow_disabled"
 ROOT_CAUSE_NOT_STARTED_DISABLED = (
@@ -3383,6 +3473,12 @@ def _not_started_text(why: Dict[str, Any]) -> str:
         return ROOT_CAUSE_NOT_STARTED_CLOSED
     if reason == WORKFLOW_DISABLED:
         return ROOT_CAUSE_NOT_STARTED_DISABLED
+    if reason == JOINED_RCA:
+        return ROOT_CAUSE_JOINED.format(
+            look=why.get("joined_look") or "?",
+            rca=why["rca_run_id"],
+            keys=_joined(why["shared_keys"]),
+        )
     if reason == SOURCE_UNREADABLE:
         return ROOT_CAUSE_NOT_STARTED_UNREADABLE.format(
             sources=_joined(why["sources"]), reads=_joined(why["reads"])

@@ -13833,7 +13833,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Hunt Looks
+         * @description The join of the looks ``run_id`` is one of (#7612): per look its model,
+         *     status, cost, time, what it proved and what it added; whether they disagree or
+         *     one did not finish, and the settling hunt. Worked out on read; no vote.
+         */
+        get: operations["get_api_workflows_runs_run_id_looks"];
         put?: never;
         /**
          * Add Hunt Look
@@ -53825,6 +53831,39 @@ export interface operations {
             path: {
                 run_id: string;
                 seq: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_workflows_runs_run_id_looks: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
             };
             cookie?: never;
         };

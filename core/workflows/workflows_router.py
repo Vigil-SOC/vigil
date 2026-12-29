@@ -69,8 +69,11 @@ from core.workflows.handoff_cases import (
     resolve_projection,
 )
 from core.workflows.hidden_run import hide_run_reply, resolve_typed
-from core.workflows.looks import LooksRefused, Start, add_look, check_looks, start_looks
+from core.workflows.looks import LooksRefused, Start, add_look, check_looks
+from core.workflows.looks import join as join_looks
+from core.workflows.looks import start_looks
 from core.workflows.looks import view as looks_view
+from core.workflows.redecision_hold import LOOKS_OF
 from core.workflows.run_resume import run_kind_of
 from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
@@ -725,6 +728,24 @@ def _start_error(result: Dict[str, Any]) -> HTTPException:
     else:
         status = 500
     return HTTPException(status_code=status, detail=error)
+
+
+@router.get("/workflows/runs/{run_id}/looks", dependencies=_RUN_READ)
+async def get_hunt_looks(
+    run_id: str, run_service: WorkflowRunService = Depends(provide_workflow_runs)
+):
+    """The join of the looks ``run_id`` is one of (#7612): per look its model,
+    status, cost, time, what it proved and what it added; whether they disagree or
+    one did not finish, and the settling hunt. Worked out on read; no vote."""
+    row = await asyncio.to_thread(run_service.get_run, run_id, True)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    first = (row.get("trigger_context") or {}).get(LOOKS_OF)
+    if not first:
+        raise HTTPException(
+            status_code=404, detail=f"Run {run_id} is not a look of a hunt"
+        )
+    return await asyncio.to_thread(join_looks, first)
 
 
 @router.post("/workflows/runs/{run_id}/looks", dependencies=[*_CHAT, *_RUN_READ])
