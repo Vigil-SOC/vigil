@@ -14015,7 +14015,8 @@ export interface paths {
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
          *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
-         *     account or host is refused. Every row is checked before any is written.
+         *     account or host, and ``mark`` for an agent or account, is refused. Every
+         *     row is checked before any is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
