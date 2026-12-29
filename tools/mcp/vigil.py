@@ -2193,8 +2193,16 @@ def list_approval_actions(
     control_id: Optional[str] = None,
     tool: Optional[str] = None,
     weakness: Optional[str] = None,
+    case_id: Optional[str] = None,
 ) -> str:
     """List approval actions.
+
+    ``case_id`` lists that case's actions as you may see them (none for a case you
+    may not read), newest first; ``status`` and ``action_type`` apply, the other
+    filters do not. On that read a carried-out block_ip or mark_ip carries
+    ``after``: ``count``, the findings from anywhere naming its address with a
+    time after it was carried out, and ``last_at``, the newest one's time. It
+    states no cause.
 
     ``status`` is one of pending, approved, rejected, executed, failed, accepted (a
     recorded acceptance: nothing ran), not_taken. Each row's ``disposition`` reads them.
@@ -2249,18 +2257,28 @@ def list_approval_actions(
             }
 
         svc = ApprovalService()
-        actions = screen_actions(
-            svc.list_actions(
-                status=ActionStatus(status) if status else None,
-                action_type=ActionType(action_type) if action_type else None,
-                control_id=control_id or None,
-                tool=tool or None,
-                # Its stored id, or the tool's id when one row alone holds it.
-                weakness=(
-                    (resolve_weakness(weakness) or weakness) if weakness else None
-                ),
+        if case_id:
+            actions = svc.list_on_case(
+                case_id, [ActionStatus(status)] if status else None
             )
-        )
+            if action_type:
+                actions = [
+                    a for a in actions if a.action_type == ActionType(action_type).value
+                ]
+            svc.attach_after(actions)
+        else:
+            actions = screen_actions(
+                svc.list_actions(
+                    status=ActionStatus(status) if status else None,
+                    action_type=ActionType(action_type) if action_type else None,
+                    control_id=control_id or None,
+                    tool=tool or None,
+                    # Its stored id, or the tool's id when one row alone holds it.
+                    weakness=(
+                        (resolve_weakness(weakness) or weakness) if weakness else None
+                    ),
+                )
+            )
         return jdump(
             {
                 "success": True,
@@ -2278,6 +2296,7 @@ def list_approval_actions(
                         "attempt": a.attempt,
                         "review": a.review,
                         **({"fix": fix} if (fix := fix_of(a)) else {}),
+                        **({"after": a.after} if a.after else {}),
                         **{
                             k: (a.parameters or {})[k]
                             for k in ("weakness", "weakness_outcome")

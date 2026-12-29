@@ -20035,6 +20035,19 @@ export interface components {
             /** Updated Fields */
             updated_fields?: string[];
         };
+        /** FindingsAfter */
+        FindingsAfter: {
+            /**
+             * Count
+             * @description Findings naming the address since it was carried out.
+             */
+            count: number;
+            /**
+             * Last At
+             * @description The newest one's time (UTC). Null when none.
+             */
+            last_at?: string | null;
+        };
         /** FindingsExportResponse */
         FindingsExportResponse: {
             /** Cap */
@@ -23704,6 +23717,8 @@ export interface components {
             action_id?: string | null;
             /** Action Type */
             action_type?: string | null;
+            /** @description On a case's read (`case_id`), for a carried-out block_ip or mark_ip: the findings, from anywhere, naming its address with a time after it was carried out. States no cause. Null on other rows and other reads. */
+            after?: components["schemas"]["FindingsAfter"] | null;
             /** Approved At */
             approved_at?: string | null;
             /** Approved By */

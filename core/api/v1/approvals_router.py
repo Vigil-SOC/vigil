@@ -335,6 +335,15 @@ class ApprovalInForce(BaseModel):
     )
 
 
+class FindingsAfter(BaseModel):
+    count: int = Field(
+        description="Findings naming the address since it was carried out."
+    )
+    last_at: Optional[str] = Field(
+        default=None, description="The newest one's time (UTC). Null when none."
+    )
+
+
 class PendingActionResponse(BaseModel):
     """Frozen shape of an approval action.
 
@@ -440,6 +449,14 @@ class PendingActionResponse(BaseModel):
     reopen_cases: Optional[List[str]] = Field(
         default=None,
         description="When every case it is on is closed and `can_change_responsible`: the cases a change reopens one of (`reopen_case_id` picks, when there are several). Null otherwise.",
+    )
+    after: Optional[FindingsAfter] = Field(
+        default=None,
+        description=(
+            "On a case's read (`case_id`), for a carried-out block_ip or mark_ip: the "
+            "findings, from anywhere, naming its address with a time after it was "
+            "carried out. States no cause. Null on other rows and other reads."
+        ),
     )
 
 
@@ -1137,6 +1154,8 @@ async def list_approvals(
             workflow_run_id,
             limit,
         )
+        # The findings naming each carried-out address act's address since.
+        await asyncio.to_thread(service.attach_after, actions)
     else:
         listed = service.list_actions(
             status=status_enum,
