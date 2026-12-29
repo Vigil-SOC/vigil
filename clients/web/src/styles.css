@@ -1439,18 +1439,6 @@
       margin-bottom: 10px;
    }
 
-   .detail-head .dh-crumb .back {
-      background: none;
-      border: 0;
-      padding: 0;
-      font: inherit;
-      color: var(--tx-2);
-   }
-
-   .detail-head .dh-crumb .back:hover {
-      color: var(--tx);
-   }
-
    .detail-head .dh-crumb-end {
       margin-left: auto;
       display: flex;

@@ -18,6 +18,7 @@ import { ExtensionProvider, useExtensions } from '../extensions/ExtensionProvide
 import ExtensionHost from '../extensions/ExtensionHost'
 import { useColorScheme } from '../contexts/ColorSchemeContext'
 import CaseDrawer from './CaseDrawer'
+import { caseLabel } from '../shared/caseLabel'
 import { drawerCaseOf, drawerDepth, withDepth, withDrawer } from './drawerCase'
 import Chat from './Chat'
 import { DOCK_MIN, DOCK_WIDTH, useDockWidth } from './useDockWidth'
@@ -952,6 +953,7 @@ function SocConsoleInner() {
         {drawerCase && (
           <CaseDrawer
             caseId={drawerCase}
+            parentLabel={pageCase ? caseLabel(pageCase) : title}
             onClose={() => setDrawerCase(null)}
             pageKey={current}
             seed={caseSeed}

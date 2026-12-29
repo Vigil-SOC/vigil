@@ -8,12 +8,14 @@ import { withDrawer } from './drawerCase'
 /** The case page under the header. Expand opens it full page at /cases?case=, noting where it came from. */
 export default function CaseDrawer({
   caseId,
+  parentLabel,
   onClose,
   pageKey,
   seed,
   onSeedConsumed,
 }: {
   caseId: string
+  parentLabel: string
   onClose: () => void
   /** SocConsole's current route key, stored on the pinned thread as page_context. */
   pageKey: string
@@ -49,6 +51,7 @@ export default function CaseDrawer({
       >
         <CasesDetail
           id={caseId}
+          parent={<button type="button" className="vg-side-link" onClick={onClose}>{parentLabel}</button>}
           onBack={onClose}
           onExpand={() =>
             // remember the page the panel was open on, so the full page can hand the case back to it

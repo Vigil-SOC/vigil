@@ -323,7 +323,7 @@ function manifestIdOf(d: WfRunDetail): string | null {
   return typeof plugin === 'string' && plugin.startsWith('custom-') ? plugin : null
 }
 
-function Header({ d, hypothesis, tail, onBack }: { d: WfRunDetail; hypothesis: string | null; tail: string | null; onBack: () => void }) {
+function Header({ d, hypothesis, tail }: { d: WfRunDetail; hypothesis: string | null; tail: string | null }) {
   const name = d.workflow_name
   const caseId = d.hunt?.scope?.case_id ?? d.trigger_context?.case_id
   // a hunt with no name of its own carries the workflow id as its name; the heading already says which workflow
@@ -333,36 +333,27 @@ function Header({ d, hypothesis, tail, onBack }: { d: WfRunDetail; hypothesis: s
   const lead = `${workflow}${about ? ` · ${about}` : ''}`
   const manifest = manifestIdOf(d)
   const subtitle = [
-    'Run ', <span key="id" className="font-mono" title={d.run_id}>{d.run_id.slice(0, 8)}</span>,
-    ...(manifest ? [' · manifest ', <span key="manifest" className="font-mono">{manifest}</span>] : []),
-    ` · ${lead}${tail ? `${/[.?!]$/.test(lead) ? ' ' : '. '}${tail}` : ''}`,
+    ...(manifest ? ['Manifest ', <span key="manifest" className="font-mono">{manifest}</span>, ' · '] : []),
+    `${lead}${tail ? `${/[.?!]$/.test(lead) ? ' ' : '. '}${tail}` : ''}`,
   ]
   return (
-    <div className="flex items-center gap-3">
-      <button
-        type="button" onClick={onBack}
-        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[9px] border border-[var(--ln1)] bg-transparent text-[var(--tx1)] text-[12px] font-[650] cursor-pointer shrink-0"
-      >
-        <Icon name="chevL" size={13} /> Workflows
-      </button>
-      <div className="flex flex-col gap-0.5 min-w-0 grow">
-        {/* inline weight: the shell's unlayered heading rules would beat a utility class */}
-        <h2 className="m-0 text-[20px] leading-[1.25] tracking-[-0.2px] text-[var(--tx0)]" style={{ fontWeight: 700 }}>
-          Watch it run{name ? ` · ${workflowTitle(name)}` : ''}
-        </h2>
-        {hypothesis && <span className="text-[13px] leading-[1.4] text-[var(--tx1)] line-clamp-2 break-words" title={hypothesis}>{hypothesis}</span>}
-        <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">{subtitle}</span>
-        {d.looks && <LooksLine looks={d.looks} runId={d.run_id} />}
-        {/* the site's own viewer (VIGIL_TRACE_LINK); it keeps what it keeps, the bundled Jaeger only in memory */}
-        {d.trace_link && (
-          <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words">
-            <a href={d.trace_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[var(--ac)] underline-offset-2 hover:underline">
-              <Icon name="link" size={12} /> Open trace
-            </a>
-            {' · '}The site’s trace viewer may no longer hold this run’s trace, and a run made with trace export off has none.
-          </span>
-        )}
-      </div>
+    <div className="flex flex-col gap-0.5 min-w-0 grow">
+      {/* inline weight: the shell's unlayered heading rules would beat a utility class */}
+      <h2 className="m-0 text-[20px] leading-[1.25] tracking-[-0.2px] text-[var(--tx0)]" style={{ fontWeight: 700 }}>
+        Watch it run{name ? ` · ${workflowTitle(name)}` : ''}
+      </h2>
+      {hypothesis && <span className="text-[13px] leading-[1.4] text-[var(--tx1)] line-clamp-2 break-words" title={hypothesis}>{hypothesis}</span>}
+      <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">{subtitle}</span>
+      {d.looks && <LooksLine looks={d.looks} runId={d.run_id} />}
+      {/* the site's own viewer (VIGIL_TRACE_LINK); it keeps what it keeps, the bundled Jaeger only in memory */}
+      {d.trace_link && (
+        <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words">
+          <a href={d.trace_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[var(--ac)] underline-offset-2 hover:underline">
+            <Icon name="link" size={12} /> Open trace
+          </a>
+          {' · '}The site’s trace viewer may no longer hold this run’s trace, and a run made with trace export off has none.
+        </span>
+      )}
     </div>
   )
 }
@@ -400,7 +391,7 @@ export function WaitingOnPerson({ d }: { d: WfRunDetail }) {
 }
 
 /** `d` is the run as getRun last saw it; RunView keeps it fresh while the run is in flight. */
-export function WatchRun({ d, onBack, onSteered = () => {} }: { d: WfRunDetail; onBack: () => void; onSteered?: () => void }) {
+export function WatchRun({ d, onSteered = () => {} }: { d: WfRunDetail; onSteered?: () => void }) {
   const live = IN_FLIGHT.includes(d.status)
   const halt = haltOf(d)
   const kind = runKindOf(d)
@@ -410,8 +401,8 @@ export function WatchRun({ d, onBack, onSteered = () => {} }: { d: WfRunDetail; 
   // What the row's status does not already say: the record's disagreement, a ceiling, an outcome not recognised.
   const said = ending && (ending.disagrees || ending.kind === 'ceiling' || ending.kind === 'unrecognised') ? endingText(ending) : null
   return (
-    <div className="flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
-      <Header d={d} hypothesis={kind === 'hunt' || kind === 'wide_hunt' ? hypothesisOf(d) : null} tail={tail} onBack={onBack} />
+    <>
+      <Header d={d} hypothesis={kind === 'hunt' || kind === 'wide_hunt' ? hypothesisOf(d) : null} tail={tail} />
       {said && <OneLine>{ending?.disagrees ? `Row: ${d.status} · ${said}` : `${said.charAt(0).toUpperCase()}${said.slice(1)}`}{ending?.from === 'row' ? ' (from the row)' : ''}</OneLine>}
       {cause && <StopLine cause={cause} raw={d.error || d.reason} />}
       {kind === 'hunt' && <HuntReplay d={d} hunt={d.hunt ?? null} live={live} halt={halt} />}
@@ -427,6 +418,6 @@ export function WatchRun({ d, onBack, onSteered = () => {} }: { d: WfRunDetail; 
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3.5 items-start"><OtherPanels d={d} /></div>
         </>
       )}
-    </div>
+    </>
   )
 }

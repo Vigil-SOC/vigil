@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Breadcrumb } from '../../shared/Breadcrumb'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
@@ -313,16 +314,19 @@ const SECTIONS: readonly { id: Section; label: string }[] = [
  * ATT&CK coverage map or the rules Vigil proposed. The tab is in the address (?tab=). */
 export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreenProps) {
   const [params, setParams] = useSearchParams()
-  const section = SECTIONS.find((s) => s.id === params.get('tab'))?.id ?? 'rules'
-  // Only the tab changes: ?rules= (a rule-health link) stays, and a picked proposal goes with its tab.
-  const setSection = (id: Section) => setParams((now) => {
-    const next = new URLSearchParams(now)
+  const tab = params.get('tab') ?? (params.get('proposal') ? 'proposed' : params.get('engagement') ? 'engagements' : 'rules')
+  const section = SECTIONS.find((s) => s.id === tab)?.id ?? 'rules'
+  const proposal = section === 'proposed' && params.get('proposal')
+  const engagement = section === 'engagements' && params.get('engagement')
+  // Keep rule filters when returning to a tab's list.
+  const sectionParams = (id: Section) => {
+    const next = new URLSearchParams(params)
     if (id === 'rules') next.delete('tab')
     else next.set('tab', id)
-    if (id !== 'proposed') next.delete('proposal')
-    if (id !== 'engagements') next.delete('engagement')
+    next.delete('proposal')
+    next.delete('engagement')
     return next
-  })
+  }
   const { notify } = useToast()
   const [importing, setImporting] = useState(false)
   // Import rules reads a repo, then imports it: both routes must be allowed.
@@ -342,9 +346,14 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
   return (
     <div className="x1 de">
       <div className="de-top de-top-tabs">
-        <TabStrip label="Detections sections" tabs={SECTIONS} active={section} onChange={setSection} />
+        <TabStrip label="Detections sections" tabs={SECTIONS} active={section} onChange={(id) => { if (id !== section) setParams(sectionParams(id)) }} />
         {canImport && <button type="button" className="btn primary" disabled={!!importRefused} title={importRefused || undefined} onClick={() => setImporting(true)}>Import rules</button>}
       </div>
+      {(proposal || engagement) && (
+        <Breadcrumb parent={<Link className="vg-side-link" to={{ search: sectionParams(section).toString() }}>{proposal ? 'Proposed rules' : 'Engagements'}</Link>}>
+          <span className="mono">{proposal || engagement}</span>
+        </Breadcrumb>
+      )}
       {canImport && importRefused && <div className="settings-banner warn" role="status"><Icon name="alert" size={14} /><span>{importRefused}</span></div>}
       {importing && (
         <RuleImportDialog

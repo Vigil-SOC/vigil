@@ -3,6 +3,7 @@ import { parseUtc, utcDay, utcWhen } from '../../shared/utc'
 import { UtcTime } from '../../shared/UtcTime'
 import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
+import { Breadcrumb } from '../../shared/Breadcrumb'
 import { CopyButton } from '../../shared/CopyButton'
 import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, orchestratorApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
 import { actsByDefault, agreementText, falseCloseText, sameWayHref, uncheckedText, workflowTier } from '../../shared/autonomy'
@@ -1728,7 +1729,7 @@ export function CasePage({
   pageKey,
   seed,
   onSeedConsumed,
-  onBack,
+  parent,
   onExpand,
   onClose,
   onCollapse,
@@ -1773,12 +1774,10 @@ export function CasePage({
   /** Text typed in the command bar; handed to the composer, then cleared. */
   seed?: ChatSeed | null
   onSeedConsumed?: () => void
-  /** The "Cases" crumb; in the drawer it also backs the Close icon. */
-  onBack: () => void
+  parent: ReactNode
   /** Set only in the drawer: shows the Expand and Close icons. */
   onExpand?: () => void
-  /** Full page: × and Esc. Defaults to onBack. */
-  onClose?: () => void
+  onClose: () => void
   /** Full page: back to the side panel; shows the Collapse icon. */
   onCollapse?: () => void
   onEdit: () => void
@@ -2676,11 +2675,11 @@ export function CasePage({
         (el) => !el.closest('[aria-hidden="true"], [hidden]'),
       )
       if (showing) return
-      ;(onClose ?? onBack)()
+      onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onExpand, onClose, onBack])
+  }, [onExpand, onClose])
 
   const watch = <WatchLink runId={runId} />
   const doors = <Doors counts={tabCounts} lines={doorLines(runs.length > 1 ? runs.map((one) => one.fold) : [fold], foldPhase, runId !== null, rows, recordPhase)} onOpen={chooseTab} />
@@ -2759,9 +2758,7 @@ export function CasePage({
       ))}
       <div className="detail-head">
         <div className="dh-crumb">
-          <button type="button" className="back" onClick={onBack}>Cases</button>
-          <span aria-hidden>›</span>
-          <span className="mono">{caseLabel(id)}</span>
+          <Breadcrumb parent={parent}><span className="mono">{caseLabel(id)}</span></Breadcrumb>
           <CopyButton text={id} label="case id" />
           <div className="dh-crumb-end">
             {c && (canWrite || onMerge || canDelete) && (
@@ -2777,7 +2774,7 @@ export function CasePage({
                 <Icon name="shrink" size={15} />
               </button>
             )}
-            <button type="button" className="btn ghost icon" aria-label="Close" title="Close" onClick={onClose ?? onBack}>
+            <button type="button" className="btn ghost icon" aria-label="Close" title="Close" onClick={onClose}>
               <Icon name="close" size={15} />
             </button>
           </div>

@@ -1,5 +1,5 @@
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { PeriodControl } from '../../shared/PeriodControl'
 import { utcDay, utcDayClock } from '../../shared/utc'
@@ -406,20 +406,16 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   const navigate = useNavigate()
   const { state } = useLocation()
   const origin = originOf(state)
-  // the Cases button lands on the filtered list: the one Expand left, else this URL less the case params
-  const backToList = useCallback(() => {
-    if (origin?.pathname === '/cases') return navigate(origin)
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev)
-      for (const key of ['case', 'tab', 'run', 'drawer']) next.delete(key)
-      return next
-    })
-  }, [origin, navigate, setSearchParams])
+  const listParams = new URLSearchParams(origin?.pathname === '/cases' ? origin.search : searchParams)
+  for (const key of ['case', 'tab', 'run', 'drawer']) listParams.delete(key)
+  const listSearch = listParams.toString()
+  const listHref = listSearch ? `/cases?${listSearch}` : '/cases'
+  const backToList = useCallback(() => navigate(listHref), [navigate, listHref])
   const leave = useCallback(() => (origin ? navigate(origin) : backToList()), [origin, navigate, backToList])
   const collapse = useCallback(
     // the drawer reopens over the page Expand left; it counts no pushes, so closing it replaces back to that page
-    () => navigate({ pathname: origin?.pathname ?? '/cases', search: withDrawer(origin?.search ?? '', selected) }),
-    [origin, navigate, selected],
+    () => navigate({ pathname: origin?.pathname ?? '/cases', search: withDrawer(origin?.search ?? listSearch, selected) }),
+    [origin, navigate, selected, listSearch],
   )
 
   useEffect(() => {
@@ -430,7 +426,18 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   }, [setViewFull, viewFull])
 
   return selected ? (
-    <CasesDetail id={selected} openTab={searchParams.get('tab')} openRun={searchParams.get('run')} onBack={backToList} onClose={leave} onCollapse={collapse} pageKey="cases" seed={caseSeed} onSeedConsumed={onCaseSeedConsumed} />
+    <CasesDetail
+      id={selected}
+      openTab={searchParams.get('tab')}
+      openRun={searchParams.get('run')}
+      parent={<Link className="vg-side-link" to={listHref}>Cases</Link>}
+      onBack={backToList}
+      onClose={leave}
+      onCollapse={collapse}
+      pageKey="cases"
+      seed={caseSeed}
+      onSeedConsumed={onCaseSeedConsumed}
+    />
   ) : (
     <CasesTable filters={filters} team={team} onFilters={writeFilters} onSelect={openCase} />
   )
@@ -1865,6 +1872,7 @@ export function CasesDetail({
   id,
   openTab,
   openRun,
+  parent,
   onBack,
   onExpand,
   onClose,
@@ -1877,6 +1885,7 @@ export function CasesDetail({
   /** Full page only: the ?tab= and ?run= a link landed on. */
   openTab?: string | null
   openRun?: string | null
+  parent: ReactNode
   /** Leave the case: back to the list, or close the drawer. */
   onBack: () => void
   /** Set only in the drawer. */
@@ -1963,9 +1972,9 @@ export function CasesDetail({
         pageKey={pageKey}
         seed={seed}
         onSeedConsumed={onSeedConsumed}
-        onBack={onBack}
+        parent={parent}
         onExpand={onExpand}
-        onClose={onClose}
+        onClose={onClose ?? onBack}
         onCollapse={onCollapse}
         onEdit={() => setAction('edit')}
         onMerge={canMerge ? () => setAction('merge') : undefined}

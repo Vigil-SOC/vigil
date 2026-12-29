@@ -2116,8 +2116,10 @@ select.vg-side-input {
 }
 .vg-ab .mono { font-family: var(--font-mono); }
 .vg-ab-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.vg-ab-crumbs { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx2); min-width: 0; }
-.vg-ab-crumbs > span:last-child { overflow-wrap: anywhere; }
+.vg-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--tx2); min-width: 0; overflow-wrap: anywhere; }
+/* the case header shares its row with icons: in a narrow side panel the icons wrap below rather than squeeze the id */
+.dh-crumb { flex-wrap: wrap; }
+.vg-crumbs > :first-child { flex-shrink: 0; max-width: 50%; }
 .vg-ab-h1 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -0.2px; color: var(--tx0); overflow-wrap: anywhere; }
 .vg-ab-h2 { margin: 0; font-size: 18px; line-height: 1.3; color: var(--tx0); overflow-wrap: anywhere; }
 .vg-ab-hint { margin: 0; max-width: var(--text-max); font-size: 13px; line-height: 1.5; color: var(--tx2); }
