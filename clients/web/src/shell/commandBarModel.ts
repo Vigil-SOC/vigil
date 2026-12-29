@@ -9,6 +9,7 @@ import type { RouteKey } from '../contexts/AuthContext'
 import { casesApi, configApi, findingsApi, searchApi, workflowApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
 import type { IconName } from '../shared/icons'
+import type { RunModel } from '../shared/runModels'
 import { caseLabel } from '../shared/caseLabel'
 import { errorText } from '../shared/errorText'
 import type { ConsoleScreenGoOptions } from '../shared/types'
@@ -34,6 +35,8 @@ export interface BindEnv {
   attachment: HuntAttachment | null
   /** Whether the person's role may call a route; a command it cannot run is refused with what it needs. */
   can: (route: RouteKey) => boolean
+  /** A model /hunt runs this one hunt on; absent is the site's assignment. */
+  huntModel?: RunModel | null
 }
 
 /** The route a command calls, and the kind of access it takes in words, never a permission key or a role. */
@@ -176,6 +179,7 @@ export const COMMANDS: CommandDef[] = [
           hypothesis_subjects: document.proposal.subjects,
           approve_hypotheses: document.proposal.approve,
         }),
+        ...(ctx.huntModel && { model: ctx.huntModel }),
       })
       const caseId = started.data.case_id
       if (!caseId) throw new Error('The hunt started without a case')

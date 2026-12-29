@@ -60,16 +60,21 @@ def capabilities(
         return {"bound": [], "unbound": [], "absent": []}
 
 
-# What the run will be charged at, and how confidently: the model the
-# investigation assignment resolves to. An unpriced model is refused a few calls
-# in, correctly but after the spend, so it is said here. With none, the model is
-# None and the source "none": no run starts, so there is nothing to price.
-def pricing() -> Dict[str, Any]:
+# What the run will be charged at, and how confidently: the model named for the
+# run (``choice``, already checked), else the one the investigation assignment
+# resolves to. An unpriced model is refused a few calls in, correctly but after
+# the spend, so it is said here. With none, the model is None and the source
+# "none": no run starts, so there is nothing to price.
+def pricing(choice: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     from core.llm import target
     from core.llm.cost.pricing_router import priced_as
     from core.llm.providers.registry import get_registry
 
-    resolved = target.resolve_component("investigation")
+    resolved = (
+        (choice["provider_type"], choice["model"])
+        if choice
+        else target.resolve_component("investigation")
+    )
     if resolved is None:
         return {"model": None, "source": "none"}
     provider_type, resolved_model = resolved
@@ -295,8 +300,10 @@ def preflight(
     service: WorkflowsService,
     registry: Any,
     workflow_id: str,
+    choice: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """What a run of this workflow is before it starts, ``None`` for no such id.
+    ``choice`` is a checked model named for the run; pricing then prices it.
 
     Every kind answers ``roles``, ``model``, ``model_source``, ``skills``,
     ``permissions``, ``budgets`` and ``checkpoints``; an empty one carries its
@@ -328,7 +335,7 @@ def preflight(
     wall_note = hunt_setting_warning() if hunt_like else wall_setting_warning()
     return {
         **({"capabilities": report} if hunt_like or investigate else {}),
-        **({"pricing": pricing()} if hunt_like else {}),
+        **({"pricing": pricing(choice)} if hunt_like else {}),
         "roles": roles,
         "roles_note": roles_note,
         "model": model,

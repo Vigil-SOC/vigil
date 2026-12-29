@@ -11255,6 +11255,19 @@
             "title": "Config",
             "type": "string"
           },
+          "model": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A model for this run only, {provider, model, effort?}: an active provider's id and a model it lists. Hunt kinds only. The site's investigation assignment is unchanged; a refused one answers 422 with why.",
+            "title": "Model"
+          },
           "overrides": {
             "anyOf": [
               {

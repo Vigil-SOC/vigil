@@ -40,6 +40,8 @@ import { HypothesisWord, KeepGoing, OpenCheckpoint, RefusedSubjects, bearings, l
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
+import { byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../../shared/runModels'
+import type { AIModelInfo } from '../../services/api'
 import {
   IN_FLIGHT, STOP_NEEDS_APPROVER, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
@@ -912,6 +914,34 @@ function ZoneField({ zones, value, onChange }: {
   )
 }
 
+/** A model for this hunt only (#7610). The site's assignment is the default and sends nothing. */
+function ModelField({ models, assigned, value, onChange, refused }: {
+  models: AIModelInfo[]
+  assigned: string | null
+  value: RunModel | null
+  onChange: (v: RunModel | null) => void
+  refused: string | null
+}) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Model</span>
+      <select className={INPUT_CLS} value={runModelKey(value)} title={value ? runModelWords(value) : undefined} onChange={(e) => onChange(runModelOf(e.target.value))}>
+        <option value="">Site assignment{assigned ? ` (${assigned})` : ''}</option>
+        {byProvider(models).map(([provider, list]) => (
+          <optgroup key={provider} label={provider}>
+            {list.map((m) => <option key={m.model_id} value={runModelKey({ provider, model: m.model_id })}>{m.display_name || m.model_id}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      <span className="text-[11px] leading-[1.5] break-words" style={{ color: refused ? 'var(--crit)' : 'var(--tx-3)' }} role={refused ? 'alert' : undefined}>
+        {refused ?? (value
+          ? `Only this hunt runs on ${runModelWords(value)}, at the model’s own default effort, and its cost is checked against this model’s rate. The site’s assignment is unchanged.`
+          : 'The model the site assigned to investigations. Pick another to run this one hunt on it.')}
+      </span>
+    </label>
+  )
+}
+
 /** uses the console's .drop-menu, not the native datalist chrome */
 function ComboField({ label, value, onChange, placeholder, options, hint }: {
   label: string
@@ -1033,6 +1063,8 @@ interface WfLimits {
   roles_note?: string | null
   /** exact, zero or unknown — how confidently the model's rate resolved; none (model null) when no model is configured. */
   pricing?: { model: string | null; source: string }
+  /** the investigation assignment's display name, which a hunt runs on unless it names another */
+  model?: string | null
 }
 
 /** The ceiling, not an estimate: per-call cost varies several-fold as the transcript
@@ -1492,6 +1524,10 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   // The applied site's zones (#5212): a hunt may take one's selectors as its scope.
   const [zones, setZones] = useState<{ name: string; selectors: string[]; description?: string | null }[]>([])
   const [zone, setZone] = useState(seed?.zone ?? '')
+  // A model for this hunt only; null is the site's assignment.
+  const models = useRunModels(wf.huntLike)
+  const [runModel, setRunModel] = useState<RunModel | null>(null)
+  const [modelRefused, setModelRefused] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -1513,11 +1549,21 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
           .map((c) => ({ id: c.case_id, label: c.title || '' })),
       )
     }).catch(() => {})
-    workflowApi.preflight(wf.id).then((r) => {
-      if (!cancelled) setLimits(r.data as WfLimits)
-    }).catch(() => {})
     return () => { cancelled = true }
   }, [wf.id])
+
+  // Read again when a model is picked, so pricing is the picked model's; a refusal says why.
+  useEffect(() => {
+    let cancelled = false
+    setModelRefused(null)
+    workflowApi.preflight(wf.id, runModel).then((r) => {
+      if (!cancelled) setLimits(r.data as WfLimits)
+    }).catch((e: unknown) => {
+      // only a refusal holds Run; a failed read leaves the start to say why
+      if (!cancelled && runModel && (e as { response?: { status?: number } })?.response?.status === 422) setModelRefused(errMsg(e))
+    })
+    return () => { cancelled = true }
+  }, [wf.id, runModel])
 
   // The backend's own answer, not a list of kinds held here. A hunt-like kind gets
   // the ceilings and the unbound-tool warning. Everything else, root-cause included,
@@ -1549,10 +1595,11 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     ...(isHuntLike && approve && { approve_hypotheses: true }),
     ...(isHuntLike && restricted && { restricted: true }),
     ...(zones.length > 0 && zone && { zone }),
+    ...(isHuntLike && runModel && { model: runModel }),
   }
   // Checked on Run, not per keystroke: a button dead through a sentence reads as an argument.
   const needsHypothesis = isHuntLike && hypothesis.trim() === ''
-  const canRun = mayRun && Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !starting
+  const canRun = mayRun && Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !modelRefused && !starting
 
   // The proposal is an execute body already; it lands in the same three fields the
   // operator would have typed, so Run sends it through the same withTurns build.
@@ -1712,6 +1759,9 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
             subjects={subjects}
             onSubject={(belief, raw) => setSubjects((held) => ({ ...held, [belief]: raw }))}
           />
+        )}
+        {isHuntLike && (
+          <ModelField models={models} assigned={limits?.model ?? null} value={runModel} onChange={setRunModel} refused={modelRefused} />
         )}
         {isHuntLike && (
           <Field

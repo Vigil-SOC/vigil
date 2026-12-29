@@ -114,6 +114,16 @@ _narrating: set[str] = set()
 # -----------------------------------------------------------------------------
 
 
+class RunModelChoice(BaseModel):
+    """A model for this one run, in place of the site's investigation assignment."""
+
+    provider: str = Field(..., max_length=200, description="An active provider's id.")
+    model: str = Field(..., max_length=300, description="A model that provider lists.")
+    effort: Optional[str] = Field(
+        default=None, description="Reasoning effort; absent leaves the model's own."
+    )
+
+
 class WorkflowExecuteRequest(BaseModel):
     """Request to execute a workflow."""
 
@@ -157,6 +167,9 @@ class WorkflowExecuteRequest(BaseModel):
     # A zone the applied site revision declares (#5212): the hunt's scope is its
     # selectors. Resolved by execute_workflow, which refuses one not declared.
     zone: Optional[str] = Field(default=None, max_length=200)
+    # A hunt run on a model other than the site's assignment, for this run only.
+    # Refused with its reason when the provider or model is not configured.
+    model: Optional[RunModelChoice] = None
 
 
 class HuntCoverageRequest(BaseModel):
@@ -553,6 +566,8 @@ async def get_workflow(
 @router.get("/workflows/{workflow_id}/preflight")
 async def get_workflow_preflight(
     workflow_id: str,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
     service: WorkflowsService = Depends(provide_workflows),
     registry=Depends(provide_mcp_registry),
 ):
@@ -560,9 +575,18 @@ async def get_workflow_preflight(
 
     ``{roles, model, skills, permissions, budgets, checkpoints}`` with a note
     beside any that is empty, plus ``{capabilities, pricing}`` for a hunt-kind
-    workflow; 404 for an unknown id.
+    workflow; 404 for an unknown id. ``provider`` and ``model`` name a model for
+    the run: pricing then prices it, and a refused one answers 422 with why.
     """
-    result = hunt_preflight.preflight(service, registry, workflow_id)
+    choice = None
+    if provider or model:
+        from core.llm.target import ModelChoiceRefused, check_model_choice
+
+        try:
+            choice = check_model_choice({"provider": provider, "model": model})
+        except ModelChoiceRefused as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    result = hunt_preflight.preflight(service, registry, workflow_id, choice)
     if result is None:
         raise HTTPException(
             status_code=404,
@@ -600,6 +624,8 @@ async def execute_workflow(
     parameters = {k: v for k, v in request.model_dump().items() if v is not None}
     # Not a run parameter: execute_workflow resolves it and journals the zone itself.
     zone = parameters.pop("zone", None)
+    # Nor is this: execute_workflow checks it and puts it on the start job.
+    model = parameters.pop("model", None)
 
     if not TARGET_PARAMS & parameters.keys():
         raise HTTPException(
@@ -627,6 +653,7 @@ async def execute_workflow(
                 sid=tool_principal.sid_of(http_request),
             ),
             zone=zone,
+            model=model,
         )
 
     def restricter(session: Any) -> Any:

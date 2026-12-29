@@ -3184,7 +3184,9 @@ export const workflowApi = {
   commands: () => api.get<{ builtin: string[]; agents: { name: string; agent_id: string; agent_name: string }[] }>('/commands'),
   get: (id: string) => api.get(`/workflows/${id}`),
   /** Who runs it, its model, what it may do, where it stops and pauses; a hunt kind adds capabilities and pricing. */
-  preflight: (id: string) => api.get(`/workflows/${id}/preflight`),
+  /** With a model named for the run, pricing prices it; a 422 says why it is refused. */
+  preflight: (id: string, model?: { provider: string; model: string } | null) =>
+    api.get(`/workflows/${id}/preflight`, model ? { params: { provider: model.provider, model: model.model } } : undefined),
   /** The lead list, insider and decoy: which findings count as leads, who reads the cases they open, and what each entry yielded (#4778, #5872, #5874). */
   insiderLeads: () => api.get<InsiderLeadsRead>('/workflows/threat-hunt/insider-leads'),
   /** Replaces both kinds, checked before either is written. Adding anything needs a person's own session; a refusal carries its reason. */
@@ -3209,6 +3211,8 @@ export const workflowApi = {
     restricted?: boolean
     /** A zone the applied site revision declares: the hunt's scope is its selectors. */
     zone?: string
+    /** A model for this hunt only, in place of the site's assignment; refused with its reason. */
+    model?: { provider: string; model: string; effort?: string }
   }) => api.post<{ run_id?: string; case_id?: string }>(`/workflows/${id}/execute`, params, { timeout: LLM_TIMEOUT }),
   /** Reads an attached file on the server and keeps nothing. Over 64 KB it is condensed, and says so on line one. */
   readHuntDocument: (file: File) => {

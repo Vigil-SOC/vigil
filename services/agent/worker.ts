@@ -116,7 +116,7 @@ export async function resolveSpec(job: StartJob, resolve: PlaybookResolver = def
   if (job.request.config !== "") {
     throw new SpecError(`${job.request.playbook} resolves its own config, so ${job.request.config} has nothing to say`);
   }
-  const layers = await resolve(job.request.playbook);
+  const layers = await resolve(job.request.playbook, job.request.model);
   return tighten(
     assembleSpec({
       arch: loadArch(arch, entry.actions),
