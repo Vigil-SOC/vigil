@@ -70,7 +70,7 @@
 .de-inv-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 18px 20px 14px; }
 .de-inv-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--tx2); }
 .de-inv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.de-seg { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--bg0); border: 1px solid var(--ln1); }
+.de-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 9px; background: var(--bg0); border: 1px solid var(--ln1); }
 .de-seg button { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--tx2); font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .de-seg button:hover { color: var(--tx0); }
 .de-seg button.on { background: var(--bg3); color: var(--tx0); }
@@ -92,7 +92,7 @@
 .de-chip-n { color: var(--tx3); font-variant-numeric: tabular-nums; }
 .de-chip.on, .de-more.on { border-color: var(--ac-ln); background: var(--ac-bg); color: var(--tx0); }
 .de-chip.on .de-chip-n { color: var(--ac); }
-.de-more { background: var(--bg1); }
+.de-more { background: var(--bg1); max-width: 100%; }
 .de-chip:focus-visible, .de-more:focus-visible, .de-seg button:focus-visible, .de-raw-toggle:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 
 .de-pad { padding: 0 20px 14px; }
@@ -253,6 +253,16 @@
 .de-x-removed summary:focus-visible, .de-x-in:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 
 /* reflow tier (.main under 700px): the inventory's search takes its own line */
+/* Keep the sticky header height the virtualizer uses while stacking each rule. */
+@container (max-width: 1019px) {
+  .de-table .de-rows, .de-table .de-tr { min-width: 0; }
+  .de-table .de-tr.de-th { grid-template-columns: 1fr; }
+  .de-table .de-th > span:not(:first-child, .de-th-busy) { display: none; }
+  .de-table .de-tr.de-row, .de-table .de-tr.de-sk-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .de-row .de-rule, .de-sk-row > :first-child { grid-column: 1 / -1; }
+  .de-table .de-row .de-fires { grid-column: 1; justify-content: flex-start; align-self: center; }
+  .de-fires::before { content: attr(data-label); margin-right: 5px; }
+}
 @container main (max-width: 699px) {
   .de-inv-tools { flex: 1 1 100%; }
   .de-search { flex: 1 1 100%; width: auto; }
@@ -351,7 +361,9 @@
 }
 
 /* The coverage heat map (#4103), Alex's 1.x matrix: one column per tactic, one cell per technique. */
-.de-cov { display: grid; gap: 12px; }
+.de-cov { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.de-cov-key summary { cursor: pointer; font-weight: 600; margin-bottom: 4px; }
+.de-cov-legend strong { color: var(--tx0); }
 .de-cov-head { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; justify-content: space-between; }
 .de-cov-lens { display: flex; flex-wrap: wrap; gap: 6px; }
 .de-cov-lens-b { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--ln1); background: var(--bg2); color: var(--tx1); font-size: 12px; cursor: pointer; }
@@ -360,10 +372,10 @@
 .de-cov-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--tx1); }
 .de-cov-legend > span { display: inline-flex; gap: 6px; align-items: center; }
 .de-matrix-wrap { overflow-x: auto; }
-.de-matrix { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(136px, 240px); gap: 6px; min-width: min-content; align-items: start; }
+.de-matrix { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; align-items: start; }
 .de-col { display: grid; gap: 5px; align-content: start; }
 .de-col h4 { margin: 0 0 2px; font-size: 11px; font-weight: 650; color: var(--tx2); }
-/* Full map: the grid is no taller than the screen, and each tactic scrolls on its own. */
+/* Full map: each tactic scrolls on its own. */
 .de-matrix .de-col { max-height: max(320px, calc(100vh - 390px)); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
 .de-matrix .de-col h4 { position: sticky; top: 0; z-index: 1; padding: 2px 0 4px; background: var(--bg1); }
 .de-cell { display: grid; gap: 1px; text-align: left; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--ln1); background: var(--bg2); color: var(--tx1); font-size: 11.5px; cursor: pointer; min-width: 0; }
@@ -374,7 +386,7 @@
 .de-cell.no_rule, .de-swatch.no_rule { border-color: var(--poor-ln); background: var(--poor-bg); }
 .de-cell.on, .de-cell:focus-visible { outline: 2px solid var(--ac); outline-offset: 1px; }
 .de-swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid var(--ln1); }
-.de-cov-detail { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ln1); border-radius: 8px; background: var(--bg2); font-size: 12.5px; }
+.de-cov-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 12px; border: 1px solid var(--ln1); border-radius: 8px; background: var(--bg2); font-size: 12.5px; }
 .de-cov-detail b { color: var(--tx0); }
 .de-cov-detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .de-prop-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -385,23 +397,20 @@
 .de-cov-siems td.proven { color: var(--good); }
 .de-cov-siems td.failing { color: var(--poor); }
 /* The tactic summary, the map's default (#4103): one row per tactic, opened for its techniques. */
-.de-cov-sep { width: 1px; align-self: stretch; background: var(--ln1); margin: 0 4px; }
-.de-tac { display: grid; gap: 4px; }
-.de-tac-row { border: 1px solid var(--ln1); border-radius: 8px; background: var(--bg1); }
-.de-tac-row.open { border-color: var(--ln2, var(--ln1)); }
-.de-tac-head { display: grid; grid-template-columns: minmax(150px, 210px) minmax(120px, 1fr) auto; gap: 14px; align-items: center; width: 100%; padding: 8px 12px; background: none; border: 0; color: var(--tx1); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
-.de-tac-head:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; border-radius: 8px; }
-.de-tac-name { color: var(--tx0); font-weight: 600; }
-.de-tac-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--bg2); }
-.de-tac-seg.proven { background: var(--good); }
-.de-tac-seg.unproven { background: var(--fair); }
-.de-tac-seg.no_rule { background: var(--poor); opacity: .55; }
-.de-tac-counts { font-size: 12px; color: var(--tx2); font-variant-numeric: tabular-nums; }
-/* Wraps between counts, never inside one, so a narrow card is not pushed wider. */
-.de-tac-counts > span { white-space: nowrap; }
-.de-tac-counts .proven { color: var(--good); }
-.de-tac-counts .unproven { color: var(--fair); }
-.de-tac-counts .caught, .de-cov-caught, .de-cell .de-cell-caught { color: var(--good); }
+.de-tac { font-variant-numeric: tabular-nums; }
+.de-tac-row { border-top: 1px solid var(--ln0); }
+.de-tac-head { display: grid; grid-template-columns: minmax(160px, 210px) minmax(130px, 1fr) 64px 84px 98px 64px; gap: 12px; align-items: center; width: 100%; padding: 11px 12px; background: none; border: 0; color: var(--tx1); font: inherit; font-size: 12.5px; text-align: right; cursor: pointer; }
+.de-tac-head > :nth-child(-n+2) { text-align: left; }
+.de-tac-head.de-tac-labels { color: var(--tx2); font-size: 12px; font-weight: 600; cursor: default; }
+.de-tac-labels, .de-tac-row.open .de-tac-head, .de-tac-head:hover, .de-technique:hover, .de-technique[aria-expanded=true] { background: var(--bg2); }
+.de-tac-head:focus-visible, .de-technique:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; }
+.de-tac-name, .de-technique b { color: var(--tx0); font-weight: 600; }
+.de-tac-name { display: flex; gap: 8px; align-items: center; }
+.de-tac-progress { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.de-tac-bar { flex: 1; min-width: 24px; height: 6px; border-radius: 4px; overflow: hidden; background: var(--ln0); }
+.de-tac-bar span { display: block; height: 100%; background: var(--ac); }
+.de-tac-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.de-cov-caught, .de-cell .de-cell-caught { color: var(--good); }
 .de-cell-caught { white-space: nowrap; }
 /* Caught, stale: muted beside the caught count, not a state of its own. */
 .de-cell-stale, .de-cell .de-cell-stale { color: var(--tx2); }
@@ -412,22 +421,23 @@
 .de-next-group { display: grid; gap: 6px; }
 .de-next-group h4 { margin: 0; font-size: 12.5px; color: var(--tx0); }
 .de-cov-lens-b:disabled { opacity: .5; cursor: default; }
-.de-tac-body { display: grid; gap: 10px; padding: 4px 12px 12px; }
-.de-tac-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; align-items: start; }
-.de-tac-group { display: grid; gap: 4px; }
-.de-tac-orphan { padding: 6px 8px; font-size: 11px; color: var(--tx2); }
-.de-tac-fold { font-size: 11.5px; justify-self: start; padding-left: 2px; }
-.de-tac-subs { display: grid; gap: 4px; padding-left: 10px; border-left: 2px solid var(--ln1); }
-@media (max-width: 640px) {
-  .de-tac-head { grid-template-columns: 1fr; gap: 6px; }
-  .de-tac-counts { white-space: normal; }
+.de-tac-body { padding: 0 12px 8px; }
+.de-tac-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 6px; align-items: start; }
+.de-technique { display: grid; grid-template-columns: minmax(0, 2fr) 1fr 1fr auto; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--ln0); background: none; color: var(--tx1); font-size: 12px; text-align: left; cursor: pointer; }
+.de-technique > :first-child { overflow-wrap: anywhere; }
+.de-technique.child > :first-child { border-left: 2px solid var(--ln1); padding-left: 12px; margin-left: 8px; }
+.de-technique .x1-mono { margin-left: 4px; color: var(--tx2); }
+.de-technique .de-swatch { vertical-align: middle; margin-right: 6px; }
+@container main (max-width: 849px) {
+  .de-tac-labels { display: none; }
+  .de-tac-head { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; text-align: left; }
+  .de-tac-name, .de-tac-progress { grid-column: 1 / -1; }
+  .de-tac-label { position: static; width: auto; height: auto; clip-path: none; }
+  .de-tac-progress { gap: 4px; white-space: normal; }
+  .de-tac-bar { margin-right: 6px; }
+  .de-technique { grid-template-columns: 1fr auto; gap: 6px; padding: 10px 0; }
+  .de-technique > :nth-child(-n+2) { grid-column: 1 / -1; }
 }
-/* Which tactics the map shows: All, or any chosen set. */
-.de-cov-tactics { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 12px; }
-.de-cov-tactics > .x1-muted { margin-right: 4px; }
-.de-cov-tac-b { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--ln1); background: none; color: var(--tx2); font-size: 11.5px; cursor: pointer; }
-.de-cov-tac-b.on { border-color: var(--ac); color: var(--tx0); background: var(--bg2); }
-.de-cov-tac-b:focus-visible { outline: 2px solid var(--ac); outline-offset: 1px; }
 /* First load: the page's frame with bones where its numbers, bars and rows go. The
    gradient is fixed to the viewport, so one sheen crosses every bone together. The
    frame fades in after a beat, so a quick answer never flashes it. */
@@ -458,20 +468,23 @@
   .de-sk, .de-loading { animation: none; }
   .de-th-busy::after { animation-duration: 2.4s; }
 }
-/* Small screens: the chips give way to one "Tactics" dropdown beside the lens. */
-.de-cov-tacmenu { position: relative; display: none; }
-.de-cov-tacmenu-list { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; width: min(240px, 80vw); max-height: 60vh; overflow-y: auto; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--ln1); border-radius: 9px; background: var(--bg2); box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+@container main (max-width: 499px) {
+  .de-cov-head .de-seg { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .de-cov-legend strong { flex-basis: 100%; }
+  .de-kpi { padding: 10px 14px; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; }
+  .de-kpi b { grid-column: 2; grid-row: 1 / 3; font-size: 20px; }
+  .de-inv-head, .de-chips-row { padding-inline: 12px; }
+  .de-chips { gap: 5px; }
+  .de-chip { padding: 0 8px; font-size: 12px; gap: 5px; }
+  .de-div { display: none; }
+}
+/* Anchor the checklist to the right edge even when the view buttons wrap. */
+.de-cov-tacmenu { position: relative; margin-left: auto; }
+.de-cov-tacmenu-list { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; width: min(240px, 75vw); max-height: 50vh; overflow-y: auto; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--ln1); border-radius: 9px; background: var(--bg2); box-shadow: 0 10px 30px rgba(0, 0, 0, .16); }
 .de-cov-tacmenu-list .x1-link { font-size: 12px; padding: 2px 6px 6px; }
 .de-cov-tacmenu-list label { display: flex; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 6px; font-size: 12.5px; color: var(--tx1); cursor: pointer; }
 .de-cov-tacmenu-list label:hover { background: var(--bg1); }
 .de-cov-tacmenu-list input { accent-color: var(--ac); margin: 0; }
-@media (max-width: 900px) {
-  /* The list hangs from the lens row's left edge, not the button's, so it stays on screen. */
-  .de-cov-lens { position: relative; }
-  .de-cov-tacmenu { display: block; position: static; }
-  .de-cov-tacmenu-list { width: min(240px, 100%); }
-  .de-cov-tactics { display: none; }
-}
 /* By layer: layers down, techniques across under their tactics; state by colour and glyph, marks as glyphs. */
 .de-lay { display: grid; gap: 10px; min-width: 0; }
 .de-lay-scope { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }

@@ -222,7 +222,7 @@ const FLAGS: FlagView[] = ['noisy', 'quiet', 'accurate', 'silent', 'drift', 'kep
 const isFlag = (k: string): k is FlagView => k in FLAG
 const labelOf = (k: RuleRow['worst']) => (isFlag(k) ? FLAG[k] : HEALTH[k])
 const ATTENTION: RuleHealth[] = ['fails_to_run', 'data_silent', 'missing_field', 'never_fired']
-const MORE: View[] = ['disabled', 'no_fire_data', 'all']
+const MORE: View[] = ['disabled', 'no_fire_data']
 /** The rollout stages of Vigil's own rules: a group in More views, and a filter on top of All rules. */
 const STAGE: Record<Stage, { label: string; note: string }> = {
   shadow: { label: 'In shadow', note: 'Vigil runs these but alerts nobody yet' },
@@ -428,9 +428,9 @@ function ReadsImpact({ report, field, siem }: { report: RulesReport; field: stri
   )
 }
 
-/** Rule health across every SIEM: the KPI strip, health by SIEM, blind spots and the inventory. */
+/** Rule health across every SIEM: inventory first, then rollout, SIEM health and blind spots. */
 function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void; importRefused?: string | null }) {
-  const [view, setView] = useState<View>('attention')
+  const [view, setView] = useState<View>('all')
   const [siem, setSiem] = useState<Siem | 'all'>('all')
   const [typed, setTyped] = useState('')
   const [q, setQ] = useState('')
@@ -478,7 +478,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
   // A finding opened from a rule's fire count.
   const [finding, setFinding] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
-  // The rollout's success metrics, a card under the stats strip.
+  // The rollout's success metrics, a card under the inventory.
   const rollout = useRolloutMetrics()
   const listRef = useRef<HTMLDivElement>(null)
   // Bumped per view, so a page asked for under the last view is dropped.
@@ -608,14 +608,15 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
   const elsewhere = Object.entries(report.matched_elsewhere ?? {}) as [RuleHealth, number][]
   const elsewhereN = elsewhere.reduce((a, [, c]) => a + c, 0)
   const elsewhereText = elsewhere.map(([h, c]) => `${n(c)} in ${HEALTH[h].label}`).join(', ')
-  const showAll = () => { setView('all'); setOpen(null) }
+  const allHealth = view === 'all' && !flag && !excepted && !stage && !evidence && !overlapping
+  const showAll = () => { pickView('all'); setOpen(null) }
   // More views holds the quieter health views and the rollout stages.
   const moreValue = stage ? `stage:${stage}` : evidence ? `evidence:${evidence}` : overlapping ? 'overlaps' : !flag && !excepted && MORE.includes(view) ? view : ''
   const pickMore = (v: string) => (
     v.startsWith('stage:') ? pickStage(v.slice(6) as Stage)
     : v.startsWith('evidence:') ? pickEvidence(v.slice(9) as EvidenceState)
     : v === 'overlaps' ? pickOverlapping()
-    : pickView((v || 'attention') as View))
+    : pickView((v || 'all') as View))
   // An overlap's link: the pair's rows, in every health state.
   const showPair = (a: number, b: number) => { clear(); setView('all'); setTyped(''); setQ(''); navigate(`/detections?rules=${a},${b}`) }
   const proofDays = report.proof_age_days ?? 90
@@ -658,26 +659,8 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
         ? `All ${n(of)} rules, ${order}`
         : `${plural(of, 'rule', 'rules')} · ${HEALTH[view].note}`
 
-  return (
+  const diagnostics = (
     <>
-      <div className="de-kpis">
-        <div className="de-kpi">
-          <span className="de-kpi-label">Rules in inventory</span>
-          <b>{n(report.rule_total)}</b>
-          <span className="de-kpi-sub">{report.total > report.rule_total ? `Stored as ${n(report.total)} copies` : 'One copy each'}</span>
-        </div>
-        <div className="de-kpi">
-          <span className="de-kpi-label">Declare an ATT&amp;CK technique</span>
-          <b>{n(report.mapped)}</b>
-          <span className="de-kpi-sub">{Math.round((100 * report.mapped) / Math.max(report.rule_total, 1))}% of the inventory</span>
-        </div>
-        <div className="de-kpi">
-          <span className="de-kpi-label">Rules that can’t fire</span>
-          <b className={cantFire ? 'poor' : ''}>{n(cantFire)}</b>
-          <span className="de-kpi-sub">{siems.map((s) => `${n(report.by_siem[s]?.cant_fire ?? 0)} ${SIEM_NAME[s]}`).join(' · ')}</span>
-        </div>
-      </div>
-
       <RolloutMetrics data={rollout.data} error={rollout.error} refused={rollout.refused} onRetry={rollout.retry} />
 
       <div className="de-pair">
@@ -763,6 +746,28 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
           })}
         </section>
       </div>
+    </>
+  )
+
+  return (
+    <>
+      <div className="de-kpis">
+        <div className="de-kpi">
+          <span className="de-kpi-label">Rules in inventory</span>
+          <b>{n(report.rule_total)}</b>
+          <span className="de-kpi-sub">{report.total > report.rule_total ? `Stored as ${n(report.total)} copies` : 'One copy each'}</span>
+        </div>
+        <div className="de-kpi">
+          <span className="de-kpi-label">Declare an ATT&amp;CK technique</span>
+          <b>{n(report.mapped)}</b>
+          <span className="de-kpi-sub">{Math.round((100 * report.mapped) / Math.max(report.rule_total, 1))}% of the inventory</span>
+        </div>
+        <div className="de-kpi">
+          <span className="de-kpi-label">Rules that can’t fire</span>
+          <b className={cantFire ? 'poor' : ''}>{n(cantFire)}</b>
+          <span className="de-kpi-sub">{siems.map((s) => `${n(report.by_siem[s]?.cant_fire ?? 0)} ${SIEM_NAME[s]}`).join(' · ')}</span>
+        </div>
+      </div>
 
       <section className="x1-card de-card de-inv">
         <div className="de-inv-head">
@@ -800,7 +805,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
               ? ` · ${n(pickedCount - report.matched)} no longer listed (removed or not a SIEM rule)`
               : ''}
             .{' '}
-            <button type="button" className="de-link" onClick={() => navigate('/detections')}>Show all rules</button>
+            <button type="button" className="de-link" onClick={() => { showAll(); navigate('/detections?tab=rules') }}>Show all rules</button>
           </div>
         )}
 
@@ -808,6 +813,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
 
         <div className="de-chips-row">
           <div className="de-chips" role="group" aria-label="Health">
+            <Chip on={allHealth} onClick={showAll} label="All rules" count={viewCount(report, 'all')} />
             <Chip on={!flag && view === 'attention'} onClick={() => pickView('attention')} label="Needs attention" count={viewCount(report, 'attention')} />
             <span className="de-div" aria-hidden="true" />
             {ATTENTION.map((h) => (
@@ -827,7 +833,6 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
             <option value="">More views</option>
             <option value="disabled">Disabled · {n(report.counts.disabled)}</option>
             <option value="no_fire_data">No fire data · {n(report.counts.no_fire_data)}</option>
-            <option value="all">All rules · {n(viewCount(report, 'all'))}</option>
             <optgroup label="Rollout">
               {STAGES.map((st) => (
                 <option key={st} value={`stage:${st}`}>{STAGE[st].label}{report.stage_counts ? ` · ${n(report.stage_counts[st] ?? 0)}` : ''}</option>
@@ -848,8 +853,8 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
         <p className="col-low-note de-pad de-hide-note">The health column is hidden while Ask Vigil is open; the chips above still filter by it.</p>
         <div ref={listRef} className={`de-table list-scroll${loading ? ' loading' : ''}`} aria-busy={loading} data-testid="de-rules">
           <div className="de-tr de-th">
-            {loading && <span className="de-th-busy" aria-hidden="true" />}
             <span>Rule</span><span>Where</span><span>Technique</span><span className="col-low">Health{sort === 'worst' ? ' ↓' : ''}</span><span className="de-right">Fires · {days}d{sort === 'most_fires' ? ' ↓' : sort === 'fewest_fires' ? ' ↑' : ''}</span><span className="de-right">Action</span>
+            {loading && <span className="de-th-busy" aria-hidden="true" />}
           </div>
           <div className="de-rows" style={{ height: virtual.getTotalSize() }}>
           {shown.map((item) => {
@@ -859,6 +864,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
             const isOpen = open?.id === r.rule_id && open.what === 'raw'
             const excOpen = open?.id === r.rule_id && open.what === 'exceptions'
             const fdOpen = open?.id === r.rule_id && open.what === 'findings'
+            const toggleFindings = () => setOpen(fdOpen ? null : { id: r.rule_id, what: 'findings' })
             const stOpen = open?.id === r.rule_id && (open.what === 'stages' || open.what === 'revert')
             const imOpen = open?.id === r.rule_id && open.what === 'import'
             const importHeld = !!r.import_result && IMPORT_HELD.has(r.import_result)
@@ -990,9 +996,9 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
                   {r.worst === 'caught' && <VariationsLine v={r.resilience} />}
                   {r.worst === 'accurate' && split && <span className="de-split">{split}</span>}
                 </div>
-                <div className={`de-right de-fires${r.fires > 0 ? ' de-fired' : ''}`}>
+                <div data-label={`Fires · ${days}d`} className={`de-right de-fires${r.fires > 0 ? ' de-fired' : ''}`}>
                   {r.fires > 0 ? (
-                    <button type="button" className="de-fires-link" aria-expanded={fdOpen} title={`Open the ${plural(r.fires, 'finding', 'findings')} it raised in ${days} days`} onClick={() => setOpen(fdOpen ? null : { id: r.rule_id, what: 'findings' })}>
+                    <button type="button" className="de-fires-link" aria-expanded={fdOpen} title={`Open the ${plural(r.fires, 'finding', 'findings')} it raised in ${days} days`} onClick={toggleFindings}>
                       {n(r.fires)}
                     </button>
                   ) : (
@@ -1000,7 +1006,9 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
                   )}
                 </div>
                 <div className="de-right">
-                  {(r.worst === 'kept' || openChat) && <button type="button" className="btn ghost de-act" onClick={() => (r.worst === 'kept' ? setOpen({ id: r.rule_id, what: 'exceptions' }) : openChat?.(prompt(r, days)))}>{h.action}</button>}
+                  {(r.worst ?? r.health) === 'fires' && r.fires > 0 ? (
+                    <button type="button" className="btn ghost de-act" aria-expanded={fdOpen} onClick={toggleFindings}>{fdOpen ? 'Hide alerts' : h.action}</button>
+                  ) : (r.worst === 'kept' || openChat) && <button type="button" className="btn ghost de-act" onClick={() => (r.worst === 'kept' ? setOpen({ id: r.rule_id, what: 'exceptions' }) : openChat?.(prompt(r, days)))}>{h.action}</button>}
                 </div>
                 {excOpen && <RuleExceptions ruleId={r.rule_id} onChanged={() => refreshRule(r.rule_id)} />}
                 {fdOpen && <RuleFindings ruleId={r.rule_id} onOpen={setFinding} />}
@@ -1014,7 +1022,9 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
           </div>
           {rows.length === 0 && !loading && (
             <div className="de-empty">
-              {!q ? 'No rules in this view.' : elsewhereN ? (
+              {!q ? (
+                <>No rules in this view. {!allHealth && <button type="button" className="de-link" onClick={showAll}>Show all rules</button>}</>
+              ) : elsewhereN ? (
                 <>
                   No rules in {viewName} match “{q}”. {plural(elsewhereN, 'rule matches', 'rules match')} in other views ({elsewhereText}).{' '}
                   <button type="button" className="de-link" onClick={showAll}>Show all rules</button>
@@ -1045,6 +1055,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
         </div>
       </section>
 
+      {diagnostics}
       <p className="de-note">{report.limits}</p>
       <FindingPopup id={finding} onClose={() => setFinding(null)} />
       <ProofCardExport open={exporting} onClose={() => setExporting(false)} viewName={exportName} viewCount={matched} viewIds={viewIds} />
