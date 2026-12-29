@@ -5150,19 +5150,19 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
 
       {phase === 'ready' && rows.length > 0 && (
         <>
-          <div className="agent-filters flex flex-wrap items-center gap-2">
-            <input type="search" className="field-input" style={{ flex: '1 1 240px', minWidth: 0, maxWidth: 360 }} aria-label="Search agents" placeholder="Search agents, descriptions or models" value={query} onChange={(e) => setQuery(e.target.value)} />
-            <select className="field-input" style={{ width: 'auto' }} aria-label="Agent origin" value={origin} onChange={(e) => setOrigin(e.target.value)}>
-              <option value="all">All agents</option>
-              <option value="builtin">Built in</option>
-              <option value="custom">Yours</option>
-            </select>
-            <select className="field-input" style={{ width: 'auto' }} aria-label="How agents make changes" value={changes} onChange={(e) => setChanges(e.target.value)}>
-              <option value="all">Any behavior</option>
-              {Object.entries({ ...CHANGES_LABEL, unknown: 'Not reported' }).map(([value, label]) => (
-                <option key={value} value={value}>{label} ({byChange(value).length})</option>
-              ))}
-            </select>
+          <div className="sk-tools">
+            <label className="sk-search">
+              <Icon name="search" />
+              <input type="search" aria-label="Search agents" placeholder="Search agents, descriptions or models" value={query} onChange={(e) => setQuery(e.target.value)} />
+              {query && <button type="button" aria-label="Clear search" onClick={() => setQuery('')}><Icon name="close" /></button>}
+            </label>
+            <Select name="Origin" value={origin} options={[{ value: 'all', label: 'All' }, { value: 'builtin', label: 'Built in' }, { value: 'custom', label: 'Yours' }]} onSelect={setOrigin} />
+            <Select
+              name="Changes"
+              value={changes}
+              options={[{ value: 'all', label: 'Any', count: matches.length }, ...Object.entries({ ...CHANGES_LABEL, unknown: 'Not reported' }).map(([value, label]) => ({ value, label, count: byChange(value).length }))]}
+              onSelect={setChanges}
+            />
             <span className="ag-foot" role="status">{visible.length} of {rows.length} agents</span>
             {(term || origin !== 'all' || changes !== 'all') && <button type="button" className="ag-btn" onClick={clearFilters}>Clear filters</button>}
           </div>
