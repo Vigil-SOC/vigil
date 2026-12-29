@@ -183,12 +183,20 @@ decide it.
   | `jewel` | stop | stop | stop |
 
   Watch proposes nothing. Slow is `slow_agent` with an end time 24 hours out;
-  no act slows an account or host, so `slow` there is refused on save. Stop is
+  no act slows an account or host, so `slow` there is refused on save. Mark
+  (not in the shipped map) is `mark_ip` on a host reader's address, with the
+  act's 24-hour end time; it takes an address only, so `mark` for an agent or
+  account is refused on save. Stop is
   `block_agent`, `disable_user` (the account) or `isolate_host` (the source
   address), with no end time.
 - **A repeat read** that joins the Case proposes the next step above the
   highest already filed on that reader there (watch, slow, stop; an account or
-  host goes from watch to stop), and never above stop.
+  host goes from watch to stop), and never above stop. A host's mark counts
+  only while asked or in force (carried out, not undone, its end time ahead):
+  a repeat read then proposes nothing and the Case says "already marked until
+  …" (or that the mark is still asked), and a mark never steps to stop. Once a
+  mark has ended at its end time, the map's step applies again and a new
+  `mark_ip` is filed, under its own key on the same hunt run.
 - **Watch instead**, with a line on the Case saying why: the reader is noisy
   for this decoy; a person undid or rejected an act on it in the last 7 days
   (a system end-time undo does not count); its act has no connected carrier;

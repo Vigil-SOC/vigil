@@ -43,7 +43,9 @@ from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.pagerduty.page import page_proposed_containment
 from core.response.approval_service import (
     ApprovalService,
+    after_key,
     cleared_by,
+    ended_on_its_own,
     proposal_case_ids,
     review_of_run_id,
 )
@@ -1156,13 +1158,30 @@ def _propose_actions(
         weakness = proposal.get("weakness")
         try:
             match = service.run_proposal_match(key, action_type, target)
-            if match and match.idempotency_key == key and match.status != "failed":
+            # The run's own row: under the key, or under one it was asked again by.
+            own = match is not None and (
+                match.idempotency_key == key
+                or (match.idempotency_key or "").startswith(after_key(key, ""))
+            )
+            if own and ended_on_its_own(match):
+                # Its act ended on its own (a mark at its end time): the decoy rule
+                # asks again under the same run, so under a key of its own (#7599),
+                # joining anyone else's live ask on the target as any proposal would.
+                ended, key, own = (
+                    match.action_id,
+                    after_key(key, match.action_id),
+                    False,
+                )
+                match = service.run_proposal_match(key, action_type, target)
+                if match is not None and match.action_id == ended:
+                    match = None
+            if own and match.status != "failed":
                 filed.append(match.action_id)  # a re-sent terminal
                 _link_weakness(weakness, match.action_id)
                 continue
             # This run's own ask failed before: a re-sent terminal files it again
             # for a person, not for the ceiling.
-            resent = match is not None and match.idempotency_key == key
+            resent = own
             # A pending ask, whoever made it, lists this case too: one ask, one answer.
             if (
                 match is not None
