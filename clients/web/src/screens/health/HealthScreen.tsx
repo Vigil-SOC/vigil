@@ -262,11 +262,12 @@ function RunsBody({ rows }: { rows: RunKindOutcomes[] }) {
       </div>
       {rows.map(({ runKind, total, workflows, byStatus, failures }) => {
         const open = selected === runKind
+        const label = runKind.replace(/_/g, ' ')
         const statuses = RUN_STATUSES.filter((s) => byStatus[s] > 0)
         return (
           <div key={runKind} className="run-health-row">
             <div className="run-health-kind">
-              <strong>{runKind.replace(/_/g, ' ')}</strong>
+              <strong>{label}</strong>
               <small>{total} {total === 1 ? 'run' : 'runs'} · {workflows} {workflows === 1 ? 'workflow' : 'workflows'}</small>
             </div>
             <div className="run-health-outcomes">
@@ -278,16 +279,16 @@ function RunsBody({ rows }: { rows: RunKindOutcomes[] }) {
               </div>
             </div>
             {failures.length > 0 && (
-              <button type="button" className="btn ghost" aria-label={`${open ? 'Hide' : 'Review'} failed ${runKind} runs`} aria-expanded={open} onClick={() => toggle(runKind)}>
+              <button type="button" className="btn ghost" aria-label={`${open ? 'Hide' : 'Review'} failed ${label} runs`} aria-expanded={open} onClick={() => toggle(runKind)}>
                 {open ? 'Hide failures' : 'Review failures'}
               </button>
             )}
             {open && failures.length > 0 && (
-              <ul className="run-health-list" aria-label={`Failed ${runKind} runs`}>
+              <ul className="run-health-list" aria-label={`Failed ${label} runs`}>
                 {failures.map(({ id, name, started }) => (
                   <li key={id}>
                     <Link to={`/workflows?run=${encodeURIComponent(id)}`} state={{ healthKind: runKind }}>
-                      {name} <code title={id}>{id.slice(0, 8)}</code>
+                      {name} <code>{id}</code>
                       {started != null && <time dateTime={new Date(started).toISOString()}>{new Date(started).toLocaleString()}</time>}
                     </Link>
                   </li>
