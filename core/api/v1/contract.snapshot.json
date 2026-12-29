@@ -7308,6 +7308,32 @@
         "title": "FindingUpdateResponse",
         "type": "object"
       },
+      "FindingsAfter": {
+        "properties": {
+          "count": {
+            "description": "Findings naming the address since it was carried out.",
+            "title": "Count",
+            "type": "integer"
+          },
+          "last_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest one's time (UTC). Null when none.",
+            "title": "Last At"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "FindingsAfter",
+        "type": "object"
+      },
       "FindingsExportResponse": {
         "properties": {
           "cap": {
@@ -9610,6 +9636,17 @@
               }
             ],
             "title": "Action Type"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FindingsAfter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a case's read (`case_id`), for a carried-out block_ip or mark_ip: the findings, from anywhere, naming its address with a time after it was carried out. States no cause. Null on other rows and other reads."
           },
           "approved_at": {
             "anyOf": [

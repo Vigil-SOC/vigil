@@ -360,6 +360,7 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                   />
                 )}
                 {a.disposition === 'accepted' && !a.restricted && <Standing action={a} />}
+                {a.after && <AfterLine action={a} />}
                 {a.disposition === 'accepted' && !a.restricted && (() => {
                   // Due for review (#7015): kept, given an end time or released, here beside the step.
                   const review = needs.find((item) => item.kind === 'containment_review' && item.source_id === id && !item.restricted)
@@ -456,6 +457,18 @@ function AcceptedLine({ action }: { action: ApprovalAction }) {
         </>
       )}
     </>
+  )
+}
+
+/** What the address did after a carried-out address act (#7600): findings naming it since. No cause. */
+function AfterLine({ action }: { action: ApprovalAction }) {
+  const { count, last_at: last } = action.after ?? { count: 0 }
+  const since = `naming ${action.target} since it was carried out`
+  return (
+    <p className="needs-row-reason">
+      {count === 0 ? `No findings ${since}` : `${count} ${count === 1 ? 'finding' : 'findings'} ${since}`}
+      {count > 0 && last && <> · <UtcTime at={last} utc /></>}
+    </p>
   )
 }
 
