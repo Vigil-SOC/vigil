@@ -135,6 +135,9 @@ step. A test read, or a reader noisy for the decoy, links nobody. A person
 takes a reader off the bait's Case by removing that reader's read from it:
 later reads by that reader then do not join that Case by the bait.
 
+Worked example, run against Vigil:
+[Planted bait in fake environment files](#planted-bait-in-fake-environment-files).
+
 Every decoy lead's `lead` entry on its Case records `readers`, the keys the
 read was taken to be by. A hunt's outcome counts toward a reader being noisy
 only from that reader's own hunt results, never from the Case's as a whole.
@@ -216,8 +219,9 @@ decoys are. A site can keep that path restricted in its Git host.
 ## Worked examples
 
 Each example below was run against Vigil, and the results reported are from that run.
-Both reach Vigil the same way: the decoy's log goes to the site's SIEM, a SIEM
-rule names the read, and that rule name is on the decoy lead list. The SIEM
+Each reaches Vigil the same way: the decoy's log goes to the site's SIEM, a SIEM
+rule names the read, and that rule name is on the decoy lead list. The third
+adds a push source for a canary tool's alerts. The SIEM
 was Elastic Security 8.19 (Elasticsearch, Kibana, Filebeat). Vigil's Elastic
 integration takes a detection alert's `kibana.alert.rule.name` as the finding's
 title, `source.ip` as `src_ips`, `destination.ip` as `dest_ips`, and
@@ -225,8 +229,9 @@ title, `source.ip` as `src_ips`, `destination.ip` as `dest_ips`, and
 whose integration puts the rule name in the title works the same way. The
 OpenSearch Security Analytics integration is one.
 
-Before the first read, a person who reads the decoy lead list puts both rule
-names on it (Workflows → Threat Hunt → Decoy leads). Until then, coverage shows
+Before the first read, a person who reads the decoy lead list puts each rule
+name, and the third example's push source, on it (Workflows → Threat Hunt →
+Decoy leads). Until then, coverage shows
 each decoy as "reporter not on the decoy lead list".
 
 ### Conpot, an OT decoy
@@ -401,3 +406,171 @@ decoy lead list beforehand.
 
 A pipeline that puts the agent's name only in `user.name` sends it as a
 `user:` key, so declare that key under the agent's `identities`.
+
+### Planted bait in fake environment files
+
+A fake `.env` file on a web server holds a key that nothing real uses. Two
+things can be seen: a party reads the file, and a party uses the key. The read
+is in the web server's log, which goes through the SIEM. The use is seen by a
+canary tool the site hosts, which posts to a push source. The file and the key
+are two decoys with one `bait`, so the two readers land on one Case.
+
+- **The keys must reach nothing real.** Each one is a token on the site's own
+  canary server. A key that works somewhere hands a reader that access.
+- **Each file holds its own key.** A key's use is tied to the one key decoy
+  whose `identified_by` matches it, and through its `bait` to one file. Two
+  files with one key would make one bait of both, and a use could not say
+  which file it came from.
+
+The canary tool is
+[Canarytokens](https://github.com/thinkst/canarytokens), self-hosted. It is
+licensed under the GNU GPL v3 with Thinkst's clarifications and exceptions
+(checked in its repository's `LICENSE`). Vigil contains none of its code and
+ships no image or service for it: the site runs it. The run used the
+`thinkst/canarytokens` image of 2026-12-08 (tag `sha-9204804`): its frontend,
+switchboard and Redis, as the `canarytokens-docker` compose file runs them,
+without that file's nginx. The token kind is the web bug, a URL
+the self-hosted server alerts on by itself. Its AWS key token needs the
+site's own AWS setup when self-hosted, so it was not used.
+
+Declared files:
+[`decoys-planted-bait.md`](examples/decoys/decoys-planted-bait.md) (the
+`decoys/` entry),
+[`planted-env-file-read.rule.json`](examples/decoys/planted-env-file-read.rule.json)
+(the Elastic Security rule) and
+[`http-push-canary.md`](examples/decoys/http-push-canary.md) (the push source,
+as `integrations/http-push-canary.md`).
+
+```yaml
+decoys:
+  - name: web-01-env-file
+    kind: record
+    place: web-dmz                       # a zone the site declares
+    reported_by: Planted env file read   # the SIEM rule's name
+    identified_by: [host:web-01]         # the server holding the file
+    bait: web-01-payments-key
+  - name: web-01-payments-key-use
+    kind: credential
+    place: web-dmz
+    reported_by: http-push-canary
+    identified_by: [host:envkey-payments-web01]   # the token's memo
+    bait: web-01-payments-key
+  # web-02-env-file and web-02-billing-key-use: the same for web-02,
+  # bait web-02-billing-key, memo envkey-billing-web02
+```
+
+One rule reports both files and one source reports both keys, so every
+planted decoy needs `identified_by`: a file by its server's host name, a key
+by its token's memo.
+
+**The files.** Each web server serves `/.env`, with its own token's URL as an
+API endpoint and a made-up key beside it:
+
+```
+APP_ENV=production
+APP_URL=https://shop.example.net
+PAYMENTS_API_URL=http://assets.example.net/stuff/<token>/payments.js
+PAYMENTS_API_KEY=pk_live_7Hq2Xv9LmR4tN8wK3bY6cZ1d
+```
+
+`assets.example.net` is the canary server's domain. Each token's memo is the
+name its key decoy matches: `envkey-payments-web01` for web-01's token,
+`envkey-billing-web02` for web-02's.
+
+**A read, to the SIEM.** nginx writes one JSON line per request. Filebeat on
+each server ships it to `web-access`, moving `remote_addr` to `source.ip`,
+`server_addr` to `destination.ip` and `uri` to `url.path`, as in the Conpot
+example; the shipper's host name is `host.name`. The rule
+`Planted env file read` matches `url.path:"/.env"`.
+
+**A use, to the push source.** Do not use the map from
+[Canarytokens, self-hosted](http-push.md#canarytokens-self-hosted) here. It
+makes the memo an `agent:` key, and an `agent:` key is taken as the reader, so
+the key decoy would be its own reader. This map puts the memo in `hostnames`,
+where `identified_by` matches it, and the reader is `src_ip`:
+
+```yaml
+fields:
+  title_path: memo
+  hostnames_path: memo
+  src_ips_path: src_ip
+```
+
+Each token's webhook is
+`http://<daemon-host>:8081/ingest/http-push-canary/<secret>`. Canarytokens
+writes that URL, with the secret, to its own log, so keep that log as close
+as the secret.
+
+- **A public address.** Canarytokens refuses a webhook on a private, loopback
+  or reserved address. In the run, the canary server, the web servers and the
+  two readers were on a Docker network on `44.128.240.0/24`, a range that is
+  not private, and the server reached the daemon on that network's gateway.
+  At a site, the daemon's listener needs an address that is not private.
+- **Its own source address.** The switchboard takes the reader's address from
+  `X-Real-IP` when the request has one, else from the connection. The run
+  served web bugs from the switchboard directly on port 80; behind the
+  `canarytokens-docker` nginx, which sets `X-Real-IP`, a reader cannot set it.
+- **Save the webhook before listing the source.** Saving a token's webhook
+  posts a test alert. In the run, the first token's test was stored as an
+  ordinary finding titled `Congrats! The newly saved webhook works`, with
+  `src_ips [127.0.0.1]`. The second token's test was the same body and was
+  stored once.
+
+**The run.** The site declares the zone `web-dmz` (`cidr:44.128.240.16/28`,
+`host:web-*`), holding web-01 at 44.128.240.21 and web-02 at 44.128.240.22. The
+rule name and `http-push-canary` were on the decoy lead list before the first
+read, and the decoy reader was its only reader.
+
+1. **Address A reads web-01's file.** 44.128.240.77 fetched
+   `http://44.128.240.21/.env` at 07:08 UTC. Kibana raised a
+   `Planted env file read` alert. Vigil's next Elastic poll stored a finding
+   titled `Planted env file read`, with `src_ips [44.128.240.77]`,
+   `dest_ips [44.128.240.21]` and `hostnames [web-01]`.
+2. **A quiet decoy hunt starts on A.** The intake row was launched with "The
+   decoy lead list opened this: its rule name Planted env file read matched".
+   It opened the restricted Case `Planted env file read on web-01`, which only
+   the decoy reader can read. Its `lead` entry has
+   `decoy: web-01-env-file` and `readers: ["ip:44.128.240.77"]`. The hunt's
+   subjects were `ip:44.128.240.77`, under the two host claims: "Host
+   ip:44.128.240.77, in no zone the site declares, reached systems or services
+   beyond its usual destinations …" and "An agent or account acting from host
+   ip:44.128.240.77 …". `host:web-01` matches the decoy's `identified_by`, so
+   it was not a subject.
+3. **Address B uses web-01's key, eleven minutes later.** 44.128.240.99
+   fetched web-01's `PAYMENTS_API_URL`. Canarytokens posted its alert, and
+   Vigil stored a finding under `http-push-canary`, titled
+   `envkey-payments-web01`, with `src_ips [44.128.240.99]` and
+   `hostnames [envkey-payments-web01]`.
+4. **B joins A's Case.** The intake row was merged into that Case: "Alert
+   `envkey-payments-web01` added: it read the planted bait
+   web-01-payments-key, read earlier on this case". The new `lead` entry has
+   `decoy: web-01-payments-key-use`, `bait: web-01-payments-key`,
+   `joined: true` and `readers: ["ip:44.128.240.99"]`. Its note:
+
+   > ip:44.128.240.99 read the planted bait web-01-payments-key (decoy
+   > web-01-payments-key-use) at 2026-12-29T07:19:48.375500+00:00;
+   > ip:44.128.240.77 read it (decoy web-01-env-file) at
+   > 2026-12-29T07:08:37.418000+00:00, on case-2026-12-29-426b2cb0. Each of
+   > these readers had the value the site planted there. That does not make
+   > them one actor: a bait can be published, and anyone can then use it.
+   > Added as a subject of the running hunt.
+
+5. **B is a subject of the same hunt.** The running hunt's
+   `hypothesis_subjects` then held the same two host claims for
+   `ip:44.128.240.99` beside A's, four claims in all. Its run got one `note`
+   directive from the orchestrator with the note's text, without the last
+   sentence. The memo's `host:` key matches the key decoy's `identified_by`,
+   so it was not a subject.
+6. **Coverage and yield.** Both web-01 decoys moved from `not_confirmed` to
+   `confirmed`, and the zone `web-dmz` from `uncovered` (suggestion "a
+   `network_service` decoy in zone web-dmz") to `covered`. Under the rule's
+   entry, `web-01-env-file` counted 1 read and 1 lead opened; under
+   `http-push-canary`, `web-01-payments-key-use` counted 1 read and 1 lead
+   joined. Both reads are on the one running hunt. The step map's `off_path`
+   row is watch for a host, so no step was proposed.
+
+**The other file.** Nobody read web-02's file or used its key. Its two decoys
+stayed `not_confirmed`, and the zone lists them as unconfirmed. Their yield
+entries read `no_leads`. Its key is a different token, so a use of it would
+tie to `web-02-billing-key-use` and the bait `web-02-billing-key`, not to
+web-01's Case.

@@ -1,0 +1,13 @@
+{
+  "type": "query",
+  "name": "Planted env file read",
+  "description": "A request for /.env on a web server. The file there is a planted bait; nothing real reads it.",
+  "index": ["web-access*"],
+  "language": "kuery",
+  "query": "url.path:\"/.env\"",
+  "severity": "high",
+  "risk_score": 73,
+  "interval": "1m",
+  "from": "now-2m",
+  "enabled": true
+}
