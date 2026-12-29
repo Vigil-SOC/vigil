@@ -1407,7 +1407,9 @@ medic:
   # The Kubernetes API server's address(es), as CIDRs, for Medic's egress policy
   # and, with networkPolicies.enabled, the upgrade Jobs' (TCP `ports` only). Filled at install by looking up the `kubernetes`
   # endpoints; set by hand where lookup can't run (`helm template`, Argo CD,
-  # Flux), e.g. from `kubectl get endpointslice kubernetes -n default`.
+  # Flux), e.g. from `kubectl get endpointslice kubernetes -n default`. The port
+  # those endpoints report is added to `ports` (minikube's API server is on 8443,
+  # MicroK8s's on 16443); where lookup can't run, list it here.
   kubeApi:
     cidrs: []
     ports: [443, 6443]

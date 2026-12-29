@@ -94,6 +94,13 @@ class Kube:
             raise RuntimeError(
                 f"{method} {path}: HTTP {e.code} {e.read()[:300]!r}"
             ) from e
+        except OSError as e:  # URLError, and a timeout while reading
+            raise RuntimeError(
+                f"no answer from the Kubernetes API at {self.base} ({e}). With "
+                "networkPolicies.enabled, check that medic.kubeApi.cidrs and "
+                "medic.kubeApi.ports cover the address and port in `kubectl get "
+                "endpointslice kubernetes -n default`"
+            ) from e
 
     def items(self, path: str, selector: str = "") -> list[dict]:
         q = f"?labelSelector={urllib.parse.quote(selector)}" if selector else ""

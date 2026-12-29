@@ -194,9 +194,9 @@ spec:
             cidr: {{ . | quote }}
         {{- end }}
       ports:
-        {{- range .Values.medic.kubeApi.ports }}
+        {{- range (include "vigil.medic.kubeApiPorts" . | fromJsonArray) }}
         - protocol: TCP
-          port: {{ . }}
+          port: {{ int . }}
         {{- end }}
     {{- include "vigil.medic.dnsEgress" . | nindent 4 }}
     {{- if and $backups (include "vigil.backups.networkDestination" .) }}
