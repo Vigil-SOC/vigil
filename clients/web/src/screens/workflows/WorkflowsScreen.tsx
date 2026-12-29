@@ -1845,7 +1845,7 @@ function RunTarget({ wf, agent = false, seed, onStarted, onWatch, onClose }: Run
   const [runModel, setRunModel] = useState<RunModel | null>(null)
   const [modelRefused, setModelRefused] = useState<string | null>(null)
   const [looks, setLooks] = useState(1)
-  // The wide-hunt form this start handed off to (#7639); closing it comes back here.
+  // The wide-hunt form this start handed off to (#7639); it replaces this form, and closing it closes both.
   const [wide, setWide] = useState<RunSeed | null>(null)
 
   useEffect(() => {
@@ -2032,7 +2032,7 @@ function RunTarget({ wf, agent = false, seed, onStarted, onWatch, onClose }: Run
     )
   }
 
-  if (wide) return <RunModal wf={WIDE_HUNT_WF} seed={wide} onStarted={onStarted} onWatch={onWatch} onClose={() => setWide(null)} />
+  if (wide) return <RunModal wf={WIDE_HUNT_WF} seed={wide} onStarted={onStarted} onWatch={onWatch} onClose={onClose} />
 
   return (
     <Popup open onClose={onClose} title={`Run · ${wf.name}`}>

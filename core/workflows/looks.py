@@ -1307,8 +1307,8 @@ async def _gaps(lead: str) -> Optional[int]:
 
 async def record(readable: bool = False) -> Dict[str, Any]:
     """The record of looks (see ``_record``), with ``not_covered`` (#7639) on the
-    wide_hunt shape row (the sum over its wide hunts) and on each listed wide hunt;
-    other shapes and hunts carry None."""
+    wide_hunt shape row (the sum over its wide hunts, None when none ran or one
+    was unreadable) and on each listed wide hunt; other shapes and hunts carry None."""
     out, leads = await asyncio.to_thread(_record, readable)
     held = asyncio.Semaphore(4)
 
@@ -1317,11 +1317,11 @@ async def record(readable: bool = False) -> Dict[str, Any]:
             return await _gaps(lead)
 
     gaps = dict(zip(leads, await asyncio.gather(*(one(lead) for lead in leads))))
+    # Blank, not a short or zero sum, when no wide hunt ran or one could not be read.
+    known = gaps and None not in gaps.values()
     for row in out["shapes"]:
         row["not_covered"] = (
-            sum(n for n in gaps.values() if n is not None)
-            if row["shape"] == WIDE_HUNT
-            else None
+            sum(gaps.values()) if row["shape"] == WIDE_HUNT and known else None
         )
     for g in out["groups"]:
         g["not_covered"] = (

@@ -3952,7 +3952,8 @@ async def get_looks_record() -> str:
     ``overridden``, ``started`` (a hunt is one agent; a wide hunt's parts count
     with it, not as hunts), their ``cost_usd`` and ``wall_minutes``, and
     ``not_covered``: on ``wide_hunt`` the sum of its wide hunts' not-covered
-    entries (the run page's "Not covered" count), null on the other shapes.
+    entries (the run page's "Not covered" count; null when none ran or one could
+    not be read), null on the other shapes.
     ``groups``: the newest hunts with their reason, ``shape``, ``suggested`` vs
     ``started``, each look, the Case's later ``person_close`` and, for a wide
     hunt, its ``not_covered`` count (null otherwise). The console's Workflows screen shows the same record.
