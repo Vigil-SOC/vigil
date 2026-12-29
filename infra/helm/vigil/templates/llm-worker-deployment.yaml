@@ -51,7 +51,9 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- /* No port to probe: an ARQ worker is reached through Redis. Each
-                 probe asks ARQ whether this pod's health key exists; the worker
+                 probe asks Redis whether this pod's health key exists, and ends
+                 itself within timeoutSeconds (kubelet leaves a timed-out exec
+                 running); the worker
                  rewrites it every 30 s from its poll loop (health_check_interval
                  in services/worker/jobs.py) and it expires 31 s later, so a
                  wedged loop lets it lapse.
@@ -66,19 +68,19 @@ spec:
                  start polling. */}}
           startupProbe:
             exec:
-              command: ["arq", "--check", "services.worker.jobs.WorkerSettings"]
+              command: ["python", "-m", "services.worker.health"]
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 30
           livenessProbe:
             exec:
-              command: ["arq", "--check", "services.worker.jobs.WorkerSettings"]
+              command: ["python", "-m", "services.worker.health"]
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 4
           readinessProbe:
             exec:
-              command: ["arq", "--check", "services.worker.jobs.WorkerSettings"]
+              command: ["python", "-m", "services.worker.health"]
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 2
