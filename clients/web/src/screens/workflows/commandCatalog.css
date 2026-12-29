@@ -1,0 +1,15 @@
+.command-catalog { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px 26px 28px; font-size: 13px; line-height: 1.5; color: var(--tx2); }
+.command-catalog .field-input { max-width: 340px; }
+.command-catalog p { margin: 0; }
+.command-catalog ul { list-style: none; padding: 0; margin: 0; border: 1px solid var(--ln0); border-radius: 14px; background: var(--bg1); }
+.command-catalog li { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(0, 3fr) 120px; gap: 18px; align-items: center; padding: 14px 18px; overflow-wrap: anywhere; }
+.command-catalog li + li { border-top: 1px solid var(--ln0); }
+.command-catalog code { color: var(--ac); font-weight: 650; font-size: 14px; }
+.command-catalog li .mono, .command-catalog li .mt-1 { font-size: 12px; }
+.command-catalog li > :is(button, span) { justify-self: end; text-align: right; }
+@container main (max-width: 720px) {
+  .command-catalog { padding: 14px; }
+  .command-catalog li { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 14px; }
+  .command-catalog li > div:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .command-catalog li > span { max-width: 105px; }
+}

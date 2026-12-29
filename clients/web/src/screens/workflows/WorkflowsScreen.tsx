@@ -34,6 +34,7 @@ import { endingText, runEnding } from '../../shared/runEnding'
 import { reviewWords, type ApprovalReview } from '../../shared/review'
 import { StopLine } from '../../shared/StopLine'
 import { COMMANDS, LIVE_COMMANDS, useAgentCommands, type LiveCommand } from '../../shell/commandBarModel'
+import './commandCatalog.css'
 import { WatchRun } from './WatchRun'
 import { decisionRows, type DecisionRow, type V3Move, type V3Query } from './decisionRows'
 import { openSections, shortLabel, type OpenItem, type V3OpenRef, type V3Question } from './openQuestions'
@@ -91,7 +92,7 @@ function useOpenItem(key: 'workflow' | 'agent' | 'skill', tab: WfTab): [string |
   return [params.get(key), set]
 }
 
-export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenProps) {
+export default function WorkflowsScreen({ fillCommand, goSettings, openChat }: ConsoleScreenProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = tabFrom(searchParams.get('tab'))
   const setTab = (next: WfTab) => {
@@ -155,46 +156,44 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
       {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} /> : <WorkflowCatalog feed={workflows} onCreate={canNew ? () => setDescribing('') : undefined} goSettings={goSettings} />)}
       {tab === 'agents' && <AgentsTab feed={agents} onToggled={workflows.reload} openChat={openChat} />}
       {tab === 'skills' && <SkillsTab feed={skills} workflows={workflows} agents={agents} />}
-      {tab === 'commands' && <CommandsTab agentCommands={agentCommands} />}
+      {tab === 'commands' && <CommandsTab fillCommand={fillCommand} agentCommands={agentCommands} />}
       {describing !== null && <DescribeDialog initial={describing} onClose={() => setDescribing(null)} onDrafted={(description, draft) => { setDescribing(null); setTab('workflows'); setDrafted({ description, draft }) }} />}
     </AgentRowsProvider>
   )
 }
 
-const CMD_GRID = 'grid grid-cols-[150px_minmax(0,2fr)_minmax(0,1.6fr)_170px_56px] gap-3 px-4 min-w-[640px]'
-
-/** The command bar's rows, read from COMMANDS and the agents' commands. Later rows
- *  are marked and carry nothing focusable; nothing in the table runs a command. */
-function CommandsTab({ agentCommands }: { agentCommands: LiveCommand[] }) {
+function CommandsTab({ agentCommands, fillCommand }: Pick<ConsoleScreenProps, 'fillCommand'> & { agentCommands: LiveCommand[] }) {
+  const { can } = useAuth()
+  const commands = [...COMMANDS, ...agentCommands]
+  const [query, setQuery] = useState('')
+  const term = query.trim().toLowerCase()
+  const matches = commands.filter((c) => [c.name, c.desc, c.runs, c.hint].some((value) => value.toLowerCase().includes(term)))
   return (
-    <div className="px-[22px] py-5 flex flex-col gap-3">
-      <span className="text-xs leading-[1.45] text-[var(--tx2)]">
-        Type a command in search or in Ask Vigil. Each command runs a workflow or an action; anything that changes something still asks you.
-      </span>
-      {/* rows keep their columns and the table scrolls in its card when narrow; no row opens, so no cell clips its text */}
-      <div role="table" aria-label="Commands" className="bg-[var(--bg1)] border border-[var(--ln0)] rounded-[14px] overflow-x-auto">
-        <div role="row" className={`${CMD_GRID} py-[11px] text-[11px] font-bold text-[var(--tx2)]`}>
-          <span role="columnheader">Command</span>
-          <span role="columnheader">What it does</span>
-          <span role="columnheader">Runs</span>
-          <span role="columnheader">Arguments</span>
-          <span role="columnheader" className="sr-only">Status</span>
-        </div>
-        {[...COMMANDS, ...agentCommands].map((command) => (
-          <div
-            key={command.id}
-            role="row"
-            aria-disabled={command.later || undefined}
-            className={`${CMD_GRID} items-center py-[11px] border-t border-[var(--ln0)]`}
-          >
-            <span role="cell" className="font-mono text-[13px] text-[var(--ac)] break-words">{command.name}</span>
-            <span role="cell" className="text-xs text-[var(--tx1)]">{command.desc}</span>
-            <span role="cell" className="text-xs font-[650] text-[var(--tx0)]">{command.runs}</span>
-            <span role="cell" className="font-mono text-[11px] text-[var(--tx2)] break-words">{command.hint}</span>
-            <span role="cell" className="text-[11px] font-semibold text-[var(--tx2)]">{command.later ? 'Later' : ''}</span>
-          </div>
-        ))}
+    <div className="command-catalog">
+      <div className="flex items-center flex-wrap gap-3">
+        <input type="search" className="field-input" aria-label="Search commands" placeholder="Search commands or actions" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <span role="status">{matches.length} of {commands.length} commands</span>
       </div>
+      <p>{fillCommand ? 'Fill the command bar, then add the arguments. Nothing runs until you submit.' : 'Type a command in search or Ask Vigil and add the arguments.'}</p>
+      {matches.length === 0
+        ? <EmptyState icon="search" title="No matching commands" primary={{ label: 'Clear search', onClick: () => setQuery(''), icon: 'close' }} />
+        : <ul aria-label="Commands">
+            {matches.map((command) => (
+              <li key={command.id}>
+                <div>
+                  <code>{command.name}</code>
+                  {command.hint && <div className="mono">{command.hint}</div>}
+                </div>
+                <div>
+                  <div className="text-tx">{command.desc}</div>
+                  {command.runs !== '—' && <div className="mt-1">{command.runs}</div>}
+                </div>
+                {command.later ? <span>Later</span>
+                  : !can(command.needs.route) ? <span>Needs {command.needs.access}</span>
+                  : fillCommand && <button type="button" className="btn ghost" aria-label={`Fill command bar with ${command.name}`} onClick={() => fillCommand(command.name + ' ')}>Fill bar</button>}
+              </li>
+            ))}
+          </ul>}
     </div>
   )
 }
