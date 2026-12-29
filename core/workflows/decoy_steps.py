@@ -2,7 +2,8 @@
 
 When a decoy lead opens its restricted hunt, or a later read joins one, this
 rule (no model call) proposes one step per reader on the case: watch
-(nothing), ``slow_agent`` for :data:`SLOW_HOURS`, or a stop (``block_agent``,
+(nothing), ``slow_agent`` for :data:`SLOW_HOURS`, ``mark_ip`` on a host's
+address (its 24-hour end time is the act's default), or a stop (``block_agent``,
 ``disable_user``, ``isolate_host``). Which step comes from the step map on the
 ``workflows.decoy_leads`` row, by where the read landed and what read it. A
 repeat read steps up from the highest step already on the case. The proposal
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 PLACES = ("off_path", "path", "jewel")  # lowest first
 READERS = ("agent", "account", "host")
-STEPS = ("watch", "slow", "stop")  # least visible first
+STEPS = ("watch", "slow", "mark", "stop")  # least visible first
 DEFAULT_STEPS: Dict[str, Dict[str, str]] = {
     "off_path": {"agent": "watch", "account": "watch", "host": "watch"},
     "path": {"agent": "slow", "account": "watch", "host": "watch"},
@@ -29,7 +30,9 @@ DEFAULT_STEPS: Dict[str, Dict[str, str]] = {
 SLOW_HOURS = 24
 SLOW_ACT = "slow_agent"
 STOP_ACTS = {"agent": "block_agent", "account": "disable_user", "host": "isolate_host"}
+MARK_ACT = "mark_ip"
 SLOW_ONLY_AGENT = "slow is for an agent only: no act slows an account or a host"
+MARK_ONLY_HOST = "mark is for a host only: mark_ip takes an address"
 ACTIVITY = "decoy_step"
 
 
@@ -52,6 +55,8 @@ def step_map(raw: Any, strict: bool = False) -> Dict[str, Dict[str, str]]:
                 why = f"{place}.{reader}: {step!r} is not one of {', '.join(STEPS)}"
             elif step == "slow" and reader != "agent":
                 why = f"{place}.{reader}: {SLOW_ONLY_AGENT}"
+            elif step == "mark" and reader != "host":
+                why = f"{place}.{reader}: {MARK_ONLY_HOST}"
             if why and strict:
                 raise StepsRefused(why)
             out[place][reader] = DEFAULT_STEPS[place][reader] if why else step
@@ -119,21 +124,46 @@ def place(finding: Dict[str, Any], decoy: Optional[str]) -> str:
 
 
 def _step_of(act: str) -> str:
-    return "slow" if act == SLOW_ACT else "stop"
+    return {SLOW_ACT: "slow", MARK_ACT: "mark"}.get(act, "stop")
 
 
-def _highest(case_id: str, target: str) -> str:
-    """The highest step proposed or in force on ``target`` on this case: a
+def _mark_counts(status: str, params: Dict[str, Any], result: Any) -> bool:
+    """A mark asked and not yet decided, or carried out, not undone and its end
+    time still ahead. One the daemon ended at its end time no longer counts."""
+    from datetime import datetime, timezone
+
+    from core.response.proposal_targets import undone
+
+    if status in ("pending", "approved"):
+        return True
+    if status != "executed" or undone(MARK_ACT, result):
+        return False
+    try:
+        until = datetime.fromisoformat(str(params.get("until")).replace("Z", "+00:00"))
+    except ValueError:
+        return True  # no readable end time: in force until undone
+    until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
+    return until > datetime.now(timezone.utc)
+
+
+def _highest(
+    case_id: str, target: str
+) -> Tuple[str, Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """The highest step proposed or in force on ``target`` on this case, the
+    newest mark that counts (``status``, ``until``), and the newest that does
+    not count yet is not asked again (``status``, ``until``, ``undone``): a
     ``slow_agent`` or stop row filed on it, naming the case or one of its runs,
-    whatever came of it (a person's reversal is the hold's to answer); an undo
-    row is not a step."""
+    whatever came of it (a person's reversal is the hold's to answer); a
+    ``mark_ip`` row only while :func:`_mark_counts`. An undo row is not a step."""
     from sqlalchemy import or_, select
 
+    from core.response.approval_service import ended_on_its_own
+    from core.response.proposal_targets import undone
     from core.storage.models import ApprovalAction as Row
     from core.storage.models import WorkflowRun
     from core.storage.unit_of_work import unit_of_work
 
-    acts = [SLOW_ACT, *STOP_ACTS.values()]
+    acts = [SLOW_ACT, MARK_ACT, *STOP_ACTS.values()]
     with unit_of_work() as session:
         runs = list(
             session.scalars(
@@ -143,7 +173,9 @@ def _highest(case_id: str, target: str) -> str:
             )
         )
         rows = session.execute(
-            select(Row.action_type, Row.parameters).where(
+            select(Row.action_type, Row.parameters, Row.status, Row.execution_result)
+            .order_by(Row.created_at)
+            .where(
                 Row.action_type.in_(acts),
                 Row.target == target,
                 or_(
@@ -153,8 +185,26 @@ def _highest(case_id: str, target: str) -> str:
                 ),
             )
         ).all()
-    steps = [_step_of(act) for act, params in rows if not (params or {}).get("undoes")]
-    return max(steps, key=STEPS.index, default="watch")
+    steps, mark, left = [], None, None
+    for row in rows:
+        params = row.parameters or {}
+        if params.get("undoes"):
+            continue
+        if row.action_type == MARK_ACT:
+            seen = {"status": row.status, "until": params.get("until")}
+            if not _mark_counts(row.status, params, row.execution_result):
+                # Rejected, undone by a person or ended and not yet lifted: the
+                # run's row answers a new ask, so none is filed. A failed one is
+                # filed again; one the system ended is asked again under its own key.
+                if ended_on_its_own(row):
+                    left = None
+                elif row.status != "failed":
+                    was = undone(MARK_ACT, row.execution_result)
+                    left = {**seen, "undone": was}
+                continue
+            mark = seen
+        steps.append(_step_of(row.action_type))
+    return max(steps, key=STEPS.index, default="watch"), mark, left
 
 
 def hunt_run(case_id: str) -> Optional[str]:
@@ -213,7 +263,7 @@ def _held(kind: str, target: str) -> Optional[str]:
     from core.response.containment import _flat
     from core.response.reversals import reversal_held
 
-    acts = [SLOW_ACT, STOP_ACTS[kind]] if kind == "agent" else [STOP_ACTS[kind]]
+    acts = {"agent": [SLOW_ACT], "host": [MARK_ACT]}.get(kind, []) + [STOP_ACTS[kind]]
     for act in acts:
         for carrier in bindings.carriers(act)[:1]:
             if why := reversal_held(_flat(carrier, "tool"), [target]):
@@ -244,16 +294,35 @@ def choose(
     step = steps[where][kind]
     # A repeat read steps up from a step already filed on the case: the next one
     # above the highest, never above stop. With none filed, the map decides.
-    highest = _highest(case_id, target) if joined else "watch"
+    highest, mark, left = _highest(case_id, target) if joined else ("watch", None, None)
     if highest == "stop":
         return None, f"{key} is already at stop on this case"
+    if mark is not None:
+        # A host's mark never steps to stop (isolate_host refuses an address).
+        if mark["status"] == "executed":
+            return None, f"{key} is already marked until {mark['until']}"
+        return (
+            None,
+            f"mark_ip on {target} is already asked ({mark['status']}) and not yet carried out",
+        )
     if highest != "watch":
         step = "stop"  # only slow is below it
     if step == "watch":
         return None, None
     if why := _held(kind, target):
         return None, f"held by a person's reversal: {why}"
-    act = SLOW_ACT if step == "slow" else STOP_ACTS[kind]
+    act = {"slow": SLOW_ACT, "mark": MARK_ACT}.get(step) or STOP_ACTS[kind]
+    if act == MARK_ACT and left is not None:
+        if left["status"] == "executed" and not left["undone"]:
+            return (
+                None,
+                f"mark_ip on {target} ended at {left['until']} and is not yet lifted",
+            )
+        was = "undone" if left["undone"] else left["status"]
+        return (
+            None,
+            f"mark_ip on {target} was {was} on this case: a person asks it again",
+        )
     target, code = check_target(act, target)
     if code:
         return None, f"{key} is no {act} target: {REASON_SENTENCES[code]}"

@@ -3983,9 +3983,31 @@ export interface paths {
         put?: never;
         /**
          * Add Relationship
-         * @description Link related case.
+         * @description Link related case. ``related`` and ``duplicate`` are written both ways,
+         *     as the agent's link is (#7594); a pair a person removed is linked again.
          */
         post: operations["post_api_cases_case_id_relationships"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/relationships/{relationship_id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Relationship
+         * @description Remove a link, both ways when it is two-way, with a required reason. A
+         *     person only: a run's token or a service account is refused (#7594).
+         */
+        post: operations["post_api_cases_case_id_relationships_relationship_id_remove"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14015,7 +14037,8 @@ export interface paths {
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
          *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
-         *     account or host is refused. Every row is checked before any is written.
+         *     account or host, and ``mark`` for an agent or account, is refused. Every
+         *     row is checked before any is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -14126,7 +14149,8 @@ export interface paths {
          *
          *     ``{roles, model, skills, permissions, budgets, checkpoints}`` with a note
          *     beside any that is empty, plus ``{capabilities, pricing}`` for a hunt-kind
-         *     workflow; 404 for an unknown id.
+         *     workflow; 404 for an unknown id. ``provider`` and ``model`` name a model for
+         *     the run: pricing then prices it, and a refused one answers 422 with why.
          */
         get: operations["get_api_workflows_workflow_id_preflight"];
         put?: never;
@@ -16958,6 +16982,12 @@ export interface components {
             relationship_id?: number | null;
             /** Relationship Type */
             relationship_type?: string | null;
+            /** Removed At */
+            removed_at?: string | null;
+            /** Removed By */
+            removed_by?: string | null;
+            /** Removed Reason */
+            removed_reason?: string | null;
         };
         /**
          * CaseRelationshipSchema
@@ -16978,6 +17008,12 @@ export interface components {
             relationship_id?: number | null;
             /** Relationship Type */
             relationship_type?: string | null;
+            /** Removed At */
+            removed_at?: string | null;
+            /** Removed By */
+            removed_by?: string | null;
+            /** Removed Reason */
+            removed_reason?: string | null;
         };
         /** CaseRelationshipsResponse */
         CaseRelationshipsResponse: {
@@ -20000,6 +20036,19 @@ export interface components {
             success: boolean;
             /** Updated Fields */
             updated_fields?: string[];
+        };
+        /** FindingsAfter */
+        FindingsAfter: {
+            /**
+             * Count
+             * @description Findings naming the address since it was carried out.
+             */
+            count: number;
+            /**
+             * Last At
+             * @description The newest one's time (UTC). Null when none.
+             */
+            last_at?: string | null;
         };
         /** FindingsExportResponse */
         FindingsExportResponse: {
@@ -23670,6 +23719,8 @@ export interface components {
             action_id?: string | null;
             /** Action Type */
             action_type?: string | null;
+            /** @description On a case's read (`case_id`), for a carried-out block_ip or mark_ip: the findings, from anywhere, naming its address with a time after it was carried out. States no cause. Null on other rows and other reads. */
+            after?: components["schemas"]["FindingsAfter"] | null;
             /** Approved At */
             approved_at?: string | null;
             /** Approved By */
@@ -24530,6 +24581,14 @@ export interface components {
             /** Relationship Type */
             relationship_type: string;
         };
+        /**
+         * RelationshipRemove
+         * @description Remove a case link: who removed it is the signed-in person.
+         */
+        RelationshipRemove: {
+            /** Reason */
+            reason: string;
+        };
         /** ReleaseCheck */
         ReleaseCheck: {
             /** Latest Version */
@@ -25303,6 +25362,27 @@ export interface components {
             hidden: number;
             /** Runs */
             runs: components["schemas"]["RunListItem"][];
+        };
+        /**
+         * RunModelChoice
+         * @description A model for this one run, in place of the site's investigation assignment.
+         */
+        RunModelChoice: {
+            /**
+             * Effort
+             * @description Reasoning effort; absent leaves the model's own.
+             */
+            effort?: string | null;
+            /**
+             * Model
+             * @description A model that provider lists.
+             */
+            model: string;
+            /**
+             * Provider
+             * @description An active provider's id.
+             */
+            provider: string;
         };
         /** RunStatusResponse */
         RunStatusResponse: {
@@ -27514,6 +27594,13 @@ export interface components {
              */
             config: string;
             /**
+             * Model
+             * @description A model for this run only, {provider, model, effort?}: an active provider's id and a model it lists. Hunt kinds only. The site's investigation assignment is unchanged; a refused one answers 422 with why.
+             */
+            model?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Overrides
              * @description Per-run budgets and runtime limits. The dollar ceiling (budgets.max_cost_usd) is checked before each model call, so a run can end above it by the cost of the call it was making (which can include retries). Calls that couldn't be priced (up to 3), calls whose usage had to be estimated, and requests a provider billed but Vigil recorded as nothing aren't fully counted. The allowance starts again when a run resumes.
              */
@@ -28904,6 +28991,7 @@ export interface components {
             max_cost_usd?: number | null;
             /** Max Wall Minutes */
             max_wall_minutes?: number | null;
+            model?: components["schemas"]["RunModelChoice"] | null;
             /** Restricted */
             restricted?: boolean | null;
             /** Zone */
@@ -35947,6 +36035,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseRelationshipSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_cases_case_id_relationships_relationship_id_remove: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                relationship_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RelationshipRemove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseRelationshipSchema"][];
                 };
             };
             /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
@@ -54157,7 +54292,10 @@ export interface operations {
     };
     get_api_workflows_workflow_id_preflight: {
         parameters: {
-            query?: never;
+            query?: {
+                provider?: string | null;
+                model?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -54227,7 +54365,11 @@ export interface operations {
     };
     get_internal_playbooks_workflow_id: {
         parameters: {
-            query?: never;
+            query?: {
+                provider?: string | null;
+                model?: string | null;
+                effort?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };

@@ -347,6 +347,7 @@ def linked_closed_section(case_id: str) -> str:
                         CaseRelationship.related_case_id == case_id,
                     ),
                     CaseRelationship.relationship_type == "related_to",
+                    CaseRelationship.removed_at.is_(None),
                 )
             } - {case_id}
             rows = (

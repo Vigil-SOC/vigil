@@ -1459,6 +1459,39 @@
   gap: 8px;
 }
 
+/* /hunt's optional model, on its own line under the argument; it shrinks rather than overflow a narrow bar. */
+.vg-command-model {
+  min-width: 0;
+}
+
+.vg-command-model label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--tx2);
+  font-size: 12px;
+}
+
+.vg-command-model select.vg-side-input {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+}
+
+.vg-command-model-on {
+  overflow-wrap: anywhere;
+}
+
+.vg-command-note.is-refused {
+  color: var(--crit);
+}
+
 /* The board's secondary button: 28px, radius 10. */
 .vg-command-attach .btn {
   height: 28px;

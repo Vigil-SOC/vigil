@@ -99,6 +99,17 @@ class RelationshipReserved(SOCError):
         )
 
 
+class LinkRefused(SOCError):
+    """A Case link change only a person may make (#7594): removing a link, or
+    linking again a pair a person removed."""
+
+    status_code = 403
+
+    def __init__(self, message: str, status_code: int = 403):
+        super().__init__(message, "LINK_REFUSED")
+        self.status_code = status_code
+
+
 class ChallengeAnswerRefused(SOCError):
     """A person's answer to an agent's challenge refused before anything is
     written (#7006). A 409 carries the answer that stands in ``body``."""

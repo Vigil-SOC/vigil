@@ -1,4 +1,4 @@
-import { ZERO_TOKENS, type ModelAttempt, type TokenCounts } from "../contracts/budget.js";
+import { ZERO_TOKENS, type ModelAttempt, type QueuedWait, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
 
 export interface ToolCall {
@@ -72,7 +72,8 @@ export type ProviderEvent =
   // attempts: every request the call took, where the surface records them.
   // served: who answered, set only when the gateway fell back from the asked-for model.
   // cut: the provider stopped the reply before the model finished it.
-  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[]; served?: Served; cut?: Cut }
+  // queued: time the call waited in the limiter, where the surface measures it.
+  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[]; served?: Served; cut?: Cut; queued?: QueuedWait[] }
   | { type: "tool_call"; call: ToolCall };
 
 // Exactly one model call, streamed. The loop belongs to the harness, which keeps
@@ -91,6 +92,8 @@ export interface Provider {
 export class ProviderError extends Error {
   // Every request the failed call took, set by a surface that records them.
   attempts?: ModelAttempt[];
+  // Time the failed call waited in the limiter, set by a surface that measures it.
+  queued?: QueuedWait[];
 
   constructor(
     message: string,

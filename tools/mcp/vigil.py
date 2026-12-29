@@ -1654,7 +1654,10 @@ def link_related_cases(
     notes: Optional[str] = None,
 ) -> str:
     """
-    Link two related cases together.
+    Link two related cases together, with your evidence in ``notes``.
+    ``related`` and ``duplicate`` links show on both cases; parent, child,
+    blocks and blocked_by on ``case_id`` only. A link a person removed is
+    refused: read its reason on the case before arguing for it again.
 
     Args:
         case_id: Primary case ID
@@ -1673,33 +1676,44 @@ def link_related_cases(
     try:
         from core.cases import case_records_service
 
+        two_way = relationship_type in case_records_service.TWO_WAY
         with service_session() as session:
-            relationship = case_records_service.add_relationship(
-                session,
-                case_id,
-                related_case_id=related_case_id,
-                relationship_type=relationship_type,
-                created_by=actor(),
-                notes=notes,
-            )
+            if two_way:
+                relationship = case_records_service.link_both_ways(
+                    session,
+                    case_id,
+                    related_case_id,
+                    relationship_type=relationship_type,
+                    created_by=actor(),
+                    notes=notes,
+                )
+            else:
+                relationship = case_records_service.add_relationship(
+                    session,
+                    case_id,
+                    related_case_id=related_case_id,
+                    relationship_type=relationship_type,
+                    created_by=actor(),
+                    notes=notes,
+                )
             payload = CaseRelationshipSchema.dump(relationship)
 
         # After the link has committed, so a failure to note it cannot undo it.
-        add_case_activity(
-            case_id,
-            "case_linked",
-            f"Linked to {related_case_id} ({relationship_type})",
-            {
-                "related_case_id": related_case_id,
-                "relationship_type": relationship_type,
-            },
-        )
+        sides = [(case_id, related_case_id)]
+        for one, other in sides + ([sides[0][::-1]] if two_way else []):
+            add_case_activity(
+                one,
+                "case_linked",
+                f"Linked to {other} ({relationship_type})",
+                {"related_case_id": other, "relationship_type": relationship_type},
+            )
 
         return jdump(
             {
                 "success": True,
                 "relationship_id": payload.get("relationship_id"),
-                "message": f"Linked {case_id} to {related_case_id} as {relationship_type}",
+                "message": f"Linked {case_id} to {related_case_id} as {relationship_type}"
+                + (" (both ways)" if two_way else ""),
                 "relationship": payload,
             }
         )
@@ -2179,8 +2193,16 @@ def list_approval_actions(
     control_id: Optional[str] = None,
     tool: Optional[str] = None,
     weakness: Optional[str] = None,
+    case_id: Optional[str] = None,
 ) -> str:
     """List approval actions.
+
+    ``case_id`` lists that case's actions as you may see them (none for a case you
+    may not read), newest first; ``status`` and ``action_type`` apply, the other
+    filters do not. On that read a carried-out block_ip or mark_ip carries
+    ``after``: ``count``, the findings from anywhere naming its address with a
+    time after it was carried out, and ``last_at``, the newest one's time. It
+    states no cause.
 
     ``status`` is one of pending, approved, rejected, executed, failed, accepted (a
     recorded acceptance: nothing ran), not_taken. Each row's ``disposition`` reads them.
@@ -2235,18 +2257,28 @@ def list_approval_actions(
             }
 
         svc = ApprovalService()
-        actions = screen_actions(
-            svc.list_actions(
-                status=ActionStatus(status) if status else None,
-                action_type=ActionType(action_type) if action_type else None,
-                control_id=control_id or None,
-                tool=tool or None,
-                # Its stored id, or the tool's id when one row alone holds it.
-                weakness=(
-                    (resolve_weakness(weakness) or weakness) if weakness else None
-                ),
+        if case_id:
+            actions = svc.list_on_case(
+                case_id, [ActionStatus(status)] if status else None
             )
-        )
+            if action_type:
+                actions = [
+                    a for a in actions if a.action_type == ActionType(action_type).value
+                ]
+            svc.attach_after(actions)
+        else:
+            actions = screen_actions(
+                svc.list_actions(
+                    status=ActionStatus(status) if status else None,
+                    action_type=ActionType(action_type) if action_type else None,
+                    control_id=control_id or None,
+                    tool=tool or None,
+                    # Its stored id, or the tool's id when one row alone holds it.
+                    weakness=(
+                        (resolve_weakness(weakness) or weakness) if weakness else None
+                    ),
+                )
+            )
         return jdump(
             {
                 "success": True,
@@ -2264,6 +2296,7 @@ def list_approval_actions(
                         "attempt": a.attempt,
                         "review": a.review,
                         **({"fix": fix} if (fix := fix_of(a)) else {}),
+                        **({"after": a.after} if a.after else {}),
                         **{
                             k: (a.parameters or {})[k]
                             for k in ("weakness", "weakness_outcome")
@@ -3660,6 +3693,7 @@ async def start_run(
     max_cost_usd: Optional[float] = None,
     max_wall_minutes: Optional[int] = None,
     max_parts: Optional[int] = None,
+    model: Optional[dict[str, str]] = None,
 ) -> str:
     """Start a workflow or operator agent (``agent-run-<id>``) on a case. With
     ``restricted``, the case must be a restricted one, or omit ``case_id`` to open
@@ -3667,7 +3701,10 @@ async def start_run(
     line to the Entity Keys it is about; ``approve_hypotheses`` holds a hunt for
     a person to approve its board. ``zone`` starts a hunt on a zone the applied
     site declares (``get_site_context``), its selectors as the scope; an unknown
-    zone, or no site declared, is refused. A ``propose_lead_hunt`` proposal passes as-is.
+    zone, or no site declared, is refused. ``model`` (``{provider, model,
+    effort?}``) runs one hunt on a model other than the site's assignment: an
+    active provider's id and a model it lists, else refused with why; the
+    assignment is unchanged. A ``propose_lead_hunt`` proposal passes as-is.
     ``wide-hunt`` starts a lead that splits its scope into threat hunts it starts
     and steers: its scope is the ``hypothesis`` lines, ``zones`` (declared zones)
     and the keys in ``hypothesis_subjects``; ``max_cost_usd`` and
@@ -3739,6 +3776,7 @@ async def start_run(
                     ttl=tool_principal.RUN_TTL,
                 ),
                 zone=zone,
+                model=model,
             )
 
         try:
@@ -3821,7 +3859,12 @@ def insider_leads() -> str:
     is off. A person sets the rest in the console. ``lead_yield`` is, per
     kind and entry, how many leads it produced, how their hunts ended and which
     matching findings started nothing, read as the caller: an entry they may not
-    see all of is ``not_shown_to_you``."""
+    see all of is ``not_shown_to_you``. Each decoy row also has ``readers`` and
+    ``times``: per reader, its first read, steps, last activity (the newest
+    finding naming it while its Case is open), ``active`` and ``cut_short``, and
+    the medians in seconds; a planted bait's row has ``bait``, its links, their
+    reasons, a person's removals and how the linked Cases ended. These are
+    times Vigil observed in findings, not time the reader spent."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return jdump(
@@ -3839,9 +3882,10 @@ def insider_leads() -> str:
 def set_decoy_steps(steps: dict[str, dict[str, str]]) -> str:
     """Change the decoy lead list's step map: ``{place: {reader: step}}`` with
     place ``off_path``, ``path`` or ``jewel``, reader ``agent``, ``account`` or
-    ``host`` and step ``watch``, ``slow`` or ``stop``. A cell left out keeps
-    its saved step. ``slow`` is for an agent only, and is refused for an
-    account or host. The decoy step rule reads it on the next decoy read; the
+    ``host`` and step ``watch``, ``slow``, ``mark`` or ``stop``. A cell left
+    out keeps its saved step. ``slow`` is for an agent only, and is refused for
+    an account or host; ``mark`` (``mark_ip`` on the address, 24 hours) is for
+    a host only, and is refused for an agent or account. The decoy step rule reads it on the next decoy read; the
     rest of the list is left as saved. Not from inside a Vigil run."""
     from core.agents.tool_registry import _restricter
     from core.auth import tool_principal
@@ -3887,6 +3931,22 @@ def decoy_coverage() -> str:
     from core.decoys import coverage
 
     return jdump(coverage())
+
+
+@tool("Recent decoy reads", reads=True)
+@requires("automation.read")
+def recent_decoy_reads() -> str:
+    """The reads of declared decoys in the last 7 days, oldest first: each
+    read's reader keys, decoy, time and Case. No rule links Cases by time or
+    order: when reads share decoys in the same order, or fall close in time,
+    you judge it, and ``link_related_cases`` with that evidence. Only a decoy
+    lead list reader, or a run on a restricted decoy Case, may read it."""
+    from core.decoys import TestRefused, recent_reads
+
+    try:
+        return jdump(recent_reads())
+    except TestRefused as refused:
+        return jdump({"error": refused.detail})
 
 
 @tool("Schedule a decoy test")

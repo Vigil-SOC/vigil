@@ -854,6 +854,10 @@ _NOTED = {
     "case.merge": ("case_merged", ("source_case_id",)),
     "case.task.update": ("task_update", ("task_id",)),
     "case.link": ("case_linked", ("related_case_id", "relationship_type")),
+    "case.link.remove": (
+        "case_link_removed",
+        ("related_case_id", "relationship_type"),
+    ),
 }
 
 

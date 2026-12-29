@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from core.agents.internal_auth import authorise
@@ -25,6 +25,7 @@ from core.workflows.workflows_service import (
     INVESTIGATE_RUN_KIND,
     ROOT_CAUSE_RUN_KIND,
     WorkflowsService,
+    check_run_model,
 )
 
 router = APIRouter()
@@ -86,19 +87,42 @@ def _judge_handoff(
 def get_playbook(
     workflow_id: str,
     authorization: Optional[str] = Header(default=None),
+    # A model the run was started on by name (its start job's ``model``): this
+    # run's config carries it in place of the assignment, checked again here.
+    provider_id: Optional[str] = Query(default=None, alias="provider"),
+    named_model: Optional[str] = Query(default=None, alias="model"),
+    named_effort: Optional[str] = Query(default=None, alias="effort"),
     workflows: WorkflowsService = Depends(provide_workflows),
     registry: MCPRegistry = Depends(provide_mcp_registry),
 ) -> ResolvedPlaybook:
     authorise(authorization, "playbook resolution")
 
-    # ``investigation`` is the row the console files hunts under. With nothing
-    # resolved the run is refused, never handed a model nobody chose.
-    resolved = target.resolve_component("investigation")
-    if resolved is None:
-        logger.info("%s: run refused, no model assignment resolved", workflow_id)
-        raise HTTPException(status_code=503, detail=target.NO_PROVIDER_DETAIL)
-    provider, model = resolved
-    _judge_handoff(workflows, workflow_id, model)
+    if provider_id or named_model:
+        definition = workflows.get_workflow(workflow_id)
+        try:
+            chosen = check_run_model(
+                {"provider": provider_id, "model": named_model, "effort": named_effort},
+                definition.run_kind if definition else None,
+            )
+        except target.ModelChoiceRefused as exc:
+            logger.info("%s: run refused, named model: %s", workflow_id, exc)
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        assert chosen is not None
+        # Hunts only, so no Act ceiling to judge. Effort is the caller's or the
+        # model's own; no fallback: the assignment's belongs to another model.
+        provider, model = chosen["provider_type"], chosen["model"]
+        effort, fallback = chosen.get("effort"), None
+    else:
+        # ``investigation`` is the row the console files hunts under. With nothing
+        # resolved the run is refused, never handed a model nobody chose.
+        resolved = target.resolve_component("investigation")
+        if resolved is None:
+            logger.info("%s: run refused, no model assignment resolved", workflow_id)
+            raise HTTPException(status_code=503, detail=target.NO_PROVIDER_DETAIL)
+        provider, model = resolved
+        _judge_handoff(workflows, workflow_id, model)
+        effort = target.resolve_effort("investigation")
+        fallback = target.fallback_route("investigation", provider, model)
 
     # The definition says which loop drives it, and the two loops read different
     # sections: a compose run wants phases, a hunt wants beliefs to test.
@@ -109,8 +133,8 @@ def get_playbook(
             workflows=workflows,
             registry=registry,
             provider=provider,
-            effort=target.resolve_effort("investigation"),
-            fallback=target.fallback_route("investigation", provider, model),
+            effort=effort,
+            fallback=fallback,
         )
     except UnknownPlaybook as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None

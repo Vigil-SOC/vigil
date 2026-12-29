@@ -245,6 +245,63 @@ def resolve_component(component: str, assignments=None) -> Optional[Tuple[str, s
     return provider.provider_type, model
 
 
+class ModelChoiceRefused(ValueError):
+    """A run's named model is not one this site can dispatch to; says why."""
+
+
+def check_model_choice(choice: Any) -> Dict[str, str]:
+    """A model a caller named for one hunt, checked against the configured providers.
+
+    Returns ``{provider, provider_type, model[, effort]}`` (``provider`` is the row
+    id). Raises ModelChoiceRefused when the provider is not an active configured one
+    or its catalogue does not list the model. Never ``provider_for``: an unknown id
+    must be refused, not become the default provider.
+    """
+    from core.llm.defaults import EFFORT_LEVELS
+    from core.llm.providers.registry import is_chat_model
+    from core.llm.router.router import get_provider_spec
+
+    if not isinstance(choice, dict):
+        raise ModelChoiceRefused("A model choice names a provider and a model")
+    provider_id = blank_model(choice.get("provider"))
+    model = blank_model(choice.get("model"))
+    effort = blank_model(choice.get("effort"))
+    if not provider_id or not model:
+        raise ModelChoiceRefused("A model choice names a provider and a model")
+    if effort is not None and effort not in EFFORT_LEVELS:
+        raise ModelChoiceRefused(
+            f"Effort {effort!r} is not one of {', '.join(EFFORT_LEVELS)}"
+        )
+    try:
+        provider = get_provider_spec(provider_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("provider lookup failed for %s: %s", provider_id, exc)
+        provider = None
+    if provider is None:
+        raise ModelChoiceRefused(
+            f"{provider_id} is not an active provider configured in Settings › AI models"
+        )
+    if not can_serve(provider, model) or not is_chat_model(
+        provider.provider_type, model
+    ):
+        raise ModelChoiceRefused(
+            f"Provider {provider_id} does not list the model {model}"
+        )
+    return {
+        "provider": provider_id,
+        "provider_type": provider.provider_type,
+        "model": model,
+        **({"effort": effort} if effort else {}),
+    }
+
+
+def choice_route(choice: Optional[Dict[str, Any]]) -> Optional[str]:
+    """A checked model choice as Bifrost names it, ``<provider_type>/<model>``."""
+    if not choice:
+        return None
+    return f"{choice['provider_type']}/{choice['model']}"
+
+
 def resolve_effort(component: str) -> Optional[str]:
     """The reasoning effort set on a component's assignment, or None for the
     model's own default."""

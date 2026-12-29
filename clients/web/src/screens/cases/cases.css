@@ -715,6 +715,9 @@
   text-decoration: none;
 }
 .case-side .case-related-id:hover { text-decoration: underline; }
+/* A link a person removed: listed, quieter, with its reason (#7594). */
+.case-side .case-related-removed .case-related-head,
+.case-side .case-related-removed .case-related-id { opacity: .6; }
 
 /* Memory tab: cards on the card.md / row-stack.md tokens. */
 .case-page .case-mem-card {

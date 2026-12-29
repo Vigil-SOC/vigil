@@ -649,6 +649,13 @@ export const casesApi = {
   getRelationships: (id: string) =>
     api.get<Schema<'CaseRelationshipsResponse'>>(`/cases/${id}/relationships`),
 
+  /** A person removes a link (both ways when two-way) with a reason that stays on it. */
+  removeRelationship: (id: string, relationshipId: number, reason: string) =>
+    api.post<Schema<'CaseRelationshipSchema'>[]>(
+      `/cases/${encodeURIComponent(id)}/relationships/${relationshipId}/remove`,
+      { reason },
+    ),
+
   // The merged record. There is no audit-log route; this read replaced it.
   getRecord: (id: string) =>
     api.get<CaseRecordResponse>(`/cases/${id}/record`),
@@ -3065,7 +3072,7 @@ interface HuntDocument {
 export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy' | 'credential'>>
 export type DecoyPlace = 'off_path' | 'path' | 'jewel'
 export type DecoyReader = 'agent' | 'account' | 'host'
-export type DecoyStep = 'watch' | 'slow' | 'stop'
+export type DecoyStep = 'watch' | 'slow' | 'mark' | 'stop'
 /** The step a decoy read's reader gets proposed, by where the read landed and what read it (#6421). */
 export type DecoySteps = Record<DecoyPlace, Record<DecoyReader, DecoyStep>>
 /** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872);
@@ -3085,7 +3092,44 @@ export type LeadCounts = {
 }
 /** One declared decoy's share of a decoy entry's yield (#6354): reads tied to it. ``noisy`` lists
  *  subject keys with three or more leads, every one disproven. */
-export type DecoyYieldRow = { name: string } & ({ shown: 'not_shown_to_you' } | (LeadCounts & { reads: number; noisy: string[] }))
+/** One reader key on a decoy's Cases (#7595): times Vigil observed in findings, not time the reader spent.
+ *  Seconds; ``active`` (a Case still open) times are not final; ``cut_short`` times leave the medians. */
+export type DecoyReaderTimes = {
+  key: string
+  first_read: string | null
+  last_activity: string | null
+  active: boolean
+  cut_short: 'stopped' | 'closed' | null
+  read_to_last_activity: number | null
+  steps: { act: string; step: DecoyStep; status: string; carried_out_at: string | null; undone: boolean; to_last_activity: number | null }[]
+}
+/** A median over readers neither active nor cut short; null under three of them. */
+export type DecoyMeasure = { counted: number; median: number | null }
+export type DecoyBaitLink = {
+  cases: [string, string]
+  type: string
+  reason: string | null
+  by: string
+  at: string | null
+  removed: { at: string | null; by: string | null; reason: string | null } | null
+}
+/** What a planted bait linked across the Cases holding its reads (#7595). */
+export type DecoyBait = { value: string } & (
+  | { shown: 'not_shown_to_you' }
+  | { shown: 'counted'; readers_linked: number; links: DecoyBaitLink[]; removed: number; cases: { case_id: string; status: string | null; outcome: LeadOutcome }[] }
+)
+export type DecoyYieldRow = { name: string } & (
+  | { shown: 'not_shown_to_you' }
+  | (LeadCounts & {
+      reads: number
+      noisy: string[]
+      readers: DecoyReaderTimes[]
+      /** Set, with no readers, when a read of the decoy under another entry is on a Case the caller cannot read. */
+      readers_shown?: 'not_shown_to_you'
+      times: { read_to_last_activity: DecoyMeasure; step_to_last_activity: DecoyMeasure }
+      bait?: DecoyBait
+    })
+)
 export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
   | { shown: 'not_shown_to_you' }
   | (LeadCounts & {
@@ -3177,7 +3221,9 @@ export const workflowApi = {
   commands: () => api.get<{ builtin: string[]; agents: { name: string; agent_id: string; agent_name: string }[] }>('/commands'),
   get: (id: string) => api.get(`/workflows/${id}`),
   /** Who runs it, its model, what it may do, where it stops and pauses; a hunt kind adds capabilities and pricing. */
-  preflight: (id: string) => api.get(`/workflows/${id}/preflight`),
+  /** With a model named for the run, pricing prices it; a 422 says why it is refused. */
+  preflight: (id: string, model?: { provider: string; model: string } | null) =>
+    api.get(`/workflows/${id}/preflight`, model ? { params: { provider: model.provider, model: model.model } } : undefined),
   /** The lead list, insider and decoy: which findings count as leads, who reads the cases they open, and what each entry yielded (#4778, #5872, #5874). */
   insiderLeads: () => api.get<InsiderLeadsRead>('/workflows/threat-hunt/insider-leads'),
   /** Replaces both kinds, checked before either is written. Adding anything needs a person's own session; a refusal carries its reason. */
@@ -3202,6 +3248,8 @@ export const workflowApi = {
     restricted?: boolean
     /** A zone the applied site revision declares: the hunt's scope is its selectors. */
     zone?: string
+    /** A model for this hunt only, in place of the site's assignment; refused with its reason. */
+    model?: { provider: string; model: string; effort?: string }
   }) => api.post<{ run_id?: string; case_id?: string }>(`/workflows/${id}/execute`, params, { timeout: LLM_TIMEOUT }),
   /** Reads an attached file on the server and keeps nothing. Over 64 KB it is condensed, and says so on line one. */
   readHuntDocument: (file: File) => {

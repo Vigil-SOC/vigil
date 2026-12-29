@@ -222,6 +222,17 @@ agentWorker:
       # alongside redis.external.url, to whatever database that URL names -- a
       # scaler counting the wrong one reads an empty queue and never scales up.
       databaseIndex: ""
+  # Limits per replica, not per install: each pod holds its own, so the install's
+  # total is each value times replicaCount (times autoscaling.maxReplicas, or
+  # keda.maxReplicas, at full scale). Size llm.* to what the model server takes.
+  # runConcurrency: runs one worker drives at once (VIGIL_RUN_CONCURRENCY).
+  runConcurrency: 4
+  llm:
+    # Model calls one worker has in flight at once (VIGIL_LLM_CONCURRENCY).
+    concurrency: 4
+    # Requests and tokens per minute one worker sends (VIGIL_LLM_RPM, VIGIL_LLM_TPM).
+    rpm: 500
+    tpm: 400000
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []

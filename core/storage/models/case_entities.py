@@ -710,6 +710,11 @@ class CaseRelationship(Base):
         DateTime, nullable=False, default=utcnow, server_default=text("now()")
     )
 
+    # A person's removal: the row stays so the next hunt reads why (#7594).
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    removed_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    removed_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     # Indexes
     __table_args__ = (
         Index("idx_case_relationship_case_id", "case_id"),

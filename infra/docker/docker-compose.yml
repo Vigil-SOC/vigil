@@ -41,6 +41,13 @@ x-agent-env: &agent-env
   # call answers 503, so a run fails before its first model call.
   - AGENT_INTERNAL_TOKEN=${AGENT_INTERNAL_TOKEN:-}
   - BIFROST_URL=${BIFROST_URL:-http://bifrost:8080}
+  # Runs one worker drives at once, and the model calls, requests and tokens per
+  # minute each agent process sends (services/agent/worker.ts, harness.ts). Per
+  # process: agent-serve takes its own limiter from the same three VIGIL_LLM_*.
+  - VIGIL_RUN_CONCURRENCY=${VIGIL_RUN_CONCURRENCY:-4}
+  - VIGIL_LLM_CONCURRENCY=${VIGIL_LLM_CONCURRENCY:-4}
+  - VIGIL_LLM_RPM=${VIGIL_LLM_RPM:-500}
+  - VIGIL_LLM_TPM=${VIGIL_LLM_TPM:-400000}
   # Traces for model and tool calls, on the same switch as the Python services.
   - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
   - VIGIL_OTEL_CAPTURE_CONTENT=${VIGIL_OTEL_CAPTURE_CONTENT:-false}
