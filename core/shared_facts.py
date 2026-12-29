@@ -94,7 +94,7 @@ def is_stop_cause(value: object) -> bool:
     return isinstance(value, str) and value in STOP_CAUSES
 
 
-# What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.
+# What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued. wide_hunt is a lead that starts and steers threat-hunt runs linked to it as their parent.
 RUN_KINDS = (
     "hunt",
     "root_cause",
@@ -102,6 +102,7 @@ RUN_KINDS = (
     "investigate",
     "compose",
     "chat",
+    "wide_hunt",
     "tally",
     "subagent",
 )
@@ -112,6 +113,7 @@ RUN_KIND_PROPS = {
     "investigate": {"queueable": True},
     "compose": {"queueable": True},
     "chat": {"queueable": True},
+    "wide_hunt": {"queueable": True},
     "tally": {"queueable": False},
     "subagent": {"queueable": False},
 }

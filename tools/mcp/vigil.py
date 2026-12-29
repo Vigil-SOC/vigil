@@ -3656,6 +3656,10 @@ async def start_run(
     restricted: bool = False,
     approve_hypotheses: bool = False,
     zone: Optional[str] = None,
+    zones: Optional[list[str]] = None,
+    max_cost_usd: Optional[float] = None,
+    max_wall_minutes: Optional[int] = None,
+    max_parts: Optional[int] = None,
 ) -> str:
     """Start a workflow or operator agent (``agent-run-<id>``) on a case. With
     ``restricted``, the case must be a restricted one, or omit ``case_id`` to open
@@ -3664,6 +3668,11 @@ async def start_run(
     a person to approve its board. ``zone`` starts a hunt on a zone the applied
     site declares (``get_site_context``), its selectors as the scope; an unknown
     zone, or no site declared, is refused. A ``propose_lead_hunt`` proposal passes as-is.
+    ``wide-hunt`` starts a lead that splits its scope into threat hunts it starts
+    and steers: its scope is the ``hypothesis`` lines, ``zones`` (declared zones)
+    and the keys in ``hypothesis_subjects``; ``max_cost_usd`` and
+    ``max_wall_minutes`` bound the lead and all its hunts, ``max_parts`` how many
+    run at once (never more than the site's ``max_concurrent_agents`` - 1).
     Returns ``run_id``, ``case_id`` and ``status``; re-read the run with
     ``get_run``.
 
@@ -3709,6 +3718,10 @@ async def start_run(
                 "hypothesis_subjects": hypothesis_subjects,
                 "restricted": restricted,
                 "approve_hypotheses": approve_hypotheses,
+                "zones": zones,
+                "max_cost_usd": max_cost_usd,
+                "max_wall_minutes": max_wall_minutes,
+                "max_parts": max_parts,
             }.items()
             if v
         }

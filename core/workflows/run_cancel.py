@@ -224,6 +224,12 @@ def stop_run(run_id: str, reason: str, actor: str) -> Dict[str, Any]:
             recorded = ended_now = force_terminal(run_id, reason, actor=actor)
         if queued or ended_now:
             withdraw_on_stop(run_id, actor, reason)
+        # A wide hunt's stop is its parts' too, with the same actor and reason,
+        # whether or not its lead is still running.
+        from core.workflows.wide_hunt import live_parts
+
+        for part in live_parts(run_id):
+            stop_run(part, reason, actor)
     return {
         "abort_queued": queued,
         "already_ended": ended,

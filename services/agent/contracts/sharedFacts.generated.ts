@@ -58,10 +58,10 @@ export function isStopCause(value: unknown): value is StopCause {
   return typeof value === "string" && (STOP_CAUSES as readonly string[]).includes(value);
 }
 
-// What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.
-export const RUN_KINDS = ["hunt", "root_cause", "adjudicate", "investigate", "compose", "chat", "tally", "subagent"] as const;
+// What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued. wide_hunt is a lead that starts and steers threat-hunt runs linked to it as their parent.
+export const RUN_KINDS = ["hunt", "root_cause", "adjudicate", "investigate", "compose", "chat", "wide_hunt", "tally", "subagent"] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
-export const RUN_KIND = { hunt: "hunt", root_cause: "root_cause", adjudicate: "adjudicate", investigate: "investigate", compose: "compose", chat: "chat", tally: "tally", subagent: "subagent" } as const;
+export const RUN_KIND = { hunt: "hunt", root_cause: "root_cause", adjudicate: "adjudicate", investigate: "investigate", compose: "compose", chat: "chat", wide_hunt: "wide_hunt", tally: "tally", subagent: "subagent" } as const;
 export const RUN_KIND_PROPS: Readonly<Record<RunKind, { readonly queueable: boolean }>> = {
   hunt: { queueable: true },
   root_cause: { queueable: true },
@@ -69,6 +69,7 @@ export const RUN_KIND_PROPS: Readonly<Record<RunKind, { readonly queueable: bool
   investigate: { queueable: true },
   compose: { queueable: true },
   chat: { queueable: true },
+  wide_hunt: { queueable: true },
   tally: { queueable: false },
   subagent: { queueable: false },
 };

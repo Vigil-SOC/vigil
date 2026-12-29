@@ -376,7 +376,7 @@ function ModelFacts({ model, cost, after }: { model: ModelRow; cost: boolean; af
 // typecheck until it has a label), then the router's callers, which are not run kinds.
 const RUN_KIND_LABEL: Record<AgentRunKind, string> = {
   investigate: 'Investigations', hunt: 'Hunts', chat: 'Chat', compose: 'Compose', root_cause: 'Root cause',
-  adjudicate: 'Adjudication', tally: 'Tally', subagent: 'Sub-agents',
+  adjudicate: 'Adjudication', wide_hunt: 'Wide hunts', tally: 'Tally', subagent: 'Sub-agents',
 }
 export const CALLER_LABEL: Record<string, string> = {
   ...RUN_KIND_LABEL,

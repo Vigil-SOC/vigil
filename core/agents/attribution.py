@@ -32,6 +32,7 @@ _KIND_PLUGIN = {
     "compose": "compose",
     "chat": "chat",
     "tally": "tally",
+    "wide_hunt": "widehunt",
 }
 _TARGET_KEYS = (
     "target",

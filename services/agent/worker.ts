@@ -308,7 +308,8 @@ async function drive(
   // A kind whose plugin the worker drives directly: investigate. The others run their
   // plugin through the wrappers below, which carry what each one reports out.
   if (entry.plugin !== undefined) {
-    const { manifest, hooks } = pluginOf(spec, entry.plugin);
+    const { manifest, hooks: own } = pluginOf(spec, entry.plugin);
+    const hooks = entry.hooksWith?.(directives) ?? own;
     const harness = build(spec, as<AgentKinds>(state), undefined, seed);
     // The plugin's grants, not the arch's: the kernel registers the deployment's
     // tools, the plugin's own and the skill loader, and grants by the plugin's needs.
