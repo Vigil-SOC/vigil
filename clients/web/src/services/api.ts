@@ -2682,7 +2682,16 @@ export interface HuntRunLink {
   withheld: boolean
 }
 
-/** A gaps-run proposal in brief, as a hunt or a rule reads the ones it led to or answers. */
+/** A rule copy version's proof, worked out on read: how it was shown to fire, a person's acceptance
+ *  of a runtime copy unproven, or why it is not proven (as the Rules list says), and its stored Caught. */
+export interface CopyProof {
+  shown: string | null
+  accepted: { by: string | null; reason: string | null; at: string } | null
+  unproven: string | null
+  caught: { result?: string; reason?: string; caught_at?: string } | null
+}
+
+/** A proposal in brief, as a hunt, a rule or a case reads the ones it led to or answers. */
 export interface LinkedProposal {
   proposal_id: string
   title: string
@@ -2694,8 +2703,8 @@ export interface LinkedProposal {
   run_working: boolean
   rule_id: number | null
   rule_ids: number[]
-  /** Each attached copy and its current stage; a removed one has ``status: 'removed'``. */
-  rules: { rule_id: number; name: string | null; language: string | null; status: string; version: number | null; stage: 'shadow' | 'live' | 'off' | null }[]
+  /** Each attached copy, its current stage and proof; a removed one has ``status: 'removed'``. */
+  rules: { rule_id: number; name: string | null; language: string | null; status: string; version: number | null; stage: 'shadow' | 'live' | 'off' | null; proof?: CopyProof | null }[]
   hunts: Record<string, HuntRunLink>
   /** What found each hunt's attack first, by hunt id: "loglm" or "hunt". */
   found_by?: Record<string, string>
@@ -2756,6 +2765,9 @@ export const detectionEngineeringApi = {
 
   /** The gaps-run proposals a rule copy answers, oldest first, each with its hunts. */
   ruleProposals: (ruleId: number) => api.get<{ proposals: LinkedProposal[] }>(`/detection-engineering/rules/${ruleId}/proposals`),
+
+  /** The proposals on a case, oldest first, rejected ones too, each with its copies' stage and proof. */
+  caseProposals: (caseId: string) => api.get<{ proposals: LinkedProposal[] }>(`/detection-engineering/cases/${encodeURIComponent(caseId)}/proposals`),
 }
 
 /** The signed-in person's notices and live conditions (the bell's second source). */

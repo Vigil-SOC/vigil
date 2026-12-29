@@ -16,3 +16,14 @@ export function copyStage(r: LinkedProposal['rules'][number]): string {
   return r.stage ? STAGE_NAME[r.stage] : 'Saved'
 }
 
+
+/** An attached copy's proof in words: shown to fire, accepted unproven with the person's reason,
+ *  or why not proven, as the Rules tab says; else its last Caught reason. Null with nothing recorded. */
+export function copyProof(r: LinkedProposal['rules'][number]): string | null {
+  const p = r.proof
+  if (!p) return null
+  if (p.shown) return `Proven: ${p.shown}`
+  if (p.accepted) return `Accepted unproven by ${p.accepted.by ?? 'a person'}${p.accepted.reason ? `: ${p.accepted.reason}` : ''}`
+  if (p.unproven) return p.unproven.charAt(0).toUpperCase() + p.unproven.slice(1)
+  return p.caught?.reason ? `Caught: ${p.caught.reason}` : null
+}

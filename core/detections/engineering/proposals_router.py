@@ -165,6 +165,14 @@ def rule_proposals(rule_id: int, current_user: User = Depends(get_current_user))
     return {"proposals": proposals.for_rule(rule_id)}
 
 
+@router.get("/cases/{case_id}/proposals", dependencies=[permission_gate(_READ_CASES)])
+def case_proposals(case_id: str, current_user: User = Depends(get_current_user)):
+    """The proposals on a Case, oldest first, rejected ones too, each with its rule copies,
+    their stage and proof. Not found on a Case the caller can't read."""
+    with _answers():
+        return {"proposals": _all_shown(current_user, proposals.for_case(case_id))}
+
+
 @router.post("/proposals", dependencies=_WRITE)
 def paste_proposal(body: PasteRequest, current_user: User = Depends(get_current_user)):
     origin = {

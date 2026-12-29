@@ -2205,6 +2205,31 @@ async def create_approval_action(
     )
 
 
+def _undo_rows(actions) -> dict:
+    """Each undo row an act's ``execution_result.undone_by`` names, by its id: who
+    undid it, when, and the person's reason. Read in one query."""
+    from sqlalchemy import select
+
+    from core.storage.schemas.base import _iso_utc
+    from core.response.reversals import reason_of
+    from core.storage.models import ApprovalAction as ApprovalActionRow
+
+    ids = {u for a in actions if (u := (a.execution_result or {}).get("undone_by"))}
+    if not ids:
+        return {}
+    with get_db_session() as session:
+        return {
+            row.action_id: {
+                "by": row.approved_by,
+                "at": _iso_utc(row.approved_at) if row.approved_at else None,
+                "reason": reason_of(row),
+            }
+            for row in session.scalars(
+                select(ApprovalActionRow).where(ApprovalActionRow.action_id.in_(ids))
+            )
+        }
+
+
 @tool("List approval actions", reads=True)
 @requires("ai_decisions.read")
 def list_approval_actions(
@@ -2252,6 +2277,12 @@ def list_approval_actions(
     Vigil tested it again, ``weakness_outcome``: ``held`` (not proven again)
     or ``failed`` (proven again), with the retest's ``run_id`` and ``at``.
     Read them before proposing a block or fix like one that failed.
+
+    On the ``case_id`` read each row also carries what held, what ended and what
+    a person reversed: ``in_force`` (whether the act is in force now, and why, in
+    words), ``until`` (the end time it was given, or null), ``permitted_by``
+    (what permitted it), and for an act a person undid, ``undone``: ``by``,
+    ``at`` and the person's ``reason``.
     """
     try:
         from core.detections.weaknesses import resolve as resolve_weakness
@@ -2277,6 +2308,7 @@ def list_approval_actions(
             }
 
         svc = ApprovalService()
+        undone: dict = {}
         if case_id:
             actions = svc.list_on_case(
                 case_id, [ActionStatus(status)] if status else None
@@ -2286,6 +2318,7 @@ def list_approval_actions(
                     a for a in actions if a.action_type == ActionType(action_type).value
                 ]
             svc.attach_after(actions)
+            undone = _undo_rows(actions)
         else:
             actions = screen_actions(
                 svc.list_actions(
@@ -2317,6 +2350,18 @@ def list_approval_actions(
                         "review": a.review,
                         **({"fix": fix} if (fix := fix_of(a)) else {}),
                         **({"after": a.after} if a.after else {}),
+                        **(
+                            {
+                                "in_force": a.in_force,
+                                "until": (a.parameters or {}).get("until"),
+                                "permitted_by": a.permitted_by,
+                                "undone": undone.get(
+                                    (a.execution_result or {}).get("undone_by")
+                                ),
+                            }
+                            if case_id
+                            else {}
+                        ),
                         **{
                             k: (a.parameters or {})[k]
                             for k in ("weakness", "weakness_outcome")
@@ -3362,13 +3407,31 @@ def list_detection_proposals(
             "draft", "linted", "replayed", "converted", "shadow", "live", "rejected"
         ]
     ] = None,
+    case_id: Optional[str] = None,
 ) -> str:
     """Detection proposals newest first, each with its latest replay's counts;
     ``state`` narrows them. A proposal from a Case the caller can't read is
     absent, and its logs, findings and Case are withheld from a caller without
-    findings.read or cases.read."""
+    findings.read or cases.read.
+
+    ``case_id`` lists that Case's proposals instead, oldest first, rejected ones
+    too (``state`` does not apply): drawn from the Case, or raised by the gaps run
+    from it or a hunt on it; none for a Case you may not read, or without
+    cases.read. Each carries its
+    rule copies in ``rules``, each with its ``stage`` and ``proof``: ``shown``,
+    how that version was shown to fire; ``accepted``, a person's acceptance of a
+    runtime copy unproven (by, reason, at); ``unproven``, why it is not proven,
+    as the Rules list says; ``caught``, its stored Caught result."""
     from core.detections.engineering import proposals
 
+    if case_id:
+        # Asked by case, as the route asks: without cases.read there is none to read.
+        if permission_refusal("cases.read") is not None:
+            return jdump({"proposals": []})
+        try:
+            return jdump({"proposals": _shown(proposals.for_case(case_id))})
+        except proposals.NotFound:
+            return jdump({"proposals": []})
     return jdump({"proposals": _shown(proposals.listing(state))})
 
 
