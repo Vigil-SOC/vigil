@@ -7,8 +7,8 @@ site agent included, would otherwise see them. Nothing here reaches recall, a
 hunt's opening context or a model call.
 
 Each file's YAML front matter holds one list, ``decoys``; an entry has
-``name``, ``kind``, ``place``, ``reported_by`` and an optional
-``identified_by``:
+``name``, ``kind``, ``place``, ``reported_by``, an optional
+``identified_by`` and an optional ``bait``:
 
 - ``kind``: free text; :data:`KIND_NAMES` are the preferred names.
 - ``place``: a zone, crown jewel, role or declared agent by name, or a
@@ -17,6 +17,11 @@ Each file's YAML front matter holds one list, ``decoys``; an entry has
   the decoy lead list matches them.
 - ``identified_by``: selectors naming the value in a finding that identifies
   this decoy (a token label, a decoy host).
+- ``bait``: the name of a planted value, one the site placed in one place and
+  nobody can guess (#7592). Decoys with the same ``bait`` are one bait, and
+  readers of it join one Case. Vigil holds no value and does not check the
+  claim. A planted decoy needs ``identified_by`` or must be the only decoy of
+  its ``reported_by``: a read not tied to one decoy links nobody.
 
 There is no field for a decoy's value. A refusal anywhere, or a named place
 the applied site does not declare, rejects the whole revision with file and
@@ -64,6 +69,7 @@ FIELDS = {
     "place": True,
     "reported_by": True,
     "identified_by": False,
+    "bait": False,
 }
 KIND_NAMES = ("credential", "record", "network_service", "ot_device", "agent_tool")
 # Site lists a place may name, and the word a refusal uses.
@@ -219,6 +225,24 @@ def parse_decoys(files: Sequence[Tuple[str, str]]) -> List[Dict[str, Any]]:
                 )
             seen[decoy["name"]] = decoy
             decoys.append(decoy)
+    # A planted decoy is tied by its selectors, or by being its reporter's only one.
+    per_reporter: Dict[str, int] = {}
+    for d in decoys:
+        reporter = d["reported_by"].lower()
+        per_reporter[reporter] = per_reporter.get(reporter, 0) + 1
+    for d in decoys:
+        if (
+            d.get("bait")
+            and not d.get("identified_by")
+            and per_reporter[d["reported_by"].lower()] > 1
+        ):
+            raise DecoyRejected(
+                d["file"],
+                d["line"],
+                f"decoy {d['name']!r} is a planted bait with no identified_by, "
+                f"and {d['reported_by']!r} reports other decoys: a read of it "
+                "could not be tied to it",
+            )
     if len(decoys) > MAX_DECOYS:
         raise DecoyRejected(
             DECOYS_DIR_NAME,
@@ -313,6 +337,21 @@ def tie(finding: Dict[str, Any], entry: Dict[str, str]) -> Optional[str]:
     if not hit and len(mine) == 1 and not mine[0].get("identified_by"):
         return mine[0]["name"]
     return None
+
+
+def bait_of(name: Optional[str]) -> Optional[str]:
+    """The ``bait`` of the declared decoy ``name``; None for none."""
+    for d in (applied_decoys().get("decoys") or []) if name else []:
+        if d.get("name") == name:
+            return d.get("bait") or None
+    return None
+
+
+def sharing_bait(bait: str) -> List[str]:
+    """Names of the declared decoys planted as ``bait``."""
+    return [
+        d["name"] for d in applied_decoys().get("decoys") or [] if d.get("bait") == bait
+    ]
 
 
 def identified_by(name: Optional[str]) -> List[str]:

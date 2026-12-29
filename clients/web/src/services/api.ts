@@ -3124,6 +3124,8 @@ export type DeclaredDecoy = {
   place: string
   reported_by: string
   identified_by?: string[]
+  /** The planted bait this decoy is (#7592); Vigil holds no value and does not check the claim. */
+  bait?: string
   file: string
   line: number
   state: 'confirmed' | 'not_confirmed' | 'reporter_not_on_lead_list'

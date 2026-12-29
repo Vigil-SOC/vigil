@@ -816,37 +816,61 @@ def _not_starts(
     return out
 
 
-def _case_subjects(session: Any, case_ids: Sequence[str]) -> Dict[str, set]:
-    """``case_id -> the Entity Keys its runs hunted``, from each run's
-    ``hypothesis_subjects``: who a lead's read was taken to be by."""
-    from sqlalchemy import select
+def _case_subjects(
+    session: Any, case_ids: Sequence[str], outcomes: Dict[str, Tuple[str, bool]]
+) -> Dict[str, Dict[str, str]]:
+    """``case_id -> {Entity Key its runs hunted: that key's own outcome}``. The
+    keys are each run's ``hypothesis_subjects``: who a lead's read was taken to
+    be by. A key's outcome is ``running`` while the Case's hunt is, else the
+    newest check of that key's own hunt coverage entries on the Case, else
+    ``none``: a shared hunt's verdict counts only for a reader it names."""
+    from sqlalchemy import String, cast, select
 
+    from core.memory.hunt_coverage import _checks
     from core.storage.models import WorkflowRun
+    from core.storage.models.episodic import EpisodicCoverageEntry as E
 
-    run_case = WorkflowRun.trigger_context["case_id"].astext
-    out: Dict[str, set] = {c: set() for c in case_ids}
+    out: Dict[str, Dict[str, str]] = {c: {} for c in case_ids}
     if not case_ids:
         return out
+    run_case = WorkflowRun.trigger_context["case_id"].astext
     for case_id, subjects in session.execute(
         select(run_case, WorkflowRun.trigger_context["hypothesis_subjects"]).where(
             run_case.in_(case_ids)
         )
     ):
         for keys in (subjects or {}).values() if isinstance(subjects, dict) else []:
-            out[case_id].update(k for k in keys or [] if isinstance(k, str))
+            out[case_id].update((k, "none") for k in keys or [] if isinstance(k, str))
+    entries: Dict[Tuple[str, str], List[Any]] = {}
+    for entry, case_id in session.execute(
+        select(E, run_case)
+        .join(WorkflowRun, WorkflowRun.run_id == cast(E.run_id, String))
+        .where(
+            run_case.in_(case_ids),
+            E.investigation_kind == "hunt",
+            E.outcome.isnot(None),
+        )
+        .order_by(E.concluded_at.desc(), E.id.desc())
+    ):
+        entries.setdefault((case_id, entry.key), []).append(entry)
+    for case_id, held in out.items():
+        running = outcomes.get(case_id, ("none", False))[0] == "running"
+        for key in held:
+            checks = _checks(entries.get((case_id, key), []))
+            held[key] = (
+                "running" if running else (checks[0].outcome if checks else "none")
+            )
     return out
 
 
 def _noisy(
-    held: Sequence[Tuple[str, bool, bool]],
-    outcomes: Dict[str, Tuple[str, bool]],
-    subjects: Dict[str, set],
+    held: Sequence[Tuple[str, bool, bool]], subjects: Dict[str, Dict[str, str]]
 ) -> List[str]:
-    """Subject keys with ``NOISY_LEADS`` or more leads, every one disproven."""
+    """Subject keys with ``NOISY_LEADS`` or more leads, every one disproven for
+    that key itself."""
     per_key: Dict[str, List[str]] = {}
     for case_id, _, _ in held:
-        outcome = outcomes.get(case_id, ("none", False))[0]
-        for key in subjects.get(case_id, ()):
+        for key, outcome in subjects.get(case_id, {}).items():
             per_key.setdefault(key, []).append(outcome)
     return sorted(
         k
@@ -869,7 +893,7 @@ def decoy_noisy(
         held = [h for h in _lead_cases(session).get(key, []) if h[0] != exclude]
         cases = sorted({c for c, _, _ in held})
         return _noisy(
-            held, _case_outcomes(session, cases), _case_subjects(session, cases)
+            held, _case_subjects(session, cases, _case_outcomes(session, cases))
         )
 
 
@@ -1044,7 +1068,7 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
         tied_not_starts = (
             _not_starts(session, ["decoy"], by_decoy=True) if decoy_reads else {}
         )
-        subjects = _case_subjects(session, cases) if decoy_reads else {}
+        subjects = _case_subjects(session, cases, outcomes) if decoy_reads else {}
         # Each lead Case's earliest finding's kind, keyed to one finding of it.
         case_kind: Dict[str, str] = {}
         by_kind: Dict[str, str] = {}
@@ -1104,7 +1128,7 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                             "name": d["name"],
                             **counts,
                             "reads": len(mine) + counts["not_starts"]["count"],
-                            "noisy": _noisy(mine, outcomes, subjects),
+                            "noisy": _noisy(mine, subjects),
                         }
                     )
             shown.append(row)
