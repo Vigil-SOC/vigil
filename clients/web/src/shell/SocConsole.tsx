@@ -598,14 +598,38 @@ function SocConsoleInner() {
   // The open menu shifts as far as it needs to stay inside the window: left on
   // the top bar, down beside the vertical one, where it rises from More.
   useLayoutEffect(() => {
-    const menu = moreRef.current?.querySelector<HTMLElement>('.vg-more-menu')
-    if (!menu) return
+    const more = moreRef.current
+    const menu = more?.querySelector<HTMLElement>('.vg-more-menu')
+    const nav = navRef.current
+    if (!menu || !more || !nav) return
     menu.style.left = ''
     menu.style.bottom = ''
+    if (vertical) {
+      // The header paints above the sidebar. In short windows it can scroll away.
+      const place = () => {
+        const top = Math.max(0, nav.getBoundingClientRect().top) + 8
+        const anchor = more.getBoundingClientRect().bottom
+        const bottom = Math.min(window.innerHeight - 8, Math.max(anchor, top + menu.offsetHeight))
+        menu.style.bottom = `${anchor - bottom}px`
+      }
+      place()
+      const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+      observer?.observe(nav)
+      observer?.observe(menu)
+      const list = nav.querySelector('.vg-nav-list')
+      if (list) observer?.observe(list)
+      const shell = nav.parentElement
+      shell?.addEventListener('scroll', place)
+      window.addEventListener('resize', place)
+      return () => {
+        observer?.disconnect()
+        shell?.removeEventListener('scroll', place)
+        window.removeEventListener('resize', place)
+      }
+    }
     const box = menu.getBoundingClientRect()
-    if (vertical && box.top < 8) menu.style.bottom = `${box.top - 8}px`
     const over = box.right - (window.innerWidth - 12)
-    if (!vertical && over > 0) menu.style.left = `${-over}px`
+    if (over > 0) menu.style.left = `${-over}px`
   }, [moreOpen, vertical, folded])
   const barKey = `${bar.map((item) => item[2]).join()}|${iconsOnly}|${status?.sentence ?? ''}|${noRoute}`
   // A width change can make room again: start over and refold. The window
