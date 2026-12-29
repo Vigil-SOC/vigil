@@ -1585,6 +1585,116 @@ SITE_TOOLS = [
     },
 ]
 
+# A wide hunt's lead (#7608): its own parts only, refused to every other run.
+# core/workflows/wide_hunt.py answers them; a run of any other kind is refused.
+_PART = {
+    "type": "object",
+    "properties": {
+        "part_id": {"type": "string", "description": "Your name for the part, e.g. p1"},
+        "hypothesis": {
+            "type": "string",
+            "description": "One of the wide hunt's hypotheses, word for word",
+        },
+        "zone": {"type": "string", "description": "A zone from the scope"},
+        "entity_keys": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Entity Keys from the scope, as `type:value`",
+        },
+    },
+    "required": ["part_id", "hypothesis"],
+}
+
+WIDE_HUNT_TOOLS = [
+    {
+        "name": "set_parts",
+        "description": (
+            "Set how the wide hunt's scope is split into parts, and say why in "
+            "reason; the latest call replaces the split. Each part is one hypothesis "
+            "on a zone or on Entity Keys from the scope. Refused, with the reason, "
+            "when two open parts test "
+            "one hypothesis on one zone or one key, when a part is outside the "
+            "scope, or when a running part would change."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "parts": {"type": "array", "items": _PART},
+                "reason": {"type": "string", "description": "Why this split"},
+            },
+            "required": ["parts", "reason"],
+        },
+    },
+    {
+        "name": "start_part",
+        "description": (
+            "Start a threat hunt on one part of the latest split, on the wide hunt's "
+            "Case, with its own cost and time ceiling. Refused when the most parts "
+            "at once are running, or the cost asked is more than the budget's "
+            "remainder, or the minutes more than the time left."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "part_id": {"type": "string"},
+                "max_cost_usd": {
+                    "type": "number",
+                    "description": "The hunt's cost ceiling, from the remainder",
+                },
+                "max_wall_minutes": {
+                    "type": "integer",
+                    "description": "The hunt's time ceiling, within the time left",
+                },
+            },
+            "required": ["part_id", "max_cost_usd", "max_wall_minutes"],
+        },
+    },
+    {
+        "name": "steer_part",
+        "description": (
+            "Steer a running part. lead passes a fact another part found: name "
+            "source_part and the record it cites; the hunt opens a question on it, "
+            "never evidence. extend raises its ceiling, cost_usd from the remainder. "
+            "abort stops it and it writes its report; say why in text."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "part_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["lead", "extend", "abort"]},
+                "text": {
+                    "type": "string",
+                    "description": "The fact, the reason or the stop's why",
+                },
+                "source_part": {
+                    "type": "string",
+                    "description": "lead: the part that found it",
+                },
+                "record": {
+                    "type": "string",
+                    "description": "lead: the evidence id or record it rests on",
+                },
+                "entity_key": {
+                    "type": "string",
+                    "description": "lead: the Entity Key it is about",
+                },
+                "cost_usd": {"type": "number", "description": "extend: dollars more"},
+                "minutes": {"type": "number", "description": "extend: minutes more"},
+                "turns": {"type": "integer", "description": "extend: turns more"},
+            },
+            "required": ["part_id", "kind", "text"],
+        },
+    },
+    {
+        "name": "read_parts",
+        "description": (
+            "Read the wide hunt: its scope, limits and remainder, the latest split, "
+            "and each part's state, run, outcome, cost, verdicts and newest evidence."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+]
+
 # Combine all tools
 ALL_TOOLS = (
     SECURITY_DETECTION_TOOLS
@@ -1595,11 +1705,15 @@ ALL_TOOLS = (
     + MEMORY_TOOLS
     + SKILL_TOOLS
     + SITE_TOOLS
+    + WIDE_HUNT_TOOLS
 )
 
 # Tools a run holds and chat does not declare: a person disputes a conclusion in
 # the console, so chat has no challenge to raise (#7005).
-RUN_ONLY_TOOLS = frozenset({"challenge_conclusion"})
+# A wide hunt's lead holds its four tools; no other run or chat has parts to steer.
+RUN_ONLY_TOOLS = frozenset(
+    {"challenge_conclusion", *(t["name"] for t in WIDE_HUNT_TOOLS)}
+)
 
 # Chat's door to the connected MCP integrations (#1959). Declared in place of
 # every integration's own schemas, which outgrew what a provider will take, and

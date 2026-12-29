@@ -156,6 +156,12 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "export_learning_episodes": "automation.read",
     READ_SKILL_TOOL: "automation.read",
     FIND_INTEGRATION_TOOLS: "integrations.read",
+    # A wide hunt's lead starts and steers its own parts, as start_run and
+    # send_directive take ai_chat.use; reading them is a run read.
+    "set_parts": "ai_chat.use",
+    "start_part": "ai_chat.use",
+    "steer_part": "ai_chat.use",
+    "read_parts": "automation.read",
 }
 
 
@@ -181,6 +187,7 @@ RUN_CONTENT_TOOLS = frozenset(
         RECALL_TOOL,
         "list_learning_episodes",
         "export_learning_episodes",
+        "read_parts",
     }
 )
 
@@ -2579,6 +2586,11 @@ async def _execute_backend_tool(
             **{k: args.get(k) for k in fields}, registry=registry
         )
         return saved, True
+
+    from core.workflows import wide_hunt
+
+    if tool_name in wide_hunt.TOOLS:
+        return await wide_hunt.execute(tool_name, args), True
 
     if tool_name in _READS:
         return await _run_read(globals()[tool_name], args, deadline), True

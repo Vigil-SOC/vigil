@@ -121,21 +121,28 @@ export function journalNote(ledger: Journal, text: string): Directive {
   return directive;
 }
 
+// What a drain reads and writes: the hunt's Journal, or another plugin's ledger
+// that keeps its operator's directives the same way (the wide hunt's lead).
+export type Inbox = Pick<Journal, "queue" | "runId"> & {
+  readonly projection: { readonly directives: readonly Directive[] };
+  append(body: { kind: "directive"; payload: Directive }): unknown;
+};
+
 // Everything the ledger already holds, whoever wrote it, so this asks one question:
 // has this directive reached the record?
-function journaled(ledger: Journal): string[] {
+function journaled(ledger: Inbox): string[] {
   return ledger.projection.directives.map((directive) => directive.directive_id);
 }
 
 // What the next drain would take, without taking it. The hard abort reads this
 // between dispatch settlements: an operator who hit abort mid-iteration should
-export async function peek(ledger: Journal): Promise<Directive[]> {
+export async function peek(ledger: Inbox): Promise<Directive[]> {
   return ledger.queue.pending(ledger.runId, journaled(ledger));
 }
 
 // Skips what the ledger recorded rather than deleting from the queue, so a drain
 // interrupted halfway re-runs. Only the run holding the ledger drains.
-export async function drain(ledger: Journal): Promise<Directive[]> {
+export async function drain(ledger: Inbox): Promise<Directive[]> {
   const taken: Directive[] = [];
 
   for (const directive of await peek(ledger)) {

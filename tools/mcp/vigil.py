@@ -3689,6 +3689,10 @@ async def start_run(
     restricted: bool = False,
     approve_hypotheses: bool = False,
     zone: Optional[str] = None,
+    zones: Optional[list[str]] = None,
+    max_cost_usd: Optional[float] = None,
+    max_wall_minutes: Optional[int] = None,
+    max_parts: Optional[int] = None,
     model: Optional[dict[str, str]] = None,
     looks: Optional[int] = None,
 ) -> str:
@@ -3705,8 +3709,13 @@ async def start_run(
     many independent looks on one case, each blind to the others' work; a named
     ``model`` is look 1's and each other look takes an assigned model no earlier
     look used. ``add_look`` adds one later. A ``propose_lead_hunt`` proposal
-    passes as-is. Returns ``run_id``, ``case_id`` and ``status`` (and ``looks``,
-    each look's run and model); re-read the run with ``get_run``.
+    passes as-is. ``wide-hunt`` starts a lead that splits its scope into threat
+    hunts it starts and steers: its scope is the ``hypothesis`` lines, ``zones``
+    (declared zones) and the keys in ``hypothesis_subjects``; ``max_cost_usd``
+    and ``max_wall_minutes`` bound the lead and all its hunts, ``max_parts`` how
+    many run at once (never more than the site's ``max_concurrent_agents`` - 1).
+    Returns ``run_id``, ``case_id`` and ``status`` (and ``looks``, each look's
+    run and model); re-read the run with ``get_run``.
 
     One start needs no Case: ``agent-run-mitre_analyst`` with no ``case_id``, no
     ``finding_id`` and no ``restricted`` queues the console's Emulate, its brief
@@ -3757,6 +3766,10 @@ async def start_run(
                 "hypothesis_subjects": hypothesis_subjects,
                 "restricted": restricted,
                 "approve_hypotheses": approve_hypotheses,
+                "zones": zones,
+                "max_cost_usd": max_cost_usd,
+                "max_wall_minutes": max_wall_minutes,
+                "max_parts": max_parts,
             }.items()
             if v
         }

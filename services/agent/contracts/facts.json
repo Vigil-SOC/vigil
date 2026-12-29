@@ -53,7 +53,7 @@
   },
   "run_kinds": {
     "singular": "run_kind",
-    "doc": "What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.",
+    "doc": "What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued. wide_hunt is a lead that starts and steers threat-hunt runs linked to it as their parent.",
     "values": {
       "hunt": { "queueable": true },
       "root_cause": { "queueable": true },
@@ -61,6 +61,7 @@
       "investigate": { "queueable": true },
       "compose": { "queueable": true },
       "chat": { "queueable": true },
+      "wide_hunt": { "queueable": true },
       "tally": { "queueable": false },
       "subagent": { "queueable": false }
     }

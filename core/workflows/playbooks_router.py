@@ -19,6 +19,7 @@ from core.workflows.playbook_resolver import (
     resolve,
     resolve_hunt,
     resolve_root_cause,
+    resolve_wide_hunt,
 )
 from core.workflows.workflows_service import (
     INVESTIGATE_RUN_KIND,
@@ -56,6 +57,8 @@ def _resolver_for(workflows: WorkflowsService, workflow_id: str):
     # grant findings_search and indicator_lookup, which this trace does not hold.
     if definition.run_kind == ROOT_CAUSE_RUN_KIND:
         return resolve_root_cause
+    if definition.run_kind == "wide_hunt":
+        return resolve_wide_hunt
     return resolve_hunt if is_hunt_like(definition.run_kind) else resolve
 
 

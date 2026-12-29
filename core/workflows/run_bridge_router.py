@@ -61,6 +61,7 @@ from core.storage.connection import get_db_manager, get_db_session
 from core.storage.schemas.base import _iso_utc
 from core.time import utcnow
 from core.workflows import looks as hunt_looks
+from core.workflows import wide_hunt
 from core.workflows.handoff_cases import (
     filed_cases,
     handoff_case_id,
@@ -554,6 +555,15 @@ def _deliver(
         run_id,
         f"the run ended before this was answered: {update.reason or update.outcome}",
         approvals,
+    )
+
+    # A wide hunt's part wakes its lead; a lead out of budget or time stops its parts.
+    step(
+        "wide_hunt",
+        wide_hunt.on_terminal,
+        run_id,
+        update.outcome,
+        update.stop_cause,
     )
 
     # A hunt or adjudication that proved a hypothesis says so on its row (#7022),

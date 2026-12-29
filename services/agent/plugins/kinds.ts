@@ -17,6 +17,9 @@ import { rootCauseProjection } from "./rootcause/projection.js";
 import { ENGINE as ROOT_CAUSE_V3, engineOf } from "./rootcause/v3/ledger.js";
 import { rootCauseV3Projection } from "./rootcause/v3/projection.js";
 import type { RootCauseKinds } from "./rootcause/proof.js";
+import type { PluginHooks } from "../core/agent.js";
+import type { DirectiveQueue } from "./hunt/ports.js";
+import { wideHuntHooks } from "./widehunt/hooks.js";
 
 // Which loop drives a kind, and what its workflow may act on. Named here rather
 // than switched on in the worker: an agent type is a file and an entry, not a branch.
@@ -42,6 +45,9 @@ export interface ArchEntry {
   // The plugin the worker runs this kind as, on the kernel (core/agent.ts). Absent
   // for the kinds whose plugin runs through their own wrapper.
   plugin?: string;
+  // Hooks that need the run's directive queue, built per run. Absent takes the
+  // plugin's own static hooks (plugins/index.ts), if any.
+  hooksWith?: (queue: DirectiveQueue) => PluginHooks;
 }
 
 // The hunt lead-loop, minus its arch prompt. `hunt` and `adjudicate` run this exact
@@ -106,6 +112,15 @@ const REGISTERED: Partial<Record<RunKind, ArchEntry>> = {
     workflow: "compose",
     actions: [],
     projection: composeProjection,
+  },
+  // A lead over threat hunts it starts and steers (#7608). It reads a person's notes
+  // between turns off the directive queue, so its hooks are built with it.
+  wide_hunt: {
+    arch: packaged("widehunt"),
+    workflow: "lead",
+    actions: [],
+    plugin: "widehunt",
+    hooksWith: wideHuntHooks,
   },
   // No actions: the lead answers in prose, so there is no emission to constrain.
   // Served over SSE by serve.ts rather than the queue, so drive() never sees it.

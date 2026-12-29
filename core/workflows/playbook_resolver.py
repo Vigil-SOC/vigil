@@ -1226,6 +1226,54 @@ def resolve_root_cause(
     return _dump(playbook), _dump(config)
 
 
+# A wide hunt's lead (#7608): the four backend tools on its own parts, each bound by
+# id, and the plugin's local wait. Its cost and time are the person's, carried as
+# the run's overrides; these are what a start that names none runs under.
+WIDE_HUNT_TOOLS = ("set_parts", "start_part", "steer_part", "read_parts")
+WIDE_HUNT_BUDGETS = {"max_calls": 400, "max_cost_usd": 30.0, "max_wall_ms": 10_800_000}
+WIDE_HUNT_MAX_TURNS = 200
+
+
+def resolve_wide_hunt(
+    workflow_id: str,
+    model: Optional[str] = None,
+    workflows: Optional["WorkflowsService"] = None,
+    registry: Optional["MCPRegistry"] = None,
+    provider: Optional[str] = None,
+    effort: Optional[str] = None,
+    fallback: Optional[str] = None,
+) -> Tuple[str, str]:
+    from core.workflows.workflows_service import WorkflowsService
+
+    definition = (workflows or WorkflowsService()).get_workflow(workflow_id)
+    if definition is None:
+        raise UnknownPlaybook(f"no such workflow: {workflow_id}")
+    playbook = {
+        "name": definition.name,
+        "description": definition.description,
+        "use_case": definition.use_case,
+        "trigger_examples": list(definition.trigger_examples),
+        "objectives": _strings(definition.metadata.get("objectives")),
+        "scope": {},
+        "directives": {},
+        "narrative": definition.body,
+    }
+    config = {
+        "model": model,
+        **({"provider": provider} if provider else {}),
+        **({"effort": effort} if effort else {}),
+        **({"fallback": fallback} if fallback else {}),
+        "profile": route_profile(provider, model),
+        **_instructions(),
+        "budgets": dict(WIDE_HUNT_BUDGETS),
+        "runtime": {**DEFAULT_RUNTIME, "max_turns": WIDE_HUNT_MAX_TURNS},
+        "tools": _bound_capabilities(list(WIDE_HUNT_TOOLS), _tool_catalogue(registry)),
+        "approvals": [],
+        "thresholds": {},
+    }
+    return _dump(playbook), _dump(config)
+
+
 # The policies the agent layer understands. Stated rather than imported: the class list
 # is CHECKPOINT_CLASSES in the agent's checkpoints.ts, and only the two words are needed
 # to tell a policy from a typo.

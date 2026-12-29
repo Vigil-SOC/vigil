@@ -50,6 +50,8 @@ HUNT_RUN_KIND = "hunt"
 INVESTIGATE_RUN_KIND = "investigate"
 ROOT_CAUSE_RUN_KIND = "root_cause"
 ADJUDICATE_RUN_KIND = "adjudicate"
+# A lead that starts and steers threat hunts on parts of one objective (#7608).
+WIDE_HUNT_RUN_KIND = "wide_hunt"
 # hunt and adjudicate drive the hypothesis loop. root_cause does not: it traces
 # backward on its own workflow, so a gate on "is this the hunt loop?" must not
 # catch it. Everything that asks is_hunt_like reads this set.
@@ -242,7 +244,8 @@ def _nothing_to_run(
     # A trace has no phases and no hypotheses. The target check is separate.
     if workflow.run_kind == ROOT_CAUSE_RUN_KIND:
         return ""
-    if is_hunt_like(workflow.run_kind):
+    # A wide hunt's parts are hunts, so its scope is stated the way a hunt's is.
+    if is_hunt_like(workflow.run_kind) or workflow.run_kind == WIDE_HUNT_RUN_KIND:
         if workflow.metadata.get("hypotheses"):
             return ""
         asked = _asked_hypotheses(parameters)
@@ -254,6 +257,59 @@ def _nothing_to_run(
     if workflow.run_kind == "investigate":
         return ""
     return "" if workflow.phases else "phases"
+
+
+# Why a wide hunt's start is refused, or "": each zone the site declares, and a
+# parts limit of at least one.
+def _wide_hunt_refusal(parameters: Optional[Dict[str, Any]]) -> str:
+    from core import site
+
+    params = parameters or {}
+    zones = params.get("zones") or []
+    if not isinstance(zones, list) or not all(isinstance(z, str) for z in zones):
+        return "zones must be a list of zone names"
+    for zone in zones:
+        try:
+            site.resolve_zone(zone)
+        except ValueError as exc:
+            return str(exc)
+    parts = params.get("max_parts")
+    if parts is not None and (
+        isinstance(parts, bool) or not isinstance(parts, int) or parts < 1
+    ):
+        return "max_parts must be a whole number of at least 1"
+    return ""
+
+
+# The scope and limits the lead works within, as the person set them.
+def _wide_hunt_brief(parameters: Optional[Dict[str, Any]]) -> str:
+    from core.workflows.wide_hunt import (
+        DEFAULT_COST_USD,
+        DEFAULT_WALL_MINUTES,
+        scope_of,
+    )
+
+    params = parameters or {}
+    scope = scope_of(params)
+    subjects = params.get("hypothesis_subjects") or {}
+    lines = ["**Wide hunt scope:**", "- Hypotheses:"]
+    for one in scope["hypotheses"]:
+        keys = subjects.get(one) or []
+        lines.append(
+            f"  - {one}" + (f" (Entity Keys: {', '.join(keys)})" if keys else "")
+        )
+    lines.append(f"- Zones: {', '.join(scope['zones']) or 'none named'}")
+    lines.append(f"- Entity Keys: {', '.join(scope['entity_keys']) or 'none named'}")
+    parts = params.get("max_parts")
+    lines += [
+        "",
+        "**Limits:**",
+        f"- Cost: ${float(params.get('max_cost_usd') or DEFAULT_COST_USD):g} for the lead and every part",
+        f"- Time: {int(params.get('max_wall_minutes') or DEFAULT_WALL_MINUTES)} minutes",
+        f"- Parts at once: {parts if parts else 'as many as the site allows'}"
+        " (read_parts says which limit holds)",
+    ]
+    return "\n".join(lines)
 
 
 # A workflow with no or unreadable front matter is one with empty metadata; the
@@ -870,6 +926,19 @@ class WorkflowsService:
             except ValueError as exc:
                 return {"success": False, "error": str(exc), "refused": True}
 
+        # A wide hunt's own scope and limits, checked before a run record exists.
+        # A run cannot start one: start_run refuses callers inside a run, and a
+        # wide hunt's lead starts threat hunts only.
+        wide = workflow.run_kind == WIDE_HUNT_RUN_KIND
+        if wide:
+            refused = (
+                "A run cannot start a wide hunt"
+                if origin_kind == "parent"
+                else await asyncio.to_thread(_wide_hunt_refusal, parameters)
+            )
+            if refused:
+                return {"success": False, "error": refused, "refused": True}
+
         workflow_dict = workflow.to_dict(include_body=False)
         run_service = self._workflow_runs
         if principal and not person_id:
@@ -913,6 +982,8 @@ class WorkflowsService:
                 return {"success": False, "error": str(exc), "refused": True}
         # A look's brief leaves out what a sibling look can change (#7611).
         prompt = self._build_target_context(parameters, look=look is not None)
+        if wide:
+            prompt = f"{prompt}\n\n{_wide_hunt_brief(parameters)}"
         # A try's case or finding reaches it through the prompt alone: with no
         # case_id the bridge files no report, proposal, retitle, close or link.
         # The source_* keys are read, never written: the run's read rule follows
