@@ -34,6 +34,7 @@ const UNDO: Record<string, { verb: string; done: string }> = {
   revoke_grant: { verb: 'Restore', done: 'revoked' },
   block_request: { verb: 'Unblock', done: 'blocked' },
   contain_workload: { verb: 'Release', done: 'contained' },
+  mark_ip: { verb: 'Unmark', done: 'marked' },
 }
 const pastOf = (verb: string) => (verb.endsWith('e') ? `${verb}d` : `${verb}ed`)
 /** Read again on the needs block's interval, so a requested act shows its vendor's answer. */
@@ -48,7 +49,9 @@ type Params = {
   ended?: string
   step_score?: unknown
 }
-type Result = { state?: string; would?: string; error?: string; vendor?: string; vendor_id?: string | number; run_by?: string; undone_by?: string }
+/** A rule a mark carrier found naming its list when it marked (#7597). */
+type MarkRule = { rulebase?: string; name?: string; action?: string; group?: string }
+type Result = { state?: string; would?: string; error?: string; vendor?: string; vendor_id?: string | number; run_by?: string; undone_by?: string; answer?: { list?: string; rules?: MarkRule[] } }
 const paramsOf = (a: ApprovalAction) => (a.parameters ?? {}) as Params
 const resultOf = (a: ApprovalAction) => (a.execution_result ?? {}) as Result
 const undoesOf = (a: ApprovalAction) => paramsOf(a).undoes
@@ -541,6 +544,7 @@ function Execution({
           {candidate && candidate.name !== action.target && ` · ${candidate.name}`}
         </p>
       )}
+      {!!result.answer?.rules?.length && <MarkRules list={result.answer.list} rules={result.answer.rules} />}
       {end.until && (
         <p className="needs-row-reason">
           Ends {utcWhen(end.until) ?? end.until} UTC
@@ -567,6 +571,22 @@ function Execution({
       <AttemptLine action={action} state={state} />
       {lift && <LiftLine lift={lift} state={liftState!} verb={verb} of={id} />}
     </>
+  )
+}
+
+/** The site's own rules a mark found naming its list: Vigil says they named it, not what they do. */
+function MarkRules({ list, rules }: { list?: string; rules: MarkRule[] }) {
+  return (
+    <p className="needs-row-reason">
+      Rules naming {list ? <code>{list}</code> : 'the list'} when marked:{' '}
+      {rules.map((r, i) => (
+        <span key={`${r.rulebase}/${r.name}`}>
+          {i > 0 && '; '}
+          {r.rulebase} rule <code>{r.name}</code> ({r.action || 'no action'}) on group <code>{r.group}</code>
+        </span>
+      ))}
+      . Vigil does not claim what they do.
+    </p>
   )
 }
 

@@ -28,6 +28,7 @@ from core.integrations.health import LEGACY_POLLED
 from core.integrations.health import collect as collect_health
 from core.integrations.readiness import NOT_READY, READY, UNAVAILABLE, UNKNOWN
 from core.memory.imported_history import RUNNING, list_imports
+from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.storage.models import Finding, HistoryTicket, Investigation, SystemConfig
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -54,20 +55,23 @@ _MONTHS = (
     "Nov",
     "Dec",
 )
-# OrchestratorSettingsConfig's defaults and bounds (services/api/routers/config.py).
-# core does not import that router. A saved value outside these falls back.
+# OrchestratorSettingsConfig's defaults and bounds, read off the model. A saved
+# value outside these falls back.
+_FIELDS = OrchestratorSettingsConfig.model_json_schema()["properties"]
 _DEFAULTS = {
-    "enabled": False,
-    "max_concurrent_agents": 3,
-    "max_runtime_per_investigation": 3600,
-    "max_cost_per_investigation": 5.0,
-    "max_total_hourly_cost": 20.0,
+    name: _FIELDS[name]["default"]
+    for name in (
+        "enabled",
+        "max_concurrent_agents",
+        "max_runtime_per_investigation",
+        "max_cost_per_investigation",
+        "max_total_hourly_cost",
+    )
 }
 _BOUNDS = {
-    "max_concurrent_agents": (1, 10),
-    "max_runtime_per_investigation": (60, 86400),
-    "max_cost_per_investigation": (0.5, 100.0),
-    "max_total_hourly_cost": (1.0, 500.0),
+    name: (_FIELDS[name]["minimum"], _FIELDS[name]["maximum"])
+    for name in _DEFAULTS
+    if name != "enabled"
 }
 
 Service = Literal["running", "stopped", "unavailable", "unknown", "not_serving"]

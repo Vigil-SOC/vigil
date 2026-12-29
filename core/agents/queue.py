@@ -140,7 +140,12 @@ async def close_run_queue() -> None:
         await queue.close()
 
 
-async def enqueue_run(job: Dict[str, Any], job_id: Optional[str] = None) -> str:
+# ``lifo`` puts the job at the end of bull:agent-runs:wait a worker takes next: an
+# alert goes ahead of queued hunts. Never ``priority``, which moves jobs out of the
+# wait list the autoscaler counts.
+async def enqueue_run(
+    job: Dict[str, Any], job_id: Optional[str] = None, *, lifo: bool = False
+) -> str:
     # Rides the job so the agent worker's spans continue this request's trace.
     # Absent when tracing is off, and then the job carries nothing.
     traceparent = inject_traceparent().get("traceparent")
@@ -157,6 +162,7 @@ async def enqueue_run(job: Dict[str, Any], job_id: Optional[str] = None) -> str:
                 "jobId": job_id or _default_job_id(job),
                 "attempts": RUN_ATTEMPTS,
                 "backoff": RUN_BACKOFF,
+                **({"lifo": True} if lifo else {}),
             },
         )
         logger.info("enqueued agent run %s (%s)", job["run_id"], job["run_kind"])
@@ -239,6 +245,27 @@ async def workers_capacity() -> Optional[Dict[str, int]]:
             await client.aclose()
         except Exception:  # noqa: BLE001
             pass
+
+
+# A start job still in the queue: not taken yet, or between retries (RUN_BACKOFF).
+QUEUED_JOB_STATES = ("waiting", "prioritized", "delayed", "paused")
+
+
+# The BullMQ state of a job ("waiting", "active", "unknown" for no job, ...). None is
+# "could not read", which, as for workers_running, the caller must not act on.
+async def job_state(job_id: str) -> Optional[str]:
+    try:
+        state = await asyncio.wait_for(
+            _run_queue().getJobState(job_id), WORKERS_READ_TIMEOUT_S
+        )
+        return state.decode() if isinstance(state, bytes) else str(state)
+    except Exception as exc:  # noqa: BLE001 - an unreadable state is unknown
+        logger.warning("could not read the state of job %s: %s", job_id, exc)
+        try:
+            await close_run_queue()  # the next call builds a fresh connection
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
 
 def _default_job_id(job: Dict[str, Any]) -> str:

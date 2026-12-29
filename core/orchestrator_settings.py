@@ -30,7 +30,7 @@ class OrchestratorSettingsConfig(BaseModel):
     # which already defaults False.
     enabled: bool = False
     dry_run: bool = False
-    max_concurrent_agents: int = Field(3, ge=1, le=10, json_schema_extra={"step": 1})
+    max_concurrent_agents: int = Field(3, ge=1, le=100, json_schema_extra={"step": 1})
     max_iterations_per_agent: int = Field(
         50, ge=1, le=500, json_schema_extra={"step": 1}
     )
@@ -41,7 +41,7 @@ class OrchestratorSettingsConfig(BaseModel):
         5.0, ge=0.5, le=100, json_schema_extra={"step": 0.5}
     )
     max_total_hourly_cost: float = Field(
-        20.0, ge=1, le=500, json_schema_extra={"step": 1}
+        20.0, ge=1, le=10000, json_schema_extra={"step": 1}
     )
     loop_interval: int = Field(60, ge=10, le=600, json_schema_extra={"step": 10})
     stale_threshold: int = Field(

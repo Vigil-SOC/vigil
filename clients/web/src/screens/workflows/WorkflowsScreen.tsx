@@ -711,6 +711,11 @@ function DecoyCoveragePanel() {
                       <span className="text-[12px]" style={{ color, fontWeight: 650 }}>
                         {word}{d.state === 'confirmed' && d.last_read ? <span className="text-tx-3" style={{ fontWeight: 400 }}> · last read {ago(d.last_read)}</span> : null}
                       </span>
+                      {d.bait && (
+                        <span className="min-w-0 break-words text-[12px] text-tx-3">
+                          Planted bait <span className="font-mono break-all text-tx-2">{d.bait}</span> · readers of it join one case. Vigil holds no value and does not check the claim.
+                        </span>
+                      )}
                       <DecoyTestLine t={d.latest_test} />
                     </li>
                   )

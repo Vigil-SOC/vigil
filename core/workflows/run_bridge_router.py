@@ -1052,6 +1052,7 @@ PROPOSAL_TITLES = {
     "revoke_grant": "Revoke grant",
     "block_request": "Block requests matching",
     "contain_workload": "Contain workload",
+    "mark_ip": "Mark IP",
     "open_fix": "Open a fix for",
     "custom": "Act on",
 }

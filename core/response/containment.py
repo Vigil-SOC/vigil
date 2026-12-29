@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import ipaddress
 import json
 import logging
 import time
@@ -498,6 +499,10 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                     bindings.read(entry["state"], record),
                 )
             )
+    if action.action_type == "mark_ip" and candidates:
+        note = await asyncio.to_thread(_mark_note, action.target)
+        for c in candidates:
+            c["note"] = note
     missing = None
     if not offered:
         tools = [
@@ -530,6 +535,48 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
         reversibility=reversibility,
     )
     return updated or action
+
+
+_PRIVATE = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "127.0.0.0/8",
+        "fc00::/7",
+        "fe80::/10",
+        "::1/128",
+    )
+)
+
+
+def _mark_note(target: str) -> str:
+    """The line a ``mark_ip`` candidate carries (#7597): who an address may be."""
+    from core import site
+
+    try:
+        net = ipaddress.ip_network(target, strict=False)
+    except ValueError:
+        return ""
+    try:
+        role = site.shared_exit_role([target])
+    except Exception:  # noqa: BLE001 — unread: the plain line
+        logger.exception("site roles not read for %s", target)
+        role = None
+    if role:
+        return (
+            f"The declared {role['name']} role covers it ({role.get('matched_by')}):"
+            " a shared exit, where a mark reaches everyone behind it."
+        )
+    # RFC 1918, ULA, link-local, loopback: not ipaddress's is_private, which
+    # counts documentation and other reserved ranges in.
+    if any(net.subnet_of(p) for p in _PRIVATE if p.version == net.version):
+        return "A private address can move to another machine before the end time."
+    return (
+        "A public address can be a shared exit; Vigil does not know who is behind it."
+    )
 
 
 def _state_records(
