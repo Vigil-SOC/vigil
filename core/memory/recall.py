@@ -81,7 +81,7 @@ from core.memory.recall_contract import (
     recall_ranking,
 )
 from core.storage.unit_of_work import unit_of_work
-from core.workflows.redecision_hold import redecision_close
+from core.workflows.redecision_hold import memory_as_of, redecision_close
 
 logger = logging.getLogger(__name__)
 
@@ -950,14 +950,13 @@ def recall(
     has un-logged the read it performed. Only the tests pass one today.
     """
     normalised = normalise_keys(list(keys))
-    # A marked run forces the close and ignores as_of in the arguments. recall_entity
-    # reaches that here, the same way it takes own_case from the claims. Live runs
-    # pass through with the as_of they were given.
+    # A marked run forces the close and ignores as_of in the arguments; a look of a
+    # hunt forces its group's first start, so it never reads a sibling's verdicts.
+    # recall_entity and the opening recall reach that here, the same way they take
+    # own_case from the claims. Other runs pass through with the as_of they gave.
     claims = current_claims()
     close = (
-        redecision_close(claims.run_id)
-        if claims is not None and claims.run_id
-        else None
+        memory_as_of(claims.run_id) if claims is not None and claims.run_id else None
     )
     moment = close if close is not None else _as_of(as_of)
     hold = parallel_hold.for_caller()
@@ -990,7 +989,12 @@ def recall(
                 "as_of": moment,
                 "per_key_cap": RECALL_PER_KEY_CAP,
                 "own_case": own_case,
-                "drop_imported": close is not None,
+                # A re-decision's rule only; a look recalls imported verdicts as any hunt.
+                "drop_imported": (
+                    redecision_close(claims.run_id) is not None
+                    if claims is not None and claims.run_id
+                    else False
+                ),
                 "hold_on": hold is not None,
                 "hold_from": (hold.start if hold else parallel_hold.NO_WINDOW[0]),
                 "hold_to": (hold.end if hold else parallel_hold.NO_WINDOW[1]),

@@ -288,6 +288,29 @@ class WorkflowRunService:
             logger.error("Could not file run %s under case %s: %s", run_id, case_id, e)
             return False
 
+    def mark_first_look(self, run_id: str) -> bool:
+        """Make a plain hunt look 1 of its own group (#7611), before look 2 starts.
+
+        ``looks_of`` on its own context freezes its memory reads at its start from
+        here on. A run already in a group is left as it is."""
+        from core.workflows.redecision_hold import LOOKS_OF
+
+        try:
+            db = get_db_manager()
+            with db.session_scope() as session:
+                row = session.get(WorkflowRun, run_id, with_for_update=True)
+                if row is None or (row.trigger_context or {}).get(LOOKS_OF):
+                    return False
+                row.trigger_context = {
+                    **(row.trigger_context or {}),
+                    LOOKS_OF: run_id,
+                    "look": 1,
+                }
+            return True
+        except SQLAlchemyError as e:
+            logger.error("Could not mark run %s as look 1: %s", run_id, e)
+            return False
+
     def set_progress(self, run_id: str, *, iteration: int, max_cost_usd: float) -> bool:
         """Record how far a hunt has got, for the case list.
 

@@ -13826,6 +13826,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/runs/{run_id}/looks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Hunt Look
+         * @description One more independent look of the hunt ``run_id`` is a look of, or is (#7611).
+         *
+         *     It runs on the first look's Case with its parameters, zone and budgets, blind
+         *     to every other look's work. ``model`` names its model; else it takes an
+         *     assigned model no earlier look used. A sixth look is refused with why.
+         */
+        post: operations["post_api_workflows_runs_run_id_looks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/runs/{run_id}/narrate": {
         parameters: {
             query?: never;
@@ -14703,6 +14727,13 @@ export interface components {
             };
             /** Note */
             note: string;
+        };
+        /**
+         * AddLookRequest
+         * @description One more look of a hunt: every field but the model is the first look's.
+         */
+        AddLookRequest: {
+            model?: components["schemas"]["RunModelChoice"] | null;
         };
         /**
          * AddSourceRequest
@@ -28987,6 +29018,11 @@ export interface components {
             } | null;
             /** Iterations */
             iterations?: number | null;
+            /**
+             * Looks
+             * @description Independent looks, 1-5.
+             */
+            looks?: number | null;
             /** Max Cost Usd */
             max_cost_usd?: number | null;
             /** Max Wall Minutes */
@@ -53793,6 +53829,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_workflows_runs_run_id_looks: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddLookRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

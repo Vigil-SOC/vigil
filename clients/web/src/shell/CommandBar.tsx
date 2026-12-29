@@ -40,7 +40,7 @@ import {
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
-import { byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../shared/runModels'
+import { LOOK_COUNTS, byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../shared/runModels'
 
 interface SearchRound {
   query: string
@@ -118,6 +118,8 @@ export default function CommandBar({
   // /hunt's optional model (#7610): null runs on the site's assignment. A refusal shows beside it.
   const [huntModel, setHuntModel] = useState<RunModel | null>(null)
   const [huntRefused, setHuntRefused] = useState<string | null>(null)
+  // /hunt's independent looks (#7611), each blind to the others' work.
+  const [huntLooks, setHuntLooks] = useState(1)
   const [dragging, setDragging] = useState(false)
   const attachSeq = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -297,7 +299,7 @@ export default function CommandBar({
   const lookup = shownAnswer?.word === wantWord ? shownAnswer : null
   const huntLine = commandLine?.command.id === 'hunt'
   const huntModels = useRunModels(open && huntLine)
-  const env = { openCaseId, jira, attachment, can, huntModel: huntLine ? huntModel : null }
+  const env = { openCaseId, jira, attachment, can, huntModel: huntLine ? huntModel : null, huntLooks: huntLine ? huntLooks : 1 }
   const binding = commandLine ? bindLine(commandLine, lookup, env) : null
   const argRows = commandLine && binding ? argumentRows(commandLine, binding, shownAnswer) : []
   const rows = [...buildRows(query, shownHits, recents, boards, can), ...argRows]
@@ -759,9 +761,15 @@ export default function CommandBar({
               >
                 Run
               </button>
-              {huntLine && huntModels.length > 0 && (
+              {huntLine && (
                 <div className="vg-command-attach vg-command-model">
-                  <label>
+                  <label title="Each look is a full hunt of the same question on one case, and none sees another's work until they end">
+                    <span>Looks</span>
+                    <select className="vg-side-input" value={huntLooks} onChange={(event) => setHuntLooks(Number(event.target.value))}>
+                      {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 (one hunt)' : n}</option>)}
+                    </select>
+                  </label>
+                  {huntModels.length > 0 && <label>
                     <span>Model</span>
                     <select
                       className="vg-side-input"
@@ -776,8 +784,8 @@ export default function CommandBar({
                         </optgroup>
                       ))}
                     </select>
-                    {huntModel && <span className="vg-command-model-on">on {huntModel.provider}</span>}
-                  </label>
+                    {huntModel && <span className="vg-command-model-on">on {huntModel.provider}{huntLooks > 1 ? ', look 1' : ''}</span>}
+                  </label>}
                   {huntRefused && <span className="vg-command-note is-refused" role="alert">{huntRefused}</span>}
                 </div>
               )}

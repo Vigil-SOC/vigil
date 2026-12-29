@@ -40,7 +40,7 @@ import { HypothesisWord, KeepGoing, OpenCheckpoint, RefusedSubjects, bearings, l
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
-import { byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../../shared/runModels'
+import { LOOK_COUNTS, byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../../shared/runModels'
 import type { AIModelInfo } from '../../services/api'
 import {
   IN_FLIGHT, STOP_NEEDS_APPROVER, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
@@ -942,6 +942,23 @@ function ModelField({ models, assigned, value, onChange, refused }: {
   )
 }
 
+/** Independent looks (#7611): each a full hunt of the same question on one case, blind to the others until they end. */
+function LooksField({ value, onChange, named }: { value: number; onChange: (v: number) => void; named: boolean }) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Looks</span>
+      <select className={INPUT_CLS} value={value} onChange={(e) => onChange(Number(e.target.value))}>
+        {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 — one hunt' : `${n} independent looks`}</option>)}
+      </select>
+      <span className="text-[11px] leading-[1.5] break-words text-tx-3">
+        {value === 1
+          ? 'One hunt. More looks run the same question as separate hunts on one case, none seeing another’s work until they end.'
+          : `${value} hunts of this question on one case, each with these limits, none seeing another’s work. ${named ? 'The model above is look 1’s; each' : 'Each'} other look takes a model the site assigns that no earlier look used, and shares one when none is left.`}
+      </span>
+    </label>
+  )
+}
+
 /** uses the console's .drop-menu, not the native datalist chrome */
 function ComboField({ label, value, onChange, placeholder, options, hint }: {
   label: string
@@ -1528,6 +1545,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   const models = useRunModels(wf.huntLike)
   const [runModel, setRunModel] = useState<RunModel | null>(null)
   const [modelRefused, setModelRefused] = useState<string | null>(null)
+  const [looks, setLooks] = useState(1)
 
   useEffect(() => {
     let cancelled = false
@@ -1596,6 +1614,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     ...(isHuntLike && restricted && { restricted: true }),
     ...(zones.length > 0 && zone && { zone }),
     ...(isHuntLike && runModel && { model: runModel }),
+    ...(isHuntLike && looks > 1 && { looks }),
   }
   // Checked on Run, not per keystroke: a button dead through a sentence reads as an argument.
   const needsHypothesis = isHuntLike && hypothesis.trim() === ''
@@ -1674,6 +1693,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
       const document = seed?.document
       const res = await workflowApi.execute(wf.id, { ...withTurns, ...ids, ...(document && { document }) })
       const started = (res.data as { run_id?: string })?.run_id ?? null
+      if (res.data?.looks_error) notify('err', res.data.looks_error)
       // Kept on the case as /hunt does. The run has started, so a failed attach only warns.
       const keptOn = res.data?.case_id
       if (document && keptOn) {
@@ -1763,6 +1783,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         {isHuntLike && (
           <ModelField models={models} assigned={limits?.model ?? null} value={runModel} onChange={setRunModel} refused={modelRefused} />
         )}
+        {isHuntLike && <LooksField value={looks} onChange={setLooks} named={runModel !== null} />}
         {isHuntLike && (
           <Field
             label="Turns"

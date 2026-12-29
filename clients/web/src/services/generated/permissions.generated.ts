@@ -598,6 +598,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/workflows/custom": [["automation.read"], ["automation.write"]],
   "post /api/workflows/generate": [["automation.read"], ["automation.write"]],
   "post /api/workflows/runs/{run_id}/cancel": [["automation.read"]],
+  "post /api/workflows/runs/{run_id}/looks": [["ai_chat.use"], ["automation.read"], ["cases.read"], ["findings.read"]],
   "post /api/workflows/runs/{run_id}/narrate": [["ai_chat.use"], ["automation.read"], ["cases.read"], ["findings.read"]],
   "post /api/workflows/threat-hunt/coverage": [["ai_chat.use"], ["automation.read"]],
   "post /api/workflows/threat-hunt/decoy-tests": [["automation.read"]],

@@ -2,7 +2,7 @@
    formatters both the Workflows screen and the Watch a run page use. Kept out of
    WorkflowsScreen.tsx so the page can import them without importing the screen. */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { workflowApi } from '../../services/api'
+import { workflowApi, type HuntLooks } from '../../services/api'
 import { exitCodeIn, failedKindIn } from './runReadFrozen'
 import { isFailureOwner, RUN_STATUSES, RUN_STATUS_PROPS, type FailureOwner } from '../../shared/sharedFacts.generated'
 
@@ -411,6 +411,8 @@ export interface HuntView {
   recall?: HuntRecall | null
 }
 export interface WfRunDetail extends WfRun {
+  /** A hunt run as independent looks (#7611): look n of m and each look's model; null for a plain hunt. */
+  looks?: HuntLooks | null
   result_summary?: string | null
   phases?: WfPhase[]
   hunt?: HuntView | null
