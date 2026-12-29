@@ -181,8 +181,10 @@ def _route_of(context: Dict[str, Any], assigned: Optional[str]) -> Optional[str]
     return route if isinstance(route, str) and route else assigned
 
 
-def group(first: str) -> List[Dict[str, Any]]:
-    """The looks of one group, look 1 first: run_id, look, status, model route."""
+def groups(firsts: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """The looks of each group named, look 1 first: run_id, look, status, model."""
+    if not firsts:
+        return {}
     with unit_of_work() as session:
         rows = session.execute(
             select(
@@ -194,26 +196,35 @@ def group(first: str) -> List[Dict[str, Any]]:
                 WorkflowRun.ending,
                 WorkflowRun.total_cost_usd,
                 WorkflowRun.duration_ms,
-            ).where(WorkflowRun.trigger_context[LOOKS_OF].astext == first)
+            ).where(WorkflowRun.trigger_context[LOOKS_OF].astext.in_(firsts))
         ).all()
-    looks = [
-        {
-            "run_id": run_id,
-            "workflow_id": workflow_id,
-            "look": context.get(LOOK) if isinstance(context.get(LOOK), int) else None,
-            "status": status,
-            "model": context.get(RUN_MODEL),
-            "started_at": started,
-            "context": context,
-            "disposition": ((ending or {}).get("disposition") or "").strip().lower()
-            or None,
-            "cost_usd": float(cost) if cost is not None else None,
-            "duration_ms": duration,
-        }
-        for run_id, workflow_id, status, context, started, ending, cost, duration in rows
-    ]
-    looks.sort(key=lambda one: (one["look"] or MAX_LOOKS + 1, one["started_at"]))
-    return looks
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    for run_id, workflow_id, status, context, started, ending, cost, duration in rows:
+        found.setdefault(context.get(LOOKS_OF), []).append(
+            {
+                "run_id": run_id,
+                "workflow_id": workflow_id,
+                "look": (
+                    context.get(LOOK) if isinstance(context.get(LOOK), int) else None
+                ),
+                "status": status,
+                "model": context.get(RUN_MODEL),
+                "started_at": started,
+                "context": context,
+                "disposition": ((ending or {}).get("disposition") or "").strip().lower()
+                or None,
+                "cost_usd": float(cost) if cost is not None else None,
+                "duration_ms": duration,
+            }
+        )
+    for looks in found.values():
+        looks.sort(key=lambda one: (one["look"] or MAX_LOOKS + 1, one["started_at"]))
+    return found
+
+
+def group(first: str) -> List[Dict[str, Any]]:
+    """The looks of one group, look 1 first: run_id, look, status, model route."""
+    return groups([first]).get(first, [])
 
 
 def is_sibling(caller: Optional[str], run_id: Optional[str]) -> bool:
@@ -274,7 +285,9 @@ async def start_looks(
         model = pick_model(set(), named, run_kind)
     except ModelChoiceRefused as exc:
         return {"success": False, "error": str(exc), "refused": True}
-    result = await start(workflow_id, dict(parameters), model, {"n": 1}, zone)
+    result = await start(
+        workflow_id, dict(parameters), model, {"n": 1, "count": looks}, zone
+    )
     if not result.get("success"):
         return result
     first = result["run_id"]
@@ -533,7 +546,34 @@ def join(first: str) -> Dict[str, Any]:
     from core.workflows.workflow_run_service import WorkflowRunService
 
     looks = group(first)
-    books = ledgers([one["run_id"] for one in looks])
+    joined = _joined(looks, ledgers([one["run_id"] for one in looks]))
+    completed = [one for one in joined if one["status"] == "completed"]
+    cleared = [o for o in completed if o["disposition"] in CLEARED and not o["proved"]]
+    settling = WorkflowRunService().find_run_by_trigger(SETTLE + first)
+    return {
+        "looks_of": first,
+        "case_id": (looks[0]["context"].get("case_id") if looks else None),
+        "of": len(looks),
+        "ended": bool(looks)
+        and all(o["status"] not in LIVE_RUN_STATUSES for o in joined),
+        "disagree": bool(cleared) and any(proves(o) for o in completed),
+        "unfinished": [
+            o["look"] for o in joined if o["status"] in STOPPED_RUN_STATUSES
+        ],
+        "settling": (
+            {"run_id": settling["run_id"], "status": settling.get("status")}
+            if settling
+            else None
+        ),
+        "next_look": next_look(joined),
+        "looks": joined,
+    }
+
+
+def _joined(
+    looks: List[Dict[str, Any]], books: Dict[str, Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Each look's record off its ledger, with what it added over earlier looks."""
     keys: set = set()
     techniques: set = set()
     joined = []
@@ -562,25 +602,32 @@ def join(first: str) -> Dict[str, Any]:
                 "added": added,
             }
         )
-    completed = [one for one in joined if one["status"] == "completed"]
-    cleared = [o for o in completed if o["disposition"] in CLEARED and not o["proved"]]
-    settling = WorkflowRunService().find_run_by_trigger(SETTLE + first)
+    return joined
+
+
+def next_look(joined: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Whether one more look is suggested (#7613, D10): only once the latest look
+    has ended, only when it added something, never past the cap. None while it runs."""
+    from core.workflows.run_status import LIVE_RUN_STATUSES
+
+    if not joined or joined[-1]["status"] in LIVE_RUN_STATUSES:
+        return None
+    latest = joined[-1]
+    n, added = latest["look"] or len(joined), len(latest["added"])
+    if len(joined) >= MAX_LOOKS:
+        return {
+            "suggested": False,
+            "text": f"This hunt has {len(joined)} looks, the most one hunt runs.",
+        }
+    if added:
+        return {
+            "suggested": True,
+            "text": f"Look {n} added {added} finding{'s' if added > 1 else ''} no "
+            "earlier look had, so one more look is suggested.",
+        }
     return {
-        "looks_of": first,
-        "case_id": (looks[0]["context"].get("case_id") if looks else None),
-        "of": len(looks),
-        "ended": bool(looks)
-        and all(o["status"] not in LIVE_RUN_STATUSES for o in joined),
-        "disagree": bool(cleared) and any(proves(o) for o in completed),
-        "unfinished": [
-            o["look"] for o in joined if o["status"] in STOPPED_RUN_STATUSES
-        ],
-        "settling": (
-            {"run_id": settling["run_id"], "status": settling.get("status")}
-            if settling
-            else None
-        ),
-        "looks": joined,
+        "suggested": False,
+        "text": f"Look {n} added nothing new, so no further look is suggested.",
     }
 
 
@@ -725,3 +772,308 @@ def rca_joined(
                         "shared_keys": shared,
                     }
     return None
+
+
+# --- How many looks (#7613, epic #7603 D10-D12) -------------------------------
+# A rule over stored facts, no model call. Stamped on the hunt's first run at
+# start; the record is worked out on read from those stamps and each look's ledger.
+
+SUGGESTION = "looks_suggestion"
+CROWN_JEWEL, PATH, CRITICAL, NONE = (
+    "crown_jewel",
+    "path_to_crown_jewel",
+    "critical_case",
+    "none",
+)
+STAKES = (CROWN_JEWEL, PATH, CRITICAL, NONE)
+_KIND = {
+    CROWN_JEWEL: "crown-jewel",
+    PATH: "path-to-crown-jewel",
+    CRITICAL: "critical-Case",
+    NONE: "ordinary",
+}
+_GROUPS_SHOWN = 100  # newest stamped hunts listed in the record; all are counted
+
+
+def _subject_keys(subjects: Any) -> List[str]:
+    if not isinstance(subjects, dict):
+        return []
+    keys = (str(k).strip() for v in subjects.values() if isinstance(v, list) for k in v)
+    return list(dict.fromkeys(k for k in keys if k))
+
+
+def stakes(
+    subjects: Any, zone: Optional[str], case_id: Optional[str]
+) -> Tuple[str, Optional[str]]:
+    """A hunt's stakes reason, the first that holds, and what matched: a subject or
+    zone key on a crown jewel, one on a path to one, a critical Case, else none.
+    With no declared site both site reads find nothing."""
+    from core import site
+
+    keys = _subject_keys(subjects)
+    if keys and (jewel := site.crown_jewel(keys)):
+        return CROWN_JEWEL, f"the crown jewel {jewel.get('name')}"
+    zoned: Optional[Dict[str, Any]] = None
+    if zone:
+        try:
+            zoned = site.resolve_zone(zone)
+        except ValueError:
+            pass
+    if zoned:
+        # A zone holds a crown jewel it is named on, or one a selector of it overlaps.
+        jewels = (site.applied_site().get("items") or {}).get("crown_jewels") or []
+        for jewel in jewels:
+            if jewel.get("zone") == zoned["name"] or any(
+                site.selectors_overlap(a, b)
+                for a in zoned["selectors"]
+                for b in jewel.get("selectors") or []
+            ):
+                return CROWN_JEWEL, (
+                    f"the crown jewel {jewel.get('name')}, in the zone {zoned['name']}"
+                )
+        keys += zoned["selectors"]
+    if keys and (path := site.jewel_relations(keys)):
+        return PATH, (
+            f"{path[0]['key']}, on a path to the crown jewel {path[0].get('name')}"
+        )
+    if case_id:
+        from core.storage.models import Case
+
+        with unit_of_work() as session:
+            priority = session.execute(
+                select(Case.priority).where(Case.case_id == case_id)
+            ).scalar()
+        if (priority or "").lower() == "critical":
+            return CRITICAL, f"the critical Case {case_id}"
+    return NONE, None
+
+
+def _rate_text(reason: str, rate: Optional[Dict[str, Any]]) -> str:
+    """The site's own rate for ``reason`` from FLOOR groups up, else that it is general."""
+    from core.supervisory.model_record import FLOOR
+
+    kind, groups = _KIND[reason], (rate or {}).get("groups", 0)
+    if groups < FLOOR:
+        return (
+            "That is a general reason, not this site's record: "
+            f"{groups} {kind} hunt{'' if groups == 1 else 's'} here ran two or more "
+            f"looks, and the site's own rate is given from {FLOOR}."
+        )
+    cost = rate.get("cost_per_added_usd")
+    return (
+        f"Here, a second look added a standing finding in {rate['look2_added']} of "
+        f"{groups} {kind} hunts"
+        + (f", about ${cost:.2f} per added finding." if cost is not None else ".")
+    )
+
+
+def suggest(
+    subjects: Any,
+    zone: Optional[str],
+    case_id: Optional[str],
+    rates: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """How many looks a hunt is suggested: two when something is at stake, else one
+    on the investigation assignment; with the reason in plain words."""
+    reason, matched = stakes(subjects, zone, case_id)
+    count = 1 if reason == NONE else 2
+    if rates is None:
+        rates = {reason: _reasons(reason)[reason]}
+    said = (
+        f"Two looks are suggested: this hunt touches {matched}."
+        if matched
+        else "One look on the site's investigation assignment: this hunt touches no "
+        "crown jewel, no path to one and no critical Case."
+    )
+    return {
+        "reason": reason,
+        "count": count,
+        "text": f"{said} {_rate_text(reason, rates.get(reason))}",
+    }
+
+
+def stamp(
+    parameters: Dict[str, Any], zone: Optional[str], started: int
+) -> Dict[str, Any]:
+    """What a hunt's first run carries: the suggestion shown and what was started.
+    Never refuses a start: an unreadable suggestion stamps what was started."""
+    try:
+        shown = suggest(
+            (parameters or {}).get("hypothesis_subjects"),
+            zone,
+            (parameters or {}).get("case_id"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("looks suggestion not worked out: %s", exc)
+        shown = {"reason": None, "count": None, "text": None}
+    return {**shown, "started": started}
+
+
+def _person_closes(cases: List[str]) -> Dict[str, Any]:
+    from core.cases.closure import closed_by_person
+    from core.storage.models.case_entities import CaseClosureInfo
+
+    if not cases:
+        return {}
+    with unit_of_work() as session:
+        rows = session.execute(
+            select(
+                CaseClosureInfo.case_id,
+                CaseClosureInfo.closure_category,
+                CaseClosureInfo.close_channel,
+                CaseClosureInfo.closed_at,
+            ).where(CaseClosureInfo.case_id.in_(cases))
+        ).all()
+    return {
+        case_id: {"category": category, "closed_at": at}
+        for case_id, category, channel, at in rows
+        if closed_by_person(channel)
+    }
+
+
+def _tally(reason: str) -> Dict[str, Any]:
+    return {
+        "reason": reason,
+        "hunts": 0,
+        "followed": 0,
+        "groups": 0,
+        "look2_added": 0,
+        "look3_groups": 0,
+        "look3_added": 0,
+        "later_cost_usd": 0.0,
+        "added_findings": 0,
+    }
+
+
+def _count(t: Dict[str, Any], said: Dict[str, Any], joined: List[Dict[str, Any]]):
+    t["hunts"] += 1
+    t["followed"] += said.get("started") == said.get("count")
+    if len(joined) >= 2:
+        t["groups"] += 1
+        t["look2_added"] += bool(joined[1]["added"])
+        if len(joined) >= 3:
+            t["look3_groups"] += 1
+            t["look3_added"] += bool(joined[2]["added"])
+        for one in joined[1:]:
+            t["later_cost_usd"] += one["cost_usd"] or 0.0
+            t["added_findings"] += len(one["added"])
+
+
+def _finish(t: Dict[str, Any]) -> Dict[str, Any]:
+    t["later_cost_usd"] = round(t["later_cost_usd"], 4)
+    t["cost_per_added_usd"] = (
+        round(t["later_cost_usd"] / t["added_findings"], 4)
+        if t["added_findings"]
+        else None
+    )
+    t["text"] = _rate_text(t["reason"], t)
+    return t
+
+
+def _reasons(reason: str) -> Dict[str, Dict[str, Any]]:
+    """One stakes reason's rate, reading only its groups' ledgers: what a suggestion
+    quotes, cheap enough for every hunt start."""
+    with unit_of_work() as session:
+        firsts = (
+            session.execute(
+                select(WorkflowRun.run_id).where(
+                    WorkflowRun.trigger_context[SUGGESTION]["reason"].astext == reason,
+                    WorkflowRun.trigger_context[LOOKS_OF].astext == WorkflowRun.run_id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+    looked = groups(list(firsts))
+    books = ledgers([one["run_id"] for looks in looked.values() for one in looks])
+    t = _tally(reason)
+    for looks in looked.values():
+        joined = _joined(looks, books)
+        if len(joined) >= 2:
+            _count(t, {}, joined)
+    return {reason: _finish(t)}
+
+
+def record(readable: bool = False) -> Dict[str, Any]:
+    """The site's record of looks (D12), from each stamped hunt and its looks'
+    ledgers. Per stakes reason: hunts, how many followed the suggestion, groups
+    (two or more looks), how often look 2 and look 3 added something, and the cost
+    per added finding (later looks' cost over what they added). Per hunt, newest
+    first: reason, suggested vs started, each look and the Case's later person
+    close. ``readable`` lists only hunts on a Case the caller reads; every hunt
+    is counted."""
+    from core.workflows.workflow_run_service import _unreadable
+
+    columns = [
+        WorkflowRun.run_id,
+        WorkflowRun.trigger_context,
+        WorkflowRun.started_at,
+    ]
+    if readable:
+        columns.append(_unreadable().label("hidden"))
+    with unit_of_work() as session:
+        stamped = session.execute(
+            select(*columns)
+            .where(WorkflowRun.trigger_context.has_key(SUGGESTION))
+            .order_by(WorkflowRun.started_at.desc())
+        ).all()
+    firsts = [r[0] for r in stamped if (r[1] or {}).get(LOOKS_OF) == r[0]]
+    looked = groups(firsts)
+    books = ledgers([one["run_id"] for looks in looked.values() for one in looks])
+    tally = {reason: _tally(reason) for reason in STAKES}
+    listed = []
+    for r in stamped:
+        run_id, context, started = r[0], r[1] or {}, r[2]
+        said = context.get(SUGGESTION) or {}
+        reason = said.get("reason") if said.get("reason") in tally else None
+        joined = _joined(looked.get(run_id, []), books) if run_id in looked else []
+        if reason:
+            _count(tally[reason], said, joined)
+        if len(listed) < _GROUPS_SHOWN and not (readable and r[3]):
+            listed.append(
+                {
+                    "run_id": run_id,
+                    "case_id": context.get("case_id"),
+                    "started_at": started,
+                    "reason": said.get("reason"),
+                    "suggested": said.get("count"),
+                    "started": said.get("started"),
+                    "text": said.get("text"),
+                    "looks": [
+                        {
+                            k: one[k]
+                            for k in ("run_id", "look", "model", "status", "cost_usd")
+                        }
+                        | {"added": len(one["added"]), "proved": len(one["proved"])}
+                        for one in joined
+                    ],
+                }
+            )
+    closes = _person_closes([g["case_id"] for g in listed if g["case_id"]])
+    for g in listed:
+        close = closes.get(g["case_id"])
+        # Only a close after the hunt started is the Case's later person close.
+        later = close and g["started_at"] and close["closed_at"] >= g["started_at"]
+        g["person_close"] = (
+            {"category": close["category"], "closed_at": _iso(close["closed_at"])}
+            if later
+            else None
+        )
+        g["started_at"] = _iso(g["started_at"])
+    from core.supervisory.model_record import FLOOR
+
+    reasons = [_finish(t) for t in tally.values()]
+    return {"floor": FLOOR, "reasons": reasons, "groups": listed}
+
+
+def case_readable(case_id: Optional[str]) -> bool:
+    """True with no Case named, or one the caller may read: a suggestion read must
+    not say whether a Case the caller can't read is critical."""
+    if not case_id:
+        return True
+    from core.auth.permissions import may_read_case
+    from core.storage.models import Case
+
+    with unit_of_work() as session:
+        case = session.get(Case, case_id)
+        return case is not None and may_read_case(case)

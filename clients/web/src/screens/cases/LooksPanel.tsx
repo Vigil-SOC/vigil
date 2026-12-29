@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
 import { Link } from 'react-router-dom'
 import { workflowApi, type LooksJoin } from '../../services/api'
+import { errMsg } from '../workflows/runRead'
+import { useToast } from '../../shell/toast'
 import { spanText } from '../../shared/duration'
-import { lookModelWords } from '../../shared/runModels'
+import { LOOK_COUNTS, SEQUENCE_LINE, lookModelWords } from '../../shared/runModels'
 import { IN_FLIGHT } from '../workflows/runRead'
 import { wordDisplay } from './caseFold'
 
@@ -56,10 +59,39 @@ function LookRecord({ look, firstAdded }: { look: Look; firstAdded: boolean }) {
   )
 }
 
+/** "Add a look" with the next-look suggestion (#7613): shown once the latest look has ended. */
+function AddLook({ runId, next, full, onAdded }: { runId: string; next: NonNullable<LooksJoin['next_look']>; full: boolean; onAdded: () => void }) {
+  const { can } = useAuth()
+  const { notify } = useToast()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const may = can('post /api/workflows/runs/{run_id}/looks')
+  const add = () => {
+    setBusy(true)
+    setError(null)
+    workflowApi.addLook(runId).then(
+      (r) => { notify('ok', `Look ${r.data.look} started`); onAdded() },
+      (e) => setError(errMsg(e)),
+    ).finally(() => setBusy(false))
+  }
+  return (
+    <div className="case-look-next">
+      <p className="case-other-note">{next.text} {SEQUENCE_LINE}</p>
+      {may && !full && (
+        <button type="button" className={`btn${next.suggested ? ' primary' : ''}`} disabled={busy} onClick={add}>
+          {busy ? 'Starting…' : 'Add a look'}
+        </button>
+      )}
+      {error && <p role="alert" className="case-other-note is-refused">{error}</p>}
+    </div>
+  )
+}
+
 /** One hunt's looks on the Case (#7612): each look's record and what it added; side by side when they disagree. */
 export function LooksPanel({ runId, refreshKey }: { runId: string; refreshKey: string }) {
   const [join, setJoin] = useState<LooksJoin | null>(null)
   const [failed, setFailed] = useState(false)
+  const [added, setAdded] = useState(0)
   useEffect(() => {
     let live = true
     workflowApi.looks(runId).then(
@@ -67,7 +99,7 @@ export function LooksPanel({ runId, refreshKey }: { runId: string; refreshKey: s
       () => { if (live) setFailed(true) },
     )
     return () => { live = false }
-  }, [runId, refreshKey])
+  }, [runId, refreshKey, added])
   if (failed && !join) return <section className="case-looks" aria-label="Looks of this hunt"><h3>Looks of this hunt</h3><p className="case-other-note">Couldn’t read the looks.</p></section>
   if (!join || join.looks.length < 2) return null
   return (
@@ -82,6 +114,7 @@ export function LooksPanel({ runId, refreshKey }: { runId: string; refreshKey: s
       <ul className={`case-looks-list${join.disagree ? ' side' : ''}`}>
         {join.looks.map((look, i) => <LookRecord key={look.run_id} look={look} firstAdded={i === 0} />)}
       </ul>
+      {join.next_look && <AddLook runId={join.looks_of} next={join.next_look} full={join.of >= LOOK_COUNTS.length} onAdded={() => setAdded((n) => n + 1)} />}
     </section>
   )
 }

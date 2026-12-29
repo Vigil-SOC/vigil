@@ -181,6 +181,14 @@ class WorkflowExecuteRequest(BaseModel):
     looks: Optional[int] = Field(default=None, description="Independent looks, 1-5.")
 
 
+class LooksSuggestionRequest(BaseModel):
+    """What a hunt start would be: the suggestion reads its stakes before it runs."""
+
+    case_id: Optional[str] = Field(default=None, max_length=50)
+    zone: Optional[str] = Field(default=None, max_length=200)
+    hypothesis_subjects: Optional[Dict[str, List[str]]] = None
+
+
 class AddLookRequest(BaseModel):
     """One more look of a hunt: every field but the model is the first look's."""
 
@@ -728,6 +736,32 @@ def _start_error(result: Dict[str, Any]) -> HTTPException:
     else:
         status = 500
     return HTTPException(status_code=status, detail=error)
+
+
+@router.post("/workflows/looks/suggestion", dependencies=_CHAT)
+async def suggest_hunt_looks(request: LooksSuggestionRequest):
+    """How many looks a hunt is suggested before it starts (#7613): two when a
+    subject or zone key is a crown jewel or on a path to one, or the Case is
+    critical; else one. With the reason in plain words, the site's own rate once it
+    has 20 groups of that reason. A rule, no model call; the person chooses."""
+    from core.workflows import looks as hunt_looks
+
+    if not await asyncio.to_thread(hunt_looks.case_readable, request.case_id):
+        raise HTTPException(status_code=404, detail=f"Case {request.case_id} not found")
+    return await asyncio.to_thread(
+        hunt_looks.suggest, request.hypothesis_subjects, request.zone, request.case_id
+    )
+
+
+@router.get("/workflows/looks/record", dependencies=_RUN_READ)
+async def hunt_looks_record():
+    """The site's record of looks (#7613, D12), worked out on read from each hunt's
+    start stamp and its looks' ledgers: per stakes reason, how often look 2 and
+    look 3 added something and the cost per added finding; per hunt, suggested vs
+    started and the Case's later person close."""
+    from core.workflows import looks as hunt_looks
+
+    return await asyncio.to_thread(hunt_looks.record, True)
 
 
 @router.get("/workflows/runs/{run_id}/looks", dependencies=_RUN_READ)

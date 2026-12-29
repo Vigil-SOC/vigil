@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { aiConfigApi, type AIModelInfo } from '../services/api'
+import { aiConfigApi, workflowApi, type AIModelInfo, type LooksSuggestion } from '../services/api'
 
 /** What a start sends: an active provider's id and a model it lists. */
 export interface RunModel {
@@ -48,6 +48,40 @@ export const runModelWords = (m: RunModel) => `${m.model} on ${m.provider}`
 
 /** How many independent looks a hunt can start as (#7611); the server's MAX_LOOKS. */
 export const LOOK_COUNTS = [1, 2, 3, 4, 5] as const
+
+/** Shown beside every looks count (#7613): separate looks cannot share a chain of steps. */
+export const SEQUENCE_LINE = 'When each step of the work needs the one before, one look in sequence is the better choice.'
+
+/**
+ * The looks a hunt about to start is suggested (#7613), read again as its Case, zone or
+ * subjects change. Its count is preselected until the person picks one with `pick`.
+ */
+export function useLooksSuggestion(
+  body: { case_id?: string; zone?: string; hypothesis_subjects?: Record<string, string[]> },
+  enabled: boolean,
+  setLooks: (n: number) => void,
+): { suggestion: LooksSuggestion | null; pick: (n: number) => void } {
+  const [suggestion, setSuggestion] = useState<LooksSuggestion | null>(null)
+  const [picked, setPicked] = useState(false)
+  const key = JSON.stringify(body)
+  useEffect(() => {
+    // Closed (the command bar stays mounted): the next open preselects afresh.
+    if (!enabled) { setPicked(false); setSuggestion(null); return }
+    let live = true
+    // Debounced: a Case id or subject being typed asks once it settles.
+    const timer = setTimeout(() => {
+      workflowApi.suggestLooks(body).then(
+        (r) => { if (live) setSuggestion(r.data) },
+        () => { if (live) setSuggestion(null) },
+      )
+    }, 300)
+    return () => { live = false; clearTimeout(timer) }
+  }, [key, enabled]) // eslint-disable-line react-hooks/exhaustive-deps -- body is read through key
+  useEffect(() => {
+    if (suggestion && !picked) setLooks(suggestion.count)
+  }, [suggestion, picked]) // eslint-disable-line react-hooks/exhaustive-deps -- setLooks is a state setter
+  return { suggestion, pick: (n) => { setPicked(true); setLooks(n) } }
+}
 
 /** A look's model route (`<provider_type>/<model>`) as the console words it. */
 export function lookModelWords(route: string | null | undefined): string {

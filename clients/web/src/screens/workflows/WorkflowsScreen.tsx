@@ -41,8 +41,9 @@ import { HypothesisWord, KeepGoing, OpenCheckpoint, RefusedSubjects, bearings, l
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
-import { LOOK_COUNTS, byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../../shared/runModels'
-import type { AIModelInfo } from '../../services/api'
+import { LooksRecordPanel } from './LooksRecord'
+import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, useLooksSuggestion, useRunModels, type RunModel } from '../../shared/runModels'
+import type { AIModelInfo, LooksSuggestion } from '../../services/api'
 import {
   IN_FLIGHT, STOP_NEEDS_APPROVER, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
@@ -1014,18 +1015,21 @@ function ModelField({ models, assigned, value, onChange, refused }: {
   )
 }
 
-/** Independent looks (#7611): each a full hunt of the same question on one case, blind to the others until they end. */
-function LooksField({ value, onChange, named }: { value: number; onChange: (v: number) => void; named: boolean }) {
+/** Independent looks (#7611): each a full hunt of the same question on one case, blind to the others until they end.
+ *  The suggested count (#7613) is preselected with its reason; the person may pick another. */
+function LooksField({ value, onChange, named, suggestion }: { value: number; onChange: (v: number) => void; named: boolean; suggestion: LooksSuggestion | null }) {
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Looks</span>
       <select className={INPUT_CLS} value={value} onChange={(e) => onChange(Number(e.target.value))}>
-        {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 — one hunt' : `${n} independent looks`}</option>)}
+        {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 — one hunt' : `${n} independent looks`}{suggestion?.count === n ? ' (suggested)' : ''}</option>)}
       </select>
+      {suggestion && <span className="text-[12px] leading-[1.5] break-words text-tx-2">{suggestion.text}</span>}
       <span className="text-[11px] leading-[1.5] break-words text-tx-3">
         {value === 1
           ? 'One hunt. More looks run the same question as separate hunts on one case, none seeing another’s work until they end.'
           : `${value} hunts of this question on one case, each with these limits, none seeing another’s work. ${named ? 'The model above is look 1’s; each' : 'Each'} other look takes a model the site assigns that no earlier look used, and shares one when none is left.`}
+        {' '}{SEQUENCE_LINE}
       </span>
     </label>
   )
@@ -1688,6 +1692,12 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     ...(isHuntLike && runModel && { model: runModel }),
     ...(isHuntLike && looks > 1 && { looks }),
   }
+  // What this start's stakes suggest (#7613): read again as its Case, zone or subjects change.
+  const { suggestion: looksSuggestion, pick: pickLooks } = useLooksSuggestion({
+    ...(caseId.trim() && { case_id: caseId.trim() }),
+    ...(zones.length > 0 && zone && { zone }),
+    ...(Object.keys(asked).length > 0 && { hypothesis_subjects: asked }),
+  }, isHuntLike && !agent, setLooks)
   // Checked on Run, not per keystroke: a button dead through a sentence reads as an argument.
   const needsHypothesis = isHuntLike && hypothesis.trim() === ''
   const canRun = mayRun && Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !modelRefused && !starting
@@ -1855,7 +1865,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         {isHuntLike && (
           <ModelField models={models} assigned={limits?.model ?? null} value={runModel} onChange={setRunModel} refused={modelRefused} />
         )}
-        {isHuntLike && <LooksField value={looks} onChange={setLooks} named={runModel !== null} />}
+        {isHuntLike && <LooksField value={looks} onChange={pickLooks} named={runModel !== null} suggestion={looksSuggestion} />}
         {isHuntLike && (
           <Field
             label="Turns"
@@ -1984,6 +1994,7 @@ export function HistoryModal({ wf, onClose }: { wf: Workflow; onClose: () => voi
       {phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load history" body={error} primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />}
       {phase === 'refused' && <EmptyState compact icon="lock" title="Run history is not shown" body={error} />}
       {phase === 'ready' && runs.length === 0 && hidden === 0 && <EmptyState compact icon="clock" title="No runs yet" body="Run this workflow to capture execution history, duration, trigger, and cost." />}
+      {wf.huntLike && <LooksRecordPanel />}
       {phase === 'ready' && hidden > 0 && (
         <div className="muted text-[12.5px] mb-2">{hiddenRunsNote(hidden)}</div>
       )}
