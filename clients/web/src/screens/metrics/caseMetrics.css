@@ -1,0 +1,27 @@
+.case-metrics-breakdown { display: grid; grid-template-columns: minmax(0, 2fr) minmax(270px, 1fr); gap: 14px; padding: 18px 22px 14px; }
+.case-metrics-breakdown h3 { font-size: 14.5px; }
+.case-priority-row, .case-status-row { display: grid; align-items: center; gap: 14px; padding: 12px 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.case-priority-row { grid-template-columns: 1fr 1.5fr .8fr 1fr 1fr; text-align: right; border-bottom: 1px solid var(--line-soft); }
+.case-priority-row > :first-child { text-align: left; overflow-wrap: anywhere; }
+.case-priority-row a { color: var(--accent); font-weight: 600; }
+.case-priority-row a:hover { text-decoration: underline; }
+.case-priority-row:not(.case-priority-head) > :nth-child(2) { display: grid; grid-template-columns: 1fr 6ch; align-items: center; gap: 6px; }
+.case-priority-row small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.case-priority-head, .case-metric-note { color: var(--tx-3); font-size: 12px; }
+.case-priority-head { padding-top: 0; font-weight: 600; }
+.case-metric-note { margin: 12px 0 0; }
+.case-status-row { grid-template-columns: minmax(90px, 1fr) 1.6fr 6ch; overflow-wrap: anywhere; }
+.case-status-row b { text-align: right; }
+.case-metric-track { display: block; flex: 1; height: 7px; background: var(--line-soft); border-radius: 6px; overflow: hidden; }
+.case-metric-track i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+@container main (max-width: 999px) {
+  .case-metrics-breakdown { grid-template-columns: minmax(0, 1fr); }
+}
+@container main (max-width: 669px) {
+  .case-metrics-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .case-priority-row { grid-template-columns: 1fr 1fr; gap: 8px; text-align: left; }
+  .case-priority-row > :first-child { grid-column: 1 / -1; }
+  .case-priority-row small { position: static; clip-path: none; width: auto; height: auto; color: var(--tx-3); font-size: 12px; }
+  .case-priority-row:not(.case-priority-head) > :nth-child(2) { display: block; }
+  .case-priority-row .case-metric-track, .case-priority-head { display: none; }
+}
