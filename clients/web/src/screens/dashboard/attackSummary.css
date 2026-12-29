@@ -1,0 +1,31 @@
+.attack-summary[aria-busy=true], .attack-kpis[aria-busy=true] { opacity: .6; }
+.attack-summary { display: grid; grid-template-columns: minmax(0, 2fr) minmax(255px, 1fr); gap: 16px; padding: 16px 22px; font-size: 13px; }
+.attack-summary section { border: 1px solid var(--line); background: var(--bg1); border-radius: 14px; padding: 16px 18px; }
+.attack-summary h3 { font-size: 14px; margin: 0 0 12px; }
+.attack-tactics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 4px 12px; }
+.attack-tactics button { cursor: pointer; background: transparent; display: grid; grid-template-columns: 1fr auto; align-items: center; text-align: left; font-size: 12px; padding: 7px 9px; gap: 6px; border: 1px solid transparent; border-radius: 8px; color: var(--tx); overflow-wrap: anywhere; }
+.attack-tactics button:hover { background: var(--bg-2); }
+.attack-tactics button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: var(--accent); }
+.attack-tbl button.id-cell { padding: 0; color: var(--accent); background: transparent; cursor: pointer; }
+.attack-tbl button.id-cell:hover { text-decoration: underline; }
+.attack-track { display: flex; grid-column: 1 / -1; background: var(--bg-3); border-radius: 6px; overflow: hidden; height: 5px; }
+.attack-track span { background: var(--accent); }
+.attack-split .attack-track { height: 12px; margin: 20px 0; }
+.attack-severity { display: grid; grid-template-columns: 10px 1fr auto 6ch; gap: 10px; align-items: center; margin-top: 14px; }
+.attack-severity > span:first-child { width: 10px; height: 10px; border-radius: 3px; }
+.attack-severity > span:last-child { text-align: right; color: var(--tx-2); }
+.attack-summary strong, .attack-severity { font-variant-numeric: tabular-nums; }
+.attack-filter .field-input { flex: 1 1 220px; max-width: 300px; min-width: 0; margin-left: auto; }
+.attack-filter span { overflow-wrap: anywhere; }
+.attack-tools .conf-ctrl { max-width: 100%; }
+.attack-tools .conf-range { min-width: 0; }
+@container main (max-width: 740px) {
+  .attack-tools .coverage-run-input { width: min(160px, 45%); }
+  .attack-tools .flex-1 { display: none; }
+  .attack-tools .conf-ctrl { flex: 1 1 225px; }
+  .attack-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .attack-kpis > div { padding: 12px; }
+  .attack-kpis > div > span:first-child { white-space: normal; }
+  .attack-summary { grid-template-columns: minmax(0, 1fr); }
+  .attack-filter .field-input { max-width: none; }
+}

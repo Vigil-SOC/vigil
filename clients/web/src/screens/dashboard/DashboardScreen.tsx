@@ -4,7 +4,7 @@ import ipaddr from 'ipaddr.js'
 import { useSearchParams } from 'react-router-dom'
 import './timeline.css'
 import { Icon } from '../../shared/icons'
-import { Pie, Hbars } from '../../shared/charts'
+import './attackSummary.css'
 import { useFindings, useDashboardKpis } from './useFindings'
 import { refreshOpenCases, useOpenCases } from '../../shared/openCases'
 import type { Finding } from '../../data/data'
@@ -560,23 +560,34 @@ function AttackTab() {
   const [expanded, setExpanded] = useState<string | null>(null)
   const { data, phase, error, refused, reload } = useAttack(conf, range, runId)
   const toggle = (id: string) => setExpanded((cur) => (cur === id ? null : id))
+  const [query, setQuery] = useState('')
+  const [tactic, setTactic] = useState('')
+  const resetTable = () => { setExpanded(null); setTactic(''); setQuery('') }
   const applyRun = () => {
-    setExpanded(null)
+    resetTable()
     setRunId(runDraft.trim())
   }
 
   const techniques = data?.techniques ?? []
-  const coverage = Boolean(data?.coverage && runId)
+  const coverage = Boolean(runId)
   const k = data?.kpis ?? { techniques: 0, detections: 0, critical: 0, high: 0 }
   const caught = techniques.filter((t) => t.verdict && t.verdict !== 'missed').length
   const missed = techniques.filter((t) => t.verdict === 'missed').length
   const ruleLayer = techniques.filter((t) => t.verdict === 'rule' || t.verdict === 'both').length
   const tacticDist = data?.tacticDist ?? []
   const maxTac = Math.max(1, ...tacticDist.map((t) => t[1]))
-  const tac = tacticDist.slice(0, 6).map((t) => ({ label: t[0], val: t[1], pct: Math.round((t[1] / maxTac) * 100) }))
+  const term = query.trim().toLowerCase()
+  const visible = techniques.filter((t) => (!tactic || t.tactic === tactic) &&
+    [t.id, t.name, t.tactic].some((field) => field?.toLowerCase().includes(term)))
   const sevList = data?.sevDist ?? []
   const sevTotal = sevList.reduce((a, s) => a + s[1], 0)
-  const sevSegs = sevList.map((s) => ({ v: sevTotal ? s[1] / sevTotal : 0, color: s[2] }))
+  const showSummary = phase !== 'error' && data?.runId === runId && !data.runError
+  const ready = showSummary && phase === 'ready'
+  const share = (n: number) => {
+    if (!sevTotal) return '—'
+    const pct = 100 * n / sevTotal
+    return pct > 0 && pct < 0.1 ? '<0.1%' : pct < 100 && pct > 99.9 ? '>99.9%' : pct.toFixed(1) + '%'
+  }
   const cols = coverage ? 6 : 9
   const excluded = coverage ? 0 : data?.excludedOccurrences ?? 0
 
@@ -585,25 +596,7 @@ function AttackTab() {
 
   return (
     <>
-      <div className="grid grid-cols-4 border-b border-line">
-        {coverage ? (
-          <>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Techniques</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{k.techniques}</span></div><span className="text-xs text-tx-faint">in this run</span></div>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Caught</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{caught}</span></div><span className="text-xs text-tx-faint">not missed</span></div>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Missed</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-crit">{missed}</span></div><span className="text-xs text-tx-faint">no correlated finding</span></div>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Rule layer</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{ruleLayer}</span></div><span className="text-xs text-tx-faint">rule or both</span></div>
-          </>
-        ) : (
-          <>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Unique Techniques</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{k.techniques}</span></div><span className="text-xs text-tx-faint">observed across findings</span></div>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Total Detections</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{k.detections}</span></div><span className="text-xs text-tx-faint">mapped to ATT&CK</span></div>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Critical Severity</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-crit">{k.critical}</span></div><span className="text-xs text-tx-faint">detections by severity</span></div>
-            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">High Severity</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-high">{k.high}</span></div><span className="text-xs text-tx-faint">detections by severity</span></div>
-          </>
-        )}
-      </div>
-
-      <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line">
+      <div className="attack-tools flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line">
         <span className="bar-cap">Run</span>
         <input
           className="field-input coverage-run-input"
@@ -613,62 +606,94 @@ function AttackTab() {
           onChange={(e) => setRunDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') applyRun() }}
         />
-        <button className="btn ghost" onClick={applyRun}>Show coverage</button>
+        <button className="btn ghost" disabled={!runDraft.trim()} onClick={applyRun}>Show coverage</button>
         {runId && (
-          <button className="btn ghost" onClick={() => { setRunDraft(''); setRunId(''); setExpanded(null) }}>Clear</button>
+          <button className="btn ghost" onClick={() => { setRunDraft(''); setRunId(''); resetTable() }}>Clear</button>
         )}
         <div className="flex-1" />
         {!coverage && (
           <>
-            <span className="bar-cap">Time range</span>
-            <div className="range-tabs">
-              {['24h', '7d', '30d', 'All'].map((r) => (
-                <button key={r} className={range === r ? 'active' : ''} onClick={() => setRange(r)}>{r}</button>
-              ))}
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="bar-cap">Time range</span>
+              <div className="range-tabs">
+                {['24h', '7d', '30d', 'All'].map((r) => (
+                  <button key={r} className={range === r ? 'active' : ''} onClick={() => { setRange(r); setExpanded(null) }}>{r}</button>
+                ))}
+              </div>
             </div>
             <div className="conf-ctrl">
               <span className="bar-cap">Min confidence</span>
-              <input type="range" min={0} max={0.99} step={0.01} value={conf} className="conf-range" aria-label="Minimum confidence threshold" onChange={(e) => setConf(parseFloat(e.target.value))} />
+              <input type="range" min={0} max={0.99} step={0.01} value={conf} className="conf-range" aria-label="Minimum confidence threshold" onChange={(e) => { setConf(parseFloat(e.target.value)); setExpanded(null) }} />
               <span className="mono" style={{ color: 'var(--tx-2)', fontSize: '12.5px' }}>{conf.toFixed(2)}</span>
             </div>
           </>
         )}
-        <button className="btn ghost icon" title="Refresh" onClick={reload}><Icon name="refresh" /></button>
+        <button className="btn ghost icon" title="Refresh" aria-label="Refresh techniques" onClick={reload}><Icon name="refresh" /></button>
       </div>
 
-      {!coverage && (
-      <div className="flex gap-4 items-stretch px-[22px] pt-5 pb-4">
-        <div className="bg-panel border border-line rounded-lg shadow-panel overflow-hidden flex-[1.4] min-w-0 flex flex-col">
-          <div className="flex items-center gap-2.5 px-[18px] py-[15px] border-b border-line-soft"><h3 className="text-[14.5px]">Tactics distribution</h3></div>
-          <div className="p-[18px] overflow-x-hidden flex-1"><Hbars items={tac} /></div>
-        </div>
-        <div className="bg-panel border border-line rounded-lg shadow-panel overflow-hidden flex-1 min-w-[300px] flex flex-col">
-          <div className="flex items-center gap-2.5 px-[18px] py-[15px] border-b border-line-soft"><h3 className="text-[14.5px]">Severity split</h3></div>
-          <div className="p-[18px] overflow-x-hidden flex-1 flex items-center justify-center gap-6 flex-wrap">
-            <Pie segs={sevSegs} size={220} />
-            <div className="legend">
-              {sevList.map((s) => (
-                <div className="li" key={s[0]}><span className="sw" style={{ background: s[2] }} />{s[0]}<span className="v">{s[1]}</span></div>
+      {showSummary && <div aria-busy={!ready} className="attack-kpis grid grid-cols-4 border-b border-line">
+        {coverage ? (
+          <>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Techniques</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{k.techniques.toLocaleString()}</span></div><span className="text-xs text-tx-faint">in this run</span></div>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Caught</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{caught}</span></div><span className="text-xs text-tx-faint">not missed</span></div>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Missed</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-crit">{missed}</span></div><span className="text-xs text-tx-faint">no correlated finding</span></div>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Rule layer</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{ruleLayer}</span></div><span className="text-xs text-tx-faint">rule or both</span></div>
+          </>
+        ) : (
+          <>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Unique Techniques</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{k.techniques.toLocaleString()}</span></div><span className="text-xs text-tx-faint">observed across findings</span></div>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Total Detections</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{k.detections.toLocaleString()}</span></div><span className="text-xs text-tx-faint">mapped to ATT&CK</span></div>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Critical Severity</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-crit">{k.critical.toLocaleString()}</span></div><span className="text-xs text-tx-faint">detections by severity</span></div>
+            <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0"><span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">High Severity</span><div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-high">{k.high.toLocaleString()}</span></div><span className="text-xs text-tx-faint">detections by severity</span></div>
+          </>
+        )}
+      </div>}
+
+      {showSummary && !coverage && techniques.length > 0 && (
+        <div className="attack-summary" aria-busy={!ready}>
+          <section>
+            <h3>Detections by tactic</h3>
+            <div className="attack-tactics" role="group" aria-label="Filter techniques by tactic">
+              {tacticDist.map(([name, count]) => (
+                <button key={name} type="button" aria-pressed={tactic === name} onClick={() => { setExpanded(null); setTactic(tactic === name ? '' : name) }}>
+                  <span>{name}</span>
+                  <strong>{count.toLocaleString()}</strong>
+                  <span className="attack-track"><span style={{ width: `${100 * count / maxTac}%` }} /></span>
+                </button>
               ))}
-              <div className="li li-total"><span className="sw" style={{ background: 'transparent' }} />Total<span className="v">{sevTotal}</span></div>
             </div>
-          </div>
+          </section>
+          <section>
+            <h3>Severity split</h3>
+            <div className="attack-split">
+              <div className="attack-track" aria-hidden="true">
+                {sevList.map(([name, count, color]) => <span key={name} style={{ flex: count, background: color }} />)}
+              </div>
+              {sevList.map(([name, count, color]) => (
+                <div key={name} className="attack-severity">
+                  <span style={{ background: color }} />{name}
+                  <strong>{count.toLocaleString()}</strong>
+                  <span>{share(count)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
         </div>
-      </div>
       )}
 
       <div className="px-[22px] pb-6" style={coverage ? { paddingTop: 20 } : undefined}>
         <div className="bg-panel border border-line rounded-lg shadow-panel overflow-hidden">
-          <div className="flex items-center gap-2.5 px-[18px] py-[15px] border-b border-line-soft">
+          <div className="attack-filter flex flex-wrap items-center gap-2.5 px-[18px] py-[15px] border-b border-line-soft">
             <h3 className="text-[14.5px]">{coverage ? 'Techniques by layer' : 'Techniques by occurrence'}</h3>
-            <span className="flex-1" />
-            <span className="text-xs text-tx-3">
-              {coverage
-                ? `${techniques.length} techniques · click a row for missed-step evidence`
-                : `${techniques.length} techniques · click a row for findings`}
-            </span>
+            {ready && (techniques.length > 0 || tactic || query) && (
+              <>
+                <span className="text-xs text-tx-3" role="status">{visible.length} of {techniques.length}{tactic && ' · ' + tactic}</span>
+                <input type="search" className="field-input" aria-label="Search techniques" placeholder="Technique ID, name or tactic" value={query} onChange={(e) => { setQuery(e.target.value); setExpanded(null) }} />
+                {(tactic || query) && <button className="btn ghost" onClick={resetTable}>Clear filters</button>}
+              </>
+            )}
           </div>
-          {excluded > 0 && (
+          {ready && excluded > 0 && (
             <div className="px-[18px] py-2 border-b border-line-soft text-xs text-tx-3">
               {excluded} {excluded === 1 ? 'sighting' : 'sightings'} with no confidence not counted
             </div>
@@ -692,16 +717,19 @@ function AttackTab() {
                 {phase === 'error' && (
                   <tr><td colSpan={cols}><EmptyState error table icon="alert" title="Couldn’t load ATT&CK data" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></td></tr>
                 )}
-                {phase === 'ready' && data?.runError && (
+                {phase === 'ready' && data?.runId === runId && data.runError && (
                   <tr><td colSpan={cols}><EmptyState table icon="alert" title="Couldn’t read that run" body={data.runError} /></td></tr>
                 )}
-                {phase === 'ready' && !data?.runError && techniques.length === 0 && (
+                {ready && techniques.length === 0 && (
                   <tr><td colSpan={cols}><EmptyState table icon="filter" title={coverage ? 'No techniques on this run' : 'No techniques at this confidence threshold'} body={coverage ? 'The run has no action-trace steps with a technique id.' : conf > 0 ? 'Techniques with no confidence are not counted above 0.' : 'Lower the confidence threshold or load findings with ATT&CK mappings.'} /></td></tr>
                 )}
-                {phase === 'ready' && !data?.runError && techniques.map((t) => (
+                {ready && techniques.length > 0 && !visible.length && (
+                  <tr><td colSpan={cols}><EmptyState table icon="filter" title="No matching techniques" body="Clear filters to see all techniques in this view." /></td></tr>
+                )}
+                {ready && visible.map((t) => (
                   <Fragment key={t.id}>
                     <tr className={`clickable${expanded === t.id ? ' expanded' : ''}`} onClick={() => toggle(t.id)}>
-                      <td><span className="id-cell">{t.id}</span></td>
+                      <td><button className="id-cell" aria-expanded={expanded === t.id} onClick={(e) => { e.stopPropagation(); toggle(t.id) }}>{t.id}</button></td>
                       <td>{t.name}</td>
                       <td><span className="tactic-chip">{t.tactic}</span></td>
                       {coverage ? (
@@ -717,7 +745,7 @@ function AttackTab() {
                       )}
                       <td>
                         <span className="row-act">
-                          <button title={expanded === t.id ? (coverage ? 'Hide coverage' : 'Hide findings') : (coverage ? 'Show missed steps' : 'Show findings')} onClick={(e) => { e.stopPropagation(); toggle(t.id) }}>
+                          <button aria-expanded={expanded === t.id} aria-label={`${expanded === t.id ? 'Hide' : 'Show'} ${coverage ? 'coverage' : 'findings'} for ${t.id}`} title={expanded === t.id ? (coverage ? 'Hide coverage' : 'Hide findings') : (coverage ? 'Show missed steps' : 'Show findings')} onClick={(e) => { e.stopPropagation(); toggle(t.id) }}>
                             <span className="caret" style={{ transform: expanded === t.id ? 'rotate(180deg)' : undefined }}><Icon name="chevD" size={14} /></span>
                           </button>
                         </span>
