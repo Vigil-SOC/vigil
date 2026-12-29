@@ -3265,6 +3265,49 @@ export interface LooksJoin {
     /** proven hypotheses naming a key or technique no earlier look's did; [] is "added nothing" */
     added: string[]
   }[]
+  /** Whether one more look is suggested, once the latest look ended (#7613); null while it runs. */
+  next_look: { suggested: boolean; text: string } | null
+}
+
+/** A hunt's stakes reason (#7613): the first that holds. */
+export type LooksStakes = 'crown_jewel' | 'path_to_crown_jewel' | 'critical_case' | 'none'
+
+/** How many looks a hunt is suggested before it starts, and why in plain words. A rule, no model call. */
+export interface LooksSuggestion {
+  reason: LooksStakes
+  count: number
+  text: string
+}
+
+/** The site's record of looks (#7613), worked out on read from each hunt's start stamp. */
+export interface LooksRecord {
+  floor: number
+  reasons: {
+    reason: LooksStakes
+    hunts: number
+    /** started the suggested count */
+    followed: number
+    /** hunts that ran two or more looks */
+    groups: number
+    look2_added: number
+    look3_groups: number
+    look3_added: number
+    later_cost_usd: number
+    added_findings: number
+    cost_per_added_usd: number | null
+    text: string
+  }[]
+  groups: {
+    run_id: string
+    case_id: string | null
+    started_at: string | null
+    reason: LooksStakes | null
+    suggested: number | null
+    started: number | null
+    text: string | null
+    looks: { run_id: string; look: number | null; model: string | null; status: string; cost_usd: number | null; added: number; proved: number }[]
+    person_close: { category: string; closed_at: string } | null
+  }[]
 }
 
 export const workflowApi = {
@@ -3310,6 +3353,11 @@ export const workflowApi = {
     api.post<HuntLookStarted & { case_id?: string; of: number }>(`/workflows/runs/${runId}/looks`, model ? { model } : {}, { timeout: LLM_TIMEOUT }),
   /** The join of the looks a run is one of: each look's record, what it added, and whether they disagree. */
   looks: (runId: string) => api.get<LooksJoin>(`/workflows/runs/${runId}/looks`),
+  /** How many looks a hunt would be suggested before it starts: its stakes reason, count and why. */
+  suggestLooks: (body: { case_id?: string; zone?: string; hypothesis_subjects?: Record<string, string[]> }) =>
+    api.post<LooksSuggestion>('/workflows/looks/suggestion', body),
+  /** The site's record of looks: per stakes reason and per hunt. */
+  looksRecord: () => api.get<LooksRecord>('/workflows/looks/record'),
   /** Reads an attached file on the server and keeps nothing. Over 64 KB it is condensed, and says so on line one. */
   readHuntDocument: (file: File) => {
     const form = new FormData()

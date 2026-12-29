@@ -2830,3 +2830,6 @@ p.reader-pick-note { padding: 0; }
 .case-page .case-look-added { align-self: flex-start; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--ln2); color: var(--tx2); }
 .case-page .case-look-added.yes { color: var(--good); background: var(--good-bg); border-color: var(--good-ln); }
 .case-page .case-looks .case-other-note a { color: var(--tx1); }
+.case-page .case-look-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.case-page .case-look-next .case-other-note { flex: 1 1 260px; margin: 0; }
+.case-page .case-look-next .is-refused { flex-basis: 100%; color: var(--poor); }

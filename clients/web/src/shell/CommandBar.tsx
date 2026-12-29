@@ -40,7 +40,7 @@ import {
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
-import { LOOK_COUNTS, byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../shared/runModels'
+import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, useLooksSuggestion, useRunModels, type RunModel } from '../shared/runModels'
 
 interface SearchRound {
   query: string
@@ -299,6 +299,9 @@ export default function CommandBar({
   const lookup = shownAnswer?.word === wantWord ? shownAnswer : null
   const huntLine = commandLine?.command.id === 'hunt'
   const huntModels = useRunModels(open && huntLine)
+  // What /hunt's stakes suggest (#7613): the server opens its Case, so only the proposal's subjects are read.
+  const proposed = !commandLine?.word && attachment?.status === 'ready' && attachment.proposal?.status === 'proposed' ? attachment.proposal.subjects : undefined
+  const { suggestion: looksSuggestion, pick: pickLooks } = useLooksSuggestion(proposed ? { hypothesis_subjects: proposed } : {}, open && huntLine, setHuntLooks)
   const env = { openCaseId, jira, attachment, can, huntModel: huntLine ? huntModel : null, huntLooks: huntLine ? huntLooks : 1 }
   const binding = commandLine ? bindLine(commandLine, lookup, env) : null
   const argRows = commandLine && binding ? argumentRows(commandLine, binding, shownAnswer) : []
@@ -765,8 +768,8 @@ export default function CommandBar({
                 <div className="vg-command-attach vg-command-model">
                   <label title="Each look is a full hunt of the same question on one case, and none sees another's work until they end">
                     <span>Looks</span>
-                    <select className="vg-side-input" value={huntLooks} onChange={(event) => setHuntLooks(Number(event.target.value))}>
-                      {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 (one hunt)' : n}</option>)}
+                    <select className="vg-side-input" value={huntLooks} onChange={(event) => pickLooks(Number(event.target.value))}>
+                      {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 (one hunt)' : n}{looksSuggestion?.count === n ? ' (suggested)' : ''}</option>)}
                     </select>
                   </label>
                   {huntModels.length > 0 && <label>
@@ -787,6 +790,7 @@ export default function CommandBar({
                     {huntModel && <span className="vg-command-model-on">on {huntModel.provider}{huntLooks > 1 ? ', look 1' : ''}</span>}
                   </label>}
                   {huntRefused && <span className="vg-command-note is-refused" role="alert">{huntRefused}</span>}
+                  <span className="vg-command-note">{looksSuggestion ? `${looksSuggestion.text} ` : ''}{SEQUENCE_LINE}</span>
                 </div>
               )}
               {((binding.state === 'bound' && binding.note) || alreadyRunning) && (

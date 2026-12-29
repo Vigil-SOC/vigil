@@ -3886,6 +3886,48 @@ async def get_looks(run_id: str) -> str:
     return await _acall(read)
 
 
+@tool("Suggest how many looks a hunt gets", reads=True)
+@requires("ai_chat.use")
+async def suggest_looks(
+    case_id: Optional[str] = None,
+    zone: Optional[str] = None,
+    hypothesis_subjects: Optional[dict[str, list[str]]] = None,
+) -> str:
+    """Before ``start_run``: how many independent looks a hunt is suggested and
+    why. ``reason`` is its stakes, the first that holds: ``crown_jewel`` (a subject
+    or zone key is a declared crown jewel), ``path_to_crown_jewel``,
+    ``critical_case`` (the case's priority), else ``none``. ``count`` is 2 when
+    something is at stake, else 1. ``text`` says why in plain words, with the
+    site's own rate once 20 hunts of that reason ran two or more looks. A rule, no
+    model call; pass ``looks`` to ``start_run`` as you choose."""
+    from core.workflows import looks as hunt_looks
+
+    async def read() -> dict:
+        if not await asyncio.to_thread(hunt_looks.case_readable, case_id):
+            raise tool_registry.missing("case", case_id, None)
+        return await asyncio.to_thread(
+            hunt_looks.suggest, hypothesis_subjects, zone, case_id
+        )
+
+    return await _acall(read)
+
+
+@tool("Read the site's record of looks", reads=True)
+@requires("ai_chat.use", *RUN_CONTENT_READ)
+async def get_looks_record() -> str:
+    """How extra looks have paid at this site, worked out on read from each hunt's
+    start stamp and its looks' ledgers. ``reasons``: per stakes reason, ``hunts``,
+    ``followed`` (started the suggested count), ``groups`` (two or more looks),
+    ``look2_added`` / ``look3_added`` (groups where that look added a finding no
+    earlier look had; ``look3_groups`` ran a third), ``cost_per_added_usd`` (later
+    looks' cost over what they added) and ``text``. ``groups``: the newest hunts
+    with their reason, ``suggested`` vs ``started``, each look and the Case's later
+    ``person_close``. The console's Workflows screen shows the same record."""
+    from core.workflows import looks as hunt_looks
+
+    return await _acall(lambda: asyncio.to_thread(hunt_looks.record, True))
+
+
 def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
     """The intake row POST /orchestrator/investigations queues for an Emulate
     with no Case, so the daemon (and caseless_run_of on a restart) reads it alike."""

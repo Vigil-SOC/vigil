@@ -30,7 +30,7 @@ from core.workflows.hypothesis_subjects import (
     kept_subjects,
     statements_of,
 )
-from core.workflows.looks import LOOK, RUN_MODEL
+from core.workflows.looks import LOOK, RUN_MODEL, SETTLE, SUGGESTION
 from core.workflows.redecision_hold import LOOKS_OF, NOT_STARTED_HERE, WORKFLOW_ID
 from core.workflows.workflow_run_service import WorkflowRunService
 
@@ -943,6 +943,19 @@ class WorkflowsService:
                 # The first look names itself, so its own reads freeze at its start too.
                 context[LOOKS_OF] = look.get("of") or run_id
                 context[LOOK] = look["n"]
+            # How many looks were suggested and started (#7613), on a hunt's first
+            # run only: never a later look, nor the hunt that settles a group.
+            if (look is None or not look.get("of")) and not (
+                triggered_by or ""
+            ).startswith(SETTLE):
+                from core.workflows import looks as hunt_looks
+
+                context[SUGGESTION] = await asyncio.to_thread(
+                    hunt_looks.stamp,
+                    parameters,
+                    zone,
+                    (look or {}).get("count") or 1,
+                )
         agents = phase_actors(workflow.phases)
         if agents:
             context["phase_agents"] = agents
