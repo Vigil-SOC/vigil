@@ -37,6 +37,10 @@ Free text for people.
   this decoy, such as a token's host. A read is tied to the one decoy whose
   `identified_by` matches the finding's entity keys; a decoy with none takes
   its reporter's reads only when it is that reporter's only decoy.
+- `bait` (optional): the name of a planted value, one the site put in one
+  place where nobody can guess it. See [Planted bait](#planted-bait). A decoy
+  with `bait` needs `identified_by`, or must be its reporter's only decoy;
+  otherwise the revision is refused with file and line.
 
 There is no field for a decoy's value, and an unknown key refuses the file. A
 place naming something `site/` does not declare refuses the whole revision with
@@ -78,6 +82,62 @@ a network or OT decoy that reports only an address starts a restricted hunt on
 the host at that address (worked example:
 [OpenCanary](examples/opencanary.md)), and a second read from it while that
 hunt's coverage lasts joins its Case, as for an agent or an account.
+
+## Planted bait
+
+A site can say that a decoy is a planted bait: a key in one environment file on
+one server, say, that is nowhere else. Two decoys with the same `bait` are one
+bait. Each keeps its one reporter, so the file (a log reports the read) and
+the key in it (a canary tool reports its use) are two decoys:
+
+```yaml
+decoys:
+  - name: build-env-file
+    kind: record
+    place: build-servers
+    reported_by: Build env file read      # a SIEM rule name
+    bait: build-deploy-key
+  - name: build-deploy-key-use
+    kind: credential
+    place: build-servers
+    reported_by: http-push-canary
+    identified_by: [host:deploy-key.canary.example.org]
+    bait: build-deploy-key
+```
+
+Vigil holds no value and does not check the claim; Declared decoys shows the
+bait name and says so. Without `bait`, a decoy links nobody: a fake login
+service on an open network is read by many parties with nothing in common.
+
+A read tied to a planted decoy, by a reader that is not a test reader and not
+noisy for that decoy:
+
+- **Joins the bait's Case.** The newest restricted decoy Case holding a read of
+  any decoy with the same `bait` takes the read, even when the reader is
+  different. The note on the Case names the bait, both readers and both read
+  times. It says each of them had the value the site planted there, and not
+  that they are one actor: an attacker can publish a bait, and a person with
+  no part in the attack can then use it.
+- **Becomes a subject of that Case's hunt.** A running hunt gets the reader's
+  claims added to its `hypothesis_subjects` and one `note` in the run saying
+  why; a hunt not yet launched gets them before it launches. Up to ten readers
+  are subjects; a later reader is listed on the Case (`listed: true` on its
+  `lead` entry) and is not a subject, since anyone who learns the bait could
+  otherwise fill the hunt. When the Case's hunt has ended, a new hunt starts
+  on that Case for the new reader.
+- **Links two Cases** when the reader already has a decoy hunt of its own: the
+  read joins that hunt, as before, and its Case is linked to the bait's Case
+  both ways, with the bait and both times.
+- **Opens a linked Case** when the newest Case holding the bait is closed.
+
+Each reader gets its own first step from the step map; the bait link raises no
+step. A test read, or a reader noisy for the decoy, links nobody. A person
+takes a reader off the bait's Case by removing that reader's read from it:
+later reads by that reader then do not join that Case by the bait.
+
+Every decoy lead's `lead` entry on its Case records `readers`, the keys the
+read was taken to be by. A hunt's outcome counts toward a reader being noisy
+only from that reader's own hunt results, never from the Case's as a whole.
 
 ## Test reads
 

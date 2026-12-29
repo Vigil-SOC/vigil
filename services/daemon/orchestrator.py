@@ -134,7 +134,11 @@ from core.threat_intel.mitre_lookup import (
     top_technique,
 )
 from core.workflows.enablement import is_enabled
-from core.workflows.hypothesis_subjects import kept_subjects, subject_refusal
+from core.workflows.hypothesis_subjects import (
+    kept_subjects,
+    statements_of,
+    subject_refusal,
+)
 from core.workflows.routing import (
     EMULATE_WORKFLOW,
     FALLBACK_WORKFLOW,
@@ -833,6 +837,113 @@ class Lead:
     readers: List[str]
     reader_teams: List[str]
     why: str
+    # The closed Case holding an earlier read of this read's planted bait (#7592).
+    link_to: Optional[str] = None
+    link_note: Optional[str] = None
+
+
+# Readers that are subjects of one Case's decoy hunt; later ones are listed (#7592).
+MAX_BAIT_SUBJECTS = 10
+BAIT_WAIT = "waiting for the hunt on the planted bait's case to start"
+
+
+@dataclass(frozen=True)
+class BaitRead:
+    """The newest restricted decoy Case holding a read of a planted bait, and
+    that read. ``known``: this read's readers already read it there."""
+
+    bait: str
+    case_id: str
+    open: bool
+    decoy: str
+    readers: List[str]
+    at: str
+    known: bool
+
+
+def _read_at(finding: Optional[Dict], fallback: str = "an unknown time") -> str:
+    return str((finding or {}).get("timestamp") or fallback)
+
+
+def _bait_note(bait: str, readers: List[str], at: str, entry: Dict, b: BaitRead) -> str:
+    """What a bait join says: who had the value, when, and no more."""
+    return (
+        f"{', '.join(readers)} read the planted bait {bait} (decoy "
+        f"{entry.get('decoy')}) at {at}; {', '.join(b.readers) or 'an earlier reader'} "
+        f"read it (decoy {b.decoy}) at {b.at}, on {b.case_id}. Each of these readers "
+        "had the value the site planted there. That does not make them one actor: "
+        "a bait can be published, and anyone can then use it."
+    )
+
+
+def _bait_case(
+    entry: Dict,
+    keys: List[str],
+    finding_id: Optional[str],
+    exclude: Optional[str] = None,
+) -> Optional[BaitRead]:
+    """The newest restricted decoy Case holding a read of any decoy planted as
+    this read's bait, skipping ``exclude``, a Case this finding was taken off and
+    a Case a read naming one of ``keys`` was taken off. None without a bait.
+    Raises on a failed read."""
+    from core.auth.permissions import builtin_reader, case_restricted
+    from core.decoys import bait_of, sharing_bait
+    from core.storage.models import Case
+
+    bait = bait_of(entry.get("decoy"))
+    if not bait:
+        return None
+    names = set(sharing_bait(bait))
+    removed = _removed_from(finding_id) if finding_id else set()
+    removed |= _reader_removed_from(keys)
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        cases = session.scalars(
+            select(Case)
+            .where(
+                or_(
+                    *(
+                        Case.activities.contains(
+                            [{"activity_type": "lead", "details": {"decoy": n}}]
+                        )
+                        for n in names
+                    )
+                )
+            )
+            .order_by(Case.created_at.desc())
+        )
+        for case in cases:
+            if (
+                case.case_id == exclude
+                or case.case_id in removed
+                or not case_restricted(case)
+                or _case_lead_kind(case) != "decoy"
+            ):
+                continue
+            leads = [
+                a
+                for a in case.activities or []
+                if isinstance(a, dict)
+                and a.get("activity_type") == "lead"
+                and isinstance(a.get("details"), dict)
+            ]
+            mine = [a for a in leads if a["details"].get("decoy") in names]
+            earlier = mine[-1]["details"]
+            read = (
+                _load_finding(earlier["finding_id"])
+                if earlier.get("finding_id")
+                else None
+            )
+            on_case = {k for a in leads for k in a["details"].get("readers") or []}
+            return BaitRead(
+                bait=bait,
+                case_id=case.case_id,
+                open=case.status != "closed",
+                decoy=earlier.get("decoy") or "",
+                readers=list(earlier.get("readers") or []),
+                at=_read_at(read, mine[-1].get("timestamp") or "an unknown time"),
+                known=set(keys) <= on_case,
+            )
+    return None
 
 
 def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
@@ -891,15 +1002,30 @@ def _matched(entry: Dict[str, str]) -> str:
 
 
 def _lead_activity(
-    entry: Dict[str, str], finding_id: Optional[str], joined: bool
+    entry: Dict[str, str],
+    finding_id: Optional[str],
+    joined: bool,
+    readers: List[str],
+    extra: Optional[Dict] = None,
 ) -> tuple[str, str, Dict]:
-    """The ``lead`` Case activity entry: ``(type, description, details)``."""
+    """The ``lead`` Case activity entry: ``(type, description, details)``.
+    ``readers`` are the keys the read was taken to be by (#7592); ``extra``
+    may add ``listed`` and a bait ``note`` to the description."""
     verb = "Joined" if joined else "Opened"
+    extra = dict(extra or {})
+    note = extra.pop("note", None)
     return (
         "lead",
         f"{verb} as {'an' if entry['kind'] == 'insider' else 'a'} {entry['kind']} "
-        f"lead: {_matched(entry)} (finding {finding_id})",
-        {**entry, "finding_id": finding_id, "joined": joined},
+        f"lead: {_matched(entry)} (finding {finding_id})"
+        + (f". {note}" if note else ""),
+        {
+            **entry,
+            "finding_id": finding_id,
+            "joined": joined,
+            "readers": list(readers),
+            **extra,
+        },
     )
 
 
@@ -1116,6 +1242,42 @@ def _removed_from(finding_id: str) -> set:
                 )
             )
         )
+
+
+def _reader_removed_from(keys: List[str]) -> set:
+    """Ids of the Cases a person took one of these readers off, by removing a
+    read whose ``lead`` entry names it (#7592). Raises on a failed read."""
+    from core.auth.permissions import builtin_reader
+    from core.storage.models import Case, CaseFindingRemoval
+
+    if not keys:
+        return set()
+    out = set()
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        for case_id, activities, finding_id in session.execute(
+            select(Case.case_id, Case.activities, CaseFindingRemoval.finding_id)
+            .join(CaseFindingRemoval, CaseFindingRemoval.case_id == Case.case_id)
+            .where(
+                or_(
+                    *(
+                        Case.activities.contains(
+                            [{"activity_type": "lead", "details": {"readers": [k]}}]
+                        )
+                        for k in keys
+                    )
+                )
+            )
+        ):
+            if any(
+                isinstance(a, dict)
+                and a.get("activity_type") == "lead"
+                and isinstance(a.get("details"), dict)
+                and a["details"].get("finding_id") == finding_id
+                and set(a["details"].get("readers") or []) & set(keys)
+                for a in activities or []
+            ):
+                out.add(case_id)
+    return out
 
 
 class Storm(NamedTuple):
@@ -1656,6 +1818,7 @@ class Orchestrator:
         # Decoy reads that opened or joined a hunt, each proposed a step once its
         # row is decided (#6421): (case, run or None, finding, entry, keys, joined).
         self._steps_due: List[tuple] = []
+        self._hunts_due: List[tuple] = []
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
@@ -1793,6 +1956,7 @@ class Orchestrator:
             kept = self._resolve_intake_row(row, now)
             if kept is not None:
                 launchable.append(kept)
+        await self._start_hunts_due()
         await self._propose_steps()
 
         launchable.sort(
@@ -2258,6 +2422,11 @@ class Orchestrator:
             lead = insider_lead.lead_for(finding_id, finding, kind, entry)
             if self._attach_if_hunting(finding, keys, trigger_id, entry):
                 return True, None
+            closed = None
+            if kind == "decoy":
+                held, closed = self._attach_by_bait(finding, keys, trigger_id, entry)
+                if held:
+                    return True, None
             if kind == "decoy" and self._attach_if_covered(
                 finding, keys, trigger_id, entry
             ):
@@ -2276,7 +2445,10 @@ class Orchestrator:
                 subjects=proposal["hypothesis_subjects"],
                 readers=readers,
                 reader_teams=teams,
-                why=f"The {kind} lead list opened this: its {_matched(entry)} matched",
+                why=f"The {kind} lead list opened this: its {_matched(entry)} matched"
+                + (f". {closed[1]}" if closed else ""),
+                link_to=closed[0] if closed else None,
+                link_note=closed[1] if closed else None,
             )
         except Exception as e:
             logger.error(
@@ -2296,9 +2468,11 @@ class Orchestrator:
         entry: Dict[str, str],
         reason: str,
         keys: List[str],
+        then: Optional[Callable[[], Dict]] = None,
     ) -> Optional[bool]:
         """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
         decide the row merged; a decoy read's step is then due on the case.
+        ``then``, once attached, returns more for the ``lead`` entry.
         False when the attach failed (the row stays queued); None when the case
         closed since (the lead goes on as if it had matched none)."""
         finding_id = finding.get("finding_id", "unknown")
@@ -2315,8 +2489,21 @@ class Orchestrator:
             return False
         _note_lead(trigger_id, entry, None)  # a join is no non-start
         logger.info("Finding %s joined case %s: %s", finding_id, case_id, reason)
+        extra = None
+        if then is not None:
+            try:
+                extra = then()
+            except Exception as e:
+                logger.exception(
+                    "Finding %s joined case %s; bait step failed", finding_id, case_id
+                )
+                extra = {
+                    "note": f"The reader could not be made a subject of the hunt: {e}"
+                }
         try:
-            _record_case_activity(case_id, *_lead_activity(entry, finding_id, True))
+            _record_case_activity(
+                case_id, *_lead_activity(entry, finding_id, True, keys, extra)
+            )
         except Exception:
             logger.exception(
                 "Finding %s joined case %s but could not note it", finding_id, case_id
@@ -2342,6 +2529,7 @@ class Orchestrator:
         launching (a failed read or attach leaves it queued). Asked again at
         launch, so two leads on one key in one drain start one hunt."""
         from core.auth.permissions import builtin_reader, case_restricted
+        from core.decoys import bait_of
         from core.memory.prior_hunts import list_prior_hunts
         from core.storage.models import Case
 
@@ -2350,6 +2538,8 @@ class Orchestrator:
             # A Case this lead was taken off is not one to rejoin. A failed
             # read leaves it queued: attaching would also clear the removal.
             removed = _removed_from(finding_id) if finding.get("finding_id") else set()
+            if bait_of(entry.get("decoy")):
+                removed |= _reader_removed_from(keys)
             # The built-in reader: a restricted run is what this must see.
             with builtin_reader():
                 hunts = list_prior_hunts(keys)["in_flight"]
@@ -2384,7 +2574,281 @@ class Orchestrator:
             f"{', '.join(keys)} is already running"
         )
         joined = self._join_lead_case(case_id, finding, trigger_id, entry, reason, keys)
+        if joined:
+            self._link_bait_case(case_id, finding, keys, entry)
         return joined is not None
+
+    def _bait_links(self, finding: Dict, keys: List[str], entry: Dict) -> bool:
+        """Whether this read may link readers by its bait: tied to a planted
+        decoy, by no reader noisy for it (#7592). Raises on a failed read."""
+        from core.decoys import bait_of
+        from core.workflows.insider_lead import decoy_noisy
+
+        if entry.get("kind") != "decoy" or not bait_of(entry.get("decoy")):
+            return False
+        return not set(keys) & set(decoy_noisy(entry, entry["decoy"]))
+
+    def _link_bait_case(
+        self, case_id: str, finding: Dict, keys: List[str], entry: Dict
+    ) -> None:
+        """A read that joined its reader's own hunt: link that Case to the
+        bait's, both ways, with the bait and both times. Never raises."""
+        try:
+            if not self._bait_links(finding, keys, entry):
+                return
+            b = _bait_case(entry, keys, finding.get("finding_id"), exclude=case_id)
+            if b is None or b.known:
+                return
+            _link_cases(
+                case_id,
+                b.case_id,
+                _bait_note(b.bait, keys, _read_at(finding), entry, b),
+            )
+        except Exception as e:
+            logger.warning("Failed to link case %s by its bait", case_id, exc_info=True)
+            _record_failure(
+                case_id,
+                f"Could not link to the case holding the same planted bait: {e}",
+                {"finding_id": finding.get("finding_id")},
+            )
+
+    def _attach_by_bait(
+        self,
+        finding: Dict,
+        keys: List[str],
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+    ) -> tuple[bool, Optional[tuple[str, str]]]:
+        """A read of a planted bait by a new reader joins the open decoy Case
+        holding an earlier read of it (#7592): ``(True, None)``, or held queued
+        while that Case's hunt is starting. ``(False, (closed case, note))``
+        when the newest such Case is closed: the new Case links to it.
+        ``(False, None)``: no bait join. Raises on a failed read."""
+        if not self._bait_links(finding, keys, entry):
+            return False, None
+        b = _bait_case(entry, keys, finding.get("finding_id"))
+        if b is None or b.known:
+            return False, None
+        note = _bait_note(b.bait, keys, _read_at(finding), entry, b)
+        if not b.open:
+            return False, (b.case_id, f"{note} {b.case_id} is closed.")
+        if self._hunt_starting(b.case_id):
+            _note_lead(trigger_id, entry, BAIT_WAIT)
+            return True, None
+
+        def then() -> Dict:
+            added = self._add_reader(b.case_id, keys, finding, entry, note)
+            if added == "listed":
+                return {
+                    "bait": b.bait,
+                    "listed": True,
+                    "note": f"{note} Listed, not a subject: the hunt already has "
+                    f"{MAX_BAIT_SUBJECTS} readers.",
+                }
+            if added == "hunt":
+                return {
+                    "bait": b.bait,
+                    "note": f"{note} A hunt starts on this case for {', '.join(keys)}.",
+                }
+            return {
+                "bait": b.bait,
+                "note": f"{note} Added as a subject of the running hunt.",
+            }
+
+        reason = (
+            f"Alert `{finding.get('title') or finding.get('finding_id')}` added: "
+            f"it read the planted bait {b.bait}, read earlier on this case"
+        )
+        joined = self._join_lead_case(
+            b.case_id, finding, trigger_id, entry, reason, keys, then
+        )
+        return joined is not None, None
+
+    def _live_hunt(self, session: Any, case_id: str) -> tuple[Any, Any]:
+        """``(live run, live Investigation)`` of the threat hunt on ``case_id``."""
+        from core.storage.models import Investigation, WorkflowRun
+        from core.workflows.run_status import LIVE_RUN_STATUSES
+
+        run = session.scalars(
+            select(WorkflowRun)
+            .where(
+                WorkflowRun.trigger_context["case_id"].astext == case_id,
+                WorkflowRun.workflow_id == THREAT_HUNT_WORKFLOW_ID,
+                WorkflowRun.status.in_(LIVE_RUN_STATUSES),
+            )
+            .order_by(WorkflowRun.started_at.desc())
+            .limit(1)
+            .with_for_update()
+        ).first()
+        inv = session.scalars(
+            select(Investigation)
+            .where(
+                Investigation.case_id == case_id,
+                Investigation.workflow_id == THREAT_HUNT_WORKFLOW_ID,
+                Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
+            )
+            .order_by(Investigation.created_at.desc())
+            .limit(1)
+        ).first()
+        return run, inv
+
+    def _hunt_starting(self, case_id: str) -> bool:
+        """The Case's hunt is claimed and its run has not yet begun, or begun
+        with nothing yet to take a note. Raises on a failed read."""
+        from sqlalchemy import text
+
+        with get_db_manager().session_scope() as session:
+            run, inv = self._live_hunt(session, case_id)
+            if run is None:
+                return inv is not None and inv.status != "assigned"
+            return not session.execute(
+                text(
+                    "SELECT 1 FROM agent_events WHERE run_id = CAST(:r AS uuid) LIMIT 1"
+                ),
+                {"r": run.run_id},
+            ).first()
+
+    def _add_reader(
+        self,
+        case_id: str,
+        keys: List[str],
+        finding: Dict,
+        entry: Dict[str, str],
+        note: str,
+    ) -> str:
+        """Make ``keys`` subjects of the decoy hunt on ``case_id`` (#7592), the
+        claims a decoy lead on them would put up: ``subject``, added to the
+        live run's ``hypothesis_subjects`` with one ``note`` directive saying
+        ``note``, or to a hunt assigned and not yet launched; ``listed`` when
+        that would take the hunt past ``MAX_BAIT_SUBJECTS`` keys; ``hunt`` when
+        the Case's hunt has ended, and a new one on ``keys`` is due on it. The
+        burst of #7593 calls this to promote a listed reader. Raises on a
+        failed read or write."""
+        from core.agents.directives import RunAlreadyEnded, enqueue_directive
+        from core.workflows import insider_lead
+
+        finding_id = finding.get("finding_id", "unknown")
+        proposal = insider_lead.lead_for(finding_id, finding, "decoy", entry)[
+            "proposal"
+        ]
+        claims = statements_of(proposal["hypothesis"])
+        new = {
+            c: [k for k in ks if k in keys and subject_refusal(k) is None]
+            for c, ks in kept_subjects(proposal["hypothesis_subjects"], claims).items()
+        }
+        new = {c: ks for c, ks in new.items() if ks}
+        if not new:
+            return "listed"
+
+        def merged(held: Dict) -> Optional[Dict]:
+            have = {k for ks in held.values() if isinstance(ks, list) for k in ks}
+            if len(have | {k for ks in new.values() for k in ks}) > MAX_BAIT_SUBJECTS:
+                return None
+            return {**held, **new}
+
+        with get_db_manager().session_scope() as session:
+            run, inv = self._live_hunt(session, case_id)
+            if run is not None:
+                ctx = dict(run.trigger_context or {})
+                subjects = merged(dict(ctx.get("hypothesis_subjects") or {}))
+                if subjects is None:
+                    return "listed"
+                asked = statements_of(ctx.get("hypothesis"))
+                ctx["hypothesis_subjects"] = subjects
+                ctx["hypothesis"] = "\n".join(
+                    asked + [c for c in new if c not in asked]
+                )
+                try:
+                    enqueue_directive(
+                        session, run.run_id, "note", note, ORCHESTRATOR_ACTOR
+                    )
+                except RunAlreadyEnded:
+                    session.rollback()
+                    return self._hunt_due(case_id, finding, entry, keys, proposal)
+                run.trigger_context = ctx
+                return "subject"
+            if inv is not None and inv.status == "assigned":
+                # Not yet launched: its workdir is what the launch reads.
+                inv_id = inv.investigation_id
+                asked = statements_of(self.workdir.read_file(inv_id, "hypotheses.txt"))
+                held = self._read_sidecar_json(inv_id, "hypothesis_subjects.json")
+                subjects = merged(held if isinstance(held, dict) else {})
+                if subjects is None:
+                    return "listed"
+                self.workdir.write_file(
+                    inv_id,
+                    "hypotheses.txt",
+                    "\n".join(asked + [c for c in new if c not in asked]),
+                )
+                self.workdir.write_file(
+                    inv_id, "hypothesis_subjects.json", json.dumps(subjects)
+                )
+                return "subject"
+            if inv is not None:
+                # Claimed, no run yet: the join's pre-check holds this; past it,
+                # a hunt of its own once that one ends would race. List it.
+                return "listed"
+        return self._hunt_due(case_id, finding, entry, keys, proposal)
+
+    def _hunt_due(
+        self, case_id: str, finding: Dict, entry: Dict, keys: List[str], proposal: Dict
+    ) -> str:
+        """A threat hunt on ``keys`` due on ``case_id``, started after this pass.
+        One hunt per Case: a later reader joins the one already due, up to the
+        cap, else is ``listed``."""
+        for i, (due_case, first, held, asked) in enumerate(self._hunts_due):
+            if due_case != case_id:
+                continue
+            subjects = {
+                **asked["hypothesis_subjects"],
+                **proposal["hypothesis_subjects"],
+            }
+            if len({k for ks in subjects.values() for k in ks}) > MAX_BAIT_SUBJECTS:
+                return "listed"
+            lines = statements_of(asked["hypothesis"])
+            more = [c for c in statements_of(proposal["hypothesis"]) if c not in lines]
+            self._hunts_due[i] = (
+                case_id,
+                first,
+                list(dict.fromkeys(held + keys)),
+                {
+                    "hypothesis": "\n".join(lines + more),
+                    "hypothesis_subjects": subjects,
+                },
+            )
+            return "hunt"
+        self._hunts_due.append((case_id, finding, keys, proposal))
+        return "hunt"
+
+    async def _start_hunts_due(self) -> None:
+        """Start each hunt ``_add_reader`` found due on a Case whose hunt had
+        ended. Never raises: the read is on the Case either way."""
+        due, self._hunts_due = self._hunts_due, []
+        for case_id, finding, keys, proposal in due:
+            try:
+                inv = await self._create_investigation(
+                    workflow_id=THREAT_HUNT_WORKFLOW_ID,
+                    findings=[finding],
+                    trigger_type=DECOY_TRIGGER,
+                    priority=intake_severity_band(
+                        "detection", finding_severity=finding.get("severity")
+                    ),
+                    case_id=case_id,
+                    hypothesis=proposal["hypothesis"],
+                    hypothesis_subjects=proposal["hypothesis_subjects"],
+                    trigger_reason=f"A new reader of the case's planted bait: {', '.join(keys)}",
+                )
+                if inv is None:
+                    raise RuntimeError("the hunt was not saved")
+            except Exception as e:
+                logger.exception("no bait hunt started on %s", case_id)
+                await asyncio.to_thread(
+                    _record_failure,
+                    case_id,
+                    f"Could not start a hunt on {', '.join(keys)}, a new reader of "
+                    f"the planted bait: {e}",
+                    {"finding_id": finding.get("finding_id")},
+                )
 
     def _attach_if_covered(
         self,
@@ -2400,12 +2864,15 @@ class Orchestrator:
         from sqlalchemy import String, cast
 
         from core.auth.permissions import builtin_reader
+        from core.decoys import bait_of
         from core.memory.hunt_coverage import due_at
         from core.storage.models import Case, WorkflowRun
         from core.storage.models.episodic import EpisodicCoverageEntry as E
 
         finding_id = finding.get("finding_id", "unknown")
         removed = _removed_from(finding_id) if finding.get("finding_id") else set()
+        if bait_of(entry.get("decoy")):
+            removed |= _reader_removed_from(keys)
         run_case = WorkflowRun.trigger_context["case_id"].astext
         with builtin_reader(), get_db_manager().session_scope() as session:
             # A hunt entry's Case is its run's; a Case entry names its Case; a
@@ -2703,6 +3170,7 @@ class Orchestrator:
         try:
             await self._process_intake(row, shutdown_event)
         finally:
+            await self._start_hunts_due()
             await self._propose_steps()
 
     async def _process_intake(self, row: Dict, shutdown_event: asyncio.Event):
@@ -2736,6 +3204,26 @@ class Orchestrator:
                 finding, lead.keys, trigger_id, lead.entry
             ):
                 return
+            if lead is not None and lead.kind == "decoy":
+                try:
+                    held, closed = self._attach_by_bait(
+                        finding, lead.keys, trigger_id, lead.entry
+                    )
+                except Exception as e:
+                    logger.error(
+                        "Failed to check bait for %s; leaving queued: %s", trigger_id, e
+                    )
+                    return
+                if held:
+                    return
+                if closed and closed[0] != lead.link_to:
+                    lead = replace(
+                        lead,
+                        why=f"The decoy lead list opened this: its "
+                        f"{_matched(lead.entry)} matched. {closed[1]}",
+                        link_to=closed[0],
+                        link_note=closed[1],
+                    )
             await self._create_investigation_for_finding(
                 finding,
                 shutdown_event,
@@ -2832,7 +3320,13 @@ class Orchestrator:
                     readers=lead.readers,
                     reader_teams=lead.reader_teams,
                     note=lead.why,
-                    activity=_lead_activity(lead.entry, finding_id, False),
+                    activity=_lead_activity(
+                        lead.entry,
+                        finding_id,
+                        False,
+                        lead.keys,
+                        {"note": lead.link_note} if lead.link_to else None,
+                    ),
                 ),
                 hypothesis=lead.hypothesis,
                 hypothesis_subjects=lead.subjects,
@@ -2840,6 +3334,19 @@ class Orchestrator:
                 trigger_id=trigger_id,
                 trigger_reason=lead.why,
             )
+            if inv is not None and lead.link_to:
+                try:
+                    await asyncio.to_thread(
+                        _link_cases, inv["case_id"], lead.link_to, lead.link_note
+                    )
+                except Exception as e:
+                    logger.warning("Failed to link bait case %s", inv["case_id"])
+                    await asyncio.to_thread(
+                        _record_failure,
+                        inv["case_id"],
+                        f"Could not link to the bait's closed case {lead.link_to}: {e}",
+                        {"finding_id": finding_id},
+                    )
             if inv is not None and lead.kind == "decoy":
                 self._steps_due.append(
                     (
