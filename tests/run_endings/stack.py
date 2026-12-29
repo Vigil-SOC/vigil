@@ -157,6 +157,9 @@ class RunEndingStack(Stack):
             f"SELECT (SELECT count(*) FROM agent_events WHERE run_id = '{rid}' "
             "          AND kind = 'terminal') AS terminals, "
             f"  (SELECT count(*) FROM agent_events WHERE run_id = '{rid}') AS events, "
+            # A run's opening event: more than one is a run that started twice.
+            f"  (SELECT count(*) FROM agent_events WHERE run_id = '{rid}' "
+            "          AND kind = 'run') AS opened, "
             f"  (SELECT payload FROM agent_events WHERE run_id = '{rid}' "
             "          AND kind = 'terminal' ORDER BY seq LIMIT 1) AS terminal, "
             f"  (SELECT row_to_json(w) FROM (SELECT * FROM workflow_runs "

@@ -117,6 +117,15 @@ class Stack:
             lambda: _status(self.intake_port, "GET", "/health") == 200,
         )
 
+    def restart_daemon(self) -> None:
+        """soc-daemon restarted in place, its webhook answering again on its new port."""
+        self.compose("restart", "soc-daemon")
+        self.intake_port = self.port("soc-daemon", 8081)
+        self.wait(
+            "the daemon back",
+            lambda: _status(self.intake_port, "GET", "/health") == 200, timeout=120,
+        )
+
     def stop(self, images: bool = False) -> None:
         self.compose("down", "-v", "--remove-orphans", check=False)
         if images:

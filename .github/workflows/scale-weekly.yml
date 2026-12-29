@@ -1,17 +1,21 @@
 name: Scale weekly
 
-# Four limits of one Vigil install, measured each week so there is a number for
+# The limits of one Vigil install, measured each week so there is a number for
 # where it stands today (tests/scale/run.py says how each is taken):
 #
 #   - open findings with the console still responsive
 #   - open cases at once
 #   - /api/v1 requests per second
 #   - alerts per minute at intake
+#   - 10, 30 and 100 agent runs at once: turn time, waits, errors, connections,
+#     queue depth, memory, the first limit that held, and a daemon restart at 100
 #
-# The real backend, soc-daemon, Postgres and Redis from the Compose file, on one
-# ubuntu-latest runner with the load beside them. Nothing that calls a model runs,
-# so the run costs nothing but the runner. The result is the job summary and the
-# scale-limits artifact (summary.md and results.json).
+# The real backend, soc-daemon, Postgres, Redis, Bifrost and agent workers from the
+# Compose file, on one ubuntu-latest runner with the load beside them. Agent runs
+# call a model stand-in (tests/scale/standin.py) through the real Bifrost: no model
+# is billed and nothing leaves the runner, so the run costs nothing but the runner.
+# The result is the job summary and the scale-limits artifact (summary.md and
+# results.json); docs/capacity.md is updated from it by a pull request, not here.
 #
 # Red only when the stack does not come up or a step cannot be measured. No number
 # turns it red: there are no targets yet, and a shared runner's numbers move from
@@ -40,7 +44,7 @@ jobs:
         with:
           version: "0.11.7"
 
-      # Standard library only. Builds the two images, so most of the first
+      # Standard library only. Builds the three images, so most of the first
       # minutes are the build.
       - name: Measure
         run: |

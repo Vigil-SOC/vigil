@@ -224,7 +224,8 @@ agentWorker:
       databaseIndex: ""
   # Limits per replica, not per install: each pod holds its own, so the install's
   # total is each value times replicaCount (times autoscaling.maxReplicas, or
-  # keda.maxReplicas, at full scale). Size llm.* to what the model server takes.
+  # keda.maxReplicas, at full scale). Size llm.* to what the model server takes;
+  # docs/capacity.md has measured figures and the sizing against a local server.
   # runConcurrency: runs one worker drives at once (VIGIL_RUN_CONCURRENCY).
   runConcurrency: 4
   llm:

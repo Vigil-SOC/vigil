@@ -1,8 +1,9 @@
-"""The weekly scale run: four limits of one Vigil install, measured, not targeted.
+"""The weekly scale run: the limits of one Vigil install, measured, not targeted.
 
     python -m tests.scale.run --out scale-out
+    python -m tests.scale.run --out scale-out --agents-only   # step 5 alone
 
-Brings up the stack (stack.py), then measures:
+Brings up the stack (stack.py, with agents.py's agent services), then measures:
 
 1. Open findings with the console still responsive. Findings are imported up to
    each count in FINDING_STEPS, and at each the two reads the Findings page makes on
@@ -18,6 +19,11 @@ Brings up the stack (stack.py), then measures:
    fills and it holds the senders. The limit is the rate rows are stored at while
    that lasts, after INTAKE_LEAD_S. Each stored alert is looked up against the open
    cases and offered for investigation, as on an install; nothing takes the offer up.
+
+5. Agent runs at once: 10, 30 and 100 runs against a model stand-in behind the real
+   Bifrost, hunts through POST /api/v1/agent-runs and alert investigations through
+   intake, with the daemon restarted once at 100 (agents.py says how each figure is
+   taken). It runs last, on everything stored by then.
 
 3 and 4 depend on how much is stored, so they are always taken at the same point:
 REFERENCE_FINDINGS findings and REFERENCE_CASES cases, which every run reaches. The
@@ -47,6 +53,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from tests.scale.agents import AgentStack, measure_agents
 from tests.scale.stack import REPO, Stack, StackFailed
 
 FINDING_STEPS = (10_000, 50_000, 100_000, 250_000, 1_000_000)
@@ -494,12 +501,14 @@ def summary(results: dict) -> str:
         "",
         f"Vigil {m['version']} at `{m['commit']}`, {m['date']}, on {m['cpus']} CPUs and "
         f"{m['memory_gib']} GiB with every service and the load on that one host. "
-        f"Responsive means p95 within {RESPONSIVE_S:g} s. Requests per second and intake "
-        f"are with {REFERENCE_FINDINGS:,} findings and {REFERENCE_CASES:,} cases stored.",
-        "",
-        "| Limit | Measured | Unit |",
-        "|---|---|---|",
+        f"Model: {m.get('model', 'none called')}."
+        + ("" if "limits" not in results else
+           f" Responsive means p95 within {RESPONSIVE_S:g} s. Requests per second and intake "
+           f"are with {REFERENCE_FINDINGS:,} findings and {REFERENCE_CASES:,} cases stored."),
     ]
+    if "limits" not in results:  # --agents-only
+        return "\n".join(out) + "\n" + agents_summary(results)
+    out += ["", "| Limit | Measured | Unit |", "|---|---|---|"]
     for row in results["limits"]:
         if row["measured"] is None and row["unit"] == "req/s":
             shown = "no number of callers held it"
@@ -547,6 +556,71 @@ def summary(results: dict) -> str:
             f"{i['stored']:,} alerts stored in {i['seconds']:g} s with the daemon's queue held "
             f"full. It accepted {i['accepted']:,} over the whole push and refused "
             f"{i['refused_pushes']:,} pushes."]
+    return "\n".join(out) + "\n" + agents_summary(results)
+
+
+def agents_summary(results: dict) -> str:
+    if "agents" not in results:  # written before step 5, or it failed
+        return ""
+    a = results["agents"]
+    w = a["workers"]
+    per = ", ".join(f"{k}={v:,}" for k, v in w["per_worker"].items())
+    out = ["", f"## Agent runs at once, model: {a['model']}", "",
+           f"{w['replicas']} agent workers, each with {per}. The stand-in answers every "
+           f"call after {a['standin']['delay_ms']:,} ms and gives a run "
+           f"{a['standin']['tool_turns']} tool-call turns before its answer. One run in "
+           f"{a['investigate_every']} is an alert investigation through intake, the rest "
+           "hunts. Times are p50 / p95 in ms: a turn runs from a run's opening, or its last "
+           "model call, to the end of its next; the wait for a worker from the run's row to "
+           "its first event. Model calls at once is the most the stand-in answered together, "
+           "queue depth the most start jobs waiting in Redis and alerts queued at intake, and "
+           "the first limit that held the first `held_by` /api/orchestrator/status gave "
+           "while the level ran.", "",
+           "| Runs | Held at peak | Turn | Wait for a model call | Wait for a worker "
+           "| Ended with an error | Model calls at once | DB connections | Queue depth "
+           "| First limit that held | Took |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"]
+
+    def pair(f: dict) -> str:
+        return "–" if f["p50_ms"] is None else f"{f['p50_ms']:,} / {f['p95_ms']:,}"
+
+    for lv in a["levels"]:
+        errors = sum(lv["errors"].values())
+        q = lv["queue_depth_peak"]
+        first = lv["held_by_first"]
+        held_by = "none" if first is None else f"{first['value']} at {first['at_s']:g} s"
+        out.append(
+            f"| {lv['runs']} | {lv['runs_held_peak']} | {pair(lv['turn'])} | "
+            f"{pair(lv['model_call_wait'])} | {pair(lv['worker_wait'])} | {errors} | "
+            f"{lv['standin']['in_flight_max']} | {lv['db_connections_peak']} | {q['redis_agent_runs_wait']} start jobs, "
+            f"{q['intake_triggers_queued']} intake | "
+            f"{held_by} | {lv['seconds']} s |"
+        )
+    out += ["", "Errors by cause, and every ending:", ""]
+    for lv in a["levels"]:
+        errs = ", ".join(f"{k}: {n}" for k, n in lv["errors"].items()) or "none"
+        ends = ", ".join(f"{k}: {n}" for k, n in lv["endings"].items())
+        out.append(f"- {lv['runs']} runs: errors {errs}; endings {ends}")
+    names = sorted({s for lv in a["levels"] for s in lv["memory"]})
+    out += ["", "Peak memory of each service, in MiB (the largest replica where there are several):",
+            "", "| Service | " + " | ".join(f"{lv['runs']} runs" for lv in a["levels"]) + " |",
+            "|---|" + "---|" * len(a["levels"])]
+    for name in names:
+        cells = [lv["memory"].get(name) for lv in a["levels"]]
+        reps = max((c["replicas"] for c in cells if c), default=1)
+        label = name + (f" (×{reps})" if reps > 1 else "")
+        out.append(f"| {label} | " + " | ".join(
+            "–" if c is None else f"{c['peak_mib']:,.0f}" for c in cells) + " |")
+    r = a["levels"][-1].get("restart")
+    if r:
+        out += ["", f"## Daemon restart at {a['levels'][-1]['runs']} runs", "",
+                f"Restarted once with {r['runs_held_at_restart']} runs held and "
+                f"{r['ended_before']} ended; it was back in {r['restart_s']} s. " + (
+                    f"All {r['runs']} runs ended once and opened once, and the daemon "
+                    "ended none of them: **held**." if r["held"] else
+                    f"**Did not hold**: {r['opened_not_once']} runs opened other than once, "
+                    f"{r['terminals_not_one']} ended other than once, and the daemon ended "
+                    f"{r['ended_by_daemon']}.")]
     return "\n".join(out) + "\n"
 
 
@@ -555,40 +629,30 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=Path("scale-out"))
     parser.add_argument("--keep", action="store_true", help="leave the stack up afterwards")
     parser.add_argument(
-        "--budget-minutes", type=float, default=40.0,
+        "--budget-minutes", type=float, default=30.0,
         help="for the counts above the reference point; one that would not fit is skipped",
+    )
+    parser.add_argument(
+        "--agents-only", action="store_true",
+        help="skip the four limits and run the agents step alone, on an empty install",
     )
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    stack = Stack()
+    stack = AgentStack()
     try:
         stack.start()
         stack.sign_in()
-        caller = Caller(stack.api_port, stack.headers())
         results = {"machine": machine(), "findings": [], "cases": []}
-        findings, cases = results["findings"], results["cases"]
-        measure_findings(
-            stack, caller, findings, [c for c in FINDING_STEPS if c <= REFERENCE_FINDINGS]
-        )
-        measure_cases(stack, caller, cases, [c for c in CASE_STEPS if c <= REFERENCE_CASES])
-        results["api"] = measure_api(stack)
-        results["intake"] = measure_intake(stack)
-        # Cases first: they are the shorter import, and findings take what is left.
-        deadline = time.monotonic() + args.budget_minutes * 60
-        measure_cases(
-            stack, caller, cases, [c for c in CASE_STEPS if c > REFERENCE_CASES], deadline
-        )
-        measure_findings(
-            stack, caller, findings, [c for c in FINDING_STEPS if c > REFERENCE_FINDINGS],
-            deadline,
-        )
-        results["limits"] = limits(results)
-        (args.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-        (args.out / "summary.md").write_text(summary(results))
+        if not args.agents_only:
+            measure_limits(stack, results, args.budget_minutes)
+            write(args.out, results)  # kept should step 5 fail
+        results["agents"] = measure_agents(stack)
+        results["machine"]["model"] = results["agents"]["model"]
+        write(args.out, results)
         print(summary(results))
         return 0
     except Exception as exc:
-        for service in ("backend", "soc-daemon"):
+        for service in ("backend", "soc-daemon", "agent-worker", "agent-serve", "bifrost", "standin"):
             (args.out / f"{service}.log").write_text(stack.logs(service, tail="2000"))
         if not isinstance(exc, StackFailed):
             raise
@@ -597,6 +661,33 @@ def main() -> int:
     finally:
         if not args.keep:
             stack.stop(images=True)
+
+
+def write(out: Path, results: dict) -> None:
+    (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    (out / "summary.md").write_text(summary(results))
+
+
+def measure_limits(stack: Stack, results: dict, budget_minutes: float) -> None:
+    """Steps 1 to 4, into ``results``."""
+    caller = Caller(stack.api_port, stack.headers())
+    findings, cases = results["findings"], results["cases"]
+    measure_findings(
+        stack, caller, findings, [c for c in FINDING_STEPS if c <= REFERENCE_FINDINGS]
+    )
+    measure_cases(stack, caller, cases, [c for c in CASE_STEPS if c <= REFERENCE_CASES])
+    results["api"] = measure_api(stack)
+    results["intake"] = measure_intake(stack)
+    # Cases first: they are the shorter import, and findings take what is left.
+    deadline = time.monotonic() + budget_minutes * 60
+    measure_cases(
+        stack, caller, cases, [c for c in CASE_STEPS if c > REFERENCE_CASES], deadline
+    )
+    measure_findings(
+        stack, caller, findings, [c for c in FINDING_STEPS if c > REFERENCE_FINDINGS],
+        deadline,
+    )
+    results["limits"] = limits(results)
 
 
 if __name__ == "__main__":
