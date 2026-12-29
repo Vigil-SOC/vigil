@@ -6,6 +6,15 @@ Postgres/Redis.
 Full install, values, and troubleshooting:
 <https://vigilsoc.org/docs/helm-chart/>
 
+## Agent token
+
+`secrets.agentInternalToken` is the secret the backend, the agent pods and the
+daemon present to each other. Chat and every workflow need it. Unset, the chart
+generates one and keeps it across upgrades with `lookup`; set it under
+`helm template` or a GitOps controller, where `lookup` sees nothing. With
+`secrets.existingSecret` or `secrets.externalSecret`, that Secret must contain
+`AGENT_INTERNAL_TOKEN`.
+
 ## Postgres passwords
 
 Two passwords, and they must differ.

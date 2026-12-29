@@ -950,9 +950,12 @@ secrets:
   #   python -c "import secrets; print(secrets.token_urlsafe(64))"
   jwtSecretKey: ""
 
-  # Shared secret the agent worker presents on the /internal endpoints. Required
-  # to run a workflow: without it every /internal call answers 503. The worker
-  # must be given the same value. Generate with:
+  # Shared secret the backend, the agent pods and the daemon present to each
+  # other on the /internal endpoints. Chat and every workflow need it: without it
+  # they answer 503. Empty generates one, kept across upgrades with lookup; set
+  # it under helm template or a GitOps controller, where lookup sees nothing.
+  # With existingSecret or externalSecret, that Secret must contain the key
+  # AGENT_INTERNAL_TOKEN. Generate with:
   #   python -c "import secrets; print(secrets.token_urlsafe(48))"
   agentInternalToken: ""
 

@@ -83,7 +83,7 @@ The examples above are for a release named `vigil`. A release name that does not
 
 ## Helm, when the chart renders the Secret
 
-The chart's Secret carries `secrets.agentInternalToken` as `AGENT_INTERNAL_TOKEN` and has no previous key. One `helm upgrade` changes it. There is no overlap.
+The chart's Secret carries `secrets.agentInternalToken` as `AGENT_INTERNAL_TOKEN` and has no previous key. Unset, the chart generates a value once and keeps it across upgrades; set the value to change it. One `helm upgrade` changes it. There is no overlap.
 
 With `upgrade.enabled` left on, that upgrade is a maintenance window: the weight-0 hook scales the release to 0, then every pod starts on the new value. Set the acknowledgement values [an upgrade requires](upgrading.md#helm). With the hook off (`upgrade.enabled` false), pods roll while old and new are both up, and calls are refused until every holder has restarted because there is no previous value.
 
