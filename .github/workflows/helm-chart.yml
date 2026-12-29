@@ -71,6 +71,8 @@ jobs:
             --set secrets.postgresPassword=test-password,secrets.vigilAppPassword=test-app-password \
             > /tmp/manifest-default.yaml
           echo "Rendered $(grep -c '^kind:' /tmp/manifest-default.yaml) resources."
+          # Unset, it is generated: without it chat and workflows answer 503 (#6433).
+          grep -Eq '^  AGENT_INTERNAL_TOKEN: "[A-Za-z0-9]{48}"$' /tmp/manifest-default.yaml
 
       - name: helm template (dev values)
         run: |

@@ -457,7 +457,7 @@ source: $dir
 images: $dir/images.env
 Next, in $dir (an upgrade: copy .env from the release before first; docs/air-gapped.md):
   ./start.sh secrets               # then the export lines it prints
-  scripts/medic/enable-compose.sh --secrets-only
+  (set -a; . ./images.env; scripts/medic/enable-compose.sh)
   docker compose --env-file .env --env-file images.env --env-file ~/.vigil-medic/secrets/compose.env \\
     -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \\
     --profile daemon --profile medic up -d --no-build

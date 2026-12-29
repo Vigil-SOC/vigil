@@ -84,6 +84,38 @@ translated to its endpoint, hence the endpoint addresses.
 {{- toJson $cidrs -}}
 {{- end -}}
 
+{{/*
+The Kubernetes API server's TCP ports for the same egress rules, as a JSON list:
+medic.kubeApi.ports plus each port the `kubernetes` EndpointSlice (then
+Endpoints) reports, since distributions differ (minikube 8443, MicroK8s 16443).
+Added, not swapped in: `helm upgrade --reuse-values` carries an older chart's
+default list. Where lookup can't run, the list alone applies.
+*/}}
+{{- define "vigil.medic.kubeApiPorts" -}}
+{{- $ports := list -}}
+{{- range .Values.medic.kubeApi.ports -}}
+{{- if . -}}{{- $ports = append $ports (int .) -}}{{- end -}}
+{{- end -}}
+{{- $found := list -}}
+{{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" -}}
+{{- range ($slice.ports | default list) -}}
+  {{- $found = append $found (int .port) -}}
+{{- end -}}
+{{- if not $found -}}
+  {{- $ep := lookup "v1" "Endpoints" "default" "kubernetes" -}}
+  {{- range ($ep.subsets | default list) -}}
+    {{- range (.ports | default list) -}}
+      {{- $found = append $found (int .port) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $ports = concat $ports $found | uniq -}}
+{{- if not $ports -}}
+  {{- fail "medic.kubeApi.ports is empty and the API server's port couldn't be looked up: an empty rule would allow every port. Set it from `kubectl get endpointslice kubernetes -n default`" -}}
+{{- end -}}
+{{- toJson $ports -}}
+{{- end -}}
+
 {{/* The DNS egress rule both Medic pods share. */}}
 {{- define "vigil.medic.dnsEgress" -}}
 - to:

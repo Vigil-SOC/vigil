@@ -6,6 +6,15 @@ Postgres/Redis.
 Full install, values, and troubleshooting:
 <https://vigilsoc.org/docs/helm-chart/>
 
+## Agent token
+
+`secrets.agentInternalToken` is the secret the backend, the agent pods and the
+daemon present to each other. Chat and every workflow need it. Unset, the chart
+generates one and keeps it across upgrades with `lookup`; set it under
+`helm template` or a GitOps controller, where `lookup` sees nothing. With
+`secrets.existingSecret` or `secrets.externalSecret`, that Secret must contain
+`AGENT_INTERNAL_TOKEN`.
+
 ## Postgres passwords
 
 Two passwords, and they must differ.
@@ -80,8 +89,8 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
   they finish. Deleting the PVC deletes `history.jsonl`, the upgrade record.
 - **Network policies.** With `networkPolicies.enabled`, the upgrade Jobs reach
   the Kubernetes API through `medic.kubeApi.cidrs` and `medic.kubeApi.ports`,
-  as Medic does. Set the CIDRs where `lookup` can't run (`helm template`, Argo
-  CD, Flux). With a network `backups.destination.repo` they also reach it
+  as Medic does. The API server's address and port are looked up at install; set
+  both where `lookup` can't run (`helm template`, Argo CD, Flux). With a network `backups.destination.repo` they also reach it
   through `backups.egress`. With backups on they also reach Redis, and a hook
   policy admits them to the in-chart Redis, for the restore below.
 - **Restore.** A failed upgrade that ran a revision leaves the workloads at 0 and

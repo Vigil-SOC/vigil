@@ -225,7 +225,10 @@ api_cidrs=$($K -n "$NS" get networkpolicy "$FN-medic" -o jsonpath='{.spec.egress
 api_ep=$($K get endpointslice kubernetes -n default -o jsonpath='{.endpoints[0].addresses[0]}')
 api_port=$($K get endpointslice kubernetes -n default -o jsonpath='{.ports[0].port}')
 [[ $api_cidrs == "$api_ep/32" ]] || fail "check 15: lookup filled kubeApi.cidrs=$api_cidrs, expected $api_ep/32"
-ok "check 15: lookup filled medic.kubeApi.cidrs = $api_cidrs"
+api_ports=$($K -n "$NS" get networkpolicy "$FN-medic" \
+  -o jsonpath='{range .spec.egress[?(@.to[*].ipBlock)]}{.ports[*].port}{end}')
+[[ " $api_ports " == *" $api_port "* ]] || fail "check 15: the policy allows ports '$api_ports', not the API server's $api_port"
+ok "check 15: lookup filled medic.kubeApi.cidrs = $api_cidrs, ports $api_ports"
 
 pod_exit() { $K -n "$NS" get pods -l app.kubernetes.io/component=medic \
   -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.exitCode}'; }

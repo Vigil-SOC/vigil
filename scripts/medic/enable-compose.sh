@@ -408,9 +408,10 @@ fi
 if [ "$secrets_only" = 1 ]; then
     cat <<EOF
 
---secrets-only: nothing started and no token minted. Run without it to build
-the images, mint the gateway's token (creating the Viewer service account) and
-start Medic.
+--secrets-only: nothing started, no token minted, and on Linux the containers
+can't read api_key yet. Started now, Medic reads Down. Run without it to build
+the images (unless VIGIL_MEDIC_*_IMAGE names them), mint the gateway's token
+(creating the Viewer service account) and start Medic.
 EOF
     if [ "$rotate" = 1 ]; then
         cat <<EOF2

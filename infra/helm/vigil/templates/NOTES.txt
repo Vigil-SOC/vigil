@@ -116,6 +116,9 @@ gateway, so config.BIFROST_URL must point at one that is reachable from the pods
 {{- end }}
 {{- if or .Values.secrets.existingSecret .Values.secrets.externalSecret.enabled }}
 
+⚠️  NOTE: your own Secret must contain AGENT_INTERNAL_TOKEN. Without it chat and
+   every workflow answer 503.
+
 ⚠️  NOTE: this chart now renders these Secret keys under the names Vigil reads.
    If your own Secret still uses the old name, rename the key:
 {{- range $old, $new := $retiredSecret }}
