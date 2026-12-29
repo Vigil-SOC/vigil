@@ -92,6 +92,14 @@ class StartRunRequest(BaseModel):
             "starts again when a run resumes."
         ),
     )
+    model: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "A model for this run only, {provider, model, effort?}: an active"
+            " provider's id and a model it lists. Hunt kinds only. The site's"
+            " investigation assignment is unchanged; a refused one answers 422 with why."
+        ),
+    )
     tenant_id: Optional[str] = Field(
         default=None,
         deprecated=True,
@@ -216,8 +224,22 @@ async def start_run(
         raise HTTPException(status_code=409, detail=disabled_message(named))
     # The playbook fetch would refuse it later; refuse before a run row exists.
     from core.llm import target
+    from core.workflows.workflows_service import (
+        WorkflowsService,
+        _model_of,
+        check_run_model,
+    )
 
-    if target.resolve_component("investigation") is None:
+    try:
+        # The definition's kind, not the caller's run_kind: the playbook fetch judges
+        # by the definition, and a refusal there would come after the run row.
+        definition = WorkflowsService().get_workflow(named) if request.model else None
+        chosen = check_run_model(
+            request.model, definition.run_kind if definition else request.run_kind
+        )
+    except target.ModelChoiceRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if chosen is None and target.resolve_component("investigation") is None:
         raise HTTPException(status_code=503, detail=target.NO_PROVIDER_DETAIL)
 
     try:
@@ -234,6 +256,8 @@ async def start_run(
     }
     if request.overrides is not None:
         payload["overrides"] = request.overrides
+    if chosen is not None:
+        payload["model"] = chosen
 
     raw_person = getattr(user, "principal_id", None) or getattr(user, "user_id", None)
     person_id = raw_person if isinstance(raw_person, str) and raw_person else None
@@ -251,6 +275,7 @@ async def start_run(
             origin_kind="person",
             origin=person_id or "",
             spec=payload,
+            model=_model_of(payload),
         )
     except TrailWriteError as exc:
         logger.error("run %s was not recorded on the trail: %s", run_id, exc)

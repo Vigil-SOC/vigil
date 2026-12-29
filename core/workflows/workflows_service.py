@@ -61,9 +61,32 @@ def is_hunt_like(run_kind: Optional[str]) -> bool:
     return run_kind in HUNT_LIKE_RUN_KINDS
 
 
-def _model_of(parameters: Optional[Dict[str, Any]]) -> Optional[str]:
-    model = (parameters or {}).get("model")
-    return model if isinstance(model, str) and model else None
+def _model_of(spec: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The model a run was started on by name (``<provider_type>/<model>``), from
+    the start job's one ``model`` field. None when it runs on the assignment."""
+    from core.llm.target import choice_route
+
+    return choice_route((spec or {}).get("model"))
+
+
+def check_run_model(
+    choice: Optional[Dict[str, Any]], run_kind: Optional[str]
+) -> Optional[Dict[str, str]]:
+    """A caller's named model for one run, checked; None when none was named.
+
+    Hunts only: an investigation's model is judged against its Act ceiling, which
+    a per-run choice would step around. Raises ModelChoiceRefused with the reason.
+    Every start route calls this before it writes a run row or a trail entry."""
+    from core.llm.target import ModelChoiceRefused, check_model_choice
+
+    if not choice:
+        return None
+    if not is_hunt_like(run_kind):
+        raise ModelChoiceRefused(
+            "Only a hunt can name its model; this "
+            f"{run_kind or 'run'} run uses the site's assignment"
+        )
+    return check_model_choice(choice)
 
 
 def _origin_value(
@@ -722,6 +745,9 @@ class WorkflowsService:
         # A try of this unsaved manifest (#5674). workflow_id is then ignored: the
         # try is agent-try-<run_id>, bound to no case, its writes refused.
         trial_manifest: Optional[str] = None,
+        # A model named for this run only ({provider, model, effort?}); hunts only.
+        # The site's assignment is untouched.
+        model: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Start a workflow as a compose run on the agent layer.
 
@@ -761,7 +787,11 @@ class WorkflowsService:
         # run record is left behind, so the starter hears why.
         from core.llm import target
 
-        if target.resolve_component("investigation") is None:
+        try:
+            chosen = check_run_model(model, workflow.run_kind)
+        except target.ModelChoiceRefused as exc:
+            return {"success": False, "error": str(exc), "refused": True}
+        if chosen is None and target.resolve_component("investigation") is None:
             return {
                 "success": False,
                 "error": target.NO_PROVIDER_DETAIL["message"],
@@ -952,6 +982,9 @@ class WorkflowsService:
                 "approve_hypotheses": (parameters or {}).get("approve_hypotheses")
                 or None,
                 "zone": zoned,
+                # The worker resolves the playbook on this in place of the
+                # assignment; journaled with the run event, so a resume keeps it.
+                "model": chosen,
             }
         )
         try:
@@ -962,7 +995,7 @@ class WorkflowsService:
                 origin_kind=resolved_origin,
                 origin=origin_value,
                 spec=spec,
-                model=_model_of(parameters),
+                model=_model_of(spec),
             )
         except TrailWriteError as exc:
             run_service.finalize_run(

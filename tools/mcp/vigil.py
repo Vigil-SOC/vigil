@@ -3656,6 +3656,7 @@ async def start_run(
     restricted: bool = False,
     approve_hypotheses: bool = False,
     zone: Optional[str] = None,
+    model: Optional[dict[str, str]] = None,
 ) -> str:
     """Start a workflow or operator agent (``agent-run-<id>``) on a case. With
     ``restricted``, the case must be a restricted one, or omit ``case_id`` to open
@@ -3663,7 +3664,10 @@ async def start_run(
     line to the Entity Keys it is about; ``approve_hypotheses`` holds a hunt for
     a person to approve its board. ``zone`` starts a hunt on a zone the applied
     site declares (``get_site_context``), its selectors as the scope; an unknown
-    zone, or no site declared, is refused. A ``propose_lead_hunt`` proposal passes as-is.
+    zone, or no site declared, is refused. ``model`` (``{provider, model,
+    effort?}``) runs one hunt on a model other than the site's assignment: an
+    active provider's id and a model it lists, else refused with why; the
+    assignment is unchanged. A ``propose_lead_hunt`` proposal passes as-is.
     Returns ``run_id``, ``case_id`` and ``status``; re-read the run with
     ``get_run``.
 
@@ -3726,6 +3730,7 @@ async def start_run(
                     ttl=tool_principal.RUN_TTL,
                 ),
                 zone=zone,
+                model=model,
             )
 
         try:

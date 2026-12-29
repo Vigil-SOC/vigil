@@ -14126,7 +14126,8 @@ export interface paths {
          *
          *     ``{roles, model, skills, permissions, budgets, checkpoints}`` with a note
          *     beside any that is empty, plus ``{capabilities, pricing}`` for a hunt-kind
-         *     workflow; 404 for an unknown id.
+         *     workflow; 404 for an unknown id. ``provider`` and ``model`` name a model for
+         *     the run: pricing then prices it, and a refused one answers 422 with why.
          */
         get: operations["get_api_workflows_workflow_id_preflight"];
         put?: never;
@@ -25304,6 +25305,27 @@ export interface components {
             /** Runs */
             runs: components["schemas"]["RunListItem"][];
         };
+        /**
+         * RunModelChoice
+         * @description A model for this one run, in place of the site's investigation assignment.
+         */
+        RunModelChoice: {
+            /**
+             * Effort
+             * @description Reasoning effort; absent leaves the model's own.
+             */
+            effort?: string | null;
+            /**
+             * Model
+             * @description A model that provider lists.
+             */
+            model: string;
+            /**
+             * Provider
+             * @description An active provider's id.
+             */
+            provider: string;
+        };
         /** RunStatusResponse */
         RunStatusResponse: {
             /**
@@ -27514,6 +27536,13 @@ export interface components {
              */
             config: string;
             /**
+             * Model
+             * @description A model for this run only, {provider, model, effort?}: an active provider's id and a model it lists. Hunt kinds only. The site's investigation assignment is unchanged; a refused one answers 422 with why.
+             */
+            model?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Overrides
              * @description Per-run budgets and runtime limits. The dollar ceiling (budgets.max_cost_usd) is checked before each model call, so a run can end above it by the cost of the call it was making (which can include retries). Calls that couldn't be priced (up to 3), calls whose usage had to be estimated, and requests a provider billed but Vigil recorded as nothing aren't fully counted. The allowance starts again when a run resumes.
              */
@@ -28904,6 +28933,7 @@ export interface components {
             max_cost_usd?: number | null;
             /** Max Wall Minutes */
             max_wall_minutes?: number | null;
+            model?: components["schemas"]["RunModelChoice"] | null;
             /** Restricted */
             restricted?: boolean | null;
             /** Zone */
@@ -54157,7 +54187,10 @@ export interface operations {
     };
     get_api_workflows_workflow_id_preflight: {
         parameters: {
-            query?: never;
+            query?: {
+                provider?: string | null;
+                model?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -54227,7 +54260,11 @@ export interface operations {
     };
     get_internal_playbooks_workflow_id: {
         parameters: {
-            query?: never;
+            query?: {
+                provider?: string | null;
+                model?: string | null;
+                effort?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };

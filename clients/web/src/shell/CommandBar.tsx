@@ -40,6 +40,7 @@ import {
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
+import { byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../shared/runModels'
 
 interface SearchRound {
   query: string
@@ -114,6 +115,9 @@ export default function CommandBar({
   useAgentCommands(open)
   const [running, setRunning] = useState(false)
   const [attachment, setAttachment] = useState<HuntAttachment | null>(null)
+  // /hunt's optional model (#7610): null runs on the site's assignment. A refusal shows beside it.
+  const [huntModel, setHuntModel] = useState<RunModel | null>(null)
+  const [huntRefused, setHuntRefused] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const attachSeq = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -291,7 +295,9 @@ export default function CommandBar({
   // Rows from another kind are never offered: a case id must not land after /investigate.
   const shownAnswer = answer?.kind === wantKind ? answer : null
   const lookup = shownAnswer?.word === wantWord ? shownAnswer : null
-  const env = { openCaseId, jira, attachment, can }
+  const huntLine = commandLine?.command.id === 'hunt'
+  const huntModels = useRunModels(open && huntLine)
+  const env = { openCaseId, jira, attachment, can, huntModel: huntLine ? huntModel : null }
   const binding = commandLine ? bindLine(commandLine, lookup, env) : null
   const argRows = commandLine && binding ? argumentRows(commandLine, binding, shownAnswer) : []
   const rows = [...buildRows(query, shownHits, recents, boards, can), ...argRows]
@@ -492,8 +498,14 @@ export default function CommandBar({
       })
       setQuery('')
       setOpen(false)
+      setHuntRefused(null)
     } catch (error) {
-      notify('err', errorText(error, 'Command failed'))
+      const text = errorText(error, 'Command failed')
+      // A refused start (422) of a hunt that named a model keeps the bar open with the
+      // reason beside the picker; anything else is told as before.
+      const refused = (error as { response?: { status?: number } })?.response?.status === 422
+      if (commandLine.command.id === 'hunt' && huntModel && refused) setHuntRefused(text)
+      else notify('err', text)
     } finally {
       setRunning(false)
     }
@@ -747,6 +759,28 @@ export default function CommandBar({
               >
                 Run
               </button>
+              {huntLine && huntModels.length > 0 && (
+                <div className="vg-command-attach vg-command-model">
+                  <label>
+                    <span>Model</span>
+                    <select
+                      className="vg-side-input"
+                      value={runModelKey(huntModel)}
+                      title={huntModel ? runModelWords(huntModel) : undefined}
+                      onChange={(event) => { setHuntModel(runModelOf(event.target.value)); setHuntRefused(null) }}
+                    >
+                      <option value="">Site assignment</option>
+                      {byProvider(huntModels).map(([provider, list]) => (
+                        <optgroup key={provider} label={provider}>
+                          {list.map((m) => <option key={m.model_id} value={runModelKey({ provider, model: m.model_id })}>{m.display_name || m.model_id}</option>)}
+                        </optgroup>
+                      ))}
+                    </select>
+                    {huntModel && <span className="vg-command-model-on">on {huntModel.provider}</span>}
+                  </label>
+                  {huntRefused && <span className="vg-command-note is-refused" role="alert">{huntRefused}</span>}
+                </div>
+              )}
               {((binding.state === 'bound' && binding.note) || alreadyRunning) && (
                 <div className="vg-command-attach">
                   {binding.state === 'bound' && binding.note && <span className="vg-command-note">{binding.note}</span>}
