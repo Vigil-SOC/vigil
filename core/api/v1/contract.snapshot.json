@@ -7308,6 +7308,32 @@
         "title": "FindingUpdateResponse",
         "type": "object"
       },
+      "FindingsAfter": {
+        "properties": {
+          "count": {
+            "description": "Findings naming the address since it was carried out.",
+            "title": "Count",
+            "type": "integer"
+          },
+          "last_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest one's time (UTC). Null when none.",
+            "title": "Last At"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "FindingsAfter",
+        "type": "object"
+      },
       "FindingsExportResponse": {
         "properties": {
           "cap": {
@@ -9611,6 +9637,17 @@
             ],
             "title": "Action Type"
           },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FindingsAfter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a case's read (`case_id`), for a carried-out block_ip or mark_ip: the findings, from anywhere, naming its address with a time after it was carried out. States no cause. Null on other rows and other reads."
+          },
           "approved_at": {
             "anyOf": [
               {
@@ -11217,6 +11254,19 @@
             "description": "Must be empty: the workflow reference carries its config.",
             "title": "Config",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A model for this run only, {provider, model, effort?}: an active provider's id and a model it lists. Hunt kinds only. The site's investigation assignment is unchanged; a refused one answers 422 with why.",
+            "title": "Model"
           },
           "overrides": {
             "anyOf": [

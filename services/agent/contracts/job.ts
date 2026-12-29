@@ -66,6 +66,18 @@ export interface StartRequest {
   // The declared zone a hunt starts on (#5212), resolved Python-side by core/site.py:
   // its selectors are the hunt's scope, and its overlapping blind spots open as gaps.
   zone?: ZoneScope;
+  // A model named for this one hunt, checked Python-side (core/llm/target.py): the
+  // playbook resolves on it in place of the investigation assignment. The resolved
+  // config is journaled with the run event, so a resume keeps it.
+  model?: RunModel;
+}
+
+export interface RunModel {
+  // The provider row's id, which the API resolves to the gateway's name.
+  provider: string;
+  provider_type?: string;
+  model: string;
+  effort?: string;
 }
 
 // A blind spot of the applied site revision, as the zone's resolution carries it.

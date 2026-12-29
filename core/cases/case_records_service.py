@@ -23,10 +23,10 @@ from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
 from core.agents.projections import run_id_for
-from core.auth.permissions import case_read_clause, may_read_case
+from core.auth.permissions import acting_person, case_read_clause, may_read_case
 from core.cases import case_trail
 from core.cases.case_state import case_run_refs, run_ids, withheld_ref
-from core.exceptions import NotFoundError, RelationshipReserved
+from core.exceptions import LinkRefused, NotFoundError, RelationshipReserved
 from core.storage import case_merges as merges
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
@@ -813,7 +813,8 @@ def add_relationship(
     link that nothing would retry. A link made by hand is sealed on a closed
     case; Vigil's link to a new case passes ``write=OPEN`` (#6967).
     ``merged_into`` is refused: only ``merge_cases`` writes it, and the merge rule
-    follows it (#7076).
+    follows it (#7076). A pair a person removed is linked again only by a person,
+    on the removed row (#7594).
     """
     if relationship_type == merges.MERGED_INTO:
         raise RelationshipReserved(relationship_type)
@@ -826,14 +827,21 @@ def add_relationship(
             wait=wait,
             write=write,
         )
-    rel = CaseRelationship(
-        case_id=case_id,
-        related_case_id=related_case_id,
-        relationship_type=relationship_type,
-        created_by=created_by,
-        notes=notes,
-    )
-    session.add(rel)
+    rel = _removed_link(session, case_id, related_case_id, relationship_type)
+    if rel is not None:
+        if acting_person() is None:
+            raise LinkRefused(RELINK_REFUSED)
+        rel.removed_at = rel.removed_by = rel.removed_reason = None
+        rel.notes = notes or rel.notes
+    else:
+        rel = CaseRelationship(
+            case_id=case_id,
+            related_case_id=related_case_id,
+            relationship_type=relationship_type,
+            created_by=created_by,
+            notes=notes,
+        )
+        session.add(rel)
     session.flush()
     case_trail.append_or_legacy(
         session,
@@ -860,23 +868,28 @@ def link_cases(
     notes: Optional[str] = None,
     wait: bool = False,
     write: Optional[str] = None,
+    keep_removed: bool = False,
 ) -> None:
     """Link two cases both ways, skipping a direction that already has the link.
 
     A case's relationships are read by its own case_id only, so one row would
-    show the link on one side. Each row added is an entry on its own case.
+    show the link on one side. Each row added is an entry on its own case. A
+    direction a person removed goes through ``add_relationship``'s rule, or with
+    ``keep_removed`` (intake's own links) is left removed.
     """
     for case_id, related in ((case_a, case_b), (case_b, case_a)):
-        exists = (
+        active = (
             session.query(CaseRelationship.relationship_id)
             .filter_by(
                 case_id=case_id,
                 related_case_id=related,
                 relationship_type=relationship_type,
+                removed_at=None,
             )
             .first()
         )
-        if exists is None:
+        removed = _removed_link(session, case_id, related, relationship_type)
+        if active is None and not (keep_removed and removed is not None):
             add_relationship(
                 session,
                 case_id,
@@ -887,6 +900,141 @@ def link_cases(
                 wait=wait,
                 write=write,
             )
+
+
+# Link types that show on both Cases (#7594); parent, child and blocks stay one-way.
+TWO_WAY = ("related", "duplicate")
+
+
+def link_both_ways(
+    session: Session, case_id: str, related_case_id: str, **kwargs: Any
+) -> Optional[CaseRelationship]:
+    """``link_cases``, then this side's active row."""
+    link_cases(session, case_id, related_case_id, **kwargs)
+    return (
+        session.query(CaseRelationship)
+        .filter_by(
+            case_id=case_id,
+            related_case_id=related_case_id,
+            relationship_type=kwargs["relationship_type"],
+            removed_at=None,
+        )
+        .first()
+    )
+
+
+RELINK_REFUSED = "A person removed this link: only a person can link these cases again"
+REMOVE_BY_PERSON = (
+    "A person must remove a link: a run's token, a service account or nobody may not"
+)
+
+
+def _removed_link(
+    session: Session, case_id: str, related_case_id: str, relationship_type: str
+) -> Optional[CaseRelationship]:
+    """The removed row for this direction and type, when there is no active one."""
+    rows = (
+        session.query(CaseRelationship)
+        .filter_by(
+            case_id=case_id,
+            related_case_id=related_case_id,
+            relationship_type=relationship_type,
+        )
+        .order_by(CaseRelationship.relationship_id)
+        .all()
+    )
+    if any(r.removed_at is None for r in rows):
+        return None
+    return rows[-1] if rows else None
+
+
+def remove_relationship(
+    session: Session,
+    case_id: str,
+    relationship_id: int,
+    *,
+    removed_by: str,
+    reason: str,
+) -> List[CaseRelationship]:
+    """A person removes a link, both directions of a two-way one, with a reason
+    that stays on each row and each Case's trail (#7594). Returns the rows marked."""
+    from core.cases.agent_closure import activity_actor
+    from core.storage.database_data_service import DatabaseDataService
+    from core.time import utcnow
+
+    if acting_person() is None:
+        raise LinkRefused(REMOVE_BY_PERSON)
+    reason = (reason or "").strip()
+    if not reason:
+        raise LinkRefused("Say why the link is removed: a reason is required", 422)
+    rel = session.get(CaseRelationship, relationship_id)
+    if rel is None or rel.case_id != case_id:
+        case_to_read(session, case_id)
+        raise NotFoundError("Link not found")
+    if rel.relationship_type == merges.MERGED_INTO:
+        raise RelationshipReserved(rel.relationship_type)
+    if rel.removed_at is not None:
+        raise LinkRefused("This link is already removed", 409)
+    pair = (rel.case_id, rel.related_case_id)
+    for one in sorted(set(pair)):
+        case_to_write(session, one, "Case" if one == case_id else "Related case")
+    rows = (
+        session.query(CaseRelationship)
+        .filter(
+            CaseRelationship.relationship_type == rel.relationship_type,
+            CaseRelationship.removed_at.is_(None),
+            (
+                (CaseRelationship.case_id == pair[0])
+                & (CaseRelationship.related_case_id == pair[1])
+            )
+            | (
+                (CaseRelationship.case_id == pair[1])
+                & (CaseRelationship.related_case_id == pair[0])
+            ),
+        )
+        .all()
+    )
+    if not rows:  # removed by another person while this waited on the lock
+        raise LinkRefused("This link is already removed", 409)
+    now = utcnow()
+    for row in rows:
+        row.removed_at, row.removed_by, row.removed_reason = now, removed_by, reason
+    session.flush()
+    for row in rows:
+        case_trail.append_or_legacy(
+            session,
+            action=case_trail.LINK_REMOVE,
+            signed_in=removed_by,
+            case_id=row.case_id,
+            operator_text=reason,
+            # Called within this append, so ``row`` is still this iteration's.
+            ids=lambda: {
+                "relationship_id": row.relationship_id,
+                "related_case_id": row.related_case_id,
+                "relationship_type": row.relationship_type,
+            },
+        )
+        # On the Case's activities too, where the next hunt reads it (get_case).
+        DatabaseDataService().append_to_case(
+            row.case_id,
+            {
+                "activities": {
+                    "timestamp": now.isoformat() + "Z",
+                    "activity_type": "case_link_removed",
+                    "description": f"Removed the link to {row.related_case_id} "
+                    f"({row.relationship_type}): {reason}",
+                    "details": {
+                        "related_case_id": row.related_case_id,
+                        "relationship_type": row.relationship_type,
+                        "reason": reason,
+                        "removed_by": removed_by,
+                    },
+                    **activity_actor(),
+                }
+            },
+            session=session,
+        )
+    return rows
 
 
 def list_relationships(

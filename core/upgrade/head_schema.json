@@ -1619,6 +1619,21 @@
   "nullable": false,
   "type": "character varying(50)"
  },
+ "column case_relationships.removed_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column case_relationships.removed_by": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(100)"
+ },
+ "column case_relationships.removed_reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column case_slas.breach_reason": {
   "default": null,
   "nullable": true,

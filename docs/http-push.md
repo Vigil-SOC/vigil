@@ -347,6 +347,11 @@ lead list.
 **Leads.** List `http-push-canary` as a decoy source: each read hunts the agent
 named in the token's memo.
 
+A token planted as bait, with its use hunting the address that used it, needs
+another map: the memo goes to `hostnames`, where the key decoy's
+`identified_by` matches it. See
+[Planted bait in fake environment files](decoys.md#planted-bait-in-fake-environment-files).
+
 ## HoneyMCP
 
 [HoneyMCP](https://github.com/barvhaim/HoneyMCP) adds ghost tools to a FastMCP

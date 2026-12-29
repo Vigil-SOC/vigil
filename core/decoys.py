@@ -446,27 +446,6 @@ def _with_tests(change: Any = None, user_id: str = "system") -> Dict[str, List]:
     return tests
 
 
-def _person_scheduling() -> Optional[str]:
-    """The person this call acts as: a person's own session or personal token.
-    A run's token (even one a person started), a service account or nobody is
-    None."""
-    from core.auth import principals
-    from core.auth.permissions import current_case_reader
-    from core.auth.tool_principal import current_claims
-    from core.storage.models import Principal
-    from core.storage.unit_of_work import unit_of_work
-
-    if current_claims() is not None:
-        return None
-    reader = current_case_reader()
-    if reader.builtin or not reader.principal_id:
-        return None
-    with unit_of_work() as session:
-        principal = session.get(Principal, reader.principal_id)
-        person = principal is not None and principal.kind == principals.PERSON
-    return reader.principal_id if person else None
-
-
 def schedule_test(decoy: str, reader: str, minutes: int = TEST_MINUTES) -> Dict:
     """Open a test window on one declared decoy for one named reader key.
 
@@ -474,12 +453,13 @@ def schedule_test(decoy: str, reader: str, minutes: int = TEST_MINUTES) -> Dict:
     not. The window starts now and lasts ``minutes``, at most 24 hours. The
     console route and the /mcp tool both call this.
     """
+    from core.auth.permissions import acting_person
     from core.memory.entity_keys import entity_key
     from core.time import utcnow
     from core.workflows.hypothesis_subjects import subject_refusal
     from core.workflows.insider_lead import _is_reader, leads
 
-    person = _person_scheduling()
+    person = acting_person()
     if person is None:
         raise TestRefused(403, PERSON_MUST_TEST)
     if not _is_reader("decoy", leads("decoy")):
@@ -889,4 +869,128 @@ def coverage() -> Dict[str, Any]:
         "kind_names": list(KIND_NAMES),
         "test_minutes": TEST_MINUTES,
         "test_max_minutes": TEST_MAX_MINUTES,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Recent decoy reads, for the agent that links Cases by time and order (#7594)
+# ---------------------------------------------------------------------------
+
+# How far back the list goes: the time a person's reversal holds an act (#7590
+# decision 10); agents that attack together act in hours.
+RECENT_READS_DAYS = 7
+RECENT_READS_MAX = 500
+READER_MUST_LIST = (
+    "Only a reader of the decoy lead list, or a run on a restricted decoy Case, "
+    "may list recent decoy reads"
+)
+
+
+def _decoy_case(session: Any, case_id: str) -> bool:
+    """A restricted Case with a ``lead`` entry tied to a decoy."""
+    from core.auth.permissions import case_restricted
+    from core.storage.models import Case
+
+    case = session.get(Case, case_id) if case_id else None
+    return (
+        case is not None
+        and case_restricted(case)
+        and any(
+            isinstance(a, dict)
+            and a.get("activity_type") == "lead"
+            and isinstance(a.get("details"), dict)
+            and a["details"].get("decoy")
+            for a in case.activities or []
+        )
+    )
+
+
+def _may_list_reads(session: Any) -> bool:
+    """A person on the decoy lead list, or a run whose own Case is a decoy Case.
+    The built-in reader's pass for a run no person started stops here."""
+    from core.auth.permissions import current_case_reader
+    from core.auth.tool_principal import current_claims
+    from core.workflows.insider_lead import _is_reader, leads
+
+    claims = current_claims()
+    if claims is not None and not claims.person_id:
+        if not claims.run_id:
+            return False
+        from core.workflows.run_bridge_router import _origin_case
+
+        return _decoy_case(session, _origin_case(claims.run_id))
+    if current_case_reader().builtin:
+        return False
+    return _is_reader("decoy", leads("decoy"))
+
+
+def recent_reads() -> Dict[str, Any]:
+    """The decoy reads of the last ``RECENT_READS_DAYS`` days, oldest first: each
+    with its reader keys, decoy, time and Case, from the ``lead`` entries on
+    decoy Cases. ``TestRefused`` 403 for a caller that may not list them. No
+    rule relates them: the agent reading the list judges time and order."""
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from core.auth.permissions import builtin_reader, case_read_clause
+    from core.storage.database_data_service import DatabaseDataService
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+    from core.time import utcnow
+    from core.workflows.insider_lead import decoy_subjects
+
+    cutoff = utcnow() - timedelta(days=RECENT_READS_DAYS)
+    reads: List[Dict[str, Any]] = []
+    with unit_of_work() as session:
+        if not _may_list_reads(session):
+            raise TestRefused(403, READER_MUST_LIST)
+        rows = session.execute(
+            select(Case.case_id, Case.activities, case_read_clause()).where(
+                Case.activities.contains([{"activity_type": "lead"}])
+            )
+        ).all()
+    for case_id, activities, readable in rows:
+        for a in activities or []:
+            # A merge's copy (``from_case_id``) is the same read again.
+            if not isinstance(a, dict) or a.get("activity_type") != "lead":
+                continue
+            if a.get("from_case_id"):
+                continue
+            d = a.get("details")
+            if not isinstance(d, dict) or not d.get("decoy"):
+                continue
+            try:
+                at = datetime.fromisoformat(str(a.get("timestamp")).rstrip("Z"))
+            except ValueError:
+                continue
+            if at.tzinfo is None and at >= cutoff:
+                reads.append(
+                    {
+                        "at": stamp(at),
+                        "decoy": d["decoy"],
+                        "readers": d.get("readers"),
+                        "finding_id": d.get("finding_id"),
+                        # A Case the caller can't read gives no id.
+                        "case_id": case_id if readable else None,
+                        **({} if readable else {"case": "not_shown_to_you"}),
+                    }
+                )
+    reads.sort(key=lambda r: r["at"])
+    total = len(reads)
+    reads = reads[-RECENT_READS_MAX:]
+    # Entries written before they carried ``readers``: who the read's finding names.
+    service = DatabaseDataService()
+    with builtin_reader():
+        for r in reads:
+            if not isinstance(r["readers"], list):
+                finding = r["finding_id"] and service.get_finding(r["finding_id"])
+                r["readers"] = (
+                    decoy_subjects(finding, decoy=r["decoy"]) if finding else []
+                )
+    return {
+        "days": RECENT_READS_DAYS,
+        "count": total,
+        **({"more_than": RECENT_READS_MAX} if total > RECENT_READS_MAX else {}),
+        "reads": reads,
     }

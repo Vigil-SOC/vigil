@@ -17,7 +17,7 @@ other existing callers) keep working.
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import (
     Any,
@@ -32,7 +32,18 @@ from typing import (
 )
 
 from opentelemetry.metrics import Observation
-from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
+from sqlalchemy import (
+    String,
+    and_,
+    bindparam,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    union_all,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -56,14 +67,17 @@ from core.response.config import (
     split_decision_rule,
 )
 from core.response.proposal_targets import (
+    DEFAULT_HOURS,
     DONE_STATE,
     UNDONE_STATE,
+    undone,
     with_default_until,
 )
 from core.shared_facts import RUN_OUTCOMES
 from core.storage import case_merges as merges
 from core.storage.case_merges import naive as _naive
 from core.storage.connection import get_db_manager
+from core.storage.ip_address import normalize_ip
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
     Case,
@@ -480,6 +494,10 @@ def stored_reversibility(effect_class: Optional[str]) -> str:
     return IRREVERSIBLE if effect_class in (IRREVERSIBLE, None) else REVERSIBLE
 
 
+# Address acts whose case read carries the findings naming the address since (#7600).
+AFTER_ACT_TYPES = frozenset({"block_ip", "mark_ip"})
+
+
 @dataclass
 class PendingAction:
     """Represents a pending action awaiting approval.
@@ -539,6 +557,9 @@ class PendingAction:
     responsible_state: Optional[str] = None
     can_change_responsible: bool = False
     reopen_cases: Optional[List[str]] = None
+    # Set on a case's read only (#7600), never stored: for a carried-out address
+    # act, the findings naming its address since (``count``, ``last_at``).
+    after: Optional[Dict[str, Any]] = None
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:
@@ -687,6 +708,26 @@ def _nonfailed_by_key(session, key: str) -> Optional[ApprovalActionRow]:
         .where(ApprovalActionRow.status != ActionStatus.FAILED.value)
         .limit(1)
     ).scalar_one_or_none()
+
+
+def after_key(key: str, action_id: str) -> str:
+    """The key a run's proposal is filed again under once its act ``action_id``,
+    filed under ``key``, ended on its own: the base key stays live on that row."""
+    return f"{key}:after:{action_id}"
+
+
+def ended_on_its_own(row: Any) -> bool:
+    """An executed act that is never open-ended (a mark), since undone by the
+    system at its end time or on its cases' close: its run may ask it again
+    (#7599). A person's undo is the reversal hold's to answer; one done outside
+    Vigil, or any other act's end, leaves the run's row as it was."""
+    result = row.execution_result or {}
+    return (
+        row.action_type in DEFAULT_HOURS
+        and row.status == ActionStatus.EXECUTED.value
+        and undone(row.action_type, result)
+        and result.get("undone_who") == "system"
+    )
 
 
 def _host_names(*names: Optional[str]) -> List[str]:
@@ -1051,6 +1092,49 @@ class ApprovalService:
         # Asked by case, a case the caller can't read has nothing to show.
         actions = [a for a in screen_actions(actions) if not a.restricted]
         return actions[:limit] if limit else actions
+
+    def attach_after(self, actions: Sequence[PendingAction]) -> None:
+        """Set ``after`` on each carried-out address act in ``actions``: how many
+        findings, from anywhere, name its address with a time after it was carried
+        out, and the newest one's time. One query for all of them. Call it only on
+        rows the caller may read: a case's read, after visibility."""
+        keyed: Dict[Tuple[str, datetime], List[PendingAction]] = {}
+        for a in actions:
+            address = normalize_ip(a.target)
+            if (
+                a.action_type in AFTER_ACT_TYPES
+                and a.status == ActionStatus.EXECUTED.value
+                and a.executed_at
+                and address
+                and not (a.parameters or {}).get("undoes")
+            ):
+                # findings.timestamp is naive UTC.
+                at = datetime.fromisoformat(a.executed_at.replace("Z", "+00:00"))
+                at = at.astimezone(timezone.utc).replace(tzinfo=None)
+                keyed.setdefault((address, at), []).append(a)
+        if not keyed:
+            return
+        keys = list(keyed)
+        stmt = union_all(
+            *(
+                select(
+                    literal(i).label("k"),
+                    func.count().label("n"),
+                    func.max(Finding.timestamp).label("last"),
+                ).where(
+                    Finding.ip_addresses.contains([address]),
+                    Finding.timestamp > at,
+                )
+                for i, (address, at) in enumerate(keys)
+            )
+        )
+        with get_db_manager().session_scope() as session:
+            for k, n, last in session.execute(stmt).all():
+                for a in keyed[keys[k]]:
+                    a.after = {
+                        "count": n,
+                        "last_at": _iso_utc(last) if last else None,
+                    }
 
     def list_stale_pending(self, cutoff: datetime) -> List[str]:
         """Ids of pending actions created before ``cutoff``, oldest first.
@@ -2119,6 +2203,13 @@ class ApprovalService:
         db = get_db_manager()
         with db.session_scope() as session:
             own = _nonfailed_by_key(session, key)
+            # An act of this run's that ended on its own was asked again under
+            # ``after_key``: the newest of that chain is the run's own (#7599).
+            while own is not None and ended_on_its_own(own):
+                again = _nonfailed_by_key(session, after_key(key, own.action_id))
+                if again is None:
+                    break
+                own = again
             if own is not None:
                 return _row_to_pending(own)
             # A live ask first: a newer rejected or failed one does not hide it.

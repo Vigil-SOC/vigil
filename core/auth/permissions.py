@@ -787,6 +787,24 @@ def current_case_reader() -> CaseReader:
     return CaseReader(current_user_module.dev_principal.get())
 
 
+def acting_person() -> Optional[str]:
+    """The person this call acts as: a person's own session or personal token.
+    A run's token (even one a person started), a service account or nobody is
+    None."""
+    from core.auth import principals
+    from core.storage.models import Principal
+
+    if current_claims() is not None:
+        return None
+    reader = current_case_reader()
+    if reader.builtin or not reader.principal_id:
+        return None
+    with unit_of_work() as session:
+        principal = session.get(Principal, reader.principal_id)
+        person = principal is not None and principal.kind == principals.PERSON
+    return reader.principal_id if person else None
+
+
 def _read_terms(
     reader: CaseReader,
     is_open: Any,

@@ -9,7 +9,7 @@ import { ADDED_SKILLS, carriedSkills, operatorPlugin } from "./plugins/registry.
 import { toolsFrom } from "./tools/remote.js";
 import { httpAnswers, journalAnswers, noAnswers, type Answers } from "./core/answers.js";
 import { httpAnnounce, noAnnounce, type Announce } from "./core/checkpoints.js";
-import { harnessFor, internalToken, type HarnessFactory } from "./harness.js";
+import { harnessFor, internalToken, llmLimits, type HarnessFactory } from "./harness.js";
 import { poolConfig, redisConfig } from "./core/db.js";
 import { setStepDownStore } from "./core/wire.js";
 import { setMaskingStore } from "./core/security.js";
@@ -116,7 +116,7 @@ export async function resolveSpec(job: StartJob, resolve: PlaybookResolver = def
   if (job.request.config !== "") {
     throw new SpecError(`${job.request.playbook} resolves its own config, so ${job.request.config} has nothing to say`);
   }
-  const layers = await resolve(job.request.playbook);
+  const layers = await resolve(job.request.playbook, job.request.model);
   return tighten(
     assembleSpec({
       arch: loadArch(arch, entry.actions),
@@ -933,14 +933,16 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
 
 // A short-lived key per worker, renewed on each sweeper tick: the orchestrator
 // counts them (core/agents/queue.py) to tell "no worker is running", where runs
-// wait, from "workers are running and none took this run". Through the queue's own
+// wait, from "workers are running and none took this run". The value is this
+// worker's capacity, {"runs":N,"llm":M}, which the orchestrator sums. Through the queue's own
 // Redis connection. A failure is logged, never thrown: the tick must not take the
 // process down, and a missed write only lets the key lapse until the next tick.
 export const PRESENCE_PREFIX = "vigil:agent-workers:";
 export async function announcePresence(queue: Queue<RunJob>): Promise<void> {
   try {
     const client = await queue.client;
-    await client.set(`${PRESENCE_PREFIX}${workerName()}`, "1", { EX: Math.ceil(LEASE_TTL_MS / 1000) });
+    const capacity = JSON.stringify({ runs: runConcurrency(), llm: llmLimits().concurrency });
+    await client.set(`${PRESENCE_PREFIX}${workerName()}`, capacity, { EX: Math.ceil(LEASE_TTL_MS / 1000) });
   } catch (error) {
     log.warn("presence write failed", errorFields(error));
   }
@@ -968,7 +970,16 @@ export function announceStart(): void {
   const url = process.env["VIGIL_RUNS_URL"];
   const off = url === undefined || url === "";
   if (off) log.error("VIGIL_RUNS_URL is unset: run progress will not be mirrored to the backend and checkpoints cannot be answered");
-  log.info("agent worker started", { queue: RUN_QUEUE, concurrency: runConcurrency(), mirror: off ? "off" : "on", health_port: healthPort() });
+  const llm = llmLimits();
+  log.info("agent worker started", {
+    queue: RUN_QUEUE,
+    concurrency: runConcurrency(),
+    llm_concurrency: llm.concurrency,
+    llm_rpm: llm.rpm,
+    llm_tpm: llm.tpm,
+    mirror: off ? "off" : "on",
+    health_port: healthPort(),
+  });
 }
 
 if (process.argv[1] !== undefined && import.meta.url.endsWith(process.argv[1].split("/").pop() ?? "")) {

@@ -2,7 +2,8 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, u
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
-import { utcDay } from '../../shared/utc'
+import { utcDay, utcWhen } from '../../shared/utc'
+import { spanText } from '../../shared/duration'
 import { ago } from '../supervisory/words'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { EmptyState, Popup, Select, TextInput, Toggle, activateOnKey, useOverlayFocus } from '../../shared/ui'
@@ -10,7 +11,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyReaderTimes, type DecoyMeasure, type DecoyBait, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -40,6 +41,8 @@ import { HypothesisWord, KeepGoing, OpenCheckpoint, RefusedSubjects, bearings, l
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
+import { byProvider, runModelKey, runModelOf, runModelWords, useRunModels, type RunModel } from '../../shared/runModels'
+import type { AIModelInfo } from '../../services/api'
 import {
   IN_FLIGHT, STOP_NEEDS_APPROVER, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
@@ -438,6 +441,74 @@ function NotStarts({ n }: { n: LeadCounts['not_starts'] }) {
   )
 }
 
+const CUT_WORDS = { stopped: 'cut short: a stop was carried out', closed: 'cut short: its Case closed within an hour' }
+const measureText = (label: string, m: DecoyMeasure) =>
+  m.median !== null ? `${label}: median ${spanText(m.median)} over ${plural(m.counted, 'reader')}` : `${label}: ${plural(m.counted, 'reader')} counted, no median under 3`
+const stepText = (s: DecoyReaderTimes['steps'][number]) =>
+  s.status === 'executed'
+    ? `${s.act} carried out${s.undone ? ', undone by a person' : ''}${s.to_last_activity !== null ? `, ${spanText(s.to_last_activity)} to last activity` : ''}`
+    : `${s.act} ${s.status.replace('_', ' ')}`
+
+/** Each reader on a decoy's Cases (#7595): first read, steps, last activity, as Vigil saw them in findings. */
+function ReaderTimes({ readers, times }: { readers: DecoyReaderTimes[]; times: { read_to_last_activity: DecoyMeasure; step_to_last_activity: DecoyMeasure } }) {
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+      <span>Times observed in findings, not time a reader spent:</span>
+      <span className="min-w-0 break-words text-tx-2">
+        {measureText('First read to last activity', times.read_to_last_activity)}
+        {times.step_to_last_activity.counted > 0 && ` · ${measureText('Step carried out to last activity', times.step_to_last_activity)}`}
+      </span>
+      <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4" aria-label="Each reader">
+        {readers.map((r) => (
+          <li key={r.key} className="min-w-0 break-words">
+            <span className="font-mono break-all text-tx-2">{r.key}</span>
+            {' · '}first read {utcWhen(r.first_read) ?? 'unknown'} · last activity {utcWhen(r.last_activity) ?? 'unknown'}
+            {r.read_to_last_activity !== null && ` · ${spanText(r.read_to_last_activity)}`}
+            {r.active && <span className="text-tx-2"> · active, not final</span>}
+            {r.cut_short && <span className="text-tx-2"> · {CUT_WORDS[r.cut_short]}</span>}
+            {r.steps.length > 0 && ` · ${r.steps.map(stepText).join('; ')}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** What a planted bait linked (#7595): its links and their reasons, those a person removed, how the Cases ended. */
+function BaitLinks({ b }: { b: DecoyBait }) {
+  const label = <>Planted bait <span className="font-mono break-all text-tx-2">{b.value}</span></>
+  if (b.shown === 'not_shown_to_you') return <span className="min-w-0 break-words text-[12px] text-tx-3">{label}: not shown to you</span>
+  const outcome = (o: string) => OUTCOME_WORDS.find(([k]) => k === o)?.[1] ?? o
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+      <span className="min-w-0 break-words">
+        {label}: {plural(b.readers_linked, 'reader')} linked · {plural(b.links.length, 'link')}{b.removed > 0 && `, ${b.removed} removed by a person`}
+      </span>
+      {b.links.length > 0 && (
+        <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4" aria-label="Links">
+          {b.links.map((l) => (
+            <li key={`${l.cases.join('-')}-${l.type}`} className="min-w-0 break-words">
+              <span className="font-mono break-all text-tx-2">{l.cases[0]}</span> and <span className="font-mono break-all text-tx-2">{l.cases[1]}</span>
+              {' · '}{l.type}, by {l.by}{l.reason ? `: ${l.reason}` : ''}
+              {l.removed && <span className="text-tx-2"> · removed by {l.removed.by ?? 'a person'}{l.removed.reason ? `: ${l.removed.reason}` : ''}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {b.cases.length > 0 && (
+        <span className="min-w-0 break-words">
+          How the linked Cases ended:{' '}
+          {b.cases.map((c, i) => (
+            <Fragment key={c.case_id}>
+              {i > 0 && '; '}<span className="font-mono break-all text-tx-2">{c.case_id}</span> {c.status ?? 'unknown'}, {outcome(c.outcome)}
+            </Fragment>
+          ))}
+        </span>
+      )}
+    </div>
+  )
+}
+
 /** Each declared decoy a decoy entry reports, from the reads tied to it (#6354). */
 function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
   return (
@@ -456,6 +527,9 @@ function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
               Noisy: every lead from <span className="font-mono break-all">{d.noisy.join(', ')}</span> was disproven
             </span>
           )}
+          {d.shown === 'counted' && (d.readers?.length ?? 0) > 0 && <ReaderTimes readers={d.readers} times={d.times} />}
+          {d.shown !== 'not_shown_to_you' && d.readers_shown === 'not_shown_to_you' && <span className="text-[12px] text-tx-3">Reader times: not shown to you</span>}
+          {d.shown !== 'not_shown_to_you' && d.bait && <BaitLinks b={d.bait} />}
           {d.shown !== 'not_shown_to_you' && <NotStarts n={d.not_starts} />}
         </li>
       ))}
@@ -508,10 +582,20 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
 
 const STEP_PLACES: [DecoyPlace, string][] = [['off_path', 'Off path'], ['path', 'On a path'], ['jewel', 'At a crown jewel']]
 const STEP_READERS: [DecoyReader, string][] = [['agent', 'Agent'], ['account', 'Account'], ['host', 'Host']]
-const STEP_WORDS: Record<DecoyStep, string> = { watch: 'Watch', slow: 'Slow (24 hours)', stop: 'Stop' }
-// The server refuses the same cells on save, with this reason.
+const STEP_WORDS: Record<DecoyStep, string> = { watch: 'Watch', slow: 'Slow (24 hours)', mark: 'Mark (24 hours)', stop: 'Stop' }
+// The server refuses the same cells on save, with these reasons.
 const SLOW_ONLY_AGENT = 'Slow is for an agent only: no act slows an account or a host.'
-const slowRefused = (m: DecoySteps) => STEP_PLACES.flatMap(([p, w]) => STEP_READERS.filter(([r]) => r !== 'agent' && m[p][r] === 'slow').map(([, rw]) => `${w}, ${rw.toLowerCase()}`))
+const MARK_ONLY_HOST = 'Mark is for a host only: mark_ip takes an address.'
+const cellRefusal = (r: DecoyReader, st: DecoyStep) => (st === 'slow' && r !== 'agent' ? SLOW_ONLY_AGENT : st === 'mark' && r !== 'host' ? MARK_ONLY_HOST : null)
+// Each refusal with the cells it names, e.g. [[SLOW_ONLY_AGENT, ['On a path, host']]].
+const slowRefused = (m: DecoySteps): [string, string[]][] => {
+  const by = new Map<string, string[]>()
+  for (const [p, w] of STEP_PLACES) for (const [r, rw] of STEP_READERS) {
+    const why = cellRefusal(r, m[p][r])
+    if (why) by.set(why, [...(by.get(why) ?? []), `${w}, ${rw.toLowerCase()}`])
+  }
+  return [...by]
+}
 
 /** The decoy step map (#6421): the step proposed on a decoy read's reader, by where the read
  *  landed and what read it. A repeat read on the same case steps up; read-only without automation.write. */
@@ -539,9 +623,9 @@ function DecoyStepMap({ steps, onChange }: { steps: DecoySteps; onChange?: (m: D
           ))}
         </div>
       ))}
-      {refused.length > 0 && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{SLOW_ONLY_AGENT} Change {refused.join('; ')}.</p>}
+      {refused.map(([why, cells]) => <p key={why} role="alert" className="m-0 text-[12px] text-[var(--poor)]">{why} Change {cells.join('; ')}.</p>)}
       <span className="text-[11px] leading-[1.5] text-tx-3">
-        Stop blocks the agent, disables the account or isolates the host. A later read on the same case proposes the next step up. A noisy reader, or one a person reversed in the last 7 days, stays at watch, and the case says why.
+        Mark puts the host's address on the site's quiet-handling tag for 24 hours. Stop blocks the agent, disables the account or isolates the host. A later read on the same case proposes the next step up. A noisy reader, or one a person reversed in the last 7 days, stays at watch, and the case says why.
       </span>
     </div>
   )
@@ -902,6 +986,34 @@ function ZoneField({ zones, value, onChange }: {
   )
 }
 
+/** A model for this hunt only (#7610). The site's assignment is the default and sends nothing. */
+function ModelField({ models, assigned, value, onChange, refused }: {
+  models: AIModelInfo[]
+  assigned: string | null
+  value: RunModel | null
+  onChange: (v: RunModel | null) => void
+  refused: string | null
+}) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Model</span>
+      <select className={INPUT_CLS} value={runModelKey(value)} title={value ? runModelWords(value) : undefined} onChange={(e) => onChange(runModelOf(e.target.value))}>
+        <option value="">Site assignment{assigned ? ` (${assigned})` : ''}</option>
+        {byProvider(models).map(([provider, list]) => (
+          <optgroup key={provider} label={provider}>
+            {list.map((m) => <option key={m.model_id} value={runModelKey({ provider, model: m.model_id })}>{m.display_name || m.model_id}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      <span className="text-[11px] leading-[1.5] break-words" style={{ color: refused ? 'var(--crit)' : 'var(--tx-3)' }} role={refused ? 'alert' : undefined}>
+        {refused ?? (value
+          ? `Only this hunt runs on ${runModelWords(value)}, at the model’s own default effort, and its cost is checked against this model’s rate. The site’s assignment is unchanged.`
+          : 'The model the site assigned to investigations. Pick another to run this one hunt on it.')}
+      </span>
+    </label>
+  )
+}
+
 /** uses the console's .drop-menu, not the native datalist chrome */
 function ComboField({ label, value, onChange, placeholder, options, hint }: {
   label: string
@@ -1023,6 +1135,8 @@ interface WfLimits {
   roles_note?: string | null
   /** exact, zero or unknown — how confidently the model's rate resolved; none (model null) when no model is configured. */
   pricing?: { model: string | null; source: string }
+  /** the investigation assignment's display name, which a hunt runs on unless it names another */
+  model?: string | null
 }
 
 /** The ceiling, not an estimate: per-call cost varies several-fold as the transcript
@@ -1482,6 +1596,10 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   // The applied site's zones (#5212): a hunt may take one's selectors as its scope.
   const [zones, setZones] = useState<{ name: string; selectors: string[]; description?: string | null }[]>([])
   const [zone, setZone] = useState(seed?.zone ?? '')
+  // A model for this hunt only; null is the site's assignment.
+  const models = useRunModels(wf.huntLike)
+  const [runModel, setRunModel] = useState<RunModel | null>(null)
+  const [modelRefused, setModelRefused] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -1503,11 +1621,21 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
           .map((c) => ({ id: c.case_id, label: c.title || '' })),
       )
     }).catch(() => {})
-    workflowApi.preflight(wf.id).then((r) => {
-      if (!cancelled) setLimits(r.data as WfLimits)
-    }).catch(() => {})
     return () => { cancelled = true }
   }, [wf.id])
+
+  // Read again when a model is picked, so pricing is the picked model's; a refusal says why.
+  useEffect(() => {
+    let cancelled = false
+    setModelRefused(null)
+    workflowApi.preflight(wf.id, runModel).then((r) => {
+      if (!cancelled) setLimits(r.data as WfLimits)
+    }).catch((e: unknown) => {
+      // only a refusal holds Run; a failed read leaves the start to say why
+      if (!cancelled && runModel && (e as { response?: { status?: number } })?.response?.status === 422) setModelRefused(errMsg(e))
+    })
+    return () => { cancelled = true }
+  }, [wf.id, runModel])
 
   // The backend's own answer, not a list of kinds held here. A hunt-like kind gets
   // the ceilings and the unbound-tool warning. Everything else, root-cause included,
@@ -1539,10 +1667,11 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     ...(isHuntLike && approve && { approve_hypotheses: true }),
     ...(isHuntLike && restricted && { restricted: true }),
     ...(zones.length > 0 && zone && { zone }),
+    ...(isHuntLike && runModel && { model: runModel }),
   }
   // Checked on Run, not per keystroke: a button dead through a sentence reads as an argument.
   const needsHypothesis = isHuntLike && hypothesis.trim() === ''
-  const canRun = mayRun && Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !starting
+  const canRun = mayRun && Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !modelRefused && !starting
 
   // The proposal is an execute body already; it lands in the same three fields the
   // operator would have typed, so Run sends it through the same withTurns build.
@@ -1702,6 +1831,9 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
             subjects={subjects}
             onSubject={(belief, raw) => setSubjects((held) => ({ ...held, [belief]: raw }))}
           />
+        )}
+        {isHuntLike && (
+          <ModelField models={models} assigned={limits?.model ?? null} value={runModel} onChange={setRunModel} refused={modelRefused} />
         )}
         {isHuntLike && (
           <Field

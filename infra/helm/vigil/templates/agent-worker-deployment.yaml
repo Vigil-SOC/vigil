@@ -58,6 +58,19 @@ spec:
             {{- include "vigil.agentRedisEnv" . | nindent 12 }}
             {{- include "vigil.caBundleEnv" . | nindent 12 }}
             {{- include "vigil.agentSecretEnv" (dict "context" . "extraEnv" .Values.agentWorker.extraEnv) | nindent 12 }}
+            {{- /* Per-replica run and model-call limits. A name extraEnv, config or
+                   extraConfig already sets is left to it: env would win over the ConfigMap. */}}
+            {{- $named := concat (keys (.Values.config | default dict)) (keys (.Values.extraConfig | default dict)) }}
+            {{- range .Values.agentWorker.extraEnv | default list }}
+            {{- if kindIs "map" . }}{{ $named = append $named .name }}{{ end }}
+            {{- end }}
+            {{- $llm := .Values.agentWorker.llm | default dict }}
+            {{- range $name, $value := dict "VIGIL_RUN_CONCURRENCY" .Values.agentWorker.runConcurrency "VIGIL_LLM_CONCURRENCY" $llm.concurrency "VIGIL_LLM_RPM" $llm.rpm "VIGIL_LLM_TPM" $llm.tpm }}
+            {{- if and $value (not (has $name $named)) }}
+            - name: {{ $name }}
+              value: {{ ternary ($value | int64) $value (kindIs "float64" $value) | toString | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.agentWorker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

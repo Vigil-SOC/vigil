@@ -9,6 +9,12 @@ export interface RateLimit {
   tpm: number;
 }
 
+// How long one call sat behind the gate and buckets before it was sent: from (epoch ms) and ms.
+export interface Queued {
+  from: number;
+  ms: number;
+}
+
 // The gateway saying its own budget is gone. Distinct from a Refusal, which is
 // this layer's pool declining a call it has not yet made.
 export class GatewayExhausted extends ProviderError {
@@ -135,9 +141,13 @@ export class Limiter {
     this.gate = pLimit(concurrency);
   }
 
-  async run<T>(estimatedTokens: number, call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  // `admitted` hears the queued wait once the call clears the gate and both buckets. Backoff
+  // between retries is not queueing: it is the call's own failure, and stays on its clock.
+  async run<T>(estimatedTokens: number, call: () => Promise<T>, signal?: AbortSignal, admitted?: (queued: Queued) => void): Promise<T> {
+    const from = Date.now();
     return this.gate(async () => {
       await Promise.all([this.requests.take(1), this.tokens.take(estimatedTokens)]);
+      admitted?.({ from, ms: Date.now() - from });
       return this.withRetry(call, signal);
     });
   }

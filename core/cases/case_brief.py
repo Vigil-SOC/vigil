@@ -385,9 +385,10 @@ def linked_values(case_ids: List[str]) -> List[Any]:
         return []
     ids = list(case_ids)
     rel = CaseRelationship
+    live = rel.removed_at.is_(None)  # a link a person removed relates nothing
     related = union(
-        select(rel.related_case_id).where(rel.case_id.in_(ids)),
-        select(rel.case_id).where(rel.related_case_id.in_(ids)),
+        select(rel.related_case_id).where(rel.case_id.in_(ids), live),
+        select(rel.case_id).where(rel.related_case_id.in_(ids), live),
     ).subquery()
     with unit_of_work() as session:
         rows = session.scalars(

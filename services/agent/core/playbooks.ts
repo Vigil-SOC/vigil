@@ -1,3 +1,4 @@
+import type { RunModel } from "../contracts/job.js";
 import { SpecError } from "./spec.js";
 
 // A reference the worker resolves rather than a path it opens. Python holds the
@@ -9,7 +10,8 @@ export interface PlaybookLayers {
   config: string;
 }
 
-export type PlaybookResolver = (reference: string) => Promise<PlaybookLayers>;
+// `model`, when a run named one, is resolved in place of the investigation assignment.
+export type PlaybookResolver = (reference: string, model?: RunModel) => Promise<PlaybookLayers>;
 
 export interface ResolverOptions {
   url: string;
@@ -46,8 +48,12 @@ function layersOf(body: unknown, reference: string): PlaybookLayers {
 
 export function httpPlaybooks(options: ResolverOptions): PlaybookResolver {
   const call = options.fetch ?? globalThis.fetch;
-  return async (reference: string): Promise<PlaybookLayers> => {
-    const url = `${options.url.replace(/\/$/, "")}/${encodeURIComponent(idOf(reference))}`;
+  return async (reference: string, model?: RunModel): Promise<PlaybookLayers> => {
+    const query =
+      model === undefined
+        ? ""
+        : `?${new URLSearchParams({ provider: model.provider, model: model.model, ...(model.effort === undefined ? {} : { effort: model.effort }) })}`;
+    const url = `${options.url.replace(/\/$/, "")}/${encodeURIComponent(idOf(reference))}${query}`;
     let response: Response;
     try {
       response = await call(url, { headers: { authorization: `Bearer ${options.token}` } });
@@ -64,6 +70,12 @@ export function httpPlaybooks(options: ResolverOptions): PlaybookResolver {
     if (response.status === 503) {
       const detail = ((await response.json().catch(() => null)) as { detail?: { code?: unknown; message?: unknown } } | null)?.detail;
       if (detail?.code === "no_llm_provider_configured" && typeof detail.message === "string") throw new SpecError(detail.message);
+    }
+    // A named model the API no longer accepts (provider retired, model dropped): the
+    // run fails once with the reason rather than retrying, or running on another.
+    if (response.status === 422) {
+      const detail = ((await response.json().catch(() => null)) as { detail?: unknown } | null)?.detail;
+      if (typeof detail === "string") throw new SpecError(detail);
     }
     if (!response.ok) throw new Error(`could not resolve ${reference}: the endpoint answered ${response.status}`);
     return layersOf(await response.json(), reference);

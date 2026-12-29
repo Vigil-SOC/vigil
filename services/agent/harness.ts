@@ -40,7 +40,24 @@ const client = new OpenAI({
   timeout: Number(process.env["VIGIL_LLM_TIMEOUT_MS"] ?? 600_000),
 });
 
-const limiter = new Limiter({ rpm: 500, tpm: 400_000 }, 4);
+// Model calls one process sends at once, and its request and token rates. Settings because
+// the right numbers are the model server's, which this cannot know. Each process holds its
+// own, so an install's total is these times its worker (and chat) replicas.
+function positiveInt(name: string, fallback: number): number {
+  const asked = Number(process.env[name]);
+  return Number.isInteger(asked) && asked > 0 ? asked : fallback;
+}
+
+export function llmLimits(): { concurrency: number; rpm: number; tpm: number } {
+  return {
+    concurrency: positiveInt("VIGIL_LLM_CONCURRENCY", 4),
+    rpm: positiveInt("VIGIL_LLM_RPM", 500),
+    tpm: positiveInt("VIGIL_LLM_TPM", 400_000),
+  };
+}
+
+const { concurrency, rpm, tpm } = llmLimits();
+const limiter = new Limiter({ rpm, tpm }, concurrency);
 
 // Memoised across runs, since a per-run memo dies with the run, but only for as long
 // as the backend keeps its own copy: MODEL_CATALOG_REFRESH_INTERVAL_S is the variable

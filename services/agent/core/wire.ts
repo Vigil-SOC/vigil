@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SpanKind } from "@opentelemetry/api";
 import OpenAI from "openai";
-import { ZERO_TOKENS, type ModelAttempt, type TokenCounts } from "../contracts/budget.js";
+import { ZERO_TOKENS, type ModelAttempt, type QueuedWait, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
 import { AnswerBroken, estimateTokens, Limiter, sleep, statusOf, unparsedCall } from "./limiter.js";
 import {
@@ -38,6 +38,9 @@ const log = logger("agent.wire");
 // The requests one stream() call has made so far, so every retry path below records into
 // the same list without threading it through each rung. The limiter never sees it.
 const recording = new AsyncLocalStorage<ModelAttempt[]>();
+
+// Each limiter wait one stream() call sat through, by the same route as `recording`.
+const queueing = new AsyncLocalStorage<QueuedWait[]>();
 
 // Who answered the stream() call's last request, when the gateway fell back (#6816).
 const answering = new AsyncLocalStorage<{ served?: Served }>();
@@ -441,24 +444,28 @@ class OpenAiSurface implements Provider {
   // the retry a broken answer would lose. Usage still precedes the tool calls.
   async *stream(request: TurnRequest): AsyncGenerator<ProviderEvent> {
     const attempts: ModelAttempt[] = [];
+    const queued: QueuedWait[] = [];
     try {
-      yield* this.answered(request, attempts);
+      yield* this.answered(request, attempts, queued);
     } catch (error) {
       const failed = named(error);
-      if (failed instanceof ProviderError) failed.attempts = attempts;
+      if (failed instanceof ProviderError) {
+        failed.attempts = attempts;
+        if (queued.length > 0) failed.queued = queued;
+      }
       throw failed;
     }
   }
 
-  private async *answered(request: TurnRequest, attempts: ModelAttempt[]): AsyncGenerator<ProviderEvent> {
+  private async *answered(request: TurnRequest, attempts: ModelAttempt[], queued: QueuedWait[]): AsyncGenerator<ProviderEvent> {
     const held: { served?: Served } = {};
-    const record = <T>(work: () => Promise<T>): Promise<T> => answering.run(held, () => recording.run(attempts, work));
+    const record = <T>(work: () => Promise<T>): Promise<T> => answering.run(held, () => queueing.run(queued, () => recording.run(attempts, work)));
     if (request.emit !== undefined || request.live !== true) {
       const turn = await record(() => (request.emit === undefined ? this.ask(request) : this.emit(request, request.emit)));
       if (turn.content !== "") yield { type: "text_delta", text: turn.content };
       // Whole, after the answer: the run keeps it; a live reader was handed it as it came.
       if (turn.reasoning !== undefined && request.live !== true) yield { type: "reasoning_delta", text: turn.reasoning };
-      yield* this.ended(turn, attempts, held.served);
+      yield* this.ended(turn, attempts, queued, held.served);
       return;
     }
     const heard: ProviderEvent[] = [];
@@ -480,11 +487,18 @@ class OpenAiSurface implements Provider {
         wake = resolve;
       });
     }
-    yield* this.ended(await asked, attempts, held.served);
+    yield* this.ended(await asked, attempts, queued, held.served);
   }
 
-  private *ended(turn: Turn, attempts: ModelAttempt[], served?: Served): Generator<ProviderEvent> {
-    yield { type: "usage", tokens: turn.tokens, attempts, ...(served === undefined ? {} : { served }), ...(turn.cut === undefined ? {} : { cut: turn.cut }) };
+  private *ended(turn: Turn, attempts: ModelAttempt[], queued: QueuedWait[], served?: Served): Generator<ProviderEvent> {
+    yield {
+      type: "usage",
+      tokens: turn.tokens,
+      attempts,
+      ...(queued.length === 0 ? {} : { queued }),
+      ...(served === undefined ? {} : { served }),
+      ...(turn.cut === undefined ? {} : { cut: turn.cut }),
+    };
     for (const call of turn.tool_calls) yield { type: "tool_call", call };
   }
 
@@ -829,7 +843,11 @@ class OpenAiSurface implements Provider {
         // is not one, but what it burned before the cut is still spend.
         if (signal?.aborted === true) throw new ProviderError(`the call was cancelled: ${String(signal.reason)}`, tokensOf(usage));
         return { ...response, usage };
-      }), signal);
+      }), signal, ({ from, ms }) => {
+        // On the span next to "admitted", and onto the call's spend so the run's clock can excuse it.
+        span.setAttribute("vigil.limiter.queued_ms", ms);
+        if (ms > 0) queueing.getStore()?.push({ at: new Date(from).toISOString(), ms });
+      });
       const tokens = tokensOf(response.usage);
       span.setAttributes({
         "gen_ai.response.model": response.model,
