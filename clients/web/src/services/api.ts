@@ -2553,6 +2553,13 @@ export interface KeptEvent {
   form_matches?: boolean
 }
 
+/** Where a Tetragon policy was enforced, and how often a person released it (#7573). */
+export interface RuleEnforcement {
+  enforced: number
+  released: number
+  latest_release: { workload: string; by: string; at: string | null; reason: string | null } | null
+}
+
 /** GET /detection-rules/rules/{id}: one listed rule copy with its query and stored checks. */
 export interface RuleDetail {
   rule_id: number
@@ -2805,6 +2812,9 @@ export const detectionRulesApi = {
 
   /** The findings a rule copy raised in the fires window, newest first, as the rules list counts them. */
   ruleFindings: (ruleId: number) => api.get(`/detection-rules/rules/${ruleId}/findings`),
+
+  /** Per Tetragon rule id: the workloads a contain_workload under its policy was carried out on, and a person's Releases (#7573). */
+  enforcements: () => api.get<{ rules: Record<string, RuleEnforcement> }>('/detection-rules/enforcements'),
 
   /** A rule's stage history, newest first. */
   ruleStages: (ruleId: number) => api.get<RuleStages>(`/detection-rules/rules/${ruleId}/stages`),

@@ -2521,11 +2521,13 @@ export interface paths {
         /**
          * Put Rollout Limits
          * @description Change the promotion cap, the days in shadow, the daily hit ceiling or the
-         *     days a caught attack counts as fresh proof.
+         *     days a caught attack counts as fresh proof, or the days a Tetragon policy
+         *     is live before a run no person started may enforce it.
          *
          *     ``ai_autonomy.write``, as raising the ceiling is: these decide how fast a
          *     rule reaches live. A service account may only tighten (a lower cap, more
-         *     days in shadow, a lower hit ceiling, fewer days of fresh proof). The change and who made it go on the audit trail.
+         *     days in shadow, a lower hit ceiling, fewer days of fresh proof, more days
+         *     live before enforce). The change and who made it go on the audit trail.
          */
         put: operations["put_api_autonomy_rollout-limits"];
         post?: never;
@@ -5961,6 +5963,29 @@ export interface paths {
          *     the import, or its refusal, as this user.
          */
         post: operations["post_api_detection-rules_detection-skill_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/enforcements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Enforcements
+         * @description Per Tetragon rule id: how many workloads a ``contain_workload`` under its
+         *     policy was carried out on, how many of those a person released, and the
+         *     latest Release (who, when, on which workload, its reason). Read from the
+         *     approval rows; read-only (#7573).
+         */
+        get: operations["get_api_detection-rules_enforcements"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -25050,6 +25075,8 @@ export interface components {
         RolloutLimitsBody: {
             /** Caught Max Days */
             caught_max_days?: number | null;
+            /** Enforce Live Days */
+            enforce_live_days?: number | null;
             /** Live Per Day */
             live_per_day?: number | null;
             /** Max Hits Per Day */
@@ -39694,6 +39721,37 @@ export interface operations {
                 "multipart/form-data": components["schemas"]["Body_import_detection_skill_api_detection_rules_detection_skill_import_post"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-rules_enforcements": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

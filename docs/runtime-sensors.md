@@ -225,6 +225,19 @@ cluster-wide `TracingPolicy` resolves by its name. Each path must resolve on
 every post the source takes, so give a source one event kind (a mapped path
 that does not resolve drops the post as `unmapped`).
 
+### From observe to enforce
+
+A Tetragon policy observes until a `contain_workload` switches one workload to
+enforce under it ([acts](acts.md#carrying-contain_workload)). A person may
+approve that at any time. A run no person started may carry it only once the
+policy has earned enforce here: a fresh Caught pass on its current version from
+an emulation, at least `enforce_live_days` live (Settings → Limits & autonomy;
+default 14), no finding resolving to it a person judged false in those days,
+and no Release of it by a person on any workload in the last 7 days. Until
+then the proposal waits for a person with a sentence naming what is missing.
+Map `rule_path` as above, so the policy's findings resolve to it and a person's
+judgment of them counts.
+
 ## Vigil's copies: shadow and live
 
 A Falco rule or Tetragon policy Vigil drafts (a proposal's runtime copy) goes

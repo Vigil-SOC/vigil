@@ -392,6 +392,8 @@ def _entry(finding_id: str, won: Determination) -> Dict[str, Any]:
         "text": won.text,
         "person": won.analyst,
         "cause": won.cause,
+        # When the winning determination was made: the enforce hold windows on it (#7573).
+        "at": won.at.isoformat() if won.at.year > 1 else None,
     }
 
 

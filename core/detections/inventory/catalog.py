@@ -3305,6 +3305,26 @@ def _sensor_match(keys: Tuple[str, ...], by_key: Dict[str, List[DetectionRule]])
     )
 
 
+def tetragon_policies(
+    session: Any, named: Iterable[Tuple[Optional[str], str]]
+) -> Dict[Tuple[Optional[str], str], Any]:
+    """Per (namespace, policy) a contain_workload names (#7573): its Tetragon rule,
+    as ``_sensor_match`` picks one (<ns>/<policy> first, then <policy>), or why
+    none. Only Tetragon rules are read, so neither key matches a Falco rule."""
+    keys = {(ns, p): ((f"{ns}/{p}", p) if ns else (p,)) for ns, p in set(named) if p}
+    wanted = {k for ks in keys.values() for k in ks}
+    by_key: Dict[str, List[DetectionRule]] = {}
+    if wanted:
+        for r in session.scalars(
+            select(DetectionRule).where(
+                DetectionRule.language == "tetragon",
+                DetectionRule.native_key.in_(wanted),
+            )
+        ):
+            by_key.setdefault(r.native_key, []).append(r)
+    return {pair: _sensor_match(ks, by_key) for pair, ks in keys.items()}
+
+
 def _tool_name(rule: DetectionRule) -> str:
     return (
         SIEM_NAMES.get(rule.source) or RUNTIME_NAMES.get(rule.language) or rule.source
