@@ -96,13 +96,15 @@ Then start it, in that directory, as [Run released images](../README.md#run-rele
 
 ```bash
 ./start.sh secrets               # then paste the export lines it prints
-scripts/medic/enable-compose.sh --secrets-only
+(set -a; . ./images.env; scripts/medic/enable-compose.sh)
 docker compose --env-file .env --env-file images.env --env-file ~/.vigil-medic/secrets/compose.env \
   -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \
   --profile daemon --profile medic up -d --no-build
 ```
 
-Without Medic, leave out its `compose.env`, its Compose file and `--profile medic`. `--no-build` turns a missing image into an error that names it, instead of a build. A `VIGIL_*_IMAGE` exported in the shell beats `images.env`, so unset any left from an earlier install; `load` warns about each one set in its own shell.
+The Medic script starts the backend and Medic, mints Medic's token and hands each secret file to its reader. It needs the names in `images.env`, or it tries to build Medic's images; the parentheses keep them out of your shell.
+
+Without Medic, leave out that script, its `compose.env`, its Compose file and `--profile medic`. `--no-build` turns a missing image into an error that names it, instead of a build. A `VIGIL_*_IMAGE` exported in the shell beats `images.env`, so unset any left from an earlier install; `load` warns about each one set in its own shell.
 
 Compose checks an image when it is loaded, not when it runs. Anyone with Docker on the host can retag an image afterwards (see [Run released images](../README.md#run-released-images)).
 
