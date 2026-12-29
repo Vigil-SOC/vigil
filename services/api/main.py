@@ -113,12 +113,20 @@ async def lifespan(app: FastAPI):
     from mcp.server.transport_security import TransportSecuritySettings
 
     from services.api import skill_sweep
+    from services.api.routers.orchestrator import capacity_status
     from services.daemon.gaps import start_gaps_run
     from tools.mcp.vigil import mcp as vigil_mcp
-    from tools.mcp.vigil import serve_agent_builder, serve_day1_runs, serve_gaps_runs
+    from tools.mcp.vigil import (
+        serve_agent_builder,
+        serve_capacity,
+        serve_day1_runs,
+        serve_gaps_runs,
+    )
 
     # start_gaps_run on /mcp queues through the daemon's intake, which tools/ can't import.
     serve_gaps_runs(start_gaps_run)
+    # get_run_capacity reads the orchestrator status route's own figures.
+    serve_capacity(capacity_status)
     # start_day1_report builds the report from this process's health.
     serve_day1_runs(app.state.process_health)
     # Building an agent on /mcp checks against this registry and wakes the skill sweep.
