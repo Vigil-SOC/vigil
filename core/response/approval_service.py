@@ -55,7 +55,11 @@ from core.response.config import (
     decision_rule,
     split_decision_rule,
 )
-from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
+from core.response.proposal_targets import (
+    DONE_STATE,
+    UNDONE_STATE,
+    with_default_until,
+)
 from core.shared_facts import RUN_OUTCOMES
 from core.storage import case_merges as merges
 from core.storage.case_merges import naive as _naive
@@ -406,6 +410,8 @@ class ActionType(Enum):
     BLOCK_REQUEST = "block_request"
     # One Kubernetes workload enforced under one named sensor policy (#7554).
     CONTAIN_WORKLOAD = "contain_workload"
+    # One address on the site's own list for quiet handling (#7597).
+    MARK_IP = "mark_ip"
     EXECUTE_SPL_QUERY = "execute_spl_query"
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)
@@ -846,6 +852,9 @@ class ApprovalService:
         included), is the existing row whatever its key.
         """
         key = idempotency_key or None
+        # Every route that files a proposal comes here: a run, the decoy rule, a
+        # person at the console or over /mcp. A mark gets its default end time.
+        parameters = with_default_until(action_type.value, parameters)
 
         # The branch that set requires_approval is appended to the caller's
         # narrative so the row records the rule it was decided by (#917).
@@ -1674,6 +1683,7 @@ class ApprovalService:
         of that executed act, raising ``NotUndoable`` when a lift of it is open."""
         now = utcnow()
         undoes = parameters.get("undoes")
+        parameters = with_default_until(action_type, parameters) or {}
         refusal: Optional[str] = None
         pending: Optional[PendingAction] = None
         # A refusal is raised after the transaction, as ``create_undo`` does.

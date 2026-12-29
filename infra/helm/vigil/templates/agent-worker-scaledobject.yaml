@@ -12,9 +12,10 @@ Two things that are not visible from this file:
 
   * LLEN is exact only while nothing sets a job priority. BullMQ routes
     prioritised jobs to `bull:agent-runs:prioritized`, a ZSET, bypassing `wait`
-    entirely — and KEDA ships no ZSET scaler. core/agents/queue.py sets neither
-    priority nor delay today, so the count is accurate; that accuracy is a
-    property of the producer, not of this template.
+    entirely — and KEDA ships no ZSET scaler. The one ordering
+    core/agents/queue.py uses is LIFO (an alert's run goes ahead of queued
+    hunts), which keeps jobs in `wait`, so the count is accurate; that accuracy
+    is a property of the producer, not of this template.
 
 Prerequisite: KEDA installed in the cluster
   (https://keda.sh/docs/latest/deploy/).

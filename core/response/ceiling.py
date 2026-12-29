@@ -356,10 +356,15 @@ Values = Iterable[str] | Callable[[], Iterable[str]]
 
 
 def crown_jewel_held(
-    values: Values, stored: Ceiling, *, exact: bool = False
+    values: Values,
+    stored: Ceiling,
+    *,
+    exact: bool = False,
+    action_type: Optional[str] = None,
 ) -> Optional[str]:
     """Why an act naming a declared crown jewel or OT machine is left for a
-    person, or None (#5227, #7205).
+    person, or None (#5227, #7205); and a ``mark_ip`` on a declared proxy, VPN,
+    router or firewall's address (#7597), which ``action_type`` names.
 
     ``values`` are Entity Keys or argument values, or a callable read only once
     a site is declared. None while the hold is off or no site is declared. A
@@ -385,9 +390,24 @@ def crown_jewel_held(
             jewel, link = _linked_jewel(named, row, exact=exact)
         # A declared OT role is held like a crown jewel (#7205); links stay jewel-only.
         ot = site.ot_role(named, row, exact=exact) if jewel is None else None
+        # A mark on a shared exit moves everyone behind it (#7597): held, not refused.
+        exit_ = (
+            site.shared_exit_role(named, row, exact=exact)
+            if action_type == "mark_ip" and jewel is None and ot is None
+            else None
+        )
     except Exception as exc:  # noqa: BLE001 — no answer is not permission
         logger.error("crown jewels not checked; act held: %s", exc)
         return f"declared crown jewels could not be checked ({type(exc).__name__})"
+    if exit_ is not None:
+        from core.response.reversals import PersonHold
+
+        # Said on the case, as a person's reversal is.
+        return PersonHold(
+            f"{exit_['name']}: {exit_['value']} is a declared shared exit "
+            f"({exit_.get('file')}:{exit_.get('line')}, revision "
+            f"{exit_.get('revision')}, matched by {exit_.get('matched_by')})"
+        )
     hit = jewel or ot
     if hit is None:
         return None
@@ -2065,10 +2085,13 @@ def unattended_refusal(
         if effective_act(stored, effect, workflow):
             # Patterns hold too: a fitted name only waits for a person, never
             # blocks the act, while skipping them would release it unattended.
-            if jewel := crown_jewel_held(lambda: _act_values(args), stored):
+            from core.response.reversals import _kind_of_act, reversal_held
+
+            if jewel := crown_jewel_held(
+                lambda: _act_values(args), stored, action_type=_kind_of_act(tool)
+            ):
                 return jewel
             # A person's undo or rejection of this act on this target holds it (#5273).
-            from core.response.reversals import _kind_of_act, reversal_held
 
             if held := reversal_held(tool, _string_values(args), args):
                 return held

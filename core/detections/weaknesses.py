@@ -328,8 +328,12 @@ def get_weakness(weakness: str) -> Optional[Dict[str, Any]]:
 
 
 def default_until(action_type: str) -> Optional[str]:
-    """BLOCK_DAYS ahead as ``check_until`` writes it; None for a kind with no undo."""
-    from core.response.proposal_targets import check_until
+    """BLOCK_DAYS ahead as ``check_until`` writes it; None for a kind with no undo,
+    or one with its own default end time (a mark's 24 hours, #7597)."""
+    from core.response.proposal_targets import DEFAULT_HOURS, check_until
+
+    if action_type in DEFAULT_HOURS:
+        return None
 
     ends, why = check_until(
         action_type, (_now() + timedelta(days=BLOCK_DAYS)).isoformat()

@@ -2009,7 +2009,11 @@ async def create_approval_action(
     one Kubernetes workload from observe to enforce under one named runtime
     sensor policy, ``<namespace>/<name>@<policy>``: the namespace a DNS-1123
     label, the name and the policy DNS-1123 subdomains, lower case, no ``*``,
-    e.g. ``payments/checkout@block-shell``), open_fix, custom.
+    e.g. ``payments/checkout@block-shell``), mark_ip (put one IPv4 or IPv6
+    address on the site's own list for quiet handling, such as the Palo Alto
+    tag ``vigil-mark``: the site's policy on the list decides what happens,
+    and Vigil claims only that the address is on it; with no ``until`` it
+    ends 24 hours out), open_fix, custom.
 
     open_fix proposes the fix for a failing control on a cloud resource. The
     target is the resource's Entity Key, of a kind a tool bound to

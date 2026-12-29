@@ -2,7 +2,7 @@
 
 An act is a containment Vigil carries out once a person, or the autonomy
 ceiling, approves it: isolate a host, disable an account, block an address or a
-domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds, block requests to one application, contain one Kubernetes workload under a sensor policy. Which integration carries
+domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds, block requests to one application, contain one Kubernetes workload under a sensor policy, mark an address for the site's own quiet handling. Which integration carries
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
@@ -91,6 +91,7 @@ on it, `failed` when it refused, or the act's own words below.
 | `revoke_grant` | `revoked` | `restored` | `restored` | Restore |
 | `block_request` | `blocked` | `unblocked` | `unblocked` | Unblock |
 | `contain_workload` | `contained` | `released` | `released` | Release |
+| `mark_ip` | `marked` | `unmarked` | `unmarked` | Unmark |
 
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
@@ -285,6 +286,36 @@ whole entrypoint is already gone. Both answer done only on Cloudflare's
 integration's `zone_id`; without one, each answers an error. The API token
 needs Zone WAF edit (Zone → WAF → Edit) on that zone.
 
+`mark_ip` (#7597) puts one IPv4 or IPv6 address on one list the site owns in a
+control, for quiet handling. The site's own policy on that list gives the
+effect: a rate limit, a route to a decoy network the site runs, a tighter
+segment. Vigil writes and removes the membership and never touches the policy.
+The subject is not told. Vigil claims that the address is on the list and that
+a rule named the list when the act was carried out, not what that rule does; the
+case row lists each rule the carrier found and its action. A mark filed with no
+`until` gets one 24 hours out, on every route that files a proposal (a run, a
+decoy step, a person at the console or over `/mcp`); a given `until` is kept.
+Each mark tool ships classed irreversible, so a person approves each one until a
+site lowers the class or raises a workflow's tier.
+
+The candidate on a `mark_ip` row carries one line: a private address can move
+to another machine before the end time; a public address can be a shared exit,
+and Vigil does not know who is behind it, unless a declared role covers it. A
+`mark_ip` on an address a declared role named `ProxyServer`, `VPNServer`,
+`Router` or `Firewall` covers (by an `ip:` or `cidr:` selector) is held for a
+person, beside the crown-jewel and OT holds and under the same switch, with a
+reason naming the role, the value, the file and line, the revision and the
+selector. Declare an office or carrier exit under `Router` or `Firewall`. No
+other act takes this hold. The finding exclusion list is not a way to declare
+shared exits: Vigil does not triage a finding from an excluded address at all.
+
+Palo Alto carries it with `pan_mark_ip` and Unmark is `pan_unmark_ip`
+([palo-alto.md](palo-alto.md)). Any connected server's tool can be bound as a
+`mark_ip` carrier with `takes: [address]`, as for any keyless act: a reverse
+proxy the site hosts, for one, with no outbound connection. The act tool takes
+`id_arg` (the address) and `note_arg`, answers `marked` through `act_state` once
+the address is on the list, and its undo answers `unmarked`.
+
 ## When an act ends
 
 A proposal of a kind with an undo verb may carry an end time: `until`, an ISO
@@ -292,8 +323,8 @@ A proposal of a kind with an undo verb may carry an end time: `until`, an ISO
 on the row's `parameters.until` and shown on the case beside the act. It is
 refused on a kind with no undo, or once already past, and the proposal's
 answer says the end time the row holds. An ask whose end time passes while it
-waits can no longer be approved. Nothing sets one by default; to keep an act
-longer, propose it again.
+waits can no longer be approved. Nothing else sets one by default except a
+`mark_ip`'s 24 hours, a decoy step's slow and a block naming a weakness; to keep an act longer, propose it again.
 
 Once carried out, the act ends at its end time, undone through the same path
 as a person's Unblock, Release or Enable, with the decider `system` and the

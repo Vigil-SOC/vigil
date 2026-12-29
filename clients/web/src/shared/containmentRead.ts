@@ -13,6 +13,8 @@ export interface ContainmentCandidate {
   state: string | null
   /** Whether Vigil can undo the act; absent on rows resolved before #5234, whose carriers all could. */
   undoable?: boolean
+  /** A line about who the target may be, e.g. a mark_ip's address (#7597). */
+  note?: string
 }
 
 export interface Containment {

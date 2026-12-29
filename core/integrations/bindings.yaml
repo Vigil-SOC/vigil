@@ -586,6 +586,16 @@ palo-alto:
     note_arg: reason
     act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
     undo: pan_unblock_ip
+  # The quiet list (#7597): the site's own rule on vigil-mark decides what
+  # happens. The mark reads the running config first and lists the rules.
+  pan_mark_ip:
+    act: mark_ip
+    carrier: Palo Alto
+    takes: [address]
+    id_arg: ip
+    note_arg: reason
+    act_state: {read: [{field: success, map: {true: marked}}], default: failed}
+    undo: pan_unmark_ip
 # One declared agent's identity denied in Vigil's own AgentgatewayPolicy
 # (docs/agentgateway.md). The block answers requested with a hold; the read
 # says blocked once the controller has accepted and attached the policy. The

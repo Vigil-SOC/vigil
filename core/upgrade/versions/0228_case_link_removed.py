@@ -1,12 +1,12 @@
 """A person's removal of a Case link, with its reason (#7594).
 
-Chains after ``0226_tetragon_classes``.
+Chains after ``0227_pan_mark_ip_classes``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0227_case_link_removed"
-down_revision = "0226_tetragon_classes"
+revision = "0228_case_link_removed"
+down_revision = "0227_pan_mark_ip_classes"
 
 
 def upgrade() -> None:
