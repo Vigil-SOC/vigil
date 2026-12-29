@@ -101,7 +101,9 @@ def group_of(action: Any) -> Optional[str]:
     return NOT_CARRIED_OUT if interrupted else UNCONFIRMED
 
 
-def _act(action: Any, group: str) -> Dict[str, Any]:
+def _act(session: Session, case: Any, action: Any, group: str) -> Dict[str, Any]:
+    from core.response.approval_service import answered_for
+
     params, standing = action.parameters or {}, action.in_force or {}
     return {
         "action_id": action.action_id,
@@ -113,13 +115,21 @@ def _act(action: Any, group: str) -> Dict[str, Any]:
         "carried_out_at": _naive(action.executed_at),
         "confirmed_at": _naive(standing.get("at")) if group == CONFIRMED else None,
         "until": _naive(params.get("until")),
-        "responsible": getattr(action, "responsible", None),
+        # list_on_case attaches no answerer: read it as close_check does, naming
+        # only someone who still qualifies on the case.
+        "responsible": (
+            answered_for(params, session, [case])
+            if group in (CONFIRMED, UNCONFIRMED)
+            else None
+        ),
         "review_at": None if params.get("until") else _naive(params.get("review_at")),
     }
 
 
-def _containment(actions: Sequence[Any]) -> Dict[str, Any]:
-    acts = [_act(a, g) for a in actions if (g := group_of(a)) is not None]
+def _containment(session: Session, case: Any, actions: Sequence[Any]) -> Dict[str, Any]:
+    acts = [
+        _act(session, case, a, g) for a in actions if (g := group_of(a)) is not None
+    ]
     acts.sort(key=lambda one: GROUPS.index(one["group"]))
     counts = {g: sum(1 for one in acts if one["group"] == g) for g in GROUPS}
     return {"acts": acts, "counts": counts}
@@ -309,7 +319,7 @@ def standing(session: Session, case_id: str) -> Dict[str, Any]:
     alarm = case_alarm.view(session, row)
     tasks = tasks_on_case(session, case_id)
     actions = ApprovalService().list_on_case(case_id)
-    containment = _containment(actions)
+    containment = _containment(session, case, actions)
     # Asked as a close of a confirmed attack is: timed containment ends by itself.
     unsettled = close_check.unsettled(case_id, outcome="attack_confirmed")
     closure = session.get(CaseClosureInfo, case_id) if case.status == CLOSED else None
