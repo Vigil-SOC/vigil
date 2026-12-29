@@ -2,7 +2,8 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, u
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
-import { utcDay } from '../../shared/utc'
+import { utcDay, utcWhen } from '../../shared/utc'
+import { spanText } from '../../shared/duration'
 import { ago } from '../supervisory/words'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { EmptyState, Popup, Select, TextInput, Toggle, activateOnKey, useOverlayFocus } from '../../shared/ui'
@@ -10,7 +11,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyReaderTimes, type DecoyMeasure, type DecoyBait, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -440,6 +441,74 @@ function NotStarts({ n }: { n: LeadCounts['not_starts'] }) {
   )
 }
 
+const CUT_WORDS = { stopped: 'cut short: a stop was carried out', closed: 'cut short: its Case closed within an hour' }
+const measureText = (label: string, m: DecoyMeasure) =>
+  m.median !== null ? `${label}: median ${spanText(m.median)} over ${plural(m.counted, 'reader')}` : `${label}: ${plural(m.counted, 'reader')} counted, no median under 3`
+const stepText = (s: DecoyReaderTimes['steps'][number]) =>
+  s.status === 'executed'
+    ? `${s.act} carried out${s.undone ? ', undone by a person' : ''}${s.to_last_activity !== null ? `, ${spanText(s.to_last_activity)} to last activity` : ''}`
+    : `${s.act} ${s.status.replace('_', ' ')}`
+
+/** Each reader on a decoy's Cases (#7595): first read, steps, last activity, as Vigil saw them in findings. */
+function ReaderTimes({ readers, times }: { readers: DecoyReaderTimes[]; times: { read_to_last_activity: DecoyMeasure; step_to_last_activity: DecoyMeasure } }) {
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+      <span>Times observed in findings, not time a reader spent:</span>
+      <span className="min-w-0 break-words text-tx-2">
+        {measureText('First read to last activity', times.read_to_last_activity)}
+        {times.step_to_last_activity.counted > 0 && ` · ${measureText('Step carried out to last activity', times.step_to_last_activity)}`}
+      </span>
+      <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4" aria-label="Each reader">
+        {readers.map((r) => (
+          <li key={r.key} className="min-w-0 break-words">
+            <span className="font-mono break-all text-tx-2">{r.key}</span>
+            {' · '}first read {utcWhen(r.first_read) ?? 'unknown'} · last activity {utcWhen(r.last_activity) ?? 'unknown'}
+            {r.read_to_last_activity !== null && ` · ${spanText(r.read_to_last_activity)}`}
+            {r.active && <span className="text-tx-2"> · active, not final</span>}
+            {r.cut_short && <span className="text-tx-2"> · {CUT_WORDS[r.cut_short]}</span>}
+            {r.steps.length > 0 && ` · ${r.steps.map(stepText).join('; ')}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** What a planted bait linked (#7595): its links and their reasons, those a person removed, how the Cases ended. */
+function BaitLinks({ b }: { b: DecoyBait }) {
+  const label = <>Planted bait <span className="font-mono break-all text-tx-2">{b.value}</span></>
+  if (b.shown === 'not_shown_to_you') return <span className="min-w-0 break-words text-[12px] text-tx-3">{label}: not shown to you</span>
+  const outcome = (o: string) => OUTCOME_WORDS.find(([k]) => k === o)?.[1] ?? o
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+      <span className="min-w-0 break-words">
+        {label}: {plural(b.readers_linked, 'reader')} linked · {plural(b.links.length, 'link')}{b.removed > 0 && `, ${b.removed} removed by a person`}
+      </span>
+      {b.links.length > 0 && (
+        <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4" aria-label="Links">
+          {b.links.map((l) => (
+            <li key={`${l.cases.join('-')}-${l.type}`} className="min-w-0 break-words">
+              <span className="font-mono break-all text-tx-2">{l.cases[0]}</span> and <span className="font-mono break-all text-tx-2">{l.cases[1]}</span>
+              {' · '}{l.type}, by {l.by}{l.reason ? `: ${l.reason}` : ''}
+              {l.removed && <span className="text-tx-2"> · removed by {l.removed.by ?? 'a person'}{l.removed.reason ? `: ${l.removed.reason}` : ''}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {b.cases.length > 0 && (
+        <span className="min-w-0 break-words">
+          How the linked Cases ended:{' '}
+          {b.cases.map((c, i) => (
+            <Fragment key={c.case_id}>
+              {i > 0 && '; '}<span className="font-mono break-all text-tx-2">{c.case_id}</span> {c.status ?? 'unknown'}, {outcome(c.outcome)}
+            </Fragment>
+          ))}
+        </span>
+      )}
+    </div>
+  )
+}
+
 /** Each declared decoy a decoy entry reports, from the reads tied to it (#6354). */
 function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
   return (
@@ -458,6 +527,9 @@ function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
               Noisy: every lead from <span className="font-mono break-all">{d.noisy.join(', ')}</span> was disproven
             </span>
           )}
+          {d.shown === 'counted' && (d.readers?.length ?? 0) > 0 && <ReaderTimes readers={d.readers} times={d.times} />}
+          {d.shown !== 'not_shown_to_you' && d.readers_shown === 'not_shown_to_you' && <span className="text-[12px] text-tx-3">Reader times: not shown to you</span>}
+          {d.shown !== 'not_shown_to_you' && d.bait && <BaitLinks b={d.bait} />}
           {d.shown !== 'not_shown_to_you' && <NotStarts n={d.not_starts} />}
         </li>
       ))}

@@ -900,9 +900,13 @@ def decoy_noisy(
 STEP_COUNTS = ("proposed", "carried_out", "undone")
 
 
-def _case_steps(session: Any, case_ids: Sequence[str]) -> Dict[str, Dict[str, int]]:
+def _case_steps(
+    session: Any, case_ids: Sequence[str], acts: Optional[Dict[str, List]] = None
+) -> Dict[str, Dict[str, int]]:
     """``case_id -> {proposed, carried_out, undone}``: the containment steps
-    filed on each Case, those carried out, and those a person undid."""
+    filed on each Case, those carried out, and those a person undid. ``acts``,
+    when given, gets each Case's acts as ``(action_id, target, action_type,
+    status, executed_at, undone)``, for the per-reader times (#7595)."""
     from sqlalchemy import select
     from sqlalchemy.dialects.postgresql import array
 
@@ -921,6 +925,8 @@ def _case_steps(session: Any, case_ids: Sequence[str]) -> Dict[str, Dict[str, in
             Row.approved_by,
             Row.approved_by_principal_id,
             Row.parameters,
+            Row.target,
+            Row.executed_at,
         ).where(
             Row.action_type.in_(list(CONTAINMENT_TYPES)),
             Row.parameters["case_ids"].op("?|")(array(list(case_ids))),
@@ -942,6 +948,17 @@ def _case_steps(session: Any, case_ids: Sequence[str]) -> Dict[str, Dict[str, in
                 out[case_id]["proposed"] += 1
                 out[case_id]["carried_out"] += r.status == "executed"
                 out[case_id]["undone"] += r.action_id in undone
+                if acts is not None:
+                    acts.setdefault(case_id, []).append(
+                        (
+                            r.action_id,
+                            r.target,
+                            r.action_type,
+                            r.status,
+                            r.executed_at,
+                            r.action_id in undone,
+                        )
+                    )
     return out
 
 
@@ -978,10 +995,13 @@ def _hidden(by: str, value: str) -> Dict[str, Any]:
     return {"by": by, "value": value, "shown": "not_shown_to_you"}
 
 
-def _lead_cases(session: Any) -> Dict[Tuple[str, ...], List[Tuple[str, bool, bool]]]:
+def _lead_cases(
+    session: Any, reads: Optional[Dict[str, List[Tuple]]] = None
+) -> Dict[Tuple[str, ...], List[Tuple[str, bool, bool]]]:
     """Every lead entry on every Case, ``(kind, by, folded value) -> [(case_id,
     readable to the caller, joined)]``; those tied to a decoy also keyed with
-    its name."""
+    its name. ``reads``, when given, gets each decoy's reads as ``(case_id,
+    readable, readers, finding_id, entry timestamp)`` (#7595)."""
     from sqlalchemy import select
 
     from core.auth.permissions import case_read_clause
@@ -1003,7 +1023,323 @@ def _lead_cases(session: Any) -> Dict[Tuple[str, ...], List[Tuple[str, bool, boo
             found.setdefault(key, []).append(one)
             if d.get("decoy"):
                 found.setdefault((*key, d["decoy"]), []).append(one)
+                if reads is not None:
+                    reads.setdefault(d["decoy"], []).append(
+                        (
+                            case_id,
+                            bool(readable),
+                            list(d.get("readers") or []),
+                            d.get("finding_id"),
+                            a.get("timestamp"),
+                        )
+                    )
     return found
+
+
+# Decoy yield times (#7595, epic #7590 decisions 8 and 17): worked out on read.
+CUT_SHORT_SECONDS = 3600  # a Case closed this soon after the last activity
+MEDIAN_FROM = 3  # counted readers a median needs
+LAST_SCAN = 50  # findings read per reader and page, newest first
+LAST_PAGES = 20  # pages read at most before a reader's last activity is its read
+
+
+def _utc_iso(at: Any) -> Optional[str]:
+    from datetime import timezone
+
+    return (
+        (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).isoformat()
+        if at
+        else None
+    )
+
+
+def _naive_utc(raw: Any) -> Any:
+    """An entry's ISO timestamp as naive UTC, as ``findings.timestamp`` holds it."""
+    from datetime import datetime, timezone
+
+    try:
+        at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _measured(values: List[int], readers: int) -> Dict[str, Any]:
+    from statistics import median
+
+    return {
+        "counted": readers,
+        "median": int(median(values)) if readers >= MEDIAN_FROM and values else None,
+    }
+
+
+def _no_times() -> Dict[str, Any]:
+    return {
+        "read_to_last_activity": _measured([], 0),
+        "step_to_last_activity": _measured([], 0),
+    }
+
+
+def _reader_times(
+    session: Any, reads: Dict[str, List[Tuple]], acts: Dict[str, List]
+) -> Dict[str, Dict[str, Any]]:
+    """``decoy -> {readers, times}``: for each reader key on the decoy's Cases,
+    its first read, the steps filed on it, and its last activity (the newest
+    finding naming the key while one of its Cases is open), with the two times
+    in seconds and their medians over readers neither active nor cut short.
+    Times Vigil observed in findings, not time the reader spent."""
+    from sqlalchemy import Text, cast, func, literal, select, union_all
+
+    from core.storage.ip_address import normalize_ip
+    from core.storage.models import Case, CaseClosureInfo, Finding
+    from core.workflows.decoy_steps import (
+        MARK_ACT,
+        SLOW_ACT,
+        STOP_ACTS,
+        _step_of,
+        reader_of,
+    )
+
+    case_ids = sorted({r[0] for rs in reads.values() for r in rs})
+    read_ids = sorted({r[3] for rs in reads.values() for r in rs if r[3]})
+    if not case_ids:
+        return {}
+    state = {
+        c: (status, closed)
+        for c, status, closed in session.execute(
+            select(
+                Case.case_id,
+                Case.status,
+                func.coalesce(CaseClosureInfo.closed_at, Case.updated_at),
+            )
+            .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+            .where(Case.case_id.in_(case_ids))
+        )
+    }
+    read_at = (
+        dict(
+            session.execute(
+                select(Finding.finding_id, Finding.timestamp).where(
+                    Finding.finding_id.in_(read_ids)
+                )
+            ).all()
+        )
+        if read_ids
+        else {}
+    )
+    # (decoy, key) -> its Cases and first read
+    per: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for decoy, rs in reads.items():
+        for case_id, _, keys, finding_id, entry_at in rs:
+            at = read_at.get(finding_id) or _naive_utc(entry_at)
+            for key in keys:
+                one = per.setdefault((decoy, key), {"cases": set(), "first": None})
+                one["cases"].add(case_id)
+                if at and (one["first"] is None or at < one["first"]):
+                    one["first"] = at
+    for one in per.values():
+        mine = [state.get(c, ("closed", None)) for c in one["cases"]]
+        one["open"] = any(st != "closed" for st, _ in mine)
+        closed = [at for _, at in mine if at]
+        one["until"] = None if one["open"] else (max(closed) if closed else None)
+    # Each distinct (key, from, until) window: its findings newest first, a page
+    # at a time for every window still open in one query, until one is named by
+    # the key in its own Entity Keys (the text match also finds "malice").
+    windows = sorted(
+        {(k, o["first"], o["until"]) for (_, k), o in per.items() if o["first"]},
+        key=str,
+    )
+    last: Dict[Tuple, Any] = {}
+    todo = set(range(len(windows)))
+    for page in range(LAST_PAGES):
+        selects = []
+        for i in sorted(todo):
+            key, start, until = windows[i]
+            kind, _, value = key.partition(":")
+            address = normalize_ip(value) if kind == "ip" else None
+            named = (
+                Finding.ip_addresses.contains([address])
+                if address
+                else cast(Finding.entity_context, Text).ilike(
+                    f"%{value.rsplit(chr(92), 1)[-1]}%"
+                )
+            )
+            q = select(
+                literal(i).label("w"),
+                Finding.timestamp,
+                Finding.entity_context.op("-")("source_evidence").label("ec"),
+            ).where(named, Finding.timestamp >= start)
+            if until is not None:
+                q = q.where(Finding.timestamp <= until)
+            q = q.order_by(Finding.timestamp.desc(), Finding.finding_id)
+            selects.append(q.offset(page * LAST_SCAN).limit(LAST_SCAN))
+        if not selects:
+            break
+        stmt = union_all(*selects) if len(selects) > 1 else selects[0]
+        got: Dict[int, int] = {}
+        for w, at, ec in session.execute(stmt).all():
+            got[w] = got.get(w, 0) + 1
+            window = windows[w]
+            if (
+                at
+                and (window not in last or at > last[window])
+                and window[0] in finding_entity_keys([{"entity_context": ec}])
+            ):
+                last[window] = at
+        # Done: a window with its key found, or with no more rows to read.
+        todo = {
+            i for i in todo if windows[i] not in last and got.get(i, 0) == LAST_SCAN
+        }
+    out: Dict[str, Dict[str, Any]] = {}
+    for (decoy, key), one in sorted(per.items()):
+        first = one["first"]
+        end = (
+            max(last.get((key, first, one["until"])) or first, first) if first else None
+        )
+        reader, target = reader_of(key)
+        # The step ladder's acts only; a stop is this reader kind's own.
+        ladder = {SLOW_ACT, MARK_ACT, STOP_ACTS[reader]}
+        seen: set = set()
+        steps = []
+        for c in sorted(one["cases"]):
+            for action_id, tgt, act, status, done_at, undone in acts.get(c, []):
+                if tgt != target or action_id in seen or act not in ladder:
+                    continue
+                seen.add(action_id)
+                steps.append(
+                    {
+                        "act": act,
+                        "step": _step_of(act),
+                        "status": status,
+                        "carried_out_at": _utc_iso(done_at),
+                        "undone": undone,
+                        "to_last_activity": (
+                            max(0, int((end - done_at).total_seconds()))
+                            if status == "executed" and done_at and end
+                            else None
+                        ),
+                    }
+                )
+        cut = None
+        if any(s["step"] == "stop" and s["status"] == "executed" for s in steps):
+            cut = "stopped"
+        elif (
+            end
+            and one["until"]
+            and (one["until"] - end).total_seconds() < CUT_SHORT_SECONDS
+        ):
+            cut = "closed"
+        out.setdefault(decoy, {"readers": []})["readers"].append(
+            {
+                "key": key,
+                "first_read": _utc_iso(first),
+                "last_activity": _utc_iso(end),
+                "active": one["open"],
+                "cut_short": cut,
+                "read_to_last_activity": (
+                    int((end - first).total_seconds()) if first else None
+                ),
+                "steps": steps,
+            }
+        )
+    for row in out.values():
+        counted = [
+            r
+            for r in row["readers"]
+            if not r["active"] and not r["cut_short"] and r["first_read"]
+        ]
+        stepped = [
+            [
+                s["to_last_activity"]
+                for s in r["steps"]
+                if s["to_last_activity"] is not None
+            ]
+            for r in counted
+        ]
+        stepped = [v for v in stepped if v]
+        row["times"] = {
+            "read_to_last_activity": _measured(
+                [r["read_to_last_activity"] for r in counted], len(counted)
+            ),
+            "step_to_last_activity": _measured(
+                [t for v in stepped for t in v], len(stepped)
+            ),
+        }
+    return out
+
+
+def _bait_yield(
+    session: Any, bait: str, reads: Dict[str, List[Tuple]], names: Sequence[str]
+) -> Dict[str, Any]:
+    """What a planted bait linked: the links between Cases holding a read of
+    any decoy planted as ``bait``, with their reasons and a person's removals,
+    the readers on a linked Case, and how each linked Case ended. Not shown when
+    the caller cannot read one of those Cases."""
+    from sqlalchemy import select
+
+    from core.storage.models import Case
+    from core.storage.models import CaseRelationship as Rel
+
+    mine = [r for n in names for r in reads.get(n, [])]
+    if not all(r[1] for r in mine):
+        return {"value": bait, "shown": "not_shown_to_you"}
+    on_case: Dict[str, set] = {}
+    for case_id, _, keys, _, _ in mine:
+        on_case.setdefault(case_id, set()).update(keys)
+    links: Dict[Tuple, Dict[str, Any]] = {}
+    for rel in session.scalars(
+        select(Rel)
+        .where(Rel.case_id.in_(list(on_case)), Rel.related_case_id.in_(list(on_case)))
+        .order_by(Rel.created_at, Rel.relationship_id)
+    ):
+        # A two-way link is two rows: one entry for the pair.
+        pair = (*sorted((rel.case_id, rel.related_case_id)), rel.relationship_type)
+        links.setdefault(
+            pair,
+            {
+                "cases": list(pair[:2]),
+                "type": rel.relationship_type,
+                "reason": rel.notes,
+                "by": rel.created_by,
+                "at": _utc_iso(rel.created_at),
+                "removed": (
+                    {
+                        "at": _utc_iso(rel.removed_at),
+                        "by": rel.removed_by,
+                        "reason": rel.removed_reason,
+                    }
+                    if rel.removed_at
+                    else None
+                ),
+            },
+        )
+    linked = sorted({c for link in links.values() for c in link["cases"]})
+    kept = {c for link in links.values() if not link["removed"] for c in link["cases"]}
+    outcomes = _case_outcomes(session, linked)
+    status = (
+        dict(
+            session.execute(
+                select(Case.case_id, Case.status).where(Case.case_id.in_(linked))
+            ).all()
+        )
+        if linked
+        else {}
+    )
+    return {
+        "value": bait,
+        "shown": "counted",
+        "readers_linked": len({k for c in kept for k in on_case.get(c, ())}),
+        "links": list(links.values()),
+        "removed": sum(1 for link in links.values() if link["removed"]),
+        "cases": [
+            {
+                "case_id": c,
+                "status": status.get(c),
+                "outcome": outcomes.get(c, ("none", False))[0],
+            }
+            for c in linked
+        ],
+    }
 
 
 def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
@@ -1025,8 +1361,26 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
     each declared decoy it reports, from the reads tied to that decoy, under the
     same ``not_shown_to_you`` rule, with ``reads`` and ``noisy`` (subject keys
     with ``NOISY_LEADS`` or more leads, all disproven). The entry's own counts
-    stay every read's, tied or not (#6350 decision 12)."""
-    from core.decoys import _reports, applied_decoys
+    stay every read's, tied or not (#6350 decision 12).
+
+    Each such decoy also has ``readers`` and ``times`` (#7595): per reader key on
+    its Cases, the first read, the steps filed on it, and the last activity, the
+    newest finding naming the key while one of its Cases is open. These are
+    times Vigil observed in findings, not time the reader spent, and say
+    nothing of why activity stopped. ``read_to_last_activity`` and each carried
+    out step's ``to_last_activity`` are seconds. ``active``: a Case of it is
+    still open, so its times are not final. ``cut_short``: ``stopped`` (a stop
+    act on it was carried out) or ``closed`` (its Cases closed within an hour
+    of its last activity). ``times`` gives each measure's median over readers
+    neither active nor cut short, and how many that is; no median under
+    ``MEDIAN_FROM``. ``readers_shown`` is ``not_shown_to_you``, with no readers,
+    when a read of the decoy under another entry is on a Case the caller cannot
+    read. A decoy planted as a bait has ``bait``: the links between
+    Cases holding reads of that bait, each with its reason and a person's
+    removal, ``readers_linked`` (readers on a Case a kept link joins), and each
+    linked Case's status and outcome; ``not_shown_to_you`` when the caller
+    cannot read one of those Cases."""
+    from core.decoys import _reports, applied_decoys, sharing_bait
     from core.response.step_confidence import (
         _bound,
         _finding_kind,
@@ -1049,7 +1403,8 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
         return out
     Held = List[Tuple[str, bool, bool]]
     with unit_of_work() as session:
-        found: Dict[Tuple[str, ...], Held] = _lead_cases(session)
+        reads: Dict[str, List[Tuple]] = {}
+        found: Dict[Tuple[str, ...], Held] = _lead_cases(session, reads)
         wanted = {
             (kind, *_fold(by, v)) for kind in readable_kinds for by, v in entries[kind]
         }
@@ -1062,13 +1417,30 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
             }
         )
         outcomes = _case_outcomes(session, cases)
-        steps = _case_steps(session, cases)
-        not_starts = _not_starts(session, readable_kinds)
         decoy_reads = "decoy" in readable_kinds
+        # Reader times only for decoys whose every Case the caller reads.
+        timed_reads = (
+            {n: rs for n, rs in reads.items() if all(r[1] for r in rs)}
+            if decoy_reads
+            else {}
+        )
+        acts: Dict[str, List] = {}
+        steps = _case_steps(
+            session,
+            sorted({*cases, *(r[0] for rs in timed_reads.values() for r in rs)}),
+            acts,
+        )
+        not_starts = _not_starts(session, readable_kinds)
         tied_not_starts = (
             _not_starts(session, ["decoy"], by_decoy=True) if decoy_reads else {}
         )
         subjects = _case_subjects(session, cases, outcomes) if decoy_reads else {}
+        declared = applied_decoys().get("decoys") or [] if decoy_reads else []
+        timed = _reader_times(session, timed_reads, acts) if timed_reads else {}
+        baits = {
+            b: _bait_yield(session, b, reads, sharing_bait(b))
+            for b in {d.get("bait") for d in declared if d.get("bait")}
+        }
         # Each lead Case's earliest finding's kind, keyed to one finding of it.
         case_kind: Dict[str, str] = {}
         by_kind: Dict[str, str] = {}
@@ -1090,7 +1462,6 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
             "false_person": false_person,
             "bound": _bound(analyst - false_person, analyst),
         }
-    declared = applied_decoys().get("decoys") or [] if decoy_reads else []
     none: Dict[str, Any] = {"count": 0, "recent": []}
     for kind in readable_kinds:
         shown = []
@@ -1129,6 +1500,21 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                             **counts,
                             "reads": len(mine) + counts["not_starts"]["count"],
                             "noisy": _noisy(mine, subjects),
+                            **timed.get(
+                                d["name"],
+                                {
+                                    "readers": [],
+                                    "times": _no_times(),
+                                    # A read of it elsewhere the caller cannot read.
+                                    **(
+                                        {}
+                                        if d["name"] in timed_reads
+                                        or d["name"] not in reads
+                                        else {"readers_shown": "not_shown_to_you"}
+                                    ),
+                                },
+                            ),
+                            **({"bait": baits[d["bait"]]} if d.get("bait") else {}),
                         }
                     )
             shown.append(row)

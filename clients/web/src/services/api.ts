@@ -3092,7 +3092,44 @@ export type LeadCounts = {
 }
 /** One declared decoy's share of a decoy entry's yield (#6354): reads tied to it. ``noisy`` lists
  *  subject keys with three or more leads, every one disproven. */
-export type DecoyYieldRow = { name: string } & ({ shown: 'not_shown_to_you' } | (LeadCounts & { reads: number; noisy: string[] }))
+/** One reader key on a decoy's Cases (#7595): times Vigil observed in findings, not time the reader spent.
+ *  Seconds; ``active`` (a Case still open) times are not final; ``cut_short`` times leave the medians. */
+export type DecoyReaderTimes = {
+  key: string
+  first_read: string | null
+  last_activity: string | null
+  active: boolean
+  cut_short: 'stopped' | 'closed' | null
+  read_to_last_activity: number | null
+  steps: { act: string; step: DecoyStep; status: string; carried_out_at: string | null; undone: boolean; to_last_activity: number | null }[]
+}
+/** A median over readers neither active nor cut short; null under three of them. */
+export type DecoyMeasure = { counted: number; median: number | null }
+export type DecoyBaitLink = {
+  cases: [string, string]
+  type: string
+  reason: string | null
+  by: string
+  at: string | null
+  removed: { at: string | null; by: string | null; reason: string | null } | null
+}
+/** What a planted bait linked across the Cases holding its reads (#7595). */
+export type DecoyBait = { value: string } & (
+  | { shown: 'not_shown_to_you' }
+  | { shown: 'counted'; readers_linked: number; links: DecoyBaitLink[]; removed: number; cases: { case_id: string; status: string | null; outcome: LeadOutcome }[] }
+)
+export type DecoyYieldRow = { name: string } & (
+  | { shown: 'not_shown_to_you' }
+  | (LeadCounts & {
+      reads: number
+      noisy: string[]
+      readers: DecoyReaderTimes[]
+      /** Set, with no readers, when a read of the decoy under another entry is on a Case the caller cannot read. */
+      readers_shown?: 'not_shown_to_you'
+      times: { read_to_last_activity: DecoyMeasure; step_to_last_activity: DecoyMeasure }
+      bait?: DecoyBait
+    })
+)
 export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
   | { shown: 'not_shown_to_you' }
   | (LeadCounts & {
