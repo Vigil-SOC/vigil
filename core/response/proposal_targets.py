@@ -11,7 +11,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import string
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # One sentence per code, so the case trail and the MCP error word a code alike.
@@ -105,6 +105,7 @@ ACTION_PHRASES = {
     "revoke_grant": "revoke a grant",
     "block_request": "block requests to an application",
     "contain_workload": "contain a workload",
+    "mark_ip": "mark an address",
     "open_fix": "open a fix for a cloud resource",
     "custom": "take an action",
 }
@@ -506,6 +507,7 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "block_request": (RULE_LIMIT, _request),
     # A label (63), a subdomain (253) and a policy (253), with / and @.
     "contain_workload": (571, _workload),
+    "mark_ip": (64, _ip),
     "custom": (1000, _custom),
 }
 
@@ -638,6 +640,7 @@ DONE_STATE = {
     "revoke_grant": "revoked",
     "block_request": "blocked",
     "contain_workload": "contained",
+    "mark_ip": "marked",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
 # reports it, and the lookup's word (a carrier's ``state``) for that state when
@@ -654,6 +657,7 @@ UNDONE_STATE = {
     "revoke_grant": "restored",
     "block_request": "unblocked",
     "contain_workload": "released",
+    "mark_ip": "unmarked",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
 # The undo's verb on the case and in its row's title.
@@ -669,6 +673,7 @@ UNDO_VERBS = {
     "revoke_grant": "Restore",
     "block_request": "Unblock",
     "contain_workload": "Release",
+    "mark_ip": "Unmark",
 }
 
 
@@ -680,6 +685,24 @@ def undone(action_type: str, execution_result: Optional[Dict[str, Any]]) -> bool
     return bool(result.get("undone_by")) or (
         state is not None and result.get("state") == state
     )
+
+
+# The end time an act filed without one gets, in hours (#7597): a mark is never
+# filed open-ended. A given end time is kept.
+DEFAULT_HOURS = {"mark_ip": 24}
+
+
+def with_default_until(
+    action_type: str, parameters: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """``parameters`` with ``until`` set ``DEFAULT_HOURS`` ahead when the kind
+    has a default and none is given; an undo's row is left alone."""
+    params = parameters or {}
+    hours = DEFAULT_HOURS.get(action_type)
+    if hours is None or params.get("until") or params.get("undoes"):
+        return parameters
+    at = datetime.now(timezone.utc) + timedelta(hours=hours)
+    return {**params, "until": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
 def check_until(action_type: str, value: Any) -> Tuple[Optional[str], Optional[str]]:

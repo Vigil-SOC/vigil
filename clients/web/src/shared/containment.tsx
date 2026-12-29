@@ -41,6 +41,7 @@ export function ContainmentTargets({ containment, picked, onPick, group }: {
                 <span className="contain-line">{line}</span>
               )}
               {own(c) && <p className="contain-own">This is your own account.</p>}
+              {c.note && <p className="contain-ask">{c.note}</p>}
             </li>
           )
         })}
@@ -63,6 +64,8 @@ const STATE: Record<string, { tone: string; word: string }> = {
   unblocked: { tone: 'idle', word: 'Unblocked' },
   slowed: { tone: 'good', word: 'Slowed' },
   restored: { tone: 'idle', word: 'Restored' },
+  marked: { tone: 'good', word: 'Marked' },
+  unmarked: { tone: 'idle', word: 'Unmarked' },
   revoked: { tone: 'good', word: 'Revoked' },
   failed: { tone: 'needs', word: 'Failed' },
   practice: { tone: 'idle', word: 'Not carried out: practice data' },
