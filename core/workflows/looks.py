@@ -1177,7 +1177,7 @@ def _wide_parts(leads: List[str]) -> Dict[str, List[Tuple[float, Optional[int]]]
     return {lead: [rows[r] for r in runs if r in rows] for lead, runs in found.items()}
 
 
-def record(readable: bool = False) -> Dict[str, Any]:
+def _record(readable: bool) -> Tuple[Dict[str, Any], List[str]]:
     """The site's record of looks (D12), from each stamped hunt and its looks'
     ledgers. Per stakes reason: hunts, how many followed the suggestion, groups
     (two or more looks), how often look 2 and look 3 added something, and the cost
@@ -1186,7 +1186,7 @@ def record(readable: bool = False) -> Dict[str, Any]:
     started as it: a hunt with its looks, a wide hunt with its parts. Per hunt,
     newest first: reason, suggested vs started, each look and the Case's later
     person close. ``readable`` lists only hunts on a Case the caller reads; every
-    hunt is counted."""
+    hunt is counted. Returned with the wide hunts' leads, for their gaps."""
     from core.workflows.wide_hunt import WIDE_HUNT_RUN_KIND
     from core.workflows.workflow_run_service import _unreadable
 
@@ -1290,7 +1290,44 @@ def record(readable: bool = False) -> Dict[str, Any]:
         "reasons": reasons,
         "shapes": list(shapes.values()),
         "groups": listed,
-    }
+    }, list(wide)
+
+
+async def _gaps(lead: str) -> Optional[int]:
+    """How many entries a wide hunt leaves not covered: the run page's one definition."""
+    from core.workflows.wide_hunt import read_wide_hunt
+
+    # One unreadable lead leaves its own figure blank, not the whole record.
+    try:
+        return len((await read_wide_hunt(lead, ended_ok=True))["not_covered"])
+    except Exception as e:
+        logger.warning("not-covered count for wide hunt %s failed: %s", lead, e)
+        return None
+
+
+async def record(readable: bool = False) -> Dict[str, Any]:
+    """The record of looks (see ``_record``), with ``not_covered`` (#7639) on the
+    wide_hunt shape row (the sum over its wide hunts) and on each listed wide hunt;
+    other shapes and hunts carry None."""
+    out, leads = await asyncio.to_thread(_record, readable)
+    held = asyncio.Semaphore(4)
+
+    async def one(lead: str) -> Optional[int]:
+        async with held:
+            return await _gaps(lead)
+
+    gaps = dict(zip(leads, await asyncio.gather(*(one(lead) for lead in leads))))
+    for row in out["shapes"]:
+        row["not_covered"] = (
+            sum(n for n in gaps.values() if n is not None)
+            if row["shape"] == WIDE_HUNT
+            else None
+        )
+    for g in out["groups"]:
+        g["not_covered"] = (
+            gaps.get(g["run_id"]) if g["started_shape"] == WIDE_HUNT else None
+        )
+    return out
 
 
 def case_readable(case_id: Optional[str]) -> bool:

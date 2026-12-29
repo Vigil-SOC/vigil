@@ -3320,6 +3320,8 @@ export interface LooksRecord {
     started: number
     cost_usd: number
     wall_minutes: number
+    /** wide_hunt only (#7639): its wide hunts' not-covered entries, summed; null on other shapes */
+    not_covered?: number | null
   }[]
   groups: {
     run_id: string
@@ -3335,6 +3337,8 @@ export interface LooksRecord {
     text: string | null
     looks: { run_id: string; look: number | null; model: string | null; status: string; cost_usd: number | null; added: number; proved: number }[]
     person_close: { category: string; closed_at: string } | null
+    /** a wide hunt's not-covered entries (#7639); null for one agent, or when unread */
+    not_covered?: number | null
   }[]
 }
 

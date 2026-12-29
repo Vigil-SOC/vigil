@@ -1029,14 +1029,21 @@ function ModelField({ models, assigned, value, onChange, refused }: {
 
 /** Independent looks (#7611): each a full hunt of the same question on one case, blind to the others until they end.
  *  The suggested shape (#7635) and, for one agent, count (#7613) show with their reasons; the person may pick another. */
-function LooksField({ value, onChange, named, suggestion }: { value: number; onChange: (v: number) => void; named: boolean; suggestion: LooksSuggestion | null }) {
+function LooksField({ value, onChange, named, suggestion, onWide }: { value: number; onChange: (v: number) => void; named: boolean; suggestion: LooksSuggestion | null; onWide?: () => void }) {
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Looks</span>
       <select className={INPUT_CLS} value={value} onChange={(e) => onChange(Number(e.target.value))}>
         {LOOK_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? '1 — one hunt' : `${n} independent looks`}{suggestion?.count === n ? ' (suggested)' : ''}</option>)}
       </select>
-      {suggestion && <span className="text-[12px] leading-[1.5] break-words text-tx-2">{suggestionLine(suggestion)}</span>}
+      {suggestion && (
+        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
+          <span className="text-[12px] leading-[1.5] break-words text-tx-2 min-w-0">{suggestionLine(suggestion)}</span>
+          {suggestion.shape === 'wide_hunt' && onWide && (
+            <button type="button" className="btn ghost" onClick={(e) => { e.preventDefault(); onWide() }}>Open the wide-hunt form</button>
+          )}
+        </span>
+      )}
       <span className="text-[11px] leading-[1.5] break-words text-tx-3">
         {value === 1
           ? 'One hunt. More looks run the same question as separate hunts on one case, none seeing another’s work until they end.'
@@ -1594,6 +1601,31 @@ export interface RunSeed {
   maxParts?: number
 }
 
+/** The wide-hunt workflow as a hand-off opens it (#7639). */
+export const WIDE_HUNT_WF = { id: 'wide-hunt', name: 'Wide hunt', huntLike: false, runKind: 'wide_hunt' }
+
+/** A hunt start's scope as the wide-hunt form's seed (#7639): its Case, hypothesis lines and their
+ *  subjects, zone, objective and limits, the same from the Run form and from /hunt. */
+export function wideHuntSeed(from: {
+  caseId?: string
+  hypothesis?: string
+  subjects?: Record<string, string[]>
+  zone?: string
+  objective?: string
+  maxCost?: number
+  maxWall?: number
+}): RunSeed {
+  return {
+    caseId: from.caseId?.trim() || undefined,
+    hypothesis: from.hypothesis?.trim() || undefined,
+    subjects: from.subjects && Object.keys(from.subjects).length > 0 ? from.subjects : undefined,
+    zones: from.zone ? [from.zone] : undefined,
+    objective: from.objective?.trim() || undefined,
+    maxCost: from.maxCost,
+    maxWall: from.maxWall,
+  }
+}
+
 const seeded = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '')
 
 interface RunModalProps {
@@ -1813,6 +1845,8 @@ function RunTarget({ wf, agent = false, seed, onStarted, onWatch, onClose }: Run
   const [runModel, setRunModel] = useState<RunModel | null>(null)
   const [modelRefused, setModelRefused] = useState<string | null>(null)
   const [looks, setLooks] = useState(1)
+  // The wide-hunt form this start handed off to (#7639); closing it comes back here.
+  const [wide, setWide] = useState<RunSeed | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -1998,6 +2032,8 @@ function RunTarget({ wf, agent = false, seed, onStarted, onWatch, onClose }: Run
     )
   }
 
+  if (wide) return <RunModal wf={WIDE_HUNT_WF} seed={wide} onStarted={onStarted} onWatch={onWatch} onClose={() => setWide(null)} />
+
   return (
     <Popup open onClose={onClose} title={`Run · ${wf.name}`}>
       <div className="flex flex-col gap-3.5">
@@ -2057,7 +2093,19 @@ function RunTarget({ wf, agent = false, seed, onStarted, onWatch, onClose }: Run
         {isHuntLike && (
           <ModelField models={models} assigned={limits?.model ?? null} value={runModel} onChange={setRunModel} refused={modelRefused} />
         )}
-        {isHuntLike && <LooksField value={looks} onChange={pickLooks} named={runModel !== null} suggestion={looksSuggestion} />}
+        {isHuntLike && (
+          <LooksField
+            value={looks}
+            onChange={pickLooks}
+            named={runModel !== null}
+            suggestion={looksSuggestion}
+            onWide={() => setWide(wideHuntSeed({
+              caseId, hypothesis, subjects: asked, zone: zones.length > 0 ? zone : undefined, objective: context,
+              maxCost: !costBad && maxCost.trim() ? cost : undefined,
+              maxWall: !wallBad && maxWall.trim() ? wall : undefined,
+            }))}
+          />
+        )}
         {isHuntLike && (
           <Field
             label="Turns"

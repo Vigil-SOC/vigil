@@ -13709,8 +13709,9 @@ export interface paths {
          * @description The site's record of looks (#7613, D12), worked out on read from each hunt's
          *     start stamp and its looks' ledgers: per stakes reason, how often look 2 and
          *     look 3 added something and the cost per added finding; per shape (#7635),
-         *     suggested against started with cost and wall time; per hunt, suggested vs
-         *     started and the Case's later person close.
+         *     suggested against started with cost and wall time and, for wide hunts, the
+         *     count of entries not covered (#7639); per hunt, suggested vs started and the
+         *     Case's later person close.
          */
         get: operations["get_api_workflows_looks_record"];
         put?: never;

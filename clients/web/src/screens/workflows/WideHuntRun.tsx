@@ -1,15 +1,16 @@
 /* A wide hunt's run page (#7609): its parts and their state, cost against the limit, what is not
    covered, facts the lead passed, disagreements, the lead's changes beside the notes that led
    to them, and its answer. All of it is the server's one read (core/workflows/wide_hunt.py). */
-import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { useState, type ReactNode } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '../../contexts/AuthContext'
 import { fmtCost } from '../../shared/cost'
 import { spanText } from '../../shared/duration'
 import { UtcTime } from '../../shared/UtcTime'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
 import { Heading, Limit, NoData, PlaybookReport } from './WatchPanels'
 import { IN_FLIGHT, type WfRunDetail, type WideHuntChange, type WideHuntPart, type WideHuntRead } from './runRead'
-import { Steer, StopRun } from './WorkflowsScreen'
+import { RunModal, Steer, StopRun, WIDE_HUNT_WF, type RunSeed } from './WorkflowsScreen'
 
 const CARD = 'rounded-[12px] bg-[var(--bg1)] border border-[var(--ln0)]'
 const ROW = `wh-row flex flex-col gap-1 min-w-0 px-3 py-2.5 ${CARD}`
@@ -112,6 +113,70 @@ function NotCovered({ w }: { w: WideHuntRead }) {
           <span className={`${n.kind === 'part' && n.run_id ? 'wh-clamp ' : ''}text-[12px] leading-[1.45] text-[var(--tx1)] break-words`}>{n.why}</span>
         </div>
       ))}
+    </div>
+  )
+}
+
+/** What an ended wide hunt left not covered, as a new wide hunt's seed (#7639): a part's own
+ *  zone or keys with its hypothesis; a zone or key nobody took up with the scope's hypotheses;
+ *  an untested hypothesis on the scope's zones and keys. Case, objective and limits carry over. */
+function restartSeed(w: WideHuntRead, t: Record<string, unknown>): RunSeed {
+  const lines = new Set<string>()
+  const zones = new Set<string>()
+  const subjects = new Map<string, Set<string>>()
+  const on = (line: string, keys: string[]) => {
+    lines.add(line)
+    if (keys.length === 0) return
+    const held = subjects.get(line) ?? new Set<string>()
+    keys.forEach((k) => held.add(k))
+    subjects.set(line, held)
+  }
+  for (const n of w.not_covered) {
+    if (n.kind === 'part') {
+      if (n.zone) zones.add(n.zone)
+      on(n.hypothesis, n.zone ? [] : n.entity_keys)
+    } else if (n.kind === 'zone') {
+      zones.add(n.name)
+      w.scope.hypotheses.forEach((h) => on(h, []))
+    } else if (n.kind === 'entity_key') {
+      w.scope.hypotheses.forEach((h) => on(h, [n.name]))
+    } else {
+      w.scope.zones.forEach((z) => zones.add(z))
+      on(n.name, w.scope.entity_keys)
+    }
+  }
+  const num = (v: unknown) => (typeof v === 'number' ? v : undefined)
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+  return {
+    caseId: str(t.case_id),
+    objective: str(t.context),
+    hypothesis: [...lines].join('\n'),
+    subjects: subjects.size ? Object.fromEntries([...subjects].map(([line, keys]) => [line, [...keys]])) : undefined,
+    zones: [...zones],
+    maxCost: num(t.max_cost_usd),
+    maxWall: num(t.max_wall_minutes),
+    maxParts: num(t.max_parts),
+  }
+}
+
+function Restart({ w, d }: { w: WideHuntRead; d: WfRunDetail }) {
+  const [seed, setSeed] = useState<RunSeed | null>(null)
+  const navigate = useNavigate()
+  const may = useAuth().can('post /api/workflows/{workflow_id}/execute')
+  if (!may) return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+      <button type="button" className="btn ghost" onClick={() => setSeed(restartSeed(w, d.trigger_context ?? {}))}>Start again on what is not covered</button>
+      <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words min-w-0">Opens a new wide hunt on these, with this one’s Case, objective and limits. You can change them before it starts.</span>
+      {seed && (
+        <RunModal
+          wf={WIDE_HUNT_WF}
+          seed={seed}
+          onStarted={() => setSeed(null)}
+          onWatch={(id) => { setSeed(null); navigate(runHref(id)) }}
+          onClose={() => setSeed(null)}
+        />
+      )}
     </div>
   )
 }
@@ -260,7 +325,10 @@ export function WideHuntRun({ d, onSteered }: { d: WfRunDetail; onSteered: () =>
                 </div>
               )}
           </Section>
-          <Section title={`Not covered · ${w.not_covered.length}`}><NotCovered w={w} /></Section>
+          <Section title={`Not covered · ${w.not_covered.length}`}>
+            <NotCovered w={w} />
+            {!live && w.not_covered.length > 0 && <Restart w={w} d={d} />}
+          </Section>
           <Section title="Facts passed"><Facts w={w} /></Section>
           <Section title="Disagreements"><Disagreements w={w} /></Section>
           <PlaybookReport d={d} />
