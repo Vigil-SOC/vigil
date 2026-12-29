@@ -55,7 +55,7 @@ interface RollupRow {
 
 interface AttackData {
   techniques: AttackTechnique[]
-  coverage: boolean
+  runId: string
   runError: string | null
   /** sightings left out because their technique has no confidence; 0 until the rollup reports it */
   excludedOccurrences: number
@@ -89,13 +89,12 @@ export function useAttack(minConfidence: number, timeRange: string, runId: strin
       .then((res) => {
         if (cancelled) return
         const rows = (res.data?.techniques || []) as RollupRow[]
-        const coverage = Boolean(selectedRun)
         const techniques: AttackTechnique[] = rows.map((r) => {
           const s = r.severities || {}
           return {
             id: r.technique_id,
             name: r.technique_name === r.technique_id ? DASH : r.technique_name,
-            tactic: r.tactic === 'Unknown' ? DASH : r.tactic,
+            tactic: r.tactic || 'Unknown',
             c: s.critical ?? 0,
             h: s.high ?? 0,
             m: s.medium ?? 0,
@@ -111,7 +110,7 @@ export function useAttack(minConfidence: number, timeRange: string, runId: strin
         techniques.forEach((t) => { tacMap[t.tactic] = (tacMap[t.tactic] || 0) + t.total })
         setData({
           techniques,
-          coverage,
+          runId: selectedRun,
           runError: typeof res.data?.error === 'string' ? res.data.error : null,
           excludedOccurrences: typeof res.data?.excluded_occurrences === 'number' ? res.data.excluded_occurrences : 0,
           kpis: { techniques: techniques.length, detections: sum('total'), critical: sum('c'), high: sum('h') },
