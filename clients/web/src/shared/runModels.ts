@@ -54,10 +54,11 @@ export const SEQUENCE_LINE = 'When each step of the work needs the one before, o
 
 const SHAPE_WORDS: Record<HuntShape, string> = { queue: 'a queue of separate hunts', one_agent: 'one agent', wide_hunt: 'a wide hunt' }
 
-/** The suggestion as one line (#7635): its shape and reasons, then for one agent the looks' stakes, else where to start it. */
+/** The suggestion as one line (#7635): its shape and reasons, then for one agent the looks' stakes.
+ *  A wide hunt's line ends on its reasons: each start puts the offer to open its form beside it (#7639). */
 export function suggestionLine(s: LooksSuggestion): string {
-  const tail = s.shape === 'one_agent' ? s.text : s.shape === 'wide_hunt' ? 'A wide hunt starts from Workflows.' : 'Start each hunt on its own.'
-  return [`Suggested: ${SHAPE_WORDS[s.shape] ?? s.shape}.`, ...(s.reasons ?? []), tail].join(' ')
+  const tail = s.shape === 'one_agent' ? s.text : s.shape === 'wide_hunt' ? null : 'Start each hunt on its own.'
+  return [`Suggested: ${SHAPE_WORDS[s.shape] ?? s.shape}.`, ...(s.reasons ?? []), ...(tail ? [tail] : [])].join(' ')
 }
 
 /**

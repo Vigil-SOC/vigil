@@ -3950,13 +3950,17 @@ async def get_looks_record() -> str:
     looks' cost over what they added) and ``text``. ``shapes``: per shape
     (``queue``, ``one_agent``, ``wide_hunt``), ``suggested``, ``followed`` and
     ``overridden``, ``started`` (a hunt is one agent; a wide hunt's parts count
-    with it, not as hunts), and their ``cost_usd`` and ``wall_minutes``.
+    with it, not as hunts), their ``cost_usd`` and ``wall_minutes``, and
+    ``not_covered``: on ``wide_hunt`` the sum of its wide hunts' not-covered
+    entries (the run page's "Not covered" count; null when none ran or one could
+    not be read), null on the other shapes.
     ``groups``: the newest hunts with their reason, ``shape``, ``suggested`` vs
-    ``started``, each look and the Case's later ``person_close``. The console's Workflows screen shows the same record.
+    ``started``, each look, the Case's later ``person_close`` and, for a wide
+    hunt, its ``not_covered`` count (null otherwise). The console's Workflows screen shows the same record.
     """
     from core.workflows import looks as hunt_looks
 
-    return await _acall(lambda: asyncio.to_thread(hunt_looks.record, True))
+    return await _acall(lambda: hunt_looks.record(True))
 
 
 def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:

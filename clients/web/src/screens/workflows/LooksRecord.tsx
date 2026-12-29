@@ -43,7 +43,7 @@ export function LooksRecordPanel() {
     <section className="flex flex-col gap-2 mb-4" aria-label="Record of looks">
       <h3 className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Record of looks</h3>
       <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
-        How often a later look added a finding no earlier look had, by what was at stake, across every hunt at this site. Followed: started the suggested number of looks, or the suggested shape. A wide hunt’s parts count with it, not as hunts. A suggestion quotes this site’s own rate once {record.floor} hunts of a kind ran two or more looks.
+        How often a later look added a finding no earlier look had, by what was at stake, across every hunt at this site. Followed: started the suggested number of looks, or the suggested shape. A wide hunt’s parts count with it, not as hunts; Not covered counts what its run page lists as not covered. A suggestion quotes this site’s own rate once {record.floor} hunts of a kind ran two or more looks.
       </p>
       {reasons.length === 0 ? (
         <p className="m-0 text-[12.5px] text-tx-3">No hunt has started since looks were suggested.</p>
@@ -70,7 +70,7 @@ export function LooksRecordPanel() {
       {shapes.length > 0 && (
         <div className="table-wrap">
           <table className="tbl" aria-label="Record by shape">
-            <thead><tr><th>Shape</th><th>Suggested</th><th>Followed</th><th>Overridden</th><th>Started</th><th>Cost</th><th>Wall time</th></tr></thead>
+            <thead><tr><th>Shape</th><th>Suggested</th><th>Followed</th><th>Overridden</th><th>Started</th><th>Cost</th><th>Wall time</th><th>Not covered</th></tr></thead>
             <tbody>
               {shapes.map((r) => (
                 <tr key={r.shape}>
@@ -81,6 +81,7 @@ export function LooksRecordPanel() {
                   <td className="mono">{r.started}</td>
                   <td className="mono">{r.started ? `$${r.cost_usd.toFixed(2)}` : '—'}</td>
                   <td className="mono">{r.started ? `${Math.round(r.wall_minutes)} min` : '—'}</td>
+                  <td className="mono">{r.not_covered ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -90,7 +91,7 @@ export function LooksRecordPanel() {
       {record.groups.length > 0 && (
         <div className="table-wrap">
           <table className="tbl">
-            <thead><tr><th>Started (UTC)</th><th>Case</th><th>Stakes</th><th>Suggested</th><th>Started</th><th>What each look added</th><th>Person’s close</th></tr></thead>
+            <thead><tr><th>Started (UTC)</th><th>Case</th><th>Stakes</th><th>Suggested</th><th>Started</th><th>What each look added</th><th>Not covered</th><th>Person’s close</th></tr></thead>
             <tbody>
               {hunts.map((g) => (
                 <tr key={g.run_id}>
@@ -106,6 +107,7 @@ export function LooksRecordPanel() {
                       ? 'One look'
                       : g.looks.map((l) => `Look ${l.look ?? '?'}: ${l.added ? `added ${l.added}` : l.status === 'completed' ? 'nothing new' : titleCase(l.status)}`).join(' · ')}
                   </td>
+                  <td className="mono">{g.not_covered ?? '—'}</td>
                   <td>{g.person_close ? titleCase(g.person_close.category) : '—'}</td>
                 </tr>
               ))}

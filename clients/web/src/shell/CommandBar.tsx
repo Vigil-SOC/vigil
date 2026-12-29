@@ -14,6 +14,7 @@ import {
   buildRows,
   exactHits,
   fetchRefs,
+  huntHypothesis,
   keyAction,
   lookupWanted,
   moveEnabled,
@@ -40,6 +41,7 @@ import {
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
+import { RunModal, WIDE_HUNT_WF, wideHuntSeed, type RunSeed } from '../screens/workflows/WorkflowsScreen'
 import { LOOK_COUNTS, SEQUENCE_LINE, byProvider, runModelKey, runModelOf, runModelWords, suggestionLine, useLooksSuggestion, useRunModels, type RunModel } from '../shared/runModels'
 
 interface SearchRound {
@@ -120,6 +122,8 @@ export default function CommandBar({
   const [huntRefused, setHuntRefused] = useState<string | null>(null)
   // /hunt's independent looks (#7611), each blind to the others' work.
   const [huntLooks, setHuntLooks] = useState(1)
+  // The wide-hunt form /hunt's suggestion handed off to (#7639); /hunt itself starts nothing new.
+  const [wideSeed, setWideSeed] = useState<RunSeed | null>(null)
   const [dragging, setDragging] = useState(false)
   const attachSeq = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -551,8 +555,9 @@ export default function CommandBar({
   const hiddenNote = casesHidden > 0 ? ` · ${casesHidden.toLocaleString()} hidden` : ''
 
   return (
-    // Its own search form, so browser password managers stop grouping the bar with formless
-    // secret fields elsewhere on the page (#6087). It never submits: Enter is handled on the input.
+    <>
+    {/* Its own search form, so browser password managers stop grouping the bar with formless
+        secret fields elsewhere on the page (#6087). It never submits: Enter is handled on the input. */}
     <form
       role="search"
       autoComplete="off"
@@ -791,6 +796,18 @@ export default function CommandBar({
                   </label>}
                   {huntRefused && <span className="vg-command-note is-refused" role="alert">{huntRefused}</span>}
                   <span className="vg-command-note">{looksSuggestion ? `${suggestionLine(looksSuggestion)} ` : ''}{SEQUENCE_LINE}</span>
+                  {looksSuggestion?.shape === 'wide_hunt' && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setWideSeed(wideHuntSeed({ hypothesis: huntHypothesis(commandLine?.word ?? '', attachment), subjects: proposed }))
+                        setOpen(false)
+                      }}
+                    >
+                      Open the wide-hunt form
+                    </button>
+                  )}
                 </div>
               )}
               {((binding.state === 'bound' && binding.note) || alreadyRunning) && (
@@ -818,5 +835,15 @@ export default function CommandBar({
         </div>
       )}
     </form>
+    {wideSeed && (
+      <RunModal
+        wf={WIDE_HUNT_WF}
+        seed={wideSeed}
+        onStarted={() => setWideSeed(null)}
+        onWatch={(id) => { setWideSeed(null); onGo('workflows', { search: `?run=${encodeURIComponent(id)}` }) }}
+        onClose={() => setWideSeed(null)}
+      />
+    )}
+    </>
   )
 }

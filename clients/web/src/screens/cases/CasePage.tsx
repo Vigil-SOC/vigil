@@ -2647,6 +2647,10 @@ export function CasePage({
       maxCost: num(t.max_cost_usd),
       maxWall: num(t.max_wall_minutes),
       reported: stopped?.raw || stopped?.line,
+      // A wide hunt's objective, zones and parts at once (#7639), when its trigger has them.
+      objective: typeof t.context === 'string' && t.context ? t.context : undefined,
+      zones: Array.isArray(t.zones) ? t.zones.filter((z): z is string => typeof z === 'string') : undefined,
+      maxParts: num(t.max_parts),
     }
   }
   const report = runReport(fold)

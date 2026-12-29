@@ -777,11 +777,12 @@ async def hunt_looks_record():
     """The site's record of looks (#7613, D12), worked out on read from each hunt's
     start stamp and its looks' ledgers: per stakes reason, how often look 2 and
     look 3 added something and the cost per added finding; per shape (#7635),
-    suggested against started with cost and wall time; per hunt, suggested vs
-    started and the Case's later person close."""
+    suggested against started with cost and wall time and, for wide hunts, the
+    count of entries not covered (#7639); per hunt, suggested vs started and the
+    Case's later person close."""
     from core.workflows import looks as hunt_looks
 
-    return await asyncio.to_thread(hunt_looks.record, True)
+    return await hunt_looks.record(True)
 
 
 @router.get("/workflows/runs/{run_id}/looks", dependencies=_RUN_READ)
