@@ -5,6 +5,7 @@ import { isDivergence } from "./attribution.js";
 import { defaultConfig } from "./config.js";
 import { ACCUSE, TAKEOVER } from "./model/client.js";
 import { allPaths, bestPathFromSymptom, getParents, islands, type EdgeKind, type Graph, type GraphEdge, type GraphNode } from "./graph.js";
+import { describeGap } from "./coverage.js";
 import { settled } from "./scoring.js";
 import type { TraceEntry, TraceWriter } from "./trace.js";
 import type { Alert, Evidence, ExitReason, Spent } from "./types.js";
@@ -403,6 +404,13 @@ export function renderReport(g0: Graph, trace: TraceWriter, exit: ExitReason | n
     out.push("## Other findings (off the main chain)", "");
     for (const n of rows.others) out.push(`- **${n.id}** ${n.label} — ${n.status} ${pct(n.confidence)}${n.observedAt ? ` @ ${n.observedAt}` : ""} (${n.domain})${n.lastEvidence !== undefined ? `: ${n.lastEvidence}` : ""}`);
     if (rows.alternatives.length) out.push("", "Alternative chains:", ...rows.alternatives.map((p) => `- ${p.nodeIds.join(" ← ")} (score ${pct(p.score)})`));
+    out.push("");
+  }
+
+  // Sources that were not recording what an empty search looked for: why a refutation was dropped.
+  if (g.gaps?.length) {
+    out.push("## Coverage gaps (empty searches not counted)", "");
+    for (const x of g.gaps) out.push(`- ${describeGap(x)}${x.turn !== undefined ? ` (turn ${x.turn})` : ""}`);
     out.push("");
   }
 

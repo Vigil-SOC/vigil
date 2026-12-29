@@ -6,6 +6,7 @@ import { renderReport } from "./report.js";
 import { settled } from "./scoring.js";
 import { rareSweep } from "./rare.js";
 import { route } from "./router.js";
+import { takeGaps } from "./coverage.js";
 import { fallback, options, optionsText, resolveNext, type LeadState, type NextIn } from "./lead.js";
 import type { ModelClient } from "./model/client.js";
 import type { FrontierDecision } from "./frontier.js";
@@ -126,6 +127,8 @@ export async function run(alert: Alert, cfg: AgentConfig, deps: Deps, o: RunOpts
     const ctx: LoopContext = { runId: graph.runId, turn, cfg, model, tools: deps.tools, trace: tt, budget: deps.budget, domains: deps.domains, sizes: deps.sizes, range: o.range, index: o.index, signal: o.signal ?? new AbortController().signal };
 
     const patch: GraphPatch = await route(decision, graph, ctx);
+    const gaps = takeGaps(ctx); // journaled with the patch, so a resume keeps them
+    if (gaps.length) patch.addGaps = gaps;
     const result = applyPatch(graph, patch, turn, cfg);
     tt.write("graph-patch", { patch, result: { idMap: result.idMap, rejected: result.rejected, touched: result.touched, resolvedMarkers: result.resolvedMarkers } });
     for (const c of result.changes) tt.write("confidence-change", c);
