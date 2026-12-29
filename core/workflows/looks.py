@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+import re
+from contextlib import asynccontextmanager, contextmanager
 from typing import (
     Any,
     AsyncIterator,
@@ -190,6 +191,9 @@ def group(first: str) -> List[Dict[str, Any]]:
                 WorkflowRun.status,
                 WorkflowRun.trigger_context,
                 WorkflowRun.started_at,
+                WorkflowRun.ending,
+                WorkflowRun.total_cost_usd,
+                WorkflowRun.duration_ms,
             ).where(WorkflowRun.trigger_context[LOOKS_OF].astext == first)
         ).all()
     looks = [
@@ -201,8 +205,12 @@ def group(first: str) -> List[Dict[str, Any]]:
             "model": context.get(RUN_MODEL),
             "started_at": started,
             "context": context,
+            "disposition": ((ending or {}).get("disposition") or "").strip().lower()
+            or None,
+            "cost_usd": float(cost) if cost is not None else None,
+            "duration_ms": duration,
         }
-        for run_id, workflow_id, status, context, started in rows
+        for run_id, workflow_id, status, context, started, ending, cost, duration in rows
     ]
     looks.sort(key=lambda one: (one["look"] or MAX_LOOKS + 1, one["started_at"]))
     return looks
@@ -379,3 +387,341 @@ async def add_look(
         "looks_of": first,
         "model": target.choice_route(model) or assigned,
     }
+
+
+# --- The join (#7612, epic #7603 D7-D9, D12) ---------------------------------
+# Worked out on each read from the group and each look's ledger: no vote, no
+# second check of evidence, nothing stored.
+
+SETTLE = "settle:"
+SETTLE_WORKFLOW = "threat-hunt"
+# A completed look that concluded one of these, beside one that proved something,
+# is a disagreement.
+CLEARED = ("benign", "false_positive")
+_PROVED = ("proven", "handed_off")
+# Settled first, as huntNotes ranks them (services/agent/plugins/hunt/recall.ts).
+_SETTLED = ("handed_off", "proven", "disproven")
+_BASE_RATE = "base_rate"  # Vigil's own benign account, never a look's proof
+_UUID = re.compile(r"^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$", re.I)
+
+
+def ledgers(run_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Each hunt's own account, folded off its ledger (``agent_events``) as the hunt
+    folds it: its run, hypotheses with their patches, handoffs and first terminal.
+    Not distilled verdicts, which lag the run and may never be written."""
+    from sqlalchemy import text
+
+    ids = [one for one in run_ids if one and _UUID.match(one)]
+    if not ids:
+        return {}
+    with unit_of_work() as session:
+        rows = session.execute(
+            text(
+                "SELECT CAST(run_id AS text), kind, payload FROM agent_events "
+                "WHERE run_id = ANY(CAST(:ids AS uuid[])) "
+                "AND kind IN ('run', 'hypothesis', 'patch', 'handoff', 'terminal') "
+                "ORDER BY run_id, seq"
+            ),
+            {"ids": ids},
+        ).all()
+    books: Dict[str, Dict[str, Any]] = {}
+    for run_id, kind, payload in rows:
+        book = books.setdefault(
+            run_id, {"hunt": {}, "hypotheses": {}, "handoffs": [], "outcome": None}
+        )
+        payload = payload if isinstance(payload, dict) else {}
+        if kind == "run":
+            book["hunt"] = dict(payload.get("hunt") or {})
+        elif kind == "hypothesis" and payload.get("hypothesis_id"):
+            book["hypotheses"][payload["hypothesis_id"]] = dict(payload)
+        elif kind == "patch":
+            target = {
+                "hunt": book["hunt"],
+                "hypothesis": book["hypotheses"].get(payload.get("id")),
+            }.get(payload.get("target"))
+            if isinstance(target, dict) and isinstance(payload.get("fields"), dict):
+                target.update(payload["fields"])
+        elif kind == "handoff":
+            book["handoffs"].append(payload)
+        elif kind == "terminal" and book["outcome"] is None:
+            book["outcome"] = payload.get("outcome")
+    return books
+
+
+def proved(book: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A look's proven or handed-off hypotheses: statement, technique, its subjects'
+    Entity Keys and the ids it was handed off under. The one reader the join and
+    the RCA check share."""
+    from core.memory.entity_keys import entity_keys
+
+    handed: Dict[str, List[str]] = {}
+    for one in book.get("handoffs") or []:
+        if isinstance(one, dict) and one.get("case_id"):
+            handed.setdefault(one.get("hypothesis_id"), []).append(one["case_id"])
+    found = []
+    for hid, one in (book.get("hypotheses") or {}).items():
+        status = "handed_off" if hid in handed else one.get("status")
+        if one.get("provenance") == _BASE_RATE or status not in _PROVED:
+            continue
+        found.append(
+            {
+                "hypothesis_id": hid,
+                "statement": one.get("statement") or hid,
+                "status": status,
+                "technique": one.get("attack_technique") or None,
+                "keys": entity_keys(one.get("subjects")),
+                "handoffs": handed.get(hid, []),
+            }
+        )
+    return found
+
+
+def notes(book: Dict[str, Any], ended: Optional[str] = None) -> List[str]:
+    """What huntNotes says of a hunt, in its words: how it ended, then where each
+    hypothesis landed, settled ones first. ``ended``: the row's ending, for a
+    ledger that holds no terminal."""
+    hunt = book.get("hunt") or {}
+    outcome, why = book.get("outcome") or ended, hunt.get("termination_reason")
+    how = f"ended {outcome}" if outcome else "is still running"
+    said = [
+        f'The hunt "{hunt.get("name") or "hunt"}" {how}{f": {why}" if why else ""}.'
+    ]
+    ranked = sorted(
+        (book.get("hypotheses") or {}).values(),
+        key=lambda one: (
+            _SETTLED.index(one.get("status"))
+            if one.get("status") in _SETTLED
+            else len(_SETTLED)
+        ),
+    )
+    for one in ranked:
+        reason = one.get("resolution_reason")
+        said.append(
+            f'Hypothesis "{one.get("statement")}" is {one.get("status")}'
+            f'{f" -- {reason}" if reason else ""}.'
+        )
+    return said
+
+
+def proves(one: Dict[str, Any]) -> bool:
+    return bool(one.get("proved")) or one.get("disposition") == "malicious"
+
+
+def said_of(one: Dict[str, Any]) -> str:
+    """One look's ending as a clause, naming it: "look 2 (run …) proved …"."""
+    who = f"look {one.get('look') or '?'} (run {one['run_id']})"
+    if one["status"] != "completed":
+        return f"{who} ended {one['status']}"
+    if one.get("proved"):
+        return f"{who} proved " + "; ".join(
+            f'"{found["statement"]}"' for found in one["proved"]
+        )
+    return f"{who} concluded {one.get('disposition') or 'nothing'}"
+
+
+def _iso(value: Any) -> Any:
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def join(first: str) -> Dict[str, Any]:
+    """The group's join: per look its run, model, start, status, disposition, cost,
+    time, what it proved and what it added (a proven hypothesis naming a key or
+    technique no earlier look's did); whether it has ended, disagrees (a completed
+    look cleared the case and another proved something) or holds an unfinished look;
+    and the settling hunt, if one started."""
+    from core.workflows.run_status import LIVE_RUN_STATUSES, STOPPED_RUN_STATUSES
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    looks = group(first)
+    books = ledgers([one["run_id"] for one in looks])
+    keys: set = set()
+    techniques: set = set()
+    joined = []
+    for one in looks:
+        found = proved(books.get(one["run_id"]) or {})
+        added = [
+            f["hypothesis_id"]
+            for f in found
+            if set(f["keys"]) - keys
+            or (f["technique"] and f["technique"] not in techniques)
+        ]
+        for f in found:
+            keys.update(f["keys"])
+            techniques.update([f["technique"]] if f["technique"] else [])
+        joined.append(
+            {
+                "run_id": one["run_id"],
+                "look": one["look"],
+                "model": one["model"],
+                "started_at": _iso(one["started_at"]),
+                "status": one["status"],
+                "disposition": one["disposition"],
+                "cost_usd": one["cost_usd"],
+                "duration_ms": one["duration_ms"],
+                "proved": found,
+                "added": added,
+            }
+        )
+    completed = [one for one in joined if one["status"] == "completed"]
+    cleared = [o for o in completed if o["disposition"] in CLEARED and not o["proved"]]
+    settling = WorkflowRunService().find_run_by_trigger(SETTLE + first)
+    return {
+        "looks_of": first,
+        "case_id": (looks[0]["context"].get("case_id") if looks else None),
+        "of": len(looks),
+        "ended": bool(looks)
+        and all(o["status"] not in LIVE_RUN_STATUSES for o in joined),
+        "disagree": bool(cleared) and any(proves(o) for o in completed),
+        "unfinished": [
+            o["look"] for o in joined if o["status"] in STOPPED_RUN_STATUSES
+        ],
+        "settling": (
+            {"run_id": settling["run_id"], "status": settling.get("status")}
+            if settling
+            else None
+        ),
+        "looks": joined,
+    }
+
+
+def looks_of(run_id: str) -> Optional[str]:
+    """The group ``run_id`` is a look of, None for a run that is not one."""
+    with unit_of_work() as session:
+        first = session.execute(
+            select(WorkflowRun.trigger_context[LOOKS_OF].astext).where(
+                WorkflowRun.run_id == run_id
+            )
+        ).scalar()
+    return first or None
+
+
+@contextmanager
+def group_held(first: Optional[str], what: str) -> Iterator[None]:
+    """One check-and-start for a group at a time across processes (the settling
+    hunt, a look's RCA): a session advisory lock on its own connection."""
+    from sqlalchemy import text
+
+    from core.storage.connection import get_db_manager
+
+    engine = get_db_manager().engine
+    if not first or engine is None:
+        yield
+        return
+    key = {"k": f"hunt-looks-{what}:{first}"}
+    with engine.connect() as conn:
+        conn.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), key)
+        conn.commit()
+        try:
+            yield
+        finally:
+            conn.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), key)
+            conn.commit()
+
+
+def settle(run_id: str) -> Optional[str]:
+    """Called on every look's ending, however it ended (the worker's terminal, a
+    forced one: both are delivered through ``deliver_terminal``). Once no look of
+    the group is live, a disagreement or a failed or stopped look starts one
+    threat hunt on the Case, keyed ``settle:<group>``, on the investigation
+    assignment, with each look's notes. Not a look. The id it started, else None."""
+    from core.workflows.run_status import STOPPED_RUN_STATUSES
+
+    first = looks_of(run_id)
+    if not first:
+        return None
+    with group_held(first, "settle"):
+        joined = join(first)
+        if not joined["ended"] or not (joined["disagree"] or joined["unfinished"]):
+            return None
+        settling = joined["settling"]
+        if settling and settling["status"] not in STOPPED_RUN_STATUSES:
+            return None
+        head = group(first)[0]
+        base = head["context"]
+        parameters = {k: base[k] for k in _PARAMETERS if base.get(k) is not None}
+        parameters["context"] = _settling_context(joined, base.get("context"))
+        result = asyncio.run(_start_settling(parameters, first, base.get("zone")))
+    if result.get("disabled"):
+        logger.warning("looks of %s: no settling hunt, threat hunts are off", first)
+        return None
+    if not result.get("success"):
+        # Logged, not raised: a refusal that repeats would hold the look's delivery
+        # pending forever. A failed row is not counted by the next settle's dedupe.
+        logger.error("settling hunt of %s not started: %s", first, result.get("error"))
+        return None
+    logger.info("looks of %s: settling hunt %s started", first, result.get("run_id"))
+    return result.get("run_id")
+
+
+def _settling_context(joined: Dict[str, Any], asked: Optional[str]) -> str:
+    books = ledgers([one["run_id"] for one in joined["looks"]])
+    why = "; ".join(said_of(one) for one in joined["looks"])
+    parts = [asked] if asked else []
+    parts.append(
+        f"This hunt settles a question {joined['of']} independent looks of one hunt "
+        f"left unsettled: {why}. Each look's notes follow. Read every look's before "
+        "concluding; agreement among them is not evidence."
+    )
+    for one in joined["looks"]:
+        book = books.get(one["run_id"]) or {}
+        said = "\n".join(f"- {line}" for line in notes(book, one["status"]))
+        parts.append(
+            f"Look {one['look'] or '?'} (run {one['run_id']}, model "
+            f"{one['model'] or 'the investigation assignment'}):\n{said or '- no notes'}"
+        )
+    return "\n\n".join(parts)
+
+
+async def _start_settling(
+    parameters: Dict[str, Any], first: str, zone: Optional[str]
+) -> Dict[str, Any]:
+    from core.agents.queue import close_run_queue
+    from core.workflows.workflows_service import WorkflowsService
+
+    try:
+        return await WorkflowsService().execute_workflow(
+            SETTLE_WORKFLOW,
+            parameters,
+            triggered_by=SETTLE + first,
+            actor="looks",
+            origin_kind="parent",
+            origin_id=first,
+            zone=zone,
+        )
+    finally:
+        await close_run_queue()  # asyncio.run closes this loop; see _enqueue_root_cause
+
+
+def rca_joined(
+    run_id: str,
+    handoff_id: str,
+    live_rca: Callable[[str, str], Optional[Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    """For a look's handoff: the live RCA another look of its group started on a
+    hypothesis sharing a subject Entity Key with the one this handoff hands off.
+    ``live_rca(source_run_id, handoff_id)`` is that handoff's live RCA row."""
+    first = looks_of(run_id)
+    if not first:
+        return None
+    looks = group(first)
+    books = ledgers([one["run_id"] for one in looks])
+    mine = next(
+        (f for f in proved(books.get(run_id) or {}) if handoff_id in f["handoffs"]),
+        None,
+    )
+    if not mine or not mine["keys"]:
+        return None
+    for one in looks:
+        if one["run_id"] == run_id:
+            continue
+        for found in proved(books.get(one["run_id"]) or {}):
+            shared = sorted(set(found["keys"]) & set(mine["keys"]))
+            for other in found["handoffs"] if shared else []:
+                if rca := live_rca(one["run_id"], other):
+                    return {
+                        "rca_run_id": rca["run_id"],
+                        "joined_look": one["look"],
+                        "joined_run_id": one["run_id"],
+                        "shared_keys": shared,
+                    }
+    return None

@@ -340,6 +340,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "get /api/workflows/runs/{run_id}/calls/{ref}": [["automation.read"], ["cases.read"], ["findings.read"]],
   "get /api/workflows/runs/{run_id}/entities": [["automation.read"], ["cases.read"], ["findings.read"]],
   "get /api/workflows/runs/{run_id}/frames/{seq}": [["automation.read"], ["cases.read"], ["findings.read"]],
+  "get /api/workflows/runs/{run_id}/looks": [["automation.read"], ["cases.read"], ["findings.read"]],
   "get /api/workflows/runs/{run_id}/replay": [["automation.read"], ["cases.read"], ["findings.read"]],
   "get /api/workflows/runs/{run_id}/verify": [["automation.read"], ["cases.read"], ["findings.read"]],
   "get /api/workflows/threat-hunt/decoy-coverage": [["automation.read"]],

@@ -103,6 +103,7 @@ import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import { GapsCard } from './GapsCard'
+import { LooksPanel } from './LooksPanel'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
@@ -2131,6 +2132,13 @@ export function CasePage({
     [triggerKey],
   )
   const runLabels = useMemo(() => Object.fromEntries(investigations.map((item) => [item.run_id, runLabel(item, workflowNames, looks[item.run_id])])), [investigations, workflowNames, looks])
+  // One looks panel per group on the case (#7612), re-read as any run on the case moves.
+  const lookGroups = useMemo(
+    () => [...new Set(caseRuns.map((one) => reads[one.run_id]?.trigger?.looks_of).filter((first): first is string => typeof first === 'string' && first !== ''))],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on what it reads, as looks above
+    [triggerKey],
+  )
+  const runStatusKey = investigations.map((item) => `${item.run_id}:${item.status ?? ''}`).join(' ')
 
   // A live run may have added evidence the answer just cited; re-read without blanking the page.
   const refreshFold = useCallback(() => {
@@ -3058,6 +3066,7 @@ export function CasePage({
                     </div>
                   </section>
                 )}
+                {lookGroups.map((one) => <LooksPanel key={one} runId={one} refreshKey={runStatusKey} />)}
                 <OtherRuns runs={runs.filter((one) => one.ref !== latest)} withheld={investigations.filter((item) => item.withheld)} names={workflowNames} looks={looks} />
                 {runId !== null && (
                   <section className="case-card" aria-label="Findings so far">

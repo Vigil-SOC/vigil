@@ -3853,6 +3853,39 @@ async def add_look(run_id: str, model: Optional[dict[str, str]] = None) -> str:
     return await _acall(start)
 
 
+@tool("Read a hunt's looks", reads=True)
+@requires("ai_chat.use", *RUN_CONTENT_READ)
+async def get_looks(run_id: str) -> str:
+    """Join the independent looks of a hunt: name any run of its looks. Per look:
+    ``run_id``, ``look``, ``model``, ``started_at``, ``status``, ``disposition``,
+    ``cost_usd``, ``duration_ms``, ``proved`` (its proven or handed-off hypotheses
+    with their entity ``keys`` and ``technique``) and ``added`` (the proven
+    hypotheses naming a key or technique no earlier look's did; [] is "added
+    nothing"). Also ``ended``, ``disagree`` (a completed look cleared the case and
+    another proved something), ``unfinished`` (looks that failed or were stopped)
+    and ``settling`` (the one hunt that settles a disagreement). No vote: read
+    each look's record."""
+    from core.auth.tool_principal import current_claims
+    from core.workflows import looks as hunt_looks
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    async def read() -> dict:
+        row = await asyncio.to_thread(
+            WorkflowRunService().get_run, run_id, readable=True
+        )
+        if row is None:
+            claims = current_claims()
+            raise tool_registry.missing(
+                "run", run_id, claims.run_id if claims else None
+            )
+        first = (row.get("trigger_context") or {}).get("looks_of")
+        if not first:
+            return {"error": f"Run {run_id} is not a look of a hunt"}
+        return await asyncio.to_thread(hunt_looks.join, first)
+
+    return await _acall(read)
+
+
 def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
     """The intake row POST /orchestrator/investigations queues for an Emulate
     with no Case, so the daemon (and caseless_run_of on a restart) reads it alike."""
