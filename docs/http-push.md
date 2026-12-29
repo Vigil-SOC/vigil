@@ -223,6 +223,29 @@ With sender retries off, a post the map drops is still a 200, so the tool
 reports success. After pointing a tool at a source, trigger it once and check
 that source's Integration Health for `unmapped`.
 
+### A decoy past the cap
+
+An attacker controls how often a decoy is read, so a swarm reading one decoy
+could use a source's whole cap and hide its next read of a different decoy.
+For a source on the decoy lead list that has declared decoys
+([Declared decoys](decoys.md)), each decoy has an allowance beside the cap:
+
+- **Posts over the cap are still mapped and tied to a declared decoy.** The
+  reads of each decoy's first five different readers in the hour (counted
+  from the posts under the cap too) are stored even past the cap, and go on as decoy leads (a burst of one decoy is grouped
+  on its Cases: see [A burst](decoys.md#a-burst)). The readers are kept in
+  memory, as the cap is, for at most 500 decoys (the declared limit).
+- **Reads past the cap and the allowance** are counted for each decoy, with
+  the first and last time, in the stored row `decoys.unread`, written at most
+  once a minute, for at most 500 decoys. The posts are not kept, and Vigil does
+  not know how many different readers sent them; the row says so.
+- **A post that is neither** within the allowance nor tied to one declared
+  decoy is dropped, as before.
+- **The answer to the sender does not change**: 202 `{"accepted": false}` when
+  every item is over the cap, and Integration Health still counts each item
+  over the cap as `over_cap`. A sender that retries gets 429 as before and has
+  no allowance: its retry delivers the read.
+
 ## Integration Health
 
 Each push source is its own receiver row, under its own id. A stored finding

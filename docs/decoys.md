@@ -142,6 +142,40 @@ Every decoy lead's `lead` entry on its Case records `readers`, the keys the
 read was taken to be by. A hunt's outcome counts toward a reader being noisy
 only from that reader's own hunt results, never from the Case's as a whole.
 
+## A burst
+
+Two hundred addresses reading one decoy in an hour would otherwise open two
+hundred Cases and queue two hundred hunts. For a decoy that is not planted,
+crown jewels included:
+
+- **The first five different readers in a clock hour** start hunts as before.
+  Vigil counts them from the `lead` entries that opened a Case for that decoy
+  in that hour; there is no other record.
+- **A later reader in that hour** joins the newest open Case of those five,
+  with `listed: true` and `burst: <hour>` on its `lead` entry, and starts no
+  hunt. Its finding is attached, up to 200 listed reads on the Case. Past 200,
+  a read is counted on the Case and not attached, and its intake row is
+  decided `merged` with reason `decoy_burst`.
+- **The Case shows** one `decoy_burst` entry for that decoy and hour: the
+  number of later reads, the number of different readers ("more than" past
+  the 200, since a read not attached is no longer known by name), and the first
+  and last read time. It says the readers are grouped by decoy and hour, and
+  that no relation between them is shown.
+- **A listed reader is not a subject** of the hunt. Its read of another decoy is
+  a decoy lead as before, and can start a hunt of its own. A reader whose own
+  decoy hunt is running joins that hunt, as before. The step rule still runs
+  for each listed reader as the step map says; the group raises no step.
+- **The agent on the hunt** reads the listed readers on its Case, and can make
+  one a subject with the `make_listed_reader_subject` tool on `/mcp` (up to ten
+  subject keys, as for a planted bait). Only the run that is the live hunt on
+  that Case may; the reader's `lead` entries then lose `listed`.
+
+The five and the 200 are constants, not settings. A planted bait keeps its own
+join (above) and is not grouped by hour.
+
+A push source on the decoy lead list also keeps room for each decoy past its
+hourly cap: see [HTTP push sources](http-push.md#a-decoy-past-the-cap).
+
 ## Linking readers by time and order
 
 An agent hunting one decoy reader can list the other recent decoy reads with

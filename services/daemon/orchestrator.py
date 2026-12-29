@@ -140,6 +140,7 @@ from core.threat_intel.mitre_lookup import (
     resolve_technique,
     top_technique,
 )
+from core.workflows.decoy_readers import MAX_SUBJECTS
 from core.workflows.enablement import is_enabled
 from core.workflows.hypothesis_subjects import (
     kept_subjects,
@@ -859,7 +860,7 @@ class Lead:
 
 
 # Readers that are subjects of one Case's decoy hunt; later ones are listed (#7592).
-MAX_BAIT_SUBJECTS = 10
+MAX_BAIT_SUBJECTS = MAX_SUBJECTS
 BAIT_WAIT = "waiting for the hunt on the planted bait's case to start"
 
 
@@ -960,6 +961,184 @@ def _bait_case(
                 known=set(keys) <= on_case,
             )
     return None
+
+
+# A burst (#7593): past this many different readers of one decoy that is not
+# planted in one clock hour, a later reader is listed on the newest of their
+# Cases, up to BURST_LISTED reads; past that a read is only counted there.
+BURST_READERS = 5
+BURST_LISTED = 200
+BURST_REASON = "decoy_burst"
+BURST_ACTIVITY = "decoy_burst"
+
+
+@dataclass(frozen=True)
+class Burst:
+    """The newest open Case of this hour's first readers of a decoy, and how
+    many listed reads it holds for that decoy and hour."""
+
+    case_id: str
+    hour: str
+    listed: int
+
+
+def _reader(keys: List[str]) -> str:
+    return ", ".join(sorted(keys))
+
+
+def _burst_case(
+    decoy: str, keys: List[str], finding_id: Optional[str]
+) -> Optional[Burst]:
+    """A burst Case for a read of ``decoy`` by ``keys``: the newest open
+    restricted decoy Case among those whose ``lead`` entries opened for
+    ``BURST_READERS`` different readers of it this clock hour, when ``keys``
+    are none of them. None otherwise. Raises on a failed read."""
+    from core.auth.permissions import builtin_reader, case_restricted
+    from core.storage.models import Case
+
+    now = utcnow()
+    hour = now.strftime("%Y-%m-%dT%H")
+    start = now.replace(minute=0, second=0, microsecond=0)
+    removed = _removed_from(finding_id) if finding_id else set()
+    openers: set = set()
+    target: Optional[Any] = None
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        cases = session.scalars(
+            select(Case)
+            .where(
+                Case.created_at >= start - timedelta(minutes=5),
+                Case.activities.contains(
+                    [{"activity_type": "lead", "details": {"decoy": decoy}}]
+                ),
+            )
+            .order_by(Case.created_at.desc())
+        )
+        for case in cases:
+            if not case_restricted(case) or _case_lead_kind(case) != "decoy":
+                continue
+            opened = [
+                a["details"]
+                for a in case.activities or []
+                if isinstance(a, dict)
+                and a.get("activity_type") == "lead"
+                and isinstance(a.get("details"), dict)
+                and a["details"].get("decoy") == decoy
+                and not a["details"].get("joined")
+                and not a["details"].get("listed")
+                and str(a.get("timestamp") or "").startswith(hour)
+            ]
+            if not opened:
+                continue
+            openers |= {_reader(d.get("readers") or []) for d in opened}
+            if (
+                target is None
+                and case.status != "closed"
+                and case.case_id not in removed
+            ):
+                target = case
+        if len(openers) < BURST_READERS or _reader(keys) in openers or target is None:
+            return None
+        listed = sum(
+            1
+            for a in target.activities or []
+            if isinstance(a, dict)
+            and a.get("activity_type") == "lead"
+            and (a.get("details") or {}).get("decoy") == decoy
+            and (a.get("details") or {}).get("burst") == hour
+        )
+        return Burst(case_id=target.case_id, hour=hour, listed=listed)
+
+
+def _clock(at: str) -> str:
+    """``HH:MM:SS`` of an ISO time, else the time as given."""
+    try:
+        return datetime.fromisoformat(at.replace("Z", "+00:00")).strftime("%H:%M:%S")
+    except ValueError:
+        return at
+
+
+def _burst_line(d: Dict) -> str:
+    """What a Case says about the readers of a burst listed on it, the counts
+    first (a record row shows two lines)."""
+    n = len(d["readers"])
+    readers = f"more than {n}" if d.get("more_readers") else str(n)
+    hour = d["hour"].replace("T", " ")
+    past = (
+        f" Past {BURST_LISTED} listed reads, a read is counted here and not attached."
+        if d["reads"] > BURST_LISTED
+        else ""
+    )
+    return (
+        f"Decoy burst on {d['decoy']}: {d['reads']} reads by {readers} different "
+        f"readers listed here, not hunted, between {_clock(d['first'])} and "
+        f"{_clock(d['last'])} UTC ({hour}:00 hour). The readers are grouped by decoy "
+        f"and hour; no relation between them is shown. The hour's first "
+        f"{BURST_READERS} readers each have a hunt.{past} A listed reader is not a "
+        "subject; the agent on the hunt can make one a subject "
+        "(make_listed_reader_subject)."
+    )
+
+
+def _note_burst(
+    case_id: str, decoy: str, hour: str, keys: List[str], at: str, listed: bool
+) -> None:
+    """Count one burst read on the Case's ``decoy_burst`` entry for ``decoy``
+    and ``hour``, kept in place under the case's lock. ``listed``: the read
+    was attached, so its reader is known by name. Raises on failure."""
+    from core.auth.permissions import builtin_reader
+    from core.cases.agent_closure import activity_actor
+    from core.storage.models import Case
+    from core.storage.service import OPEN, case_for_write, in_database, write_case
+
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        in_database(session)
+        case = case_for_write(session, case_id, wait=True, write=OPEN)
+        if not isinstance(case, Case):
+            raise LookupError(f"case {case_id} is gone")
+        acts = list(case.activities or [])
+        i = next(
+            (
+                i
+                for i, a in enumerate(acts)
+                if isinstance(a, dict)
+                and a.get("activity_type") == BURST_ACTIVITY
+                and (a.get("details") or {}).get("decoy") == decoy
+                and (a.get("details") or {}).get("hour") == hour
+            ),
+            None,
+        )
+        d = (
+            {**acts[i]["details"], "readers": list(acts[i]["details"]["readers"])}
+            if i is not None
+            else {
+                "decoy": decoy,
+                "hour": hour,
+                "reads": 0,
+                "readers": [],
+                "more_readers": False,
+                "first": at,
+                "last": at,
+            }
+        )
+        d["reads"] += 1
+        d["first"], d["last"] = min(d["first"], at), max(d["last"], at)
+        if (reader := _reader(keys)) not in d["readers"]:
+            if listed:
+                d["readers"].append(reader)
+            else:
+                d["more_readers"] = True  # past the limit: no longer known by name
+        entry = {
+            "timestamp": utcnow().isoformat() + "Z",
+            "activity_type": BURST_ACTIVITY,
+            "description": _burst_line(d),
+            "details": d,
+            **activity_actor(ORCHESTRATOR_ACTOR, session),
+        }
+        if i is None:
+            acts.append(entry)
+        else:
+            acts[i] = entry
+        write_case(session, case, {"activities": acts})
 
 
 def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
@@ -2456,6 +2635,10 @@ class Orchestrator:
                 finding, keys, trigger_id, entry
             ):
                 return True, None
+            if kind == "decoy" and self._attach_by_burst(
+                finding, keys, trigger_id, entry
+            ):
+                return True, None
             readers, teams = _lead_readers(kind)
             if not readers and not teams:
                 # Not an unrestricted case: the row goes on as an ordinary finding.
@@ -2689,33 +2872,66 @@ class Orchestrator:
         )
         return joined is not None, None
 
+    def _attach_by_burst(
+        self,
+        finding: Dict,
+        keys: List[str],
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+    ) -> bool:
+        """A read of a decoy that is not planted, past its hour's first
+        ``BURST_READERS`` readers, is listed on the newest of their Cases and
+        starts nothing (#7593); past ``BURST_LISTED`` listed reads it is only
+        counted there. True: the row is not launching. Raises on a failed read."""
+        from core.decoys import bait_of
+
+        decoy = entry.get("decoy")
+        if entry.get("kind") != "decoy" or not decoy or bait_of(decoy):
+            return False
+        b = _burst_case(decoy, keys, finding.get("finding_id"))
+        if b is None:
+            return False
+        at = _read_at(finding, utcnow().isoformat() + "Z")
+        if b.listed >= BURST_LISTED:
+            _note_lead(trigger_id, entry, None)
+            # Counted once the row is decided, so a row left queued is not counted twice.
+            if self._decide_trigger(
+                trigger_id,
+                state="merged",
+                reason=BURST_REASON,
+                merged_into=b.case_id,
+                attached=False,
+            ):
+                _note_burst(b.case_id, decoy, b.hour, keys, at, listed=False)
+            return True
+
+        def then() -> Dict:
+            try:
+                _note_burst(b.case_id, decoy, b.hour, keys, at, listed=True)
+            except Exception:
+                logger.exception("burst read not counted on %s", b.case_id)
+            return {
+                "listed": True,
+                "burst": b.hour,
+                "note": f"Listed, not a subject: {decoy} already had "
+                f"{BURST_READERS} readers with hunts of their own this hour.",
+            }
+
+        reason = (
+            f"Alert `{finding.get('title') or finding.get('finding_id')}` added: "
+            f"{BURST_REASON}, {BURST_READERS} readers of {decoy} this hour already "
+            "have hunts; later readers are listed on this case"
+        )
+        joined = self._join_lead_case(
+            b.case_id, finding, trigger_id, entry, reason, keys, then
+        )
+        return joined is not None
+
     def _live_hunt(self, session: Any, case_id: str) -> tuple[Any, Any]:
         """``(live run, live Investigation)`` of the threat hunt on ``case_id``."""
-        from core.storage.models import Investigation, WorkflowRun
-        from core.workflows.run_status import LIVE_RUN_STATUSES
+        from core.workflows.decoy_readers import live_hunt
 
-        run = session.scalars(
-            select(WorkflowRun)
-            .where(
-                WorkflowRun.trigger_context["case_id"].astext == case_id,
-                WorkflowRun.workflow_id == THREAT_HUNT_WORKFLOW_ID,
-                WorkflowRun.status.in_(LIVE_RUN_STATUSES),
-            )
-            .order_by(WorkflowRun.started_at.desc())
-            .limit(1)
-            .with_for_update()
-        ).first()
-        inv = session.scalars(
-            select(Investigation)
-            .where(
-                Investigation.case_id == case_id,
-                Investigation.workflow_id == THREAT_HUNT_WORKFLOW_ID,
-                Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
-            )
-            .order_by(Investigation.created_at.desc())
-            .limit(1)
-        ).first()
-        return run, inv
+        return live_hunt(session, case_id)
 
     def _hunt_starting(self, case_id: str) -> bool:
         """The Case's hunt is claimed and its run has not yet begun, or begun
@@ -2749,55 +2965,32 @@ class Orchestrator:
         the Case's hunt has ended, and a new one on ``keys`` is due on it. The
         burst of #7593 calls this to promote a listed reader. Raises on a
         failed read or write."""
-        from core.agents.directives import RunAlreadyEnded, enqueue_directive
-        from core.workflows import insider_lead
+        from core.agents.directives import RunAlreadyEnded
+        from core.workflows.decoy_readers import (
+            add_to_live_run,
+            merged_subjects,
+            reader_claims,
+        )
 
-        finding_id = finding.get("finding_id", "unknown")
-        proposal = insider_lead.lead_for(finding_id, finding, "decoy", entry)[
-            "proposal"
-        ]
-        claims = statements_of(proposal["hypothesis"])
-        new = {
-            c: [k for k in ks if k in keys and subject_refusal(k) is None]
-            for c, ks in kept_subjects(proposal["hypothesis_subjects"], claims).items()
-        }
-        new = {c: ks for c, ks in new.items() if ks}
+        proposal, new = reader_claims(finding, entry, keys)
         if not new:
             return "listed"
-
-        def merged(held: Dict) -> Optional[Dict]:
-            have = {k for ks in held.values() if isinstance(ks, list) for k in ks}
-            if len(have | {k for ks in new.values() for k in ks}) > MAX_BAIT_SUBJECTS:
-                return None
-            return {**held, **new}
 
         with get_db_manager().session_scope() as session:
             run, inv = self._live_hunt(session, case_id)
             if run is not None:
-                ctx = dict(run.trigger_context or {})
-                subjects = merged(dict(ctx.get("hypothesis_subjects") or {}))
-                if subjects is None:
-                    return "listed"
-                asked = statements_of(ctx.get("hypothesis"))
-                ctx["hypothesis_subjects"] = subjects
-                ctx["hypothesis"] = "\n".join(
-                    asked + [c for c in new if c not in asked]
-                )
                 try:
-                    enqueue_directive(
-                        session, run.run_id, "note", note, ORCHESTRATOR_ACTOR
-                    )
+                    added = add_to_live_run(session, run, new, note, ORCHESTRATOR_ACTOR)
                 except RunAlreadyEnded:
                     session.rollback()
                     return self._hunt_due(case_id, finding, entry, keys, proposal)
-                run.trigger_context = ctx
-                return "subject"
+                return "subject" if added else "listed"
             if inv is not None and inv.status == "assigned":
                 # Not yet launched: its workdir is what the launch reads.
                 inv_id = inv.investigation_id
                 asked = statements_of(self.workdir.read_file(inv_id, "hypotheses.txt"))
                 held = self._read_sidecar_json(inv_id, "hypothesis_subjects.json")
-                subjects = merged(held if isinstance(held, dict) else {})
+                subjects = merged_subjects(held if isinstance(held, dict) else {}, new)
                 if subjects is None:
                     return "listed"
                 self.workdir.write_file(
@@ -3240,6 +3433,19 @@ class Orchestrator:
                     )
                     return
                 if held:
+                    return
+                # An earlier row this drain may have opened the burst's fifth Case.
+                try:
+                    if self._attach_by_burst(
+                        finding, lead.keys, trigger_id, lead.entry
+                    ):
+                        return
+                except Exception as e:
+                    logger.error(
+                        "Failed to check burst for %s; leaving queued: %s",
+                        trigger_id,
+                        e,
+                    )
                     return
                 if closed and closed[0] != lead.link_to:
                     lead = replace(
@@ -5505,8 +5711,10 @@ class Orchestrator:
         state: str,
         reason: Optional[str] = None,
         merged_into: Optional[str] = None,
+        attached: bool = True,
     ) -> bool:
-        """Move a queued row to a decided state; True only when this call moved it."""
+        """Move a queued row to a decided state; True only when this call moved it.
+        ``attached=False``: a merge that attaches nothing (a burst past its limit)."""
         if trigger_id is None:
             return False
         try:
@@ -5523,7 +5731,7 @@ class Orchestrator:
                 # Record a merge only while this transaction still sees the
                 # alert on that Case. The removal locks the same link row, so
                 # one of the two commits first (#4850).
-                if state == "merged" and merged_into and row.finding_id:
+                if state == "merged" and merged_into and row.finding_id and attached:
                     held = session.execute(
                         select(case_findings.c.finding_id)
                         .where(
