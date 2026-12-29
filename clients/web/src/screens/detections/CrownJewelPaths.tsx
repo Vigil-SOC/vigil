@@ -35,8 +35,8 @@ const Glyph = ({ r }: { r: PathResult }) => <span className={`de-lay-g ${RESULT[
 
 /** A step's run: its link, its engagement, or "restricted" (counted, not named). */
 function StepRun({ s }: { s: PathStep }) {
-  if (s.engagement_id) return <Link className="de-link" to={`/detections?tab=engagements&engagement=${encodeURIComponent(s.engagement_id)}`}>engagement</Link>
-  if (s.run_id) return <Link className="de-link" to={`/workflows?run=${encodeURIComponent(s.run_id)}`}>run</Link>
+  if (s.engagement_id) return <Link state={{ backTo: 'Coverage' }} className="de-link" to={`/detections?tab=engagements&engagement=${encodeURIComponent(s.engagement_id)}`}>engagement</Link>
+  if (s.run_id) return <Link state={{ backTo: 'Detection engineering' }} className="de-link" to={`/workflows?run=${encodeURIComponent(s.run_id)}`}>run</Link>
   return <span className="x1-muted" title="It ran on a Case you can’t read: counted, not linked">restricted run</span>
 }
 
@@ -171,7 +171,7 @@ function NextStep({ next, onHunt, own }: { next?: WeakNext | null; onHunt?: (h: 
     // A proven weakness's own Case; a cloud control's is its alert's.
     const what = own ? 'its case' : "its alert's case"
     return c.case_id
-      ? <div className="x1-muted">Next: {what} <Link className="de-link" to={`/cases?case=${encodeURIComponent(c.case_id)}`}>{c.title || c.case_id}</Link></div>
+      ? <div className="x1-muted">Next: {what} <Link state={{ backTo: 'Detection engineering' }} className="de-link" to={`/cases?case=${encodeURIComponent(c.case_id)}`}>{c.title || c.case_id}</Link></div>
       : <div className="x1-muted" title={`${own ? 'It' : 'Its alert'} is on a Case you can’t read: not linked`}>Next: {what}, restricted</div>
   }
   if (next?.test) {
@@ -383,7 +383,7 @@ function WeakPointsList({ wp }: { wp: WeakPoints }) {
           wf={HUNT_WF}
           seed={{ hypothesis: hunt.hypothesis, subjects: hunt.subjects.length ? { [hunt.hypothesis]: hunt.subjects } : undefined, zone: hunt.zone }}
           onStarted={() => setHunt(null)}
-          onWatch={(id) => navigate(`/workflows?run=${encodeURIComponent(id)}`)}
+          onWatch={(id) => navigate(`/workflows?run=${encodeURIComponent(id)}`, { state: { backTo: 'Detection engineering' } })}
           onClose={() => setHunt(null)}
         />
       )}

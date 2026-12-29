@@ -35,7 +35,7 @@ export default function Emulate({
   if (said) {
     return (
       <span className="de-emulate-said" role="status">
-        {said.bad ? <span className="de-x-err">{said.text}</span> : <>{said.text} · its execute call waits in <Link className="de-link" to="/home">Needs your attention</Link></>}
+        {said.bad ? <span className="de-x-err">{said.text}</span> : <>{said.text} · its execute call waits in <Link state={{ backTo: 'Detection engineering' }} className="de-link" to="/home">Needs your attention</Link></>}
       </span>
     )
   }

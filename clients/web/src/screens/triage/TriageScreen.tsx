@@ -485,7 +485,7 @@ function WorkDone({ row, openCase }: { row: TriageRow; openCase: (id: string) =>
           </Link>
         )}
         {run && (
-          <Link to={`/workflows?run=${encodeURIComponent(run)}`} onClick={(event) => event.stopPropagation()}>
+          <Link state={{ backTo: 'Triage queue' }} to={`/workflows?run=${encodeURIComponent(run)}`} onClick={(event) => event.stopPropagation()}>
             Watch the run
           </Link>
         )}
@@ -610,7 +610,7 @@ function OverruledBlock({ one, where }: { one: TriageOverruled; where: 'cell' | 
     <div className={`tq-overruled tq-overruled-${where}`}>
       <span>
         <b>{one.dismissed_by === 'triage' ? 'Triage' : 'An agent'} dismissed it</b> · {utcDayClock(one.dismissed_at) ?? 'time not recorded'}
-        {one.run_id && <> · run <Link className="mono" to={`/workflows?run=${encodeURIComponent(one.run_id)}`} onClick={(event) => event.stopPropagation()}>{one.run_id}</Link></>}
+        {one.run_id && <> · run <Link state={{ backTo: 'Triage queue' }} className="mono" to={`/workflows?run=${encodeURIComponent(one.run_id)}`} onClick={(event) => event.stopPropagation()}>{one.run_id}</Link></>}
       </span>
       <span className="tq-muted">Permitted by: {one.permitted ?? 'not recorded'}</span>
       <span className="tq-muted">Reason: {one.dismiss_reason ?? 'not recorded'}</span>
@@ -668,7 +668,7 @@ function DismissalPanel({ dismissal, sample, shownReason }: { dismissal: TriageD
       <span className="tq-h">{dismissal ? 'Dismissal' : 'Dismissal, since undone'}</span>
       <BreakdownRow label="Dismissed by">{dismissal?.who && dismissal.by !== 'agent' ? dismissal.who : by}</BreakdownRow>
       {dismissal?.at && <BreakdownRow label="Dismissed at"><UtcTime at={dismissal.at} fallback={BLANK} utc /></BreakdownRow>}
-      {run && <BreakdownRow label="Run"><Link to={`/workflows?run=${encodeURIComponent(run)}`} onClick={(event) => event.stopPropagation()}>{run}</Link></BreakdownRow>}
+      {run && <BreakdownRow label="Run"><Link state={{ backTo: 'Triage queue' }} to={`/workflows?run=${encodeURIComponent(run)}`} onClick={(event) => event.stopPropagation()}>{run}</Link></BreakdownRow>}
       {dismissal && dismissal.by !== 'person' && (
         <BreakdownRow label="What permitted it">{dismissal.permitted_error ?? dismissal.permitted ?? 'not recorded'}</BreakdownRow>
       )}

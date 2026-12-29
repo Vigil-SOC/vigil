@@ -494,7 +494,7 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
               <span key={k}>
                 {i > 0 && ', '}
                 {what === 'case'
-                  ? <Link className="de-link" to={`/cases?case=${encodeURIComponent(ref)}`}>{caseLabel(ref)}</Link>
+                  ? <Link state={{ backTo: 'Detection engineering' }} className="de-link" to={`/cases?case=${encodeURIComponent(ref)}`}>{caseLabel(ref)}</Link>
                   : what === 'hunt'
                     ? <HuntRef id={ref} run={proposal.hunts?.[ref]} />
                     : <>{what} <span className="mono">{ref}</span></>}
@@ -527,7 +527,7 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
             : 'Not handed to a run yet'}
         </span>
         {proposal.run_id && (
-          <Link className="de-rollout-target de-link" to={`/workflows?run=${encodeURIComponent(proposal.run_id)}`}>Open run</Link>
+          <Link state={{ backTo: 'Detection engineering' }} className="de-rollout-target de-link" to={`/workflows?run=${encodeURIComponent(proposal.run_id)}`}>Open run</Link>
         )}
       </li>
       <li>

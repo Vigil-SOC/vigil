@@ -48,7 +48,7 @@ export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onCh
     setProposing(true)
     setProposeError(null)
     detectionEngineeringApi.fromRule(ruleId)
-      .then((res) => navigate(proposalHref(res.data.proposal_id)))
+      .then((res) => navigate(proposalHref(res.data.proposal_id), { state: { backTo: 'Rules' } }))
       .catch((e) => {
         if (refusalOf(e) === 'permission') { void refreshUser(); setProposeError('Your role can no longer propose rules.') }
         else setProposeError(errorText(e, 'Could not propose it.'))

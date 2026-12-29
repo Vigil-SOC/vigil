@@ -328,9 +328,10 @@ function SocConsoleInner() {
   )
   const goSettings = useCallback(
     (section: SettingsSectionKey) => {
-      navigate({ pathname: '/settings', search: `?section=${section}` })
+      const state = current === 'detections' ? { backTo: titles.detections[0] } : undefined
+      navigate({ pathname: '/settings', search: `?section=${section}` }, { state })
     },
-    [navigate],
+    [current, navigate, titles],
   )
 
   // The nav and the header's Ask Vigil button are unmounted in wall mode.
@@ -568,6 +569,7 @@ function SocConsoleInner() {
   const onMoreKeyDown = useMenuKeys(moreOpen, moreMenuRef, moreBtnRef, closeMore, moreInitialFocus)
 
   const [title, sub] = valid ? titles[current] : ['Page not found', 'This page doesn’t exist']
+  const backTo = location.state?.backTo
   const Screen = screens[current]
 
   const { iconsOnly } = navPrefs
@@ -893,6 +895,13 @@ function SocConsoleInner() {
           )}
           {/* the server answers 409 while demo mode is on, so the two never show together */}
           {!demoOn && <ExampleBanner screen={current} />}
+          {typeof backTo === 'string' && !drawerCase && !wallMode && (
+            <div className="px-5 py-1 border-b border-line">
+              <button type="button" className="btn ghost" onClick={() => navigate(-1)}>
+                <Icon name="chevL" size={14} /> Back to {backTo}
+              </button>
+            </div>
+          )}
           <main className="view" style={{ overflowY: viewFull ? 'hidden' : 'auto' }}>
             <div className="screen" style={viewFull ? { height: '100%' } : undefined}>
               {showHeading && (

@@ -291,7 +291,7 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
             {rootCauseRunId && (
               <>
                 {' · '}
-                <Link className="text-accent-2 hover:underline" aria-label={`Open run ${rootCauseRunId}`} to={`/workflows?run=${encodeURIComponent(rootCauseRunId)}`}>
+                <Link state={{ backTo: 'case' }} className="text-accent-2 hover:underline" aria-label={`Open run ${rootCauseRunId}`} to={`/workflows?run=${encodeURIComponent(rootCauseRunId)}`}>
                   Root-cause run
                 </Link>
               </>
@@ -1348,7 +1348,7 @@ function OtherRuns({ runs, withheld, names, looks }: { runs: CaseRun[]; withheld
           return (
             <li key={run.ref.run_id}>
               <div className="case-other-main">
-                <Link className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
+                <Link state={{ backTo: 'case' }} className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
                 <RunOrigin id={run.ref.origin_case_id} />
                 <LookLine look={looks[run.ref.run_id]} />
               </div>
@@ -1429,7 +1429,7 @@ function HowStarted({ started, names }: { started: NonNullable<ReturnType<typeof
           })}
         </ul>
       )}
-      <Link className="how-all" to={to} title={runLabel(run.ref, names)}>
+      <Link state={{ backTo: 'case' }} className="how-all" to={to} title={runLabel(run.ref, names)}>
         {chain.length > 2 ? `Show all ${chain.length}` : 'Open the trace'}
       </Link>
     </section>
@@ -1478,7 +1478,7 @@ function Doors({ counts: n, lines, onOpen }: { counts: Record<Tab, number>; line
 function WatchLink({ runId }: { runId: string | null }) {
   if (!runId) return null
   return (
-    <Link className="rec-btn watch-link" to={`/workflows?run=${encodeURIComponent(runId)}`}>
+    <Link state={{ backTo: 'case' }} className="rec-btn watch-link" to={`/workflows?run=${encodeURIComponent(runId)}`}>
       Watch it run
     </Link>
   )
@@ -2859,7 +2859,7 @@ export function CasePage({
             {recheck && (
               <p className="case-recheck">
                 Opened from a re-check of a ticket closed on {utcDay(recheck.closed_at) || recheck.closed_at} in {recheck.source}.{' '}
-                <Link to={`/workflows?run=${encodeURIComponent(recheck.run_id)}`}>Run</Link>
+                <Link state={{ backTo: 'case' }} to={`/workflows?run=${encodeURIComponent(recheck.run_id)}`}>Run</Link>
                 {reviewersDiffer && <span className="differ">Reviewers differ.</span>}
               </p>
             )}
@@ -3148,7 +3148,7 @@ export function CasePage({
                     )}
                   </span>
                   {runId ? (
-                    <Link className="rec-btn" to={`/workflows?run=${encodeURIComponent(runId)}`}>
+                    <Link state={{ backTo: 'case' }} className="rec-btn" to={`/workflows?run=${encodeURIComponent(runId)}`}>
                       Replay
                     </Link>
                   ) : (

@@ -6,5 +6,5 @@ import type { HuntRunLink } from '../../services/api'
 export default function HuntRef({ id, run }: { id: string; run: HuntRunLink | undefined }) {
   if (run?.withheld) return <span className="x1-muted" title="It ran on a Case you can’t read">Hunt withheld</span>
   if (!run?.run_id) return <>Hunt <span className="mono">{id}</span></>
-  return <Link className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Hunt <span className="mono">{id}</span></Link>
+  return <Link state={{ backTo: 'Detection engineering' }} className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Hunt <span className="mono">{id}</span></Link>
 }

@@ -147,7 +147,7 @@ function DisagreementItem({ r, onSelect }: { r: Row; onSelect: (id: string) => v
       <div className="dg-cell">
         <span className="dg-label">The agent</span>
         <span>{agentLine(a)}</span>
-        <span className="dg-muted">{a.kind === 'late_run' && 'Finished '}{a.kind === 'challenge' && 'Raised '}{a.kind === 'refused' && 'Refused '}{utcDayClock(a.at)}{a.run_id && <> · run {a.kind === 'late_run' || a.kind === 'refused' ? <Link className="mono" to={`/workflows?run=${encodeURIComponent(a.run_id)}`}>{a.run_id}</Link> : <span className="mono">{a.run_id}</span>}</>}{a.workflow_id && <> · {a.workflow_id}</>}</span>
+        <span className="dg-muted">{a.kind === 'late_run' && 'Finished '}{a.kind === 'challenge' && 'Raised '}{a.kind === 'refused' && 'Refused '}{utcDayClock(a.at)}{a.run_id && <> · run {a.kind === 'late_run' || a.kind === 'refused' ? <Link state={{ backTo: 'Cases' }} className="mono" to={`/workflows?run=${encodeURIComponent(a.run_id)}`}>{a.run_id}</Link> : <span className="mono">{a.run_id}</span>}</>}{a.workflow_id && <> · {a.workflow_id}</>}</span>
         {r.challenge && <span className="dg-muted">{r.challenge.evidence_count} piece{r.challenge.evidence_count === 1 ? '' : 's'} of evidence{r.challenge.from_case && <> · raised from case {r.challenge.from_case}</>}</span>}
         {a.authority && <span className="dg-muted">Permitted by: {a.authority}</span>}
       </div>

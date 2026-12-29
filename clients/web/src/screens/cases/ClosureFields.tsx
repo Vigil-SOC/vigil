@@ -69,7 +69,7 @@ function DispositionText({ text }: { text: string }) {
     if (start > last) parts.push(text.slice(last, start))
     const href = match[0]
     parts.push(
-      <Link key={start} to={href} onClick={(e) => e.stopPropagation()}>{href}</Link>,
+      <Link state={{ backTo: 'case' }} key={start} to={href} onClick={(e) => e.stopPropagation()}>{href}</Link>,
     )
     last = start + href.length
   }
@@ -151,7 +151,7 @@ export function UnsettledList({ preview, caseId, moved = false, onChanged }: { p
         {preview.unsettled.map((item, i) => (
           <li key={`${item.kind}-${item.run_id ?? item.action_id ?? i}`} className={note} style={item.kind === 'unchecked' ? { color: 'var(--high)' } : undefined}>
             {item.kind === 'unchecked' ? `Couldn’t check: ${item.reason}` : sentence(item.reason)}
-            {item.run_id && <> · <Link className={link} to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>Open run</Link></>}
+            {item.run_id && <> · <Link state={{ backTo: 'case' }} className={link} to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>Open run</Link></>}
             {item.kind === 'step' && item.action_id && <> · <Link className={link} to={`/cases?case=${encodeURIComponent(caseId)}`}>Answer on the case</Link></>}
             {item.kind === 'failed_step' && item.action_id && !item.action_id.startsWith('demo-') && (
               <div className="mt-1.5 mb-1.5 flex min-w-0 flex-wrap items-start gap-2 empty:hidden [&_form]:flex [&_form]:w-full [&_form]:flex-col [&_form]:items-start [&_form]:gap-1.5 [&_label]:text-[12px] [&_textarea]:w-full">
@@ -541,7 +541,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
               {piece.run_id && (
                 <>
                   {piece.finding_ids.length > 0 && ' · '}
-                  Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(piece.run_id)}`}>{shortId(piece.run_id)}</Link>
+                  Run <Link state={{ backTo: 'case' }} className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(piece.run_id)}`}>{shortId(piece.run_id)}</Link>
                 </>
               )}
               {piece.at && <>{(piece.finding_ids.length > 0 || piece.run_id) && ' · '}<UtcTime at={piece.at} utc /></>}
@@ -638,7 +638,7 @@ export function DisagreementCard({ item }: { item: Schema<'CaseDisagreement'> })
         {item.run_id && (
           <>
             {item.finding_ids.length > 0 && ' · '}
-            Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>{shortId(item.run_id)}</Link>
+            Run <Link state={{ backTo: 'case' }} className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(item.run_id)}`}>{shortId(item.run_id)}</Link>
           </>
         )}
         {item.at && <>{(item.finding_ids.length > 0 || item.run_id) && ' · '}<UtcTime at={item.at} utc /></>}

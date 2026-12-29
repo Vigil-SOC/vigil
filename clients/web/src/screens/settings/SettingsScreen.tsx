@@ -1,5 +1,5 @@
 import { useEffect, type JSX } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { Icon, type IconName } from '../../shared/icons'
 import { PageHead } from '../../shared/PageHead'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -108,6 +108,7 @@ function visibleTabs(hasPermission: (perm: string) => boolean) {
 
 function SystemTabs({ notify }: SectionProps) {
   const [searchParams, setSearchParams] = useSearchParams()
+  const { state } = useLocation()
   const { hasPermission } = useAuth()
   const tabs = visibleTabs(hasPermission)
   const param = searchParams.get('section')
@@ -124,7 +125,7 @@ function SystemTabs({ notify }: SectionProps) {
           <button
             key={item.key}
             className={`tab${item.key === tab ? ' active' : ''}`}
-            onClick={() => setSearchParams({ section: item.key }, { replace: true })}
+            onClick={() => setSearchParams({ section: item.key }, { replace: true, state })}
           >
             {item.label}
           </button>
@@ -172,6 +173,7 @@ export default function SettingsScreen(props: ConsoleScreenProps) {
 
 function SettingsLayout({ setViewFull, openChat }: ConsoleScreenProps) {
   const [searchParams, setSearchParams] = useSearchParams()
+  const { state } = useLocation()
   const sectionParam = searchParams.get('section')
   const { hasPermission, can } = useAuth()
   const hidden = !hasPermission(ENTITIES_CLEAR)
@@ -199,7 +201,7 @@ function SettingsLayout({ setViewFull, openChat }: ConsoleScreenProps) {
             key={item.key}
             className={`settings-nav-item${item.key === active ? ' active' : ''}`}
             aria-current={item.key === active ? 'page' : undefined}
-            onClick={() => setSearchParams({ section: item.key }, { replace: true })}
+            onClick={() => setSearchParams({ section: item.key }, { replace: true, state })}
           >
             <Icon name={item.icon} size={16} />
             <span>{item.label}</span>

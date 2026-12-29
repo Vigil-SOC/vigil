@@ -35,7 +35,7 @@ function LookRecord({ look, firstAdded }: { look: Look; firstAdded: boolean }) {
   return (
     <li className="case-look">
       <div className="case-look-head">
-        <Link to={runHref(look.run_id)}>Look {look.look ?? '?'}</Link>
+        <Link state={{ backTo: 'case' }} to={runHref(look.run_id)}>Look {look.look ?? '?'}</Link>
         <span className="case-look-state">{said}</span>
       </div>
       <div className="case-look-meta">{meta.join(' · ')}</div>
@@ -108,7 +108,7 @@ export function LooksPanel({ runId, refreshKey }: { runId: string; refreshKey: s
       <p className="case-other-note">{joinLine(join)}</p>
       {join.settling && (
         <p className="case-other-note">
-          Settling hunt, reading every look: <Link to={runHref(join.settling.run_id)}>run {join.settling.run_id.slice(0, 8)}</Link> · {wordDisplay(join.settling.status)}
+          Settling hunt, reading every look: <Link state={{ backTo: 'case' }} to={runHref(join.settling.run_id)}>run {join.settling.run_id.slice(0, 8)}</Link> · {wordDisplay(join.settling.status)}
         </p>
       )}
       <ul className={`case-looks-list${join.disagree ? ' side' : ''}`}>

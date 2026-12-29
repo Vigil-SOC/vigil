@@ -428,9 +428,9 @@ const unknownTitle = (t: LayerTechnique) =>
 
 /** A run's link, or "restricted" when it ran on a Case the reader can't read. */
 function RunLink({ run }: { run: LayerRunId & { engagement_id?: string } }) {
-  if (run.engagement_id) return <Link className="de-link" to={`/detections?tab=engagements&engagement=${encodeURIComponent(run.engagement_id)}`}>Open engagement</Link>
+  if (run.engagement_id) return <Link state={{ backTo: 'Coverage' }} className="de-link" to={`/detections?tab=engagements&engagement=${encodeURIComponent(run.engagement_id)}`}>Open engagement</Link>
   return run.run_id
-    ? <Link className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Open run</Link>
+    ? <Link state={{ backTo: 'Detection engineering' }} className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Open run</Link>
     : <span className="x1-muted" title="It ran on a Case you can’t read: counted, not linked">restricted</span>
 }
 
@@ -614,7 +614,7 @@ function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; laye
             <tbody>
               {ev.rules.map((r) => (
                 <tr key={r.rule_id}>
-                  <td><Link className="de-link" to={ruleHref(r.rule_id)}>{r.name}</Link></td>
+                  <td><Link state={{ backTo: 'Coverage' }} className="de-link" to={ruleHref(r.rule_id)}>{r.name}</Link></td>
                   <td className={r.runs === 'fail' ? 'failing' : r.runs === 'pass' ? 'proven' : undefined}>{r.runs ?? '—'}</td>
                   <td className={r.sees === 'fail' ? 'failing' : r.sees === 'pass' ? 'proven' : undefined}>{r.sees ?? '—'}</td>
                   <td className={r.stale ? 'stale' : undefined}>{r.caught ? `${r.stale ? 'caught, stale' : r.caught}${r.shadow ? ' (shadow)' : ''}${r.caught_at ? ` · ${formatDateTime(r.caught_at)}` : ''}` : '—'}</td>

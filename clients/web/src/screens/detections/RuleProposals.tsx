@@ -40,7 +40,7 @@ export default function RuleProposals({ ruleId }: { ruleId: number }) {
         {rows.map((p) => (
           <li key={p.proposal_id}>
             <span className="de-st-why">
-              <Link className="de-link" to={proposalHref(p.proposal_id)}>{p.title}</Link>
+              <Link state={{ backTo: 'Rules' }} className="de-link" to={proposalHref(p.proposal_id)}>{p.title}</Link>
               {Object.keys(p.hunts).length > 0 && <> · from <ProposalHunts p={p} /></>}
             </span>
             <span className="x1-muted">{[p.technique, proposalWord(p)].filter(Boolean).join(' · ')}</span>
