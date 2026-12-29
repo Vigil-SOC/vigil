@@ -1,6 +1,7 @@
 """Workflows API endpoints for SOC workflow management and execution."""
 
 import asyncio
+import functools
 import logging
 import re
 from typing import Annotated, Any, Dict, List, Optional, Tuple
@@ -187,6 +188,9 @@ class LooksSuggestionRequest(BaseModel):
     case_id: Optional[str] = Field(default=None, max_length=50)
     zone: Optional[str] = Field(default=None, max_length=200)
     hypothesis_subjects: Optional[Dict[str, List[str]]] = None
+    # A wide scope's zones and the cost limit a split must fit (#7635).
+    zones: Optional[List[str]] = Field(default=None, max_length=200)
+    max_cost_usd: Optional[float] = Field(default=None, gt=0)
 
 
 class AddLookRequest(BaseModel):
@@ -740,16 +744,27 @@ def _start_error(result: Dict[str, Any]) -> HTTPException:
 
 @router.post("/workflows/looks/suggestion", dependencies=_CHAT)
 async def suggest_hunt_looks(request: LooksSuggestionRequest):
-    """How many looks a hunt is suggested before it starts (#7613): two when a
-    subject or zone key is a crown jewel or on a path to one, or the Case is
-    critical; else one. With the reason in plain words, the site's own rate once it
-    has 20 groups of that reason. A rule, no model call; the person chooses."""
+    """The shape a hunt start is suggested (#7635): ``queue`` (no hypothesis is
+    shared across zones or keys), ``one_agent`` (the site's or the cost limit
+    leaves no room to split, or too few parts) or ``wide_hunt`` (four or more
+    parts), with ``reasons`` in plain words. For ``one_agent``, ``count`` is the
+    looks (#7613): two when a subject or zone key is a crown jewel or on a path to
+    one, or the Case is critical; else one. ``reason`` and ``text`` are the
+    stakes', with the site's own rate once it has 20 groups of that reason. A
+    rule, no model call; the person chooses."""
     from core.workflows import looks as hunt_looks
 
     if not await asyncio.to_thread(hunt_looks.case_readable, request.case_id):
         raise HTTPException(status_code=404, detail=f"Case {request.case_id} not found")
     return await asyncio.to_thread(
-        hunt_looks.suggest, request.hypothesis_subjects, request.zone, request.case_id
+        functools.partial(
+            hunt_looks.suggest,
+            request.hypothesis_subjects,
+            request.zone,
+            request.case_id,
+            zones=request.zones,
+            max_cost_usd=request.max_cost_usd,
+        )
     )
 
 
@@ -757,7 +772,8 @@ async def suggest_hunt_looks(request: LooksSuggestionRequest):
 async def hunt_looks_record():
     """The site's record of looks (#7613, D12), worked out on read from each hunt's
     start stamp and its looks' ledgers: per stakes reason, how often look 2 and
-    look 3 added something and the cost per added finding; per hunt, suggested vs
+    look 3 added something and the cost per added finding; per shape (#7635),
+    suggested against started with cost and wall time; per hunt, suggested vs
     started and the Case's later person close."""
     from core.workflows import looks as hunt_looks
 

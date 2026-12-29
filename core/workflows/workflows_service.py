@@ -1015,10 +1015,13 @@ class WorkflowsService:
                 context[LOOKS_OF] = look.get("of") or run_id
                 context[LOOK] = look["n"]
             # How many looks were suggested and started (#7613), on a hunt's first
-            # run only: never a later look, nor the hunt that settles a group.
-            if (look is None or not look.get("of")) and not (
-                triggered_by or ""
-            ).startswith(SETTLE):
+            # run only: never a later look, nor the hunt that settles a group, nor
+            # a wide hunt's part, which its lead's stamp counts (#7635).
+            if (
+                (look is None or not look.get("of"))
+                and not (triggered_by or "").startswith(SETTLE)
+                and "wide_hunt_part" not in (parameters or {})
+            ):
                 from core.workflows import looks as hunt_looks
 
                 context[SUGGESTION] = await asyncio.to_thread(
@@ -1027,6 +1030,13 @@ class WorkflowsService:
                     zone,
                     (look or {}).get("count") or 1,
                 )
+        if not trial and wide:
+            # The shape suggested for this scope, and its parts as what started (#7635).
+            from core.workflows import looks as hunt_looks
+
+            context[SUGGESTION] = await asyncio.to_thread(
+                hunt_looks.stamp_wide_hunt, parameters
+            )
         agents = phase_actors(workflow.phases)
         if agents:
             context["phase_agents"] = agents

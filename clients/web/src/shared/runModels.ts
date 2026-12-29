@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { aiConfigApi, workflowApi, type AIModelInfo, type LooksSuggestion } from '../services/api'
+import { aiConfigApi, workflowApi, type AIModelInfo, type HuntShape, type LooksSuggestion, type LooksSuggestionBody } from '../services/api'
 
 /** What a start sends: an active provider's id and a model it lists. */
 export interface RunModel {
@@ -52,12 +52,21 @@ export const LOOK_COUNTS = [1, 2, 3, 4, 5] as const
 /** Shown beside every looks count (#7613): separate looks cannot share a chain of steps. */
 export const SEQUENCE_LINE = 'When each step of the work needs the one before, one look in sequence is the better choice.'
 
+const SHAPE_WORDS: Record<HuntShape, string> = { queue: 'a queue of separate hunts', one_agent: 'one agent', wide_hunt: 'a wide hunt' }
+
+/** The suggestion as one line (#7635): its shape and reasons, then for one agent the looks' stakes, else where to start it. */
+export function suggestionLine(s: LooksSuggestion): string {
+  const tail = s.shape === 'one_agent' ? s.text : s.shape === 'wide_hunt' ? 'A wide hunt starts from Workflows.' : 'Start each hunt on its own.'
+  return [`Suggested: ${SHAPE_WORDS[s.shape] ?? s.shape}.`, ...(s.reasons ?? []), tail].join(' ')
+}
+
 /**
- * The looks a hunt about to start is suggested (#7613), read again as its Case, zone or
- * subjects change. Its count is preselected until the person picks one with `pick`.
+ * The shape and looks a hunt about to start is suggested (#7613, #7635), read again as its
+ * Case, zone, subjects or cost limit change. For one agent its count is preselected until
+ * the person picks one with `pick`.
  */
 export function useLooksSuggestion(
-  body: { case_id?: string; zone?: string; hypothesis_subjects?: Record<string, string[]> },
+  body: LooksSuggestionBody,
   enabled: boolean,
   setLooks: (n: number) => void,
 ): { suggestion: LooksSuggestion | null; pick: (n: number) => void } {
@@ -78,7 +87,8 @@ export function useLooksSuggestion(
     return () => { live = false; clearTimeout(timer) }
   }, [key, enabled]) // eslint-disable-line react-hooks/exhaustive-deps -- body is read through key
   useEffect(() => {
-    if (suggestion && !picked) setLooks(suggestion.count)
+    // Not one agent: back to the default single look until the person picks.
+    if (suggestion && !picked) setLooks(suggestion.shape === 'one_agent' && suggestion.count ? suggestion.count : 1)
   }, [suggestion, picked]) // eslint-disable-line react-hooks/exhaustive-deps -- setLooks is a state setter
   return { suggestion, pick: (n) => { setPicked(true); setLooks(n) } }
 }

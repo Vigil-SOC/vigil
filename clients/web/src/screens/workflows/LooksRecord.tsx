@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { workflowApi, type LooksRecord as Record_, type LooksStakes } from '../../services/api'
+import { workflowApi, type HuntShape, type LooksRecord as Record_, type LooksStakes } from '../../services/api'
 import { UtcTime } from '../../shared/UtcTime'
 import { errMsg } from './runRead'
 
@@ -10,13 +10,21 @@ const STAKES_WORDS: Record<LooksStakes, string> = {
   critical_case: 'Critical Case',
   none: 'Nothing at stake',
 }
+const SHAPE_WORDS: Record<HuntShape, string> = { queue: 'Queue of hunts', one_agent: 'One agent', wide_hunt: 'Wide hunt' }
 const SHOWN = 10
 
 const stakesWords = (reason: LooksStakes | null) => (reason ? STAKES_WORDS[reason] : 'Not worked out')
 const ofText = (n: number, of: number) => (of ? `${n} of ${of}` : '—')
+type Hunt = Record_['groups'][number]
+const looksWords = (n: number | null) => `${n ?? '?'} look${n === 1 ? '' : 's'}`
+// What was suggested and started, by shape (#7635): looks for one agent, parts for a wide hunt.
+const suggestedWords = (g: Hunt) =>
+  !g.shape ? (g.suggested ? looksWords(g.suggested) : '—') : g.shape === 'one_agent' ? `One agent, ${looksWords(g.suggested)}` : SHAPE_WORDS[g.shape]
+const startedWords = (g: Hunt) =>
+  g.started == null ? '—' : g.started_shape === 'wide_hunt' ? `Wide hunt, ${g.started} part${g.started === 1 ? '' : 's'}` : `One agent, ${looksWords(g.started)}`
 const titleCase = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
 
-/** The site's record of looks (#7613): per stakes reason, how often extra looks paid; per hunt, suggested vs started. */
+/** The site's record of looks (#7613): per stakes reason, how often extra looks paid; per shape (#7635) and per hunt, suggested vs started. */
 export function LooksRecordPanel() {
   const [record, setRecord] = useState<Record_ | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -29,12 +37,13 @@ export function LooksRecordPanel() {
   if (error) return <p className="muted text-[12.5px] mb-3">Couldn’t read the record of looks: {error}</p>
   if (!record) return null
   const reasons = record.reasons.filter((r) => r.hunts > 0)
+  const shapes = (record.shapes ?? []).filter((r) => r.suggested > 0 || r.started > 0)
   const hunts = all ? record.groups : record.groups.slice(0, SHOWN)
   return (
     <section className="flex flex-col gap-2 mb-4" aria-label="Record of looks">
       <h3 className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Record of looks</h3>
       <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
-        How often a later look added a finding no earlier look had, by what was at stake, across every hunt at this site. Followed: started the suggested number of looks. A suggestion quotes this site’s own rate once {record.floor} hunts of a kind ran two or more looks.
+        How often a later look added a finding no earlier look had, by what was at stake, across every hunt at this site. Followed: started the suggested number of looks, or the suggested shape. A wide hunt’s parts count with it, not as hunts. A suggestion quotes this site’s own rate once {record.floor} hunts of a kind ran two or more looks.
       </p>
       {reasons.length === 0 ? (
         <p className="m-0 text-[12.5px] text-tx-3">No hunt has started since looks were suggested.</p>
@@ -58,6 +67,26 @@ export function LooksRecordPanel() {
           </table>
         </div>
       )}
+      {shapes.length > 0 && (
+        <div className="table-wrap">
+          <table className="tbl" aria-label="Record by shape">
+            <thead><tr><th>Shape</th><th>Suggested</th><th>Followed</th><th>Overridden</th><th>Started</th><th>Cost</th><th>Wall time</th></tr></thead>
+            <tbody>
+              {shapes.map((r) => (
+                <tr key={r.shape}>
+                  <td>{SHAPE_WORDS[r.shape]}</td>
+                  <td className="mono">{r.suggested}</td>
+                  <td className="mono">{ofText(r.followed, r.suggested)}</td>
+                  <td className="mono">{r.overridden}</td>
+                  <td className="mono">{r.started}</td>
+                  <td className="mono">{r.started ? `$${r.cost_usd.toFixed(2)}` : '—'}</td>
+                  <td className="mono">{r.started ? `${Math.round(r.wall_minutes)} min` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {record.groups.length > 0 && (
         <div className="table-wrap">
           <table className="tbl">
@@ -68,10 +97,12 @@ export function LooksRecordPanel() {
                   <td className="mono"><Link to={`/workflows?run=${encodeURIComponent(g.run_id)}`}><UtcTime at={g.started_at} /></Link></td>
                   <td className="mono">{g.case_id ?? '—'}</td>
                   <td>{stakesWords(g.reason)}</td>
-                  <td className="mono">{g.suggested ?? '—'}</td>
-                  <td className="mono">{g.started ?? '—'}</td>
+                  <td>{suggestedWords(g)}</td>
+                  <td>{startedWords(g)}</td>
                   <td className="whitespace-normal" style={{ minWidth: '16ch' }}>
-                    {g.looks.length < 2
+                    {g.started_shape === 'wide_hunt'
+                      ? '—'
+                      : g.looks.length < 2
                       ? 'One look'
                       : g.looks.map((l) => `Look ${l.look ?? '?'}: ${l.added ? `added ${l.added}` : l.status === 'completed' ? 'nothing new' : titleCase(l.status)}`).join(' · ')}
                   </td>

@@ -38,6 +38,8 @@ from core.workflows.redecision_hold import LOOKS_OF
 logger = logging.getLogger(__name__)
 
 MAX_LOOKS = 5
+# Split candidates from which a wide scope is suggested as a wide hunt (#7635). Not a setting.
+SPLIT_MIN_PARTS = 4
 LOOK = "look"
 RUN_MODEL = "run_model"
 # What a later look re-sends of the first look's context: the execute request's
@@ -867,16 +869,119 @@ def _rate_text(reason: str, rate: Optional[Dict[str, Any]]) -> str:
     )
 
 
+# The shapes a hunt start is suggested (#7635): separate hunts, one agent, a wide hunt.
+QUEUE, ONE_AGENT, WIDE_HUNT = "queue", "one_agent", "wide_hunt"
+SHAPES = (QUEUE, ONE_AGENT, WIDE_HUNT)
+
+
+def _lines(subjects: Any) -> Dict[str, List[str]]:
+    """Each hypothesis line and its Entity Keys, as hypothesis_subjects holds them."""
+    if not isinstance(subjects, dict):
+        return {}
+    return {
+        str(line).strip(): list(
+            dict.fromkeys(str(k).strip() for k in keys or [] if str(k).strip())
+        )
+        for line, keys in subjects.items()
+        if str(line).strip() and isinstance(keys, (list, type(None)))
+    }
+
+
+def parts_in(subjects: Any, zones: List[str]) -> int:
+    """Parts a scope holds, as the wide hunt counts them: one hypothesis line on one
+    zone or one Entity Key; a line with neither is one part."""
+    return sum(max(1, len(zones) + len(keys)) for keys in _lines(subjects).values())
+
+
+def _shape(
+    lines: Dict[str, List[str]],
+    zones: List[str],
+    max_cost_usd: Optional[float],
+    max_parts: Optional[int],
+) -> Tuple[str, List[str]]:
+    """The split questions, in order: shared, capacity, split; else one agent,
+    whose looks the stakes suggest."""
+    spans = {line: len(zones) + len(keys) for line, keys in lines.items()}
+    if not any(n >= 2 for n in spans.values()):
+        if len(lines) >= 2:
+            return QUEUE, [
+                f"No hypothesis is shared across zones or keys: one hunt for each of "
+                f"the {len(lines)} hypotheses."
+            ]
+        return ONE_AGENT, [
+            "Nothing to split: no hypothesis spans two or more zones or keys, so one agent."
+        ]
+    from core.storage.connection import get_db_session
+    from core.workflows.playbook_resolver import hunt_limits
+    from core.workflows.wide_hunt import parts_at_once, site_agents
+
+    with get_db_session() as session:
+        at_once = parts_at_once(session, max_parts)
+        agents = site_agents(session)
+    if at_once["limit"] <= 1:
+        held = (
+            "the person's limit is one part"
+            if at_once["held_by"] == "the person's limit"
+            else f"the site's max_concurrent_agents is {agents}, one slot kept for alerts"
+        )
+        return ONE_AGENT, [
+            f"One part at a time: {held}. A split would run its parts one after "
+            "another, so one agent."
+        ]
+    hunt_cost = hunt_limits()[1]
+    if max_cost_usd is not None and max_cost_usd < 2 * hunt_cost:
+        return ONE_AGENT, [
+            f"The cost limit of ${max_cost_usd:g} is ${2 * hunt_cost - max_cost_usd:g} "
+            f"short of two hunts at the default ${hunt_cost:g}, so one agent."
+        ]
+    from core import site
+
+    unknown = []
+    for zone in zones:
+        try:
+            site.resolve_zone(zone)
+        except ValueError:
+            unknown.append(zone)
+    if unknown:
+        return ONE_AGENT, [
+            f"Parts unknown: {', '.join(unknown)} "
+            f"{'is not a zone' if len(unknown) == 1 else 'are not zones'} the site "
+            "declares, so no wide hunt is suggested."
+        ]
+    parts = sum(max(1, n) for n in spans.values())
+    if parts >= SPLIT_MIN_PARTS:
+        shared = [line for line, n in spans.items() if n >= 2]
+        return WIDE_HUNT, [
+            f"{len(shared)} hypothes{'is spans' if len(shared) == 1 else 'es span'} "
+            f"two or more zones or keys: {parts} parts, one hunt each, "
+            f"{at_once['limit']} at once ({at_once['held_by']})."
+        ]
+    return ONE_AGENT, [
+        f"{parts} parts, fewer than the {SPLIT_MIN_PARTS} a wide hunt is suggested "
+        "from, so one agent."
+    ]
+
+
 def suggest(
     subjects: Any,
     zone: Optional[str],
     case_id: Optional[str],
     rates: Optional[Dict[str, Dict[str, Any]]] = None,
+    zones: Optional[List[str]] = None,
+    max_cost_usd: Optional[float] = None,
+    max_parts: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """How many looks a hunt is suggested: two when something is at stake, else one
-    on the investigation assignment; with the reason in plain words."""
+    """The shape a hunt start is suggested (#7635), from its scope and the site's
+    limits, and for one agent how many looks: two when something is at stake, else
+    one on the investigation assignment. ``reason`` and ``text`` stay the stakes'."""
+    scoped = list(dict.fromkeys([*([zone] if zone else []), *(zones or [])]))
+    # The stakes over the whole scope: the first zone whose reason holds.
     reason, matched = stakes(subjects, zone, case_id)
-    count = 1 if reason == NONE else 2
+    for one in scoped[1:] if zone else scoped:
+        if reason != NONE:
+            break
+        reason, matched = stakes(subjects, one, case_id)
+    shape, reasons = _shape(_lines(subjects), scoped, max_cost_usd, max_parts)
     if rates is None:
         rates = {reason: _reasons(reason)[reason]}
     said = (
@@ -886,27 +991,66 @@ def suggest(
         "crown jewel, no path to one and no critical Case."
     )
     return {
+        "shape": shape,
+        "reasons": reasons,
         "reason": reason,
-        "count": count,
+        "count": (1 if reason == NONE else 2) if shape == ONE_AGENT else None,
         "text": f"{said} {_rate_text(reason, rates.get(reason))}",
     }
 
 
 def stamp(
-    parameters: Dict[str, Any], zone: Optional[str], started: int
+    parameters: Dict[str, Any],
+    zone: Optional[str],
+    started: Optional[int],
+    zones: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """What a hunt's first run carries: the suggestion shown and what was started.
-    Never refuses a start: an unreadable suggestion stamps what was started."""
+    """What a hunt's first run, or a wide hunt's lead, carries: the suggestion shown
+    and what was started. Never refuses a start: an unreadable suggestion stamps
+    what was started."""
+    params = parameters or {}
     try:
+        cost = params.get("max_cost_usd")
         shown = suggest(
-            (parameters or {}).get("hypothesis_subjects"),
+            params.get("hypothesis_subjects"),
             zone,
-            (parameters or {}).get("case_id"),
+            params.get("case_id"),
+            zones=zones,
+            max_cost_usd=float(cost) if cost else None,
+            max_parts=params.get("max_parts"),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("looks suggestion not worked out: %s", exc)
-        shown = {"reason": None, "count": None, "text": None}
+        shown = {
+            "shape": None,
+            "reasons": [],
+            "reason": None,
+            "count": None,
+            "text": None,
+        }
     return {**shown, "started": started}
+
+
+def stamp_wide_hunt(parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """A wide hunt's start stamp: its scope's lines and zones, and what was started
+    is the number of parts in that scope."""
+    from core.workflows.wide_hunt import scope_of
+
+    params = parameters or {}
+    try:
+        scope = scope_of(params)
+        held = params.get("hypothesis_subjects") or {}
+        subjects = {line: list(held.get(line) or []) for line in scope["hypotheses"]}
+        started = parts_in(subjects, scope["zones"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("wide hunt scope not read for its stamp: %s", exc)
+        return stamp({}, None, None)
+    return stamp(
+        {**params, "hypothesis_subjects": subjects},
+        None,
+        started,
+        zones=scope["zones"],
+    )
 
 
 def _person_closes(cases: List[str]) -> Dict[str, Any]:
@@ -994,20 +1138,64 @@ def _reasons(reason: str) -> Dict[str, Dict[str, Any]]:
     return {reason: _finish(t)}
 
 
+def _shape_tally(shape: str) -> Dict[str, Any]:
+    return {
+        "shape": shape,
+        "suggested": 0,
+        "followed": 0,
+        "overridden": 0,
+        "started": 0,
+        "cost_usd": 0.0,
+        "wall_minutes": 0.0,
+    }
+
+
+def _wide_parts(leads: List[str]) -> Dict[str, List[Tuple[float, Optional[int]]]]:
+    """Each wide hunt's parts' cost and duration, from the runs the trail links to it."""
+    from core.storage.connection import get_db_session
+    from core.workflows.wide_hunt import part_run_ids
+
+    if not leads:
+        return {}
+    with get_db_session() as session:
+        found = {lead: part_run_ids(session, lead) for lead in leads}
+        ids = [r for runs in found.values() for r in runs]
+        rows = (
+            dict(
+                (r[0], (float(r[1] or 0), r[2]))
+                for r in session.execute(
+                    select(
+                        WorkflowRun.run_id,
+                        WorkflowRun.total_cost_usd,
+                        WorkflowRun.duration_ms,
+                    ).where(WorkflowRun.run_id.in_(ids))
+                ).all()
+            )
+            if ids
+            else {}
+        )
+    return {lead: [rows[r] for r in runs if r in rows] for lead, runs in found.items()}
+
+
 def record(readable: bool = False) -> Dict[str, Any]:
     """The site's record of looks (D12), from each stamped hunt and its looks'
     ledgers. Per stakes reason: hunts, how many followed the suggestion, groups
     (two or more looks), how often look 2 and look 3 added something, and the cost
-    per added finding (later looks' cost over what they added). Per hunt, newest
-    first: reason, suggested vs started, each look and the Case's later person
-    close. ``readable`` lists only hunts on a Case the caller reads; every hunt
-    is counted."""
+    per added finding (later looks' cost over what they added). Per shape (#7635):
+    suggested against started, overridden, and the cost and wall time of what
+    started as it: a hunt with its looks, a wide hunt with its parts. Per hunt,
+    newest first: reason, suggested vs started, each look and the Case's later
+    person close. ``readable`` lists only hunts on a Case the caller reads; every
+    hunt is counted."""
+    from core.workflows.wide_hunt import WIDE_HUNT_RUN_KIND
     from core.workflows.workflow_run_service import _unreadable
 
     columns = [
         WorkflowRun.run_id,
         WorkflowRun.trigger_context,
         WorkflowRun.started_at,
+        WorkflowRun.total_cost_usd,
+        WorkflowRun.duration_ms,
     ]
     if readable:
         columns.append(_unreadable().label("hidden"))
@@ -1020,22 +1208,53 @@ def record(readable: bool = False) -> Dict[str, Any]:
     firsts = [r[0] for r in stamped if (r[1] or {}).get(LOOKS_OF) == r[0]]
     looked = groups(firsts)
     books = ledgers([one["run_id"] for looks in looked.values() for one in looks])
+    wide = _wide_parts(
+        [r[0] for r in stamped if (r[1] or {}).get("run_kind") == WIDE_HUNT_RUN_KIND]
+    )
     tally = {reason: _tally(reason) for reason in STAKES}
+    shapes = {shape: _shape_tally(shape) for shape in SHAPES}
     listed = []
     for r in stamped:
         run_id, context, started = r[0], r[1] or {}, r[2]
         said = context.get(SUGGESTION) or {}
+        is_wide = run_id in wide
+        # What started: a wide hunt and its parts, else one agent and its looks.
+        ran = WIDE_HUNT if is_wide else ONE_AGENT
+        runs = (
+            [(float(r[3] or 0), r[4]), *wide[run_id]]
+            if is_wide
+            else (
+                [(one["cost_usd"] or 0.0, one["duration_ms"]) for one in looked[run_id]]
+                if run_id in looked
+                else [(float(r[3] or 0), r[4])]
+            )
+        )
+        row = shapes[ran]
+        row["started"] += 1
+        row["cost_usd"] += sum(c for c, _ in runs)
+        # Wall time: the lead's for a wide hunt, the longest look's for a hunt.
+        lasted = r[4] if is_wide else max((d or 0 for _, d in runs), default=0)
+        row["wall_minutes"] += (lasted or 0) / 60_000
+        if said.get("shape") in shapes:
+            shapes[said["shape"]]["suggested"] += 1
+            shapes[said["shape"]][
+                "followed" if said["shape"] == ran else "overridden"
+            ] += 1
         reason = said.get("reason") if said.get("reason") in tally else None
         joined = _joined(looked.get(run_id, []), books) if run_id in looked else []
-        if reason:
+        # A looks count was suggested only for one agent (or before #7635).
+        if reason and not is_wide and said.get("shape") in (None, ONE_AGENT):
             _count(tally[reason], said, joined)
-        if len(listed) < _GROUPS_SHOWN and not (readable and r[3]):
+        if len(listed) < _GROUPS_SHOWN and not (readable and r[5]):
             listed.append(
                 {
                     "run_id": run_id,
                     "case_id": context.get("case_id"),
                     "started_at": started,
                     "reason": said.get("reason"),
+                    "shape": said.get("shape"),
+                    "reasons": said.get("reasons") or [],
+                    "started_shape": ran,
                     "suggested": said.get("count"),
                     "started": said.get("started"),
                     "text": said.get("text"),
@@ -1063,7 +1282,15 @@ def record(readable: bool = False) -> Dict[str, Any]:
     from core.supervisory.model_record import FLOOR
 
     reasons = [_finish(t) for t in tally.values()]
-    return {"floor": FLOOR, "reasons": reasons, "groups": listed}
+    for row in shapes.values():
+        row["cost_usd"] = round(row["cost_usd"], 4)
+        row["wall_minutes"] = round(row["wall_minutes"], 1)
+    return {
+        "floor": FLOOR,
+        "reasons": reasons,
+        "shapes": list(shapes.values()),
+        "groups": listed,
+    }
 
 
 def case_readable(case_id: Optional[str]) -> bool:
