@@ -100,7 +100,14 @@ from core.agents.projections import (
     read_projection,
     run_id_for,
 )
-from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run, workers_running
+from core.agents.queue import (
+    QUEUED_JOB_STATES,
+    RUN_KINDS,
+    build_start_job,
+    enqueue_run,
+    job_state,
+    workers_running,
+)
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
 from core.memory.entity_keys import finding_entity_keys, normalise_keys
 from core.orchestrator_settings import STALE_THRESHOLD_FLOOR
@@ -179,9 +186,16 @@ def _count_queued_intake_rows() -> int:
         return session.query(IntakeTrigger).filter_by(state="queued").count()
 
 
-# Proactive hunts (nightly, intel) never hold more than this many slots, so a
-# detection arriving on a quiet fleet still finds one free.
-SCHEDULE_RUN_CEILING = 1
+# The share of slots and of the hourly budget kept for alerts: rows of any other
+# kind stop at cap - alert_slots(cap) running, and at this fraction of the budget
+# while any slot is kept. A cap below 2 keeps none.
+ALERT_SHARE_COST_FRACTION = 0.75
+
+
+def alert_slots(cap: int) -> int:
+    return max(1, cap // 4) if cap >= 2 else 0
+
+
 # A queued request the daemon dropped because its Case closed after it was queued.
 CASE_CLOSED_REASON = "case_closed"
 NOT_RUN_ALERTS_NAMED = 10
@@ -248,7 +262,8 @@ def _count_investigations_running() -> int:
         )
 
 
-def _count_schedule_runs_in_flight() -> int:
+# Running investigations launched from intake rows that are not alerts.
+def _count_non_alert_runs() -> int:
     with get_db_manager().session_scope() as session:
         return (
             session.query(IntakeTrigger)
@@ -257,8 +272,8 @@ def _count_schedule_runs_in_flight() -> int:
                 Investigation.investigation_id == IntakeTrigger.investigation_id,
             )
             .filter(
-                IntakeTrigger.kind == "schedule",
-                Investigation.status.in_(IN_FLIGHT_INVESTIGATION_STATUSES),
+                IntakeTrigger.kind != "detection",
+                Investigation.status.in_(RUNNING_INVESTIGATION_STATUSES),
             )
             .count()
         )
@@ -1805,8 +1820,14 @@ class Orchestrator:
         )
         # While the hour is at the cap, rows wait here; any that reach the TTL
         # expire above, and the rest launch once old spend rolls out of the window.
-        if self._enabled and not self._hourly_budget_exhausted():
-            schedule_runs = self._schedule_runs_in_flight()
+        spent = self._hourly_cost() if self._enabled else None
+        if self._enabled and not self._hourly_budget_exhausted(spent):
+            non_alert_runs = self._non_alert_runs()
+            # Unknown spend reads as over, as it does for the whole budget.
+            alert_budget = (
+                spent is None
+                or spent >= ALERT_SHARE_COST_FRACTION * self._hourly_cost_limit()
+            )
             for row in launchable:
                 if row.get("_decided"):  # merged into a storm case this drain
                     continue
@@ -1815,9 +1836,12 @@ class Orchestrator:
                 cap = self._max_agents()
                 if not self._enabled or self._running(cap) >= cap:
                     break
-                is_schedule = row.get("kind") == "schedule"
+                is_alert = row.get("kind") == "detection"
+                reserved = alert_slots(cap)
                 # Skipped, not a break: rows behind it may be detections.
-                if is_schedule and schedule_runs >= SCHEDULE_RUN_CEILING:
+                if not is_alert and (
+                    non_alert_runs >= cap - reserved or (reserved and alert_budget)
+                ):
                     continue
                 # A second look waits for the run already on its Case to end.
                 if row.get("kind") == "case_review" and self._case_run_live(
@@ -1825,8 +1849,8 @@ class Orchestrator:
                 ):
                     continue
                 await self._process_intake_row(row, shutdown_event)
-                if is_schedule:
-                    schedule_runs += 1
+                if not is_alert:
+                    non_alert_runs += 1
 
         depth = self._queued_intake_depth()
         if depth is not None:
@@ -1953,13 +1977,13 @@ class Orchestrator:
             logger.error(f"Failed to read live runs on case {case_id}: {e}")
             return True
 
-    def _schedule_runs_in_flight(self) -> int:
+    def _non_alert_runs(self) -> float:
         try:
-            return _count_schedule_runs_in_flight()
+            return _count_non_alert_runs()
         except Exception as e:
-            # Unknown reads as full: hold hunts rather than risk every slot.
-            logger.error(f"Failed to count in-flight schedule runs: {e}")
-            return SCHEDULE_RUN_CEILING
+            # Unknown reads as full: hold other rows rather than risk the alerts' share.
+            logger.error(f"Failed to count running non-alert runs: {e}")
+            return float("inf")
 
     def _queued_intake_depth(self) -> Optional[int]:
         try:
@@ -2742,6 +2766,7 @@ class Orchestrator:
                 trigger_id=trigger_id,
                 lead=lead,
                 ticket=(row.get("payload") or {}).get(jira_readback.ROW_KEY),
+                lifo=kind == "detection",
             )
         elif kind == "case_review":
             # Read again: this drain's merges may have added alerts to it.
@@ -2805,12 +2830,14 @@ class Orchestrator:
         trigger_id: Optional[int] = None,
         lead: Optional[Lead] = None,
         ticket: Optional[str] = None,
+        lifo: bool = False,
     ):
         """Create an investigation for a finding, with dedup checks. A ``lead`` (the
         row's, checked before any merge) hunts on its keys in a case of its own. A
         ``ticket`` (the exported one the alert named) takes the place of the entity
         and storm matches: it joins the open case holding it, else opens a case
-        linked to the closed one."""
+        linked to the closed one. ``lifo`` (an alert's row) queues its run ahead of hunts.
+        """
         # Same band the ranker uses: empty or a name that is not a rating
         # is unknown, not an invented medium. A detection can arrive from
         # Gate 1 or from a live feed hit; neither path invents a medium.
@@ -2839,6 +2866,7 @@ class Orchestrator:
                 shutdown_event=shutdown_event,
                 trigger_id=trigger_id,
                 trigger_reason=lead.why,
+                lifo=lifo,
             )
             if inv is not None and lead.kind == "decoy":
                 self._steps_due.append(
@@ -2860,7 +2888,7 @@ class Orchestrator:
                 return
             if closed is not None:
                 await self._open_ticket_case(
-                    finding, closed, shutdown_event, trigger_id
+                    finding, closed, shutdown_event, trigger_id, lifo
                 )
                 return
         if self._merge_if_overlaps(finding, trigger_id, open_links):
@@ -2871,7 +2899,7 @@ class Orchestrator:
             return
         if storm is not None:
             await self._open_storm_case(
-                finding, storm.detection, shutdown_event, trigger_id, open_links
+                finding, storm.detection, shutdown_event, trigger_id, open_links, lifo
             )
             return
 
@@ -2892,6 +2920,7 @@ class Orchestrator:
             trigger_id=trigger_id,
             open_links=open_links,
             trigger_reason="; ".join(skipped) or None,
+            lifo=lifo,
         )
 
     async def _open_ticket_case(
@@ -2900,6 +2929,7 @@ class Orchestrator:
         closed: jira_readback.Holder,
         shutdown_event: asyncio.Event,
         trigger_id: Optional[int],
+        lifo: bool = False,
     ) -> None:
         """Open a case for an alert that named a closed case's exported ticket: at that
         case's priority, restricted to its readers, linked to it, and holding its own link
@@ -2930,6 +2960,7 @@ class Orchestrator:
             trigger_id=trigger_id,
             open_links=[CaseMatch(closed.case_id, f"{TICKET_TRIGGER}:{closed.ref}")],
             trigger_reason=note,
+            lifo=lifo,
         )
 
     async def _open_storm_case(
@@ -2939,6 +2970,7 @@ class Orchestrator:
         shutdown_event: asyncio.Event,
         trigger_id: Optional[int],
         open_links: List[CaseMatch],
+        lifo: bool = False,
     ) -> None:
         """Open the storm case for this detection hour on one run holding the
         launching finding and every other queued member this drain resolved."""
@@ -2979,6 +3011,7 @@ class Orchestrator:
             trigger_id=trigger_id,
             open_links=open_links,
             trigger_reason=note,
+            lifo=lifo,
         )
         if inv is None:
             # Not saved: the other members wait for the next drain rather than
@@ -3078,11 +3111,13 @@ class Orchestrator:
         open_links: Optional[List[CaseMatch]] = None,
         trigger_reason: Optional[str] = None,
         limits: Optional[Dict[str, Any]] = None,
+        lifo: bool = False,
     ) -> Optional[Dict]:
         """Core investigation creation logic. The saved record, or None when not saved.
 
         ``limits`` (max_iterations, max_cost_usd, max_runtime_seconds) replace
-        today's for a run started again with the limits it had."""
+        today's for a run started again with the limits it had. ``lifo`` queues the
+        run ahead of the queue's others (an alert's)."""
         if mint_case is not None:
             case_id = case_id or mint_case.case_id or _new_case_id()
             mint_case = replace(mint_case, case_id=case_id)
@@ -3277,7 +3312,7 @@ class Orchestrator:
                 )
 
         if not self._dry_run() and not shutting_down:
-            await self._enqueue_investigation(inv_record)
+            await self._enqueue_investigation(inv_record, lifo=lifo)
         return inv_record
 
     async def _pickup_assigned_investigations(self, shutdown_event: asyncio.Event):
@@ -3447,7 +3482,9 @@ class Orchestrator:
     # A run no worker took: with workers running for a full bound and the run still
     # neither held nor reserved by any of them, its terminal is written as failed
     # (cause no_worker) and its rows follow it. With no worker running nothing is
-    # unheld: the run waits. The terminal is refused unless the database clock agrees.
+    # unheld: the run waits, as does one whose start job (its id is the run id) is
+    # still queued for a busy worker, or whose job state cannot be read. The
+    # terminal is refused unless the database clock agrees.
     # ``inv_id`` is the run's investigation, or None; ``case_id`` is for a run with no
     # investigation, whose notice cannot find its case through one.
     async def _end_if_unheld(
@@ -3460,6 +3497,9 @@ class Orchestrator:
     ) -> bool:
         since = self._workers_live_since
         if dry_run or since is None or time.monotonic() - since <= stale_threshold:
+            return False
+        state = await job_state(run_id)
+        if state is None or state in QUEUED_JOB_STATES:
             return False
         reason = (
             f"No worker took this run within {stale_threshold}s, "
@@ -3758,7 +3798,9 @@ class Orchestrator:
             raise ValueError(f"{workflow_id} declares unknown run_kind {declared!r}")
         return str(declared)
 
-    async def _enqueue_investigation(self, inv_record: Dict) -> None:
+    async def _enqueue_investigation(
+        self, inv_record: Dict, lifo: bool = False
+    ) -> None:
         inv_id = inv_record["investigation_id"]
         run_id = inv_record.get("run_id") or run_id_for(inv_id)
         # One per line, as the console's run modal sends them. Empty for a workflow
@@ -3893,7 +3935,7 @@ class Orchestrator:
                 origin=origin,
                 case_id=inv_record.get("case_id"),
             )
-            await enqueue_run(job)
+            await enqueue_run(job, lifo=lifo)
         except Exception as exc:  # noqa: BLE001 — a queue that refuses is not a crash
             logger.error("could not enqueue %s: %s", inv_id, exc)
             # Otherwise coverage stays "running" for a hunt that never started.
@@ -4271,12 +4313,14 @@ class Orchestrator:
     def _loop_interval(self) -> int:
         return self._live_setting("loop_interval", int, self.config.loop_interval)
 
-    def _hourly_budget_exhausted(self) -> bool:
+    def _hourly_budget_exhausted(self, spent: Any = _UNREAD) -> bool:
         """Gate intake on the rolling hour; logs once per pause/resume transition.
+        ``spent`` is the hour's spend when the caller already read it.
 
         Not a write to _enabled: _sync_enabled_from_db would undo it within 5s.
         """
-        spent = self._hourly_cost()
+        if spent is _UNREAD:
+            spent = self._hourly_cost()
         limit = self._hourly_cost_limit()
         paused = self._hourly_pause_decision(spent, limit)
         if spent is None:
