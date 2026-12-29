@@ -1425,6 +1425,20 @@ medic:
   tolerations: []
   affinity: {}
   podAnnotations: {}
+  # An add-on rule pack supplied with the install: mount the file at
+  # /etc/vigil-medic/addon/addon.json (uid 10001 must be able to read it) and
+  # Medic loads it at each start, into the add-on slot, with nobody signed in.
+  # A ConfigMap holds at most 1 MiB; a larger pack needs another volume type or
+  # an image derived from Vigil's. See the chart README, "Add-on pack supplied with the install".
+  #   extraVolumes:
+  #     - name: medic-addon
+  #       configMap: {name: my-addon-pack}   # key addon.json
+  #   extraVolumeMounts:
+  #     - name: medic-addon
+  #       mountPath: /etc/vigil-medic/addon
+  #       readOnly: true
+  extraVolumes: []
+  extraVolumeMounts: []
 
   # The read-only gateway: Medic's only path to the backend (an exact list of
   # GETs), and the backend's path to Medic's API.

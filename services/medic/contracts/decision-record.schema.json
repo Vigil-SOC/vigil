@@ -1120,7 +1120,7 @@
       "additionalProperties": false,
       "properties": {
         "event": {
-          "description": "imported: a pack became active (F3 bundled seed or admin import). reverted: admin swap of the base pack to last-known-good or the bundled baseline (F4 §4); there is no add-on revert. override: admin re-import of a version withdrawn on this site (F4 §4, T-23), or of a pack on another (id, channel) than the active one: a line change. removed: admin removal of the stored add-on. imported, reverted, override and removed carry the pack file's sha256 and its publisher claim. rule_skipped: a rule in the active pack is not evaluated (E2 §1: needs a newer engine minor), or an add-on rule is left out because the base pack has the same id.",
+          "description": "imported: a pack became active (F3 bundled seed, an add-on supplied with the install loaded at start, or admin import). reverted: admin swap of the base pack to last-known-good or the bundled baseline (F4 §4); there is no add-on revert. override: admin re-import of a version withdrawn on this site (F4 §4, T-23), or of a pack on another (id, channel) than the active one: a line change. removed: admin removal of the stored add-on. imported, reverted, override and removed carry the pack file's sha256 and its publisher claim. rule_skipped: a rule in the active pack is not evaluated (E2 §1: needs a newer engine minor), or an add-on rule is left out because the base pack has the same id.",
           "enum": [
             "imported",
             "reverted",
@@ -1153,6 +1153,7 @@
           ]
         },
         "source": {
+          "description": "bundled: not an admin's import, so no `by`. For the base pack, the release's bundled pack; on the add-on slot (`slot: addon`), a file that came with the install (supplied at start), not shipped by Vigil. admin_import: an admin's import.",
           "enum": [
             "bundled",
             "admin_import"

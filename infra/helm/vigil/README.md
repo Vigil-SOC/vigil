@@ -138,6 +138,43 @@ records them as skipped); your values file and Secrets are yours to keep.
   and need `backups.restorePointTimeoutSeconds` inside Helm's `--timeout`; see
   [docs/upgrading.md](../../../docs/upgrading.md#gitops-and-the-time-an-upgrade-takes).
 
+## Medic add-on pack supplied with the install
+
+Medic loads one add-on rule pack from `/etc/vigil-medic/addon/addon.json` in its
+container, at each start, with no one signed in. That includes a new pod, and a
+replaced one when `medic.persistence.enabled` is `false` (its data is an
+`emptyDir`). Mount the file with `medic.extraVolumes` and
+`medic.extraVolumeMounts`, as `daemon.extraVolumes` works:
+
+```yaml
+medic:
+  extraVolumes:
+    - name: medic-addon
+      configMap: {name: my-addon-pack}        # key: addon.json
+  extraVolumeMounts:
+    - name: medic-addon
+      mountPath: /etc/vigil-medic/addon
+      readOnly: true
+```
+
+- Medic runs as uid 10001; the file must be readable by it (a ConfigMap's
+  default mode is).
+- A ConfigMap holds at most 1 MiB. A larger pack needs another volume type, or
+  an image built `FROM` Vigil's Medic image with the file copied there; set
+  `medic.image.repository` and `medic.image.tag` to it.
+- The file loads only at start. A changed ConfigMap doesn't restart Medic by
+  itself: restart it (`kubectl rollout restart deployment/<release>-medic`), and
+  give a changed file a new version, since one with the stored add-on's version
+  and other content isn't loaded.
+- Which version wins, rolling back and what a removal holds back are in
+  [Turning Medic on](../../../docs/medic/enable.md#an-add-on-pack-supplied-with-the-install).
+  A removal lasts only as long as Medic's data, so on an `emptyDir` it ends at the
+  next pod replacement; a lasting removal also takes the file out of the
+  ConfigMap or volume.
+- Whoever can write that ConfigMap or volume can change the rules Medic runs
+  without `medic.admin`, and on Kubernetes the right to edit a ConfigMap can be
+  granted without the right to edit the Deployment. Restrict write access to it.
+
 ## Agent shell
 
 `agentShell` (on by default) runs the read-only case shell behind the backend's

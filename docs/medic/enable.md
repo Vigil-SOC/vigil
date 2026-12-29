@@ -63,6 +63,38 @@ Medic runs the base pack (medic-core, bundled with Vigil) and at most one **add-
 - **Rollback:** there is no add-on revert. Remove it (`POST /v1/pack/remove-addon`; its open incidents resolve), then import the older file.
 - **At start** the add-on is checked again. If it fails, medic-core runs alone and `/v1/status` shows the add-on as not loaded.
 
+### An add-on pack supplied with the install
+
+An install deployed from files (Compose, Helm, GitOps) can carry its add-on pack too. Medic reads one file at **`/etc/vigil-medic/addon/addon.json`** in its container, when it starts, and loads it into the add-on slot. No one signs in and Medic makes no network call for it. Import by hand works as before, and an install with no file there behaves exactly as it did. There is no setting for the path, and host-native installs don't read it: their add-on is imported by hand.
+
+- **Where it goes.** Mount the file at that path in the stock Medic container, or `COPY` it there in an image built `FROM` Vigil's. User 10001 (Medic's) must be able to read it.
+  - **Compose:** put a Compose file of your own beside Vigil's that adds the mount, and name it in `VIGIL_MEDIC_COMPOSE_OVERRIDE`:
+
+    ```yaml
+    # /srv/vigil/medic-addon.yml
+    services:
+      medic:
+        volumes:
+          - /srv/vigil/site-checks.json:/etc/vigil-medic/addon/addon.json:ro
+    ```
+
+    Set `VIGIL_MEDIC_COMPOSE_OVERRIDE=/srv/vigil/medic-addon.yml` (colon-separated for several files) in the repo's **`.env`**. `./start.sh` and the console's service controls then add it to every command that recreates Medic. Medic's `compose.env` ignores it on purpose, and one exported in a single shell is lost at the next recreate from another: Medic then keeps running the stored add-on but can't restore it if its data is lost. A `docker compose` command typed by hand needs the extra `-f /srv/vigil/medic-addon.yml` after Vigil's and Medic's overlay.
+  - **Helm:** `medic.extraVolumes` and `medic.extraVolumeMounts`, as `daemon.extraVolumes` works. See the [chart README](../../infra/helm/vigil/README.md#medic-add-on-pack-supplied-with-the-install). A ConfigMap holds at most 1 MiB, so a larger pack needs another volume type or a derived image.
+- **When it loads.** Only at start. A changed file, ConfigMap or bind mount doesn't restart Medic, so restart it. A changed file also needs a **new version**: a file with the stored add-on's version and other content is not loaded.
+- **Which version wins.** The base pack seeds or upgrades first, as always. Then, with the stored add-on:
+  - none stored (a new install, or Medic's data was lost): the file loads, whatever its version, id or channel;
+  - the file has the stored add-on's id and channel and a **newer** version: it replaces the stored one;
+  - the stored add-on is the same version or newer, or has another id or channel: the stored one stays. It is shown on the Content pack tab and in `GET /v1/pack` (`supplied_addon`) as a quiet note. What an admin imported is never replaced by an older or different file;
+  - the stored add-on can't be read: any valid file replaces it. It can be read but fails its checks: a valid file of the same id, channel and version, or a newer one, replaces it. An older one, or another id or channel, waits for an admin to remove the stored one.
+- **Checks.** The file is held to the usual pack checks, but an expired file, or one outside this Vigil's version range, still loads and is shown as such (an import by hand still refuses both). A rule id medic-core also has is skipped, the rest loads, and each skip is recorded; a file with medic-core's own pack id is refused. A file that is unreadable, larger than 4 MiB, a directory, not an add-on or fails a check never stops Medic or medic-core and never replaces a stored add-on. It is logged once at start with its code, and `GET /v1/pack` and the tab say why it wasn't used. With no usable medic-core, nothing loads, as an import is refused then. While recording is stopped the file still loads, and its event is written when recording resumes.
+- **Recorded.** Loading or replacing writes an `imported` event with the file's sha256, `source: bundled` ("came with the install" on the add-on) and no admin. A start that changes nothing writes none.
+- **Rollback.** Two ways; either way the version rolled back from is then held back (below), so going forward again takes a newer version or an import by hand.
+  - *By file:* put the older file in the deployment and remove the stored add-on, in either order, then restart Medic.
+  - *By hand:* remove the add-on and import the older file. This needs no restart.
+- **A removal holds back that version.** After an admin removes the add-on, a restart doesn't bring back the version removed, whatever file it comes in. Only that version (id, channel and version) is held back: a file with another version loads at the next start, older or newer, and the Remove dialog on the tab names it before you confirm. Importing an older version by hand than the file Medic read at its last start holds that file's version back too, and importing a held-back version by hand lifts its hold. An override import to another id or channel counts as a removal of the add-on it replaces. Medic remembers the newest 50 held-back versions.
+- **A removal lasts only as long as Medic's data.** The held-back list lives in the pack state beside the decision log. With the data gone a file in the deployment loads again, so a lasting removal also takes the file out of the deployment. If the pack state can't be read at a start, earlier removals are unknown: the file loads as on a first start, and the tab says so until the next start.
+- **Who can change the rules.** Whoever can write the file, or the ConfigMap or volume behind it, can change the rules Medic runs without `medic.admin`. Medic asks for no sha256 here (it records and shows the file's), and on Kubernetes the right to edit a ConfigMap can be granted without the right to edit the Deployment. Restrict write access to that source.
+
 ## Docker Compose
 
 Medic's overlay needs **Docker Engine 28.0 or later** (tested on 28.0.4 and 29.9.3) with Compose v2. Its two networks are internal bridges that the host takes no address on (`com.docker.network.bridge.inhibit_ipv4`), so nothing on the host listening on every interface, such as sshd or a published port, can be reached from Medic or the agents. A network created by an older overlay gets the option when Compose recreates it on the next `up`.

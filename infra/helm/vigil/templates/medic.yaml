@@ -247,6 +247,9 @@ spec:
               mountPath: /var/run/secrets/vigil-medic-restart
               readOnly: true
             {{- end }}
+            {{- with .Values.medic.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           # C5 §5.2: `check` fails once the heartbeat is 120 s old. The 180 s
           # watchdog exits a hung loop before liveness (4 × 30 s) acts; liveness
           # catches a frozen process the watchdog can't. Readiness is
@@ -292,6 +295,9 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- with .Values.medic.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .Values.medic.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

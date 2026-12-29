@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Medic API
-  version: "2.3.0"
+  version: "2.4.0"
   summary: "Medic's API: reads, plus admin writes (decision feedback, a Compose restart and its level, and the content pack)."
   description: |
     Contract X2 (2026-10-07). G3 builds this API inside the Medic process; H3 (the backend
@@ -446,7 +446,7 @@ components:
             depend on the active pack, so they answer 409 `pack_conflict`. `P-SLOT` is a pack check
             (422): an add-on (`slot: addon`) carrying a suppression file, a catalog or a runbook.
             `P-RULE-CLASH` (409): an add-on with a rule id the active base pack also has, or whose
-            `pack.id` is the active base pack's id. `P-NO-ADDON` (409): removal with no add-on stored.
+            `pack.id` is the active base pack's id. `P-NO-ADDON` (409): removal with no add-on stored. `P-NOT-ADDON`: only in `PackState.supplied_addon.refused`, the supplied file does not declare `slot: addon`.
             A closed set the console maps to its own words.
           type: string
           enum:
@@ -465,6 +465,7 @@ components:
             - P-NO-ACTIVE
             - P-NO-ADDON
             - P-NO-TARGET
+            - P-NOT-ADDON
             - P-PATH
             - P-RULE
             - P-RULE-CLASH
@@ -936,11 +937,16 @@ components:
           $ref: "./decision-record.schema.json#/$defs/hash"
         vigil: { $ref: "./pack-manifest.schema.json#/$defs/vigil_range" }
         source:
+          description: |
+            `bundled`: not from an admin. For the base pack, the release's bundled pack. For the
+            add-on, a file that came with the install (supplied at start, 2.4.0), not shipped by Vigil.
+            `admin_import`: an admin imported it; with a null `imported_by` the origin was not
+            recorded (a missing or unreadable record).
           type: string
           enum: [bundled, admin_import]
           x-medic-type: enum
         imported_by:
-          description: Admin session identity for admin_import; null for bundled.
+          description: Admin session identity for admin_import; null for bundled, and for an admin_import whose origin was not recorded.
           oneOf:
             - type: "null"
               x-medic-type: enum
@@ -1025,7 +1031,7 @@ components:
 
     PackState:
       type: object
-      required: [active, previous, bundled, addon, addon_refused, withdrawn, suppression_7d]
+      required: [active, previous, bundled, addon, addon_refused, supplied_addon, withdrawn, suppression_7d]
       additionalProperties: false
       properties:
         fix_types:
@@ -1071,8 +1077,55 @@ components:
           maxItems: 32
           uniqueItems: true
           items: { $ref: "#/components/schemas/Error/properties/pack_code" }
+        supplied_addon:
+          description: |
+            The add-on pack file that came with the install (mounted at a fixed path in Medic's
+            container, read once at start, 2.4.0); null when none is supplied. Separate from
+            `addon_refused`, which is about the stored add-on and never makes a running add-on look
+            unloaded. `status` is set against the slot as it is now, so it follows an import or a
+            removal without reading the file again; `refused` and `removals_unreadable` are the last
+            start's. `loads_next_start`: free to load at the next start (a Medic start is the only
+            time the file is read). `same`: identical to the stored add-on, nothing to say.
+            `refused`: it failed a check (`refused` has the codes); `no_base`: Medic has no usable base
+            pack to run it beside. `held_back`: an admin's removal, or an older import by hand, holds
+            this version back. `other_line`: the stored add-on has another id or channel.
+            `older`, `different`: the stored add-on stays (the file is an older version, or the same
+            version with other content); a quiet note, not a warning.
+          oneOf:
+            - type: "null"
+              x-medic-type: enum
+            - type: object
+              required: [pack, sha256, status, refused, removals_unreadable]
+              additionalProperties: false
+              properties:
+                pack:
+                  description: The file's id, channel and version; null when it could not be read as a pack.
+                  oneOf:
+                    - type: "null"
+                      x-medic-type: enum
+                    - $ref: "./decision-record.schema.json#/$defs/pack_ref"
+                sha256:
+                  description: sha256 of the file as read; null for an empty or unreadable one.
+                  oneOf:
+                    - type: "null"
+                      x-medic-type: enum
+                    - $ref: "./decision-record.schema.json#/$defs/hash"
+                status:
+                  type: string
+                  enum: [loads_next_start, same, refused, no_base, held_back, other_line, older, different]
+                  x-medic-type: enum
+                refused:
+                  description: The checks that refused the file at the last start; empty unless `status` is `refused`.
+                  type: array
+                  maxItems: 32
+                  uniqueItems: true
+                  items: { $ref: "#/components/schemas/Error/properties/pack_code" }
+                removals_unreadable:
+                  description: True when Medic's pack state could not be read at the last start, so earlier removals were unknown and the file loaded as on a first start. Until the next start.
+                  type: boolean
+                  x-medic-type: enum
         withdrawn:
-          description: Versions (by id, channel and version) withdrawn on this site by a revert or switch (re-import needs an override, UX-27).
+          description: Versions (by id, channel and version) withdrawn on this site by a revert or switch (re-import needs an override, UX-27). The add-on's held-back versions are not here.
           type: array
           maxItems: 50
           items: { $ref: "./decision-record.schema.json#/$defs/pack_ref" }
@@ -1631,6 +1684,7 @@ paths:
                       in_vigil_range: true
                       rules_skipped: 0
                     addon_refused: []
+                    supplied_addon: null
                     withdrawn: []
                     suppression_7d:
                       - { rule: llm.key-rejected, suppressed: 2 }

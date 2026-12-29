@@ -36,7 +36,7 @@ Medic's sensors do this:
   - On Compose and host-native, recording also stops when free disk space falls below the larger of 10% and 2 GiB.
   - On Helm the cap is 1 GiB or half the volume, whichever is smaller, and there is no free-space floor.
   - With Helm persistence off, the history lasts only as long as the pod. It survives a container restart and is lost when the pod is replaced.
-- **Beside the log, and not purged:** level state, pack state and the instance id. Pack state includes who imported the active pack and the last-known-good pack it can revert to. These last as long as Medic's data does.
+- **Beside the log, and not purged:** level state, pack state and the instance id. Pack state includes who imported the active pack and the last-known-good pack it can revert to, and the add-on versions held back (id, channel and version, with no person's identity: see [Turning Medic on](enable.md#an-add-on-pack-supplied-with-the-install)). These last as long as Medic's data does.
 - **Moved-aside corrupt stores:** a store that is corrupt, or whose chain doesn't verify, is moved aside. The newest two are kept until replaced.
 - **Trace capture:** off on every shipped shape, with no supported switch.
 - **Medic's own logs.** On host-native they are set up as [Turning Medic on](enable.md#host-native-startsh) describes. On Compose and Helm, the container runtime's log settings apply.
@@ -104,7 +104,7 @@ With Medic on, Vigil's supervisory model holds a suggestion while a related Medi
 
 ## What leaves the install
 
-**The running Medic makes no outbound connection:** no telemetry and no update checks. It talks to the services it watches, to the gateway and, on Helm, to the Kubernetes API. Rule packs arrive with the image, or by an admin's import.
+**The running Medic makes no outbound connection:** no telemetry and no update checks. It talks to the services it watches, to the gateway and, on Helm, to the Kubernetes API. Rule packs arrive with the image, in an add-on file supplied with the install (read from a file in Medic's container at start), or by an admin's import.
 
 ### At install time
 
