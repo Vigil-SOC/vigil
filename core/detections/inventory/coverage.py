@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from core.detections.inventory import catalog, defender_blocks
 from core.ingestion.sample_alerts import PRACTICE_SOURCES
@@ -467,6 +467,30 @@ LAYER_SOURCE = (
     "apart, as emulation. Counts only: under 20 judged it reads unknown; no pass "
     "or fail, no finding ids. If the determinations cannot be read, only "
     "judged_real reads not_checked. "
+    "Real attempts (#7654): each technique row also gives real_attempts, from "
+    "the site's own closed cases in the last 365 days (by the alert's time, else "
+    "when Vigil stored it): an alert that is not practice data, not LogLM and "
+    "not cited by an emulation or engagement step counts when its winning "
+    "determination (as judged_real reads it: the newest close by concluded_at, "
+    "Jira closes and closes that determine neither left out, a newer noise mark "
+    "overriding it) is a close that says real. blocked: its tool recorded a "
+    "block on it (entity_context.blocked, any source); else reached: that close "
+    "is attack_confirmed, the case's conclusion, not a sensor's; else no_result "
+    "(attack_blocked with no tool record, the older resolved). An attempt goes "
+    "on each row its exact technique ids reach (a sub-technique counts toward its "
+    "parent): the ids the alert is labelled with and those the active rule it "
+    "resolves to declares; a tactic label never places one. shared counts the "
+    "alerts that also sit on another technique, so counts do not add up across "
+    "techniques. alerts lists each: finding_id, case_id, outcome (the deciding "
+    "close's category), result, at, techniques, shared and, when blocked, each "
+    "block's source, word, device, program and at. A line on a Case the caller "
+    "can't read reads finding_id and case_id null, restricted true, and still "
+    "counts. The top-level real_attempts gives window_days, unplaced (attempts "
+    "no row in scope places, by result) and notes. Real attempts never change a "
+    "cell, the combined state, a measure, a path or emulate_next, and a Day 1 "
+    "record keeps none. If they cannot be read, real_attempts reads not_checked "
+    "with the reason, never zeros. They are for ordering work only: an attacker "
+    "can shape what gets blocked, so they never close a case or raise autonomy. "
     "A run on a Case the caller can't read counts, its id withheld. Scope: "
     "all (the map's techniques), emulated (those emulated in the window), intel "
     "(those the connected threat intelligence's newest intrusion sets and reports "
@@ -1050,11 +1074,204 @@ def _judged_real(counts: Dict[str, int]) -> Dict[str, Any]:
     return {"result": result, "reason": reason, **counts}
 
 
-def _reads(runs: List[_Run], since: datetime, paths: bool = False) -> Dict[str, Any]:
+# --- Real attempts (#7654): what a control blocked when somebody really tried --
+
+REAL_ATTEMPT_DAYS = 365  # its own window: real attacks are rarer than test runs
+BLOCKED, REACHED, NO_RESULT = "blocked", "reached", "no_result"
+REAL_ATTEMPT_NOTES = [
+    "Counts do not add up across techniques: an alert naming several counts on "
+    "each, marked shared.",
+    "reached rests on the case's conclusion (closed attack_confirmed), not on a "
+    "sensor: Vigil keeps no record of an attack's effect.",
+    "blocked rests on the tool's own record of its block; the Microsoft Defender "
+    "reading has " + UNTRIED["microsoft_defender"] + ".",
+    "For ordering work only: an attacker can shape what gets blocked, so these "
+    "counts never close a case or raise autonomy.",
+]
+
+
+def _attempts(session: Any, cited_any: Set[str]) -> List[Dict[str, Any]]:
+    """The window's real attempts: each alert (no practice, LogLM or emulation
+    citation) whose winning determination (Accurate's rule, a newer noise mark
+    included; rescues never decide) is a real close, with its deciding case,
+    its result and its exact techniques (the alert's labels and its active
+    rule's declared ids). ``restricted`` when the reader may not read the case."""
+    from core.auth.permissions import case_read_clause, current_case_reader
+    from core.cases.closure import (
+        CHANNEL_JIRA,
+        ClosureCategory,
+        closed_by_person,
+        closure_says_real,
+    )
+    from core.detections.inventory import accurate, caught
+    from core.storage.models import Case, CaseClosureInfo, case_findings
+
+    window = (
+        func.coalesce(Finding.timestamp, Finding.created_at)
+        >= utcnow() - timedelta(days=REAL_ATTEMPT_DAYS),
+        Finding.data_source.notin_((*PRACTICE_SOURCES, LOGLM)),
+        Finding.finding_id.notin_(cited_any),
+    )
+    # accurate._closes's join and skips, keeping each close's case and category.
+    closes: Dict[str, List[Tuple[Any, str, str]]] = {}
+    for fid, case_id, category, channel, at in session.execute(
+        select(
+            case_findings.c.finding_id,
+            Case.case_id,
+            CaseClosureInfo.closure_category,
+            CaseClosureInfo.close_channel,
+            CaseClosureInfo.concluded_at,
+        )
+        .join(
+            Case, and_(Case.case_id == case_findings.c.case_id, Case.status == "closed")
+        )
+        .join(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+        .join(Finding, Finding.finding_id == case_findings.c.finding_id)
+        .where(*window)
+    ):
+        real = closure_says_real(category)
+        if real is None or channel == CHANNEL_JIRA:
+            continue
+        close = accurate.Determination(
+            accurate._utc(at), closed_by_person(channel), real, None, True
+        )
+        closes.setdefault(fid, []).append((close, case_id, str(category)))
+    if not closes:
+        return []
+    found = []
+    for fid, marked, kind, blocked, at in session.execute(
+        select(
+            Finding.finding_id,
+            Finding.noise_marked_at,
+            Finding.noise_marked_by_kind,
+            Finding.entity_context["blocked"],
+            func.coalesce(Finding.timestamp, Finding.created_at),
+        ).where(Finding.finding_id.in_(set(closes)))
+    ):
+        won = accurate.determination_of([c[0] for c in closes[fid]], marked, kind)
+        if won is None or not won.real:
+            continue
+        _, case_id, category = next(c for c in closes[fid] if c[0] is won)
+        blocks = (
+            [b for b in blocked if isinstance(b, dict)]
+            if isinstance(blocked, list)
+            else []
+        )
+        if blocks:
+            result = BLOCKED
+        elif category == ClosureCategory.ATTACK_CONFIRMED.value:
+            result = REACHED
+        else:  # attack_blocked with no tool record, the older resolved
+            result = NO_RESULT
+        found.append(
+            {
+                "finding_id": fid,
+                "case_id": case_id,
+                "outcome": category,
+                "result": result,
+                "at": accurate._utc(at).isoformat(),
+                "techniques": set(),
+                **(
+                    {
+                        "blocked": [
+                            {
+                                k: b.get(k)
+                                for k in ("source", "word", "device", "program", "at")
+                            }
+                            for b in blocks
+                        ]
+                    }
+                    if blocks
+                    else {}
+                ),
+            }
+        )
+    if not found:
+        return []
+    by_id = {a["finding_id"]: a for a in found}
+    # The ids the alert is labelled with (a tactic label never places it)...
+    for fid, t in session.execute(
+        select(
+            FindingMitrePrediction.finding_id, FindingMitrePrediction.technique_id
+        ).where(FindingMitrePrediction.finding_id.in_(set(by_id)))
+    ):
+        t = str(t or "").strip().upper()
+        if TECHNIQUE_ID.match(t):
+            by_id[fid]["techniques"].add(t)
+    # ...and those its active rule declares.
+    resolved = {
+        fid: r["rule_id"]
+        for fid, r in caught.resolve_cited(session, set(by_id)).items()
+        if r["resolved"] and r["status"] == "active"
+    }
+    if resolved:
+        declared = dict(
+            session.execute(
+                select(DetectionRule.id, DetectionRule.techniques).where(
+                    DetectionRule.id.in_(set(resolved.values()))
+                )
+            ).all()
+        )
+        for fid, rid in resolved.items():
+            for t in declared.get(rid) or ():
+                t = str(t).strip().upper()
+                if TECHNIQUE_ID.match(t):
+                    by_id[fid]["techniques"].add(t)
+    # Counted, not named: a failed check withholds every id.
+    cases = {a["case_id"] for a in found}
+    try:
+        with session.begin_nested():
+            hidden = cases - set(
+                session.scalars(
+                    select(Case.case_id).where(
+                        Case.case_id.in_(cases), case_read_clause(current_case_reader())
+                    )
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 -- withheld, not shown
+        logger.warning("Real attempts: case access not checked: %s", exc)
+        hidden = cases
+    for a in found:
+        a["techniques"] = sorted(a["techniques"])
+        a["shared"] = len({technique_parent(t) for t in a["techniques"]}) > 1
+        if a["case_id"] in hidden:
+            a.update(case_id=None, finding_id=None, restricted=True)
+    return found
+
+
+def _real_attempts(attempts: List[Dict[str, Any]], technique: str) -> Dict[str, Any]:
+    """A technique row's real attempts: counts by result, shared, and the lines."""
+    mine = [a for a in attempts if any(_toward(t, technique) for t in a["techniques"])]
+    return {
+        **{
+            r: sum(a["result"] == r for a in mine)
+            for r in (BLOCKED, REACHED, NO_RESULT)
+        },
+        "shared": sum(a["shared"] for a in mine),
+        "alerts": mine,
+    }
+
+
+def _unplaced(attempts: List[Dict[str, Any]], wanted: List[str]) -> Dict[str, int]:
+    """Counts by result of the attempts no row in scope places."""
+    out = [
+        a
+        for a in attempts
+        if not any(_toward(t, w) for t in a["techniques"] for w in wanted)
+    ]
+    return {
+        r: sum(a["result"] == r for a in out) for r in (BLOCKED, REACHED, NO_RESULT)
+    }
+
+
+def _reads(
+    runs: List[_Run], since: datetime, paths: bool = False, attempts: bool = True
+) -> Dict[str, Any]:
     """Everything the layers are judged on, each read in its own session so one
     failing leaves the others standing; a failure is kept as its reason.
     ``paths`` (a crown jewel's path read) also resolves the findings that only
-    a path reads: target-side citations and those of steps scored unknown."""
+    a path reads: target-side citations and those of steps scored unknown.
+    ``attempts`` (False for a Day 1 record) also reads the real attempts."""
     from core.detections.inventory import caught
     from core.workflows.workflow_run_service import run_hidden
 
@@ -1257,6 +1474,15 @@ def _reads(runs: List[_Run], since: datetime, paths: bool = False) -> Dict[str, 
         out["errors"][
             "blocks"
         ] = f"the blocks the alerts recorded could not be read: {exc}"
+    if attempts:  # apart from every read the cells and judged_real rest on
+        try:
+            with get_db_manager().session_scope() as session:
+                out["attempts"] = _attempts(session, cited_any)
+        except Exception as exc:  # noqa: BLE001 -- not checked, never zeros
+            out["errors"][
+                "real_attempts"
+            ] = f"the real attempts could not be read: {exc}"
+            out["attempts"] = None
     try:  # when Vigil held each cited finding: a path's time to first credit
         with get_db_manager().session_scope() as session:
             out["created"] = {
@@ -1561,10 +1787,11 @@ def _by_layer(
     since: datetime,
     crown_jewel: Optional[str] = None,
     unread: Optional[List[str]] = None,
+    attempts: bool = True,
 ) -> Dict[str, Any]:
     from core.detections.inventory import caught as caught_check
 
-    reads = _reads(runs, since, paths=bool(crown_jewel))
+    reads = _reads(runs, since, paths=bool(crown_jewel), attempts=attempts)
     errors = reads["errors"]
     # The age coverage() read, so the map and its layers judge one age.
     max_days = report["caught_max_days"]
@@ -1627,6 +1854,9 @@ def _by_layer(
     columns = {_label(t): t for t in order}
     rank = {t: i for i, t in enumerate(order)}
     rows = []
+    # Real attempts (#7654): beside the cells, never in them.
+    found = reads.get("attempts")
+    not_checked = {"result": NOT_CHECKED, "reason": errors.get("real_attempts")}
     # Per layer, the techniques the combined row validates only with it in.
     only: Dict[str, List[str]] = {layer: [] for layer in layers}
     for technique in wanted:
@@ -1736,6 +1966,11 @@ def _by_layer(
                 "tactic": tactic,
                 "layers": cells,
                 "unknown": _unknown(runs, technique, reads["hidden"]),
+                **(
+                    {"real_attempts": _real_attempts(found, technique)}
+                    if attempts and found is not None
+                    else {"real_attempts": not_checked} if attempts else {}
+                ),
             }
         )
     rows.sort(key=lambda r: (rank.get(r["tactic"], len(order)), r["technique"]))
@@ -1857,6 +2092,21 @@ def _by_layer(
             ),
         },
         "techniques": rows,
+        **(
+            {
+                "real_attempts": (
+                    {
+                        "window_days": REAL_ATTEMPT_DAYS,
+                        "unplaced": _unplaced(found, wanted),
+                        "notes": REAL_ATTEMPT_NOTES,
+                    }
+                    if found is not None
+                    else {**not_checked, "window_days": REAL_ATTEMPT_DAYS}
+                )
+            }
+            if attempts
+            else {}
+        ),
         "tactics": [t for t in order if any(r["tactic"] == t for r in rows)],
         "measures": measures,
         **(
@@ -2624,6 +2874,7 @@ async def by_layer(
     since: Optional[datetime] = None,
     crown_jewel: Optional[str] = None,
     flaws: bool = True,
+    attempts: bool = True,
 ) -> Dict[str, Any]:
     """The map by layer for ``scope`` or the ``techniques`` given, from
     ``report`` (``coverage()``) and the window's compose emulation runs, plus
@@ -2635,7 +2886,7 @@ async def by_layer(
     ``crown_jewel`` (a declared name) adds ``crown_jewel``: its declared paths,
     read from the same runs and reads (#6437), and its ``weak_points`` (#6525;
     ``flaws`` False when the reader lacks findings.read); with none, nothing
-    more is read."""
+    more is read. ``attempts`` False (a Day 1 record) leaves real_attempts out."""
     from core.detections.inventory import caught
     from core.memory.learning_episodes import (
         emulation_as_it_stands,
@@ -2699,7 +2950,7 @@ async def by_layer(
     window = utcnow() - timedelta(days=caught.LOOKBACK_DAYS)
     since = min(window, since) if since else window
     body = await asyncio.to_thread(
-        _by_layer, report, wanted, runs, error, since, crown_jewel, unread
+        _by_layer, report, wanted, runs, error, since, crown_jewel, unread, attempts
     )
     jewel = body.get("crown_jewel")
     if jewel and jewel.get("found"):

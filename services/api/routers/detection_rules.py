@@ -655,6 +655,15 @@ async def get_coverage(
     many were judged and how many of those judged real, by person or agent,
     from the determinations the Accurate check reads (noise marks and closed
     Cases); emulation-raised findings counted apart; unknown under 20 judged.
+    Each technique row also carries ``real_attempts`` from the last 365 days'
+    closed cases that concluded real: ``blocked`` (the tool's own record of a
+    block on the alert), ``reached`` (the case closed attack_confirmed: its
+    conclusion, not a sensor), ``no_result`` (anything else), ``shared`` (alerts
+    also on another technique, so counts do not add up across rows) and the
+    alerts behind them; a line on a Case the reader can't read is counted with
+    its ids withheld. For ordering work only: an attacker can shape what gets
+    blocked, so these never close a case or raise autonomy, and no cell,
+    measure or Day 1 record carries them.
     ``record_id`` reads a Day 1 record's kept by-layer body instead of the live
     read; ``compare_to`` (an older Day 1 record id) adds ``comparison``, each
     cell improved, regressed, newly or no longer scored, counted; ``history``
