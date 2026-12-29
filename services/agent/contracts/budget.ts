@@ -61,6 +61,15 @@ export interface SpendPayload {
   // Set when the gateway fell back: the model asked for, while model_id and provider_type
   // name the one that answered and was priced (#6816).
   fallback_from?: { model_id: string; provider_type: string };
+  // Each time the call sat in this process's limiter before a request went out: when it
+  // began waiting and for how long. Excused from max_wall_ms, as a wait on a person is.
+  // Absent when no request queued at all (#7605).
+  queued?: QueuedWait[];
+}
+
+export interface QueuedWait {
+  at: string;
+  ms: number;
 }
 
 // One request of a model call. `empty` is a reply with nothing in it, asked again.

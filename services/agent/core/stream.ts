@@ -779,8 +779,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // non-negative, so the symptom is not a crash but a ceiling that quietly shrinks
     // -- the overrun this release exists to prevent, arriving by the other door.
     // The call's outcome and its requests ride on its one spend, so the cost folds stay as they are.
-    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts" | "usage_reported">, served?: Served): Promise<SpendPayload> => {
+    // Recorded with how it ended, so the pool sees the call's limiter waits too.
+    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts" | "usage_reported" | "queued">, served?: Served): Promise<SpendPayload> => {
       const payload = { ...(await this.priced(tokens, served)), ...how };
+      this.harness.budget.record(payload);
+      this.spent += payload.cost_usd ?? 0;
       settled = true;
       await this.journal(payload);
       return payload;
@@ -799,7 +802,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
         else {
           billed = true;
           cut = event.cut;
-          yield { type: "usage", payload: await settle(event.tokens, { outcome: "ok", ...(event.attempts === undefined ? {} : { attempts: event.attempts }) }, event.served) };
+          const how = { outcome: "ok" as const, ...(event.attempts === undefined ? {} : { attempts: event.attempts }), ...(event.queued === undefined ? {} : { queued: event.queued }) };
+          yield { type: "usage", payload: await settle(event.tokens, how, event.served) };
         }
       }
     } catch (error) {
@@ -807,6 +811,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       // precisely so a failure before the usage event is not spend the pool loses.
       if (!billed) {
         const attempts = error instanceof ProviderError ? error.attempts : undefined;
+        const queued = error instanceof ProviderError ? error.queued : undefined;
         // A ProviderError's default tokens are zeros nobody reported, the same as no error tokens at all.
         const tokens = error instanceof ProviderError ? error.tokens : ZERO_TOKENS;
         const reported = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write > 0;
@@ -814,6 +819,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
           outcome: "failed",
           error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
           ...(attempts === undefined ? {} : { attempts }),
+          ...(queued === undefined ? {} : { queued }),
           ...(reported ? {} : { usage_reported: false as const }),
         });
       }
@@ -853,7 +859,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     };
   }
 
-  // Priced before recorded, so the spend fold is in dollars and the pool has something
+  // Priced before settle() records it, so the spend fold is in dollars and the pool has something
   // to hold. Null when nothing priced it: an unpriced call is not a free one.
   // A call the gateway's fallback answered is priced and named as that model.
   private async priced(tokens: TokenCounts, served?: Served): Promise<SpendPayload> {
@@ -871,8 +877,6 @@ class Run<T, Kinds extends Record<string, unknown>> {
       rates: priced.rates,
       fetched_at: priced.fetched_at,
     };
-    this.harness.budget.record(payload);
-    this.spent += payload.cost_usd ?? 0;
     return payload;
   }
 

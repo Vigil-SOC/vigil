@@ -49,7 +49,7 @@ export function seedFrom(events: readonly SpentEvent[], now = Date.now()): Seed 
   return { spent, started: opened === 0 ? 0 : opened + waitedMs(events, now), unpriced, zero };
 }
 
-// Wall time used as the budget counts it against max_wall_ms: waits on a person excused. A
+// Wall time used as the budget counts it against max_wall_ms: waits on a person and in the limiter excused. A
 // finished run reads to its last event, so the figure stops when the run did. Null before
 // the ledger has a run event to count from.
 export function wallUsedMs(events: readonly SpentEvent[], terminal: boolean, now = Date.now()): number | null {
@@ -66,7 +66,8 @@ interface Wait {
 
 // How long the run sat waiting on a person, so max_wall_ms measures work rather
 // than patience: on an unanswered checkpoint, or parked until someone extends it.
-// Crash time still counts: only a person being asked excuses the clock.
+// A model call queued behind the limiter is excused too: the wait is the worker's
+// capacity, not the run's doing. Crash time and retry backoff still count.
 function waitedMs(events: readonly SpentEvent[], now: number): number {
   const answeredAt = new Map<string, number>();
   for (const event of events) {
@@ -88,10 +89,26 @@ function waitedMs(events: readonly SpentEvent[], now: number): number {
     if (to > from) waits.push({ from, to });
   }
   waits.push(...parkedWaits(events, now));
+  for (const event of events) if (event.kind === "spend") waits.push(...queuedWaits(event.payload as SpendPayload));
+  return mergedMs(waits);
+}
 
-  // Merged rather than summed: two checkpoints open at once waited the same
-  // seconds, and counting them twice would hand the run more wall time than it took.
-  waits.sort((left, right) => left.from - right.from);
+// The limiter waits one spend event carries, as intervals.
+function queuedWaits(payload: SpendPayload | null): Wait[] {
+  const waits: Wait[] = [];
+  const queued = payload?.queued;
+  for (const { at, ms } of Array.isArray(queued) ? queued : []) {
+    const from = Date.parse(at);
+    if (Number.isFinite(from) && typeof ms === "number" && ms > 0) waits.push({ from, to: from + ms });
+  }
+  return waits;
+}
+
+// Merged rather than summed: two checkpoints open at once, or two roles' calls queued
+// together, waited the same seconds, and counting them twice would hand the run more
+// wall time than it took.
+function mergedMs(waits: Wait[]): number {
+  waits = [...waits].sort((left, right) => left.from - right.from);
   let total = 0;
   let open: Wait | null = null;
   for (const wait of waits) {
@@ -181,7 +198,11 @@ class Pool implements Budget {
   private inFlight = 0;
   // Not this.calls, which counts a call before it returns.
   private recorded: number;
-  private readonly started: number;
+  // Moved forward by the limiter waits this process records, so beginCall and read()
+  // excuse them as the ledger fold does. Overlapping waits count once.
+  private started: number;
+  private readonly opened: number;
+  private readonly queued: Wait[] = [];
   // Whether anything was meant to price these calls. noPrices is the deliberate
   // "nobody to ask", and a run that asked for no pricing is not a run in the dark.
   private readonly priced: boolean;
@@ -202,7 +223,8 @@ class Pool implements Budget {
     this.built = limits;
     // The run's own start, not this process's: a resume that restarted the clock
     // would hand a killed run a fresh wall-time allowance on every attempt.
-    this.started = seed.started === 0 ? now() : seed.started;
+    this.opened = seed.started === 0 ? now() : seed.started;
+    this.started = this.opened;
     this.priced = prices !== noPrices;
   }
 
@@ -256,6 +278,11 @@ class Pool implements Budget {
     this.recorded += 1;
     // burn settles on the error path too, so a record without a beginCall is possible.
     this.inFlight = Math.max(0, this.inFlight - 1);
+    const queued = queuedWaits(payload);
+    if (queued.length > 0) {
+      this.queued.push(...queued);
+      this.started = this.opened + mergedMs(this.queued);
+    }
     if (payload.cost_usd === null) {
       this.unpriced += 1;
       this.unpricedAll += 1;

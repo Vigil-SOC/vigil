@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -190,6 +191,48 @@ async def workers_running() -> Optional[int]:
         return await asyncio.wait_for(count(), WORKERS_READ_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - an unreadable count is unknown
         logger.warning("could not count running workers: %s", exc)
+        return None
+    finally:
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def workers_capacity() -> Optional[Dict[str, int]]:
+    """Summed capacity the running workers announce in their presence keys.
+
+    Each value is {"runs": N, "llm": M} (services/agent/worker.ts). A key still
+    holding "1", from a worker not yet upgraded, or one that does not read, counts
+    in ``unknown`` rather than being guessed at. None is "could not read".
+    """
+    client = open_async_redis(_redis_url())
+    try:
+
+        async def read() -> Dict[str, int]:
+            # SCAN may return a key twice; a doubled worker is doubled capacity.
+            keys = list(
+                {k async for k in client.scan_iter(f"{WORKER_KEY_PREFIX}*", count=100)}
+            )
+            totals = {"workers": len(keys), "runs": 0, "llm": 0, "unknown": 0}
+            values = await client.mget(keys) if keys else []
+            for raw in values:
+                try:
+                    held = json.loads(raw)
+                    runs, llm = held["runs"], held["llm"]
+                    if not all(type(v) is int and v > 0 for v in (runs, llm)):
+                        raise ValueError(raw)
+                except (TypeError, ValueError, KeyError):
+                    # Old "1", a key that lapsed between SCAN and MGET, or junk.
+                    totals["unknown"] += 1
+                    continue
+                totals["runs"] += runs
+                totals["llm"] += llm
+            return totals
+
+        return await asyncio.wait_for(read(), WORKERS_READ_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - an unreadable capacity is unknown
+        logger.warning("could not read worker capacity: %s", exc)
         return None
     finally:
         try:
