@@ -5082,8 +5082,19 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
   const [toggleErr, setToggleErr] = useState<string | null>(null)
   useEffect(() => setEnabledNow({}), [rows])
 
+  const [query, setQuery] = useState('')
+  const [origin, setOrigin] = useState('all')
+  const [changes, setChanges] = useState('all')
+  const clearFilters = () => { setQuery(''); setOrigin('all'); setChanges('all') }
+  const term = query.trim().toLowerCase()
   const builtins = rows.filter((a) => !a.custom)
-  const ordered = [...builtins, ...rows.filter((a) => a.custom)]
+  const custom = rows.filter((a) => a.custom)
+  const matches = [...builtins, ...custom].filter((a) =>
+    (origin === 'all' || a.custom === (origin === 'custom')) &&
+    [a.name, a.handle, a.does, a.model].some((field) => field?.toLowerCase().includes(term)),
+  )
+  const byChange = (value: string) => matches.filter((a) => (a.changes ?? 'unknown') === value)
+  const visible = changes === 'all' ? matches : byChange(changes)
   // by id, not by row: a fresh copy is open before the reloaded list has it
   const builtinOpen = !!editId && !editId.startsWith('custom-')
   const editOpen = editId ? rows.find((a) => a.handle === editId) : undefined
@@ -5125,7 +5136,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
     <div className="ag-page">
       <div className="ag-bar">
         <span className="ag-summary">
-          {phase === 'ready' ? `${builtins.length} built-in agent${builtins.length === 1 ? '' : 's'} plus your own, each a manifest.` : 'Built-in agents plus your own, each a manifest.'}
+          {phase === 'ready' ? `${builtins.length} built in · ${custom.length} of your own` : 'Built-in agents and your own'}
         </span>
         <button className="ag-btn" title="Refresh" aria-label="Refresh" onClick={reload}><Icon name="refresh" /></button>
         {canCreate && <button className="ag-btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> Create agent</button>}
@@ -5139,24 +5150,42 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
 
       {phase === 'ready' && rows.length > 0 && (
         <>
-          <AgentTable
-            agents={ordered.map((a) => ({ ...a, enabled: enabledNow[a.handle] ?? a.enabled }))}
-            onOpen={(a) => openAgent(a.handle)}
-            onToggle={canToggle ? setEnabled : undefined}
-            renderActions={(a) => a.custom ? (
-              <span className="row-act">
-                {canRun && <RunAgentButton agent={a} onRun={setRunAgent} />}
-                <button title={canEdit ? 'Edit' : `Open ${a.name}, read only`} aria-label={`${canEdit ? 'Edit' : 'Open'} ${a.name}`} onClick={() => openAgent(a.handle)}><Icon name={canEdit ? 'edit' : 'eye'} /></button>
-                {canCreate && <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>}
-                {canDelete && <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>}
-              </span>
-            ) : (
-              <span className="row-act">
-                {canRun && <RunAgentButton agent={a} onRun={setRunAgent} />}
-                <button title={`Open ${a.name}, read only`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="eye" /></button>
-              </span>
-            )}
-          />
+          <div className="agent-filters flex flex-wrap items-center gap-2">
+            <input type="search" className="field-input" style={{ flex: '1 1 240px', minWidth: 0, maxWidth: 360 }} aria-label="Search agents" placeholder="Search agents, descriptions or models" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <select className="field-input" style={{ width: 'auto' }} aria-label="Agent origin" value={origin} onChange={(e) => setOrigin(e.target.value)}>
+              <option value="all">All agents</option>
+              <option value="builtin">Built in</option>
+              <option value="custom">Yours</option>
+            </select>
+            <select className="field-input" style={{ width: 'auto' }} aria-label="How agents make changes" value={changes} onChange={(e) => setChanges(e.target.value)}>
+              <option value="all">Any behavior</option>
+              {Object.entries({ ...CHANGES_LABEL, unknown: 'Not reported' }).map(([value, label]) => (
+                <option key={value} value={value}>{label} ({byChange(value).length})</option>
+              ))}
+            </select>
+            <span className="ag-foot" role="status">{visible.length} of {rows.length} agents</span>
+            {(term || origin !== 'all' || changes !== 'all') && <button type="button" className="ag-btn" onClick={clearFilters}>Clear filters</button>}
+          </div>
+          {visible.length === 0 ? <EmptyState icon="filter" title="No matching agents" body="Try a different name or clear the filters." /> : (
+            <AgentTable
+              agents={visible.map((a) => ({ ...a, enabled: enabledNow[a.handle] ?? a.enabled }))}
+              onOpen={(a) => openAgent(a.handle)}
+              onToggle={canToggle ? setEnabled : undefined}
+              renderActions={(a) => a.custom ? (
+                <span className="row-act">
+                  {canRun && <RunAgentButton agent={a} onRun={setRunAgent} />}
+                  <button title={canEdit ? 'Edit' : `Open ${a.name}, read only`} aria-label={`${canEdit ? 'Edit' : 'Open'} ${a.name}`} onClick={() => openAgent(a.handle)}><Icon name={canEdit ? 'edit' : 'eye'} /></button>
+                  {canCreate && <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>}
+                  {canDelete && <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>}
+                </span>
+              ) : (
+                <span className="row-act">
+                  {canRun && <RunAgentButton agent={a} onRun={setRunAgent} />}
+                  <button title={`Open ${a.name}, read only`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="eye" /></button>
+                </span>
+              )}
+            />
+          )}
           <p className="ag-foot">{ASSIGNMENT_NOTE}</p>
           {(!canCreate || !canToggle || !canRun) && (
             <p className="ag-foot">
@@ -5261,7 +5290,7 @@ function AgentTable({ agents, onOpen, onToggle, renderActions }: {
                 </td>
                 <td className="ag-num col-low">{a.runs7d === null ? '—' : a.runs7d.toLocaleString('en-US')}</td>
                 <td>
-                  <span className="ag-rate">
+                  <span className="ag-rate flex-wrap">
                     {a.successPct === null ? '—' : `${a.successPct.toFixed(1)}%`}
                     {a.successPct !== null && <LevelBadge variant="pill" level={a.successLevel} />}
                   </span>
