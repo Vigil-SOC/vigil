@@ -2,7 +2,7 @@ export type TimelineKind = 'finding' | 'case' | 'alert'
 
 export interface TimelineEvent {
   id: string
-  sev: 'critical' | 'high' | 'medium' | 'low' | 'unknown'
+  sev: 'critical' | 'high' | 'medium' | 'low' | 'info' | 'unknown'
   tech: string
   t: number
   kind: TimelineKind
@@ -14,5 +14,6 @@ export const SEV_COLOR: Record<TimelineEvent['sev'], string> = {
   high: 'var(--high)',
   medium: 'var(--med)',
   low: 'var(--ok)',
+  info: 'var(--tx-3)',
   unknown: 'var(--tx-faint)',
 }

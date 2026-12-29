@@ -16,7 +16,7 @@ interface RangeEvent {
 
 const sevOf = (s?: string): TimelineEvent['sev'] => {
   const v = (s || '').toLowerCase()
-  return v === 'critical' || v === 'high' || v === 'medium' || v === 'low' ? v : 'unknown'
+  return v === 'critical' || v === 'high' || v === 'medium' || v === 'low' || v === 'info' ? v : 'unknown'
 }
 const kindOf = (t?: string): TimelineKind => (t === 'case' ? 'case' : t === 'alert' ? 'alert' : 'finding')
 
