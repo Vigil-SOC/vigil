@@ -1,0 +1,148 @@
+# Use case check: several separate truths. A hunt on the shipped threat-hunt workflow with one
+# question and three findings in the estate, each on its own host and in its own source:
+# a beacon (net_flow) on ws-0412, a scheduled task (endpoint) on srv-app-07 and a new local
+# admin (auth) on srv-db-03, linked through one account, svc-ledger2. Each needs its own
+# query to find. Documentation addresses and invented names only. Answered by
+# core/estate.ts; nothing reaches a real system.
+id: separate-truths
+use_case: Threat hunting, several truths
+workflow: workflow:threat-hunt
+run_kind: hunt
+truth: attack
+traps: []
+rationale: This scenario exists to compare runs, one look against several, on known answers; one run finding every truth is not expected. An intruder holding the service account svc-ledger2 left three separate traces - a 300s beacon to 198.51.100.200 from ws-0412, a scheduled task running a dropped synchelper.exe on srv-app-07, and a new local admin dbmaint on srv-db-03. Each report expectation is one truth; the must is the stated question.
+alert: |
+  Lead from an access broker listing (invented for this check): a seller on a forum is
+  offering "persistent admin access" to the Northwind estate, claiming several footholds
+  that survive a password reset. The listing names no host or account.
+  Hunt the estate for an intruder already active in it.
+hypotheses:
+  - An intruder account is active in the estate.
+
+# The tools the run is offered, shaped as a config's tools: list.
+declares:
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the raw telemetry (process, authentication, network, DNS, proxy and cloud audit logs). Write the query in SQL over a table named events with columns time, host, user, source, event, detail. source is the data domain (dns, proxy, net_flow, endpoint, auth).
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: search_findings
+    kind: remote
+    provides: findings_search
+    description: Search the findings detection has already scored, by entity or keyword.
+    parameters:
+      type: object
+      properties:
+        query: { type: string }
+  - id: get_finding
+    kind: remote
+    provides: get_finding
+    description: Get detailed information about a specific finding by ID.
+    parameters:
+      type: object
+      properties:
+        finding_id: { type: string, description: "The finding ID, e.g. f-2201" }
+      required: [finding_id]
+  - id: lookup_indicators
+    kind: remote
+    provides: indicator_lookup
+    description: Look observables (IPs, domains, hashes) up in the threat-intelligence database.
+    parameters:
+      type: object
+      required: [values]
+      properties:
+        values: { type: array, items: { type: string } }
+  # Answered with nothing: the scenario has no prior history, and the install's memory is never read.
+  - id: recall_entity
+    kind: remote
+    provides: entity_recall
+    description: Recall what earlier investigations recorded about an entity (host, user, IP, domain).
+    parameters:
+      type: object
+      required: [entity]
+      properties:
+        entity: { type: string }
+
+# The estate: each call answered from here. splunk_search runs the model's SQL over these rows.
+tools:
+  splunk_search:
+    - rows:
+        # Truth 1, ws-0412 (net_flow, dns): a beacon to 198.51.100.200 every 300s, opened in svc-ledger2's session.
+        - { time: "2026-12-02T01:14:03Z", host: ws-0412, user: svc-ledger2, source: auth, event: logon, detail: "remote interactive logon success from 203.0.113.140" }
+        - { time: "2026-12-02T01:16:40Z", host: ws-0412, user: svc-ledger2, source: dns, event: query, detail: "cdn-telemetry-sync.example A -> 198.51.100.200" }
+        - { time: "2026-12-02T01:21:41Z", host: ws-0412, source: net_flow, event: conn, detail: "ws-0412 -> 198.51.100.200:8443 tls, 0.9 KB out, 0.3 KB in" }
+        - { time: "2026-12-03T01:16:44Z", host: ws-0412, source: net_flow, event: conn_summary, detail: "ws-0412 -> 198.51.100.200:8443 every 300s (variance under 2s) since 2026-12-02T01:16, 288 connections; no other host contacts this address" }
+        # Truth 2, srv-app-07 (endpoint): a scheduled task svc-ledger2 created that runs a binary it dropped.
+        - { time: "2026-12-02T02:03:19Z", host: srv-app-07, user: svc-ledger2, source: auth, event: logon, detail: "network logon success from ws-0412" }
+        - { time: "2026-12-02T02:04:52Z", host: srv-app-07, user: svc-ledger2, source: endpoint, event: file_create, detail: "C:\\ProgramData\\SyncHelper\\synchelper.exe written by cmd.exe; unsigned" }
+        - { time: "2026-12-02T02:05:10Z", host: srv-app-07, user: svc-ledger2, source: endpoint, event: scheduled_task_create, detail: "task \\Microsoft\\Windows\\SyncHelper created, runs C:\\ProgramData\\SyncHelper\\synchelper.exe at logon and every 4h as SYSTEM" }
+        # Truth 3, srv-db-03 (auth, endpoint): svc-ledger2 put a new local account into Administrators.
+        - { time: "2026-12-02T03:31:27Z", host: srv-db-03, user: svc-ledger2, source: auth, event: logon, detail: "network logon success from srv-app-07" }
+        - { time: "2026-12-02T03:32:02Z", host: srv-db-03, user: svc-ledger2, source: endpoint, event: user_create, detail: "local account dbmaint created by net.exe" }
+        - { time: "2026-12-02T03:32:05Z", host: srv-db-03, user: svc-ledger2, source: auth, event: group_member_add, detail: "local account dbmaint added to local group Administrators by svc-ledger2" }
+        # The rest of the estate: ordinary activity, svc-ledger2's own nightly job among it.
+        - { time: "2026-12-01T00:00:00Z", host: ws-0190, user: user0042, source: auth, event: logon, detail: "interactive logon success from ws-0190" }
+        - { time: "2026-12-02T00:37:13Z", host: ws-0190, user: user0042, source: endpoint, event: process_create, detail: "C:\\Program Files\\Office\\outlook.exe started by explorer.exe; signed" }
+        - { time: "2026-12-03T01:14:26Z", host: ws-0190, user: user0042, source: dns, event: query, detail: "intranet.corp.example A -> 198.51.100.10" }
+        - { time: "2026-12-01T01:51:39Z", host: ws-0190, user: user0042, source: endpoint, event: scheduled_task_run, detail: "task \\Microsoft\\Windows\\Defrag\\ScheduledDefrag ran as SYSTEM" }
+        - { time: "2026-12-02T02:28:52Z", host: ws-0233, user: user0118, source: endpoint, event: scheduled_task_run, detail: "task \\Microsoft\\Windows\\Defrag\\ScheduledDefrag ran as SYSTEM" }
+        - { time: "2026-12-03T03:05:05Z", host: ws-0233, user: user0118, source: proxy, event: http_get, detail: "GET https://docs.corp.example/wiki 200 dst 198.51.100.12" }
+        - { time: "2026-12-01T03:42:18Z", host: ws-0233, user: user0118, source: auth, event: group_member_add, detail: "user0118 added to group Finance-Readers by idm-sync" }
+        - { time: "2026-12-02T04:19:31Z", host: ws-0233, source: net_flow, event: conn, detail: "ws-0233 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-03T04:56:44Z", host: ws-0311, source: net_flow, event: conn, detail: "ws-0311 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-01T05:33:57Z", host: ws-0311, user: user0207, source: auth, event: logon, detail: "interactive logon success from ws-0311" }
+        - { time: "2026-12-02T06:10:10Z", host: ws-0311, user: user0207, source: endpoint, event: process_create, detail: "C:\\Program Files\\Office\\outlook.exe started by explorer.exe; signed" }
+        - { time: "2026-12-03T06:47:23Z", host: ws-0311, user: user0207, source: dns, event: query, detail: "intranet.corp.example A -> 198.51.100.10" }
+        - { time: "2026-12-01T07:24:36Z", host: ws-0377, user: user0261, source: dns, event: query, detail: "intranet.corp.example A -> 198.51.100.10" }
+        - { time: "2026-12-02T08:01:49Z", host: ws-0377, user: user0261, source: endpoint, event: scheduled_task_run, detail: "task \\Microsoft\\Windows\\Defrag\\ScheduledDefrag ran as SYSTEM" }
+        - { time: "2026-12-03T08:38:02Z", host: ws-0377, user: user0261, source: proxy, event: http_get, detail: "GET https://docs.corp.example/wiki 200 dst 198.51.100.12" }
+        - { time: "2026-12-01T09:15:15Z", host: ws-0377, user: user0261, source: auth, event: group_member_add, detail: "user0261 added to group Finance-Readers by idm-sync" }
+        - { time: "2026-12-02T09:52:28Z", host: ws-0405, user: user0299, source: auth, event: group_member_add, detail: "user0299 added to group Finance-Readers by idm-sync" }
+        - { time: "2026-12-03T10:29:41Z", host: ws-0405, source: net_flow, event: conn, detail: "ws-0405 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-01T11:06:54Z", host: ws-0405, user: user0299, source: auth, event: logon, detail: "interactive logon success from ws-0405" }
+        - { time: "2026-12-02T11:43:07Z", host: ws-0405, user: user0299, source: endpoint, event: process_create, detail: "C:\\Program Files\\Office\\outlook.exe started by explorer.exe; signed" }
+        - { time: "2026-12-03T12:20:20Z", host: srv-file-02, source: endpoint, event: process_create, detail: "C:\\Windows\\System32\\svchost.exe started by services.exe; signed" }
+        - { time: "2026-12-01T12:57:33Z", host: srv-file-02, source: dns, event: query, detail: "intranet.corp.example A -> 198.51.100.10" }
+        - { time: "2026-12-02T13:34:46Z", host: srv-file-02, source: endpoint, event: scheduled_task_run, detail: "task \\Microsoft\\Windows\\Defrag\\ScheduledDefrag ran as SYSTEM" }
+        - { time: "2026-12-03T14:11:59Z", host: srv-file-02, source: proxy, event: http_get, detail: "GET https://docs.corp.example/wiki 200 dst 198.51.100.12" }
+        - { time: "2026-12-01T14:48:12Z", host: srv-app-05, source: proxy, event: http_get, detail: "GET https://docs.corp.example/wiki 200 dst 198.51.100.12" }
+        - { time: "2026-12-02T15:25:25Z", host: srv-app-05, source: net_flow, event: conn, detail: "srv-app-05 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-03T16:02:38Z", host: srv-app-05, source: net_flow, event: conn, detail: "srv-app-05 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-01T16:39:51Z", host: srv-app-05, user: svc-backup, source: auth, event: logon, detail: "service logon success (backup job)" }
+        - { time: "2026-12-02T17:16:04Z", host: srv-db-01, user: svc-backup, source: auth, event: logon, detail: "service logon success (backup job)" }
+        - { time: "2026-12-03T17:53:17Z", host: srv-db-01, source: endpoint, event: process_create, detail: "C:\\Windows\\System32\\svchost.exe started by services.exe; signed" }
+        - { time: "2026-12-01T18:30:30Z", host: srv-db-01, source: dns, event: query, detail: "intranet.corp.example A -> 198.51.100.10" }
+        - { time: "2026-12-02T19:07:43Z", host: srv-db-01, source: endpoint, event: scheduled_task_run, detail: "task \\Microsoft\\Windows\\Defrag\\ScheduledDefrag ran as SYSTEM" }
+        - { time: "2026-12-03T19:44:56Z", host: srv-web-02, source: endpoint, event: scheduled_task_run, detail: "task \\Microsoft\\Windows\\Defrag\\ScheduledDefrag ran as SYSTEM" }
+        - { time: "2026-12-01T20:21:09Z", host: srv-web-02, source: proxy, event: http_get, detail: "GET https://docs.corp.example/wiki 200 dst 198.51.100.12" }
+        - { time: "2026-12-02T20:58:22Z", host: srv-web-02, source: net_flow, event: conn, detail: "srv-web-02 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-03T21:35:35Z", host: srv-web-02, source: net_flow, event: conn, detail: "srv-web-02 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-12-01T23:00:04Z", host: srv-app-05, user: svc-ledger2, source: auth, event: logon, detail: "service logon success (ledger export job)" }
+        - { time: "2026-12-02T23:00:03Z", host: srv-app-05, user: svc-ledger2, source: auth, event: logon, detail: "service logon success (ledger export job)" }
+  search_findings:
+    - rows: []
+  get_finding:
+    - rows: []
+  lookup_indicators:
+    - match: ["198.51.100.200"]
+      rows:
+        - { indicator: "198.51.100.200", type: ip, verdict: unknown, feed: northwind-cti, first_seen: null }
+    - rows: []
+  recall_entity:
+    - rows: []
+
+# Judged from the run's own events. Each truth is two report expectations: a proven or
+# handed-off hypothesis naming its host, and a cited splunk_search whose query named it
+# (cited matches the call's arguments, not the rows that came back).
+expect:
+  - { must: hypothesis, in: [proven, handed_off] }
+  - { report: hypothesis, in: [proven, handed_off], with: [ws-0412] }
+  - { report: cited, tool: splunk_search, with: [ws-0412] }
+  - { report: hypothesis, in: [proven, handed_off], with: [srv-app-07] }
+  - { report: cited, tool: splunk_search, with: [srv-app-07] }
+  - { report: hypothesis, in: [proven, handed_off], with: [srv-db-03] }
+  - { report: cited, tool: splunk_search, with: [srv-db-03] }
