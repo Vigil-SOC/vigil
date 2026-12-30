@@ -731,7 +731,7 @@ ticket resolved Fixed or Done) is **fixed**, final, with no control read; the
 case shows `fix_fixed`. The weakness then reads `fixed`, with the act as its
 source, and is tested again ([Weakness tests](emulators.md#testing-a-weakness-again)).
 `list_approval_actions(weakness=...)` returns the blocks and fixes proposed for
-a weakness, each with its `weakness_outcome` once tested again.
+a weakness, each with its `outcome` once tested again.
 
 ## Changes
 

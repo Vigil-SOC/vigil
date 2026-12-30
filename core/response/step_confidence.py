@@ -5,7 +5,7 @@ closed, or held for a person), a blocked attempt (closed as resolved, or held),
 or a containment the run proposed. The score is
 worked out from stored records only: no model call and nothing per vendor.
 
-The rule, version 6 (#6422). Seven factors, each a number from 0 to 1, unknown, or
+The rule, version 7 (#7709). Eight factors, each a number from 0 to 1, unknown, or
 not applicable (``value: None, applies: False``: the factor does not bear on
 this step). The case's earliest finding is the one by timestamp, then stored time.
 
@@ -30,8 +30,9 @@ this step). The case's earliest finding is the one by timestamp, then stored tim
   was not grounded; 1 when all three were said and none flags; else unknown.
 - **Rule-made steps.** When ``facts`` carries ``proposed_by: "rule"`` (a step a
   rule proposed before any run reported, such as a decoy lead's first step),
-  blind spots and run quality do not apply: their inputs are still stored, with
-  the reason "a rule proposed this step before any run reported".
+  blind spots, run quality and outside influence do not apply: their inputs are
+  still stored, with the reason "a rule proposed this step before any run
+  reported" (a containment keeps outside influence's own reason).
 - **Proven detection.** Not applicable to a dismissal. When the earliest finding
   resolves to a rule, its latest version's Caught result (``checks['caught']``):
   a pass gives 1, a fail or none 0, and a rule whose source Caught does not judge
@@ -65,6 +66,16 @@ this step). The case's earliest finding is the one by timestamp, then stored tim
   0, the value at most 1), unknown when ``guide_questions`` is 0 or unsaid. The
   inputs are counts only (``guide_present``, ``questions``, ``answered``), never
   a question's text: the questions are model-written.
+- **Outside influence.** Not applicable to a containment ("the disposition
+  guard counts no sources for a containment") or a rule-made step. From the
+  terminal's ``outside_influence`` counts, which the guarded reader's labels
+  give per cited result: unknown, with its reason, when the run did not send
+  them, no guard counted sources, the plugin's conclusion names no fields, or
+  the reader was off or unsaid. A result is clean when it names a field
+  (``observed + outside >= 1``) and none it rests on was subject-written or
+  unreported by the reader; a capability is clean when any of its results is.
+  The value is 1 when the clean capabilities reach the guard's ``min_sources``
+  (1 when it has none), else 0. The inputs are counts and capability ids only.
 
 Inputs never hold the id of another case, finding or run. Each factor is read
 on its own: one that fails is unknown with ``error`` naming the cause, and the
@@ -96,7 +107,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy import Text, cast, func, or_, select
 
-RULE_VERSION = 6
+RULE_VERSION = 7
 DISMISSAL = "dismissal"
 CONTAINMENT = "containment"
 # A real attack that failed (#5364): agrees with "real", as a containment does.
@@ -109,6 +120,7 @@ FACTORS = (
     "detector_score",
     "seen_before",
     "rule_guide",
+    "outside_influence",
 )
 # Display only: nothing reads the band to decide.
 BANDS = ((0.8, "high"), (0.5, "medium"), (0.0, "low"))
@@ -121,6 +133,8 @@ SEEN_ENTITIES = 50
 NOT_APPLICABLE = {"value": None, "applies": False}
 # A step a rule proposed (#6371): no run reported, so the run factors do not apply.
 RULE_MADE = "a rule proposed this step before any run reported"
+# outside_influence's counts per result, as the terminal sends them (#7709).
+INFLUENCE_COUNTS = ("observed", "subject", "outside", "unreported")
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +142,8 @@ logger = logging.getLogger(__name__)
 def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     """The step's score. ``facts`` is ``TerminalUpdate.standing()``: the run's
     three facts, its ``blind_spots`` count and ``unserved_tools``, and the rule
-    guide's ``guide_questions`` and ``guide_answered`` counts, None where unsaid."""
+    guide's ``guide_questions`` and ``guide_answered`` counts, and the
+    ``outside_influence`` counts, None where unsaid."""
     from core.response.ceiling import factors_in_force, read_ceiling
     from core.response.config import applied_intent
 
@@ -140,10 +155,13 @@ def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
         "detector_score": _read("detector_score", detector_score, step, case_id),
         "seen_before": _read("seen_before", seen_before, step, case_id),
         "rule_guide": _read("rule_guide", rule_guide, step, case_id, facts),
+        "outside_influence": _read("outside_influence", outside_influence, step, facts),
     }
     if facts.get("proposed_by") == "rule":
-        for name in ("blind_spots", "run_quality"):
-            factors[name] = {**factors[name], **NOT_APPLICABLE, "reason": RULE_MADE}
+        for name in ("blind_spots", "run_quality", "outside_influence"):
+            # A containment's own not-applicable reason comes first (#7709).
+            if factors[name].get("applies") is not False:
+                factors[name] = {**factors[name], **NOT_APPLICABLE, "reason": RULE_MADE}
     in_force = factors_in_force(read_ceiling())
     value, lowest = combine({name: factors[name] for name in in_force})
     return {
@@ -705,6 +723,77 @@ def rule_guide(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]
     return {"value": min((answered or 0) / questions, 1.0), "applies": True, **out}
 
 
+def outside_influence(step: str, facts: Dict[str, Any]) -> Dict[str, Any]:
+    """Whether the results a dismissal rests on name only fields the sensor or an
+    outsider wrote, never the subject, as many capabilities as the guard needs."""
+    raw = facts.get("outside_influence")
+    sent = isinstance(raw, dict)
+    oi = raw if sent else {}
+    min_sources = oi.get("min_sources")
+    needed = (
+        min_sources
+        if isinstance(min_sources, int)
+        and not isinstance(min_sources, bool)
+        and min_sources > 0
+        else 1
+    )
+    capabilities: Dict[str, Dict[str, Any]] = {}
+    for r in oi.get("results") or []:
+        cap = capabilities.setdefault(
+            r["capability"], {**dict.fromkeys(INFLUENCE_COUNTS, 0), "clean": False}
+        )
+        for k in INFLUENCE_COUNTS:
+            cap[k] += r[k]
+        # Decided per result, never from the sums.
+        if r["observed"] + r["outside"] >= 1 and r["subject"] + r["unreported"] == 0:
+            cap["clean"] = True
+    clean = sum(1 for c in capabilities.values() if c["clean"])
+    # Counts and capability ids only, stored whether the factor applies or not.
+    out = {
+        "guarded": oi.get("guarded"),
+        "min_sources": min_sources,
+        "declares_fields": oi.get("declares_fields"),
+        "reader": oi.get("reader"),
+        "reader_prompt": oi.get("reader_prompt"),
+        "capabilities": capabilities,
+        "clean": clean,
+        "needed": needed,
+    }
+    if step == CONTAINMENT:
+        return {
+            **NOT_APPLICABLE,
+            **out,
+            "reason": "the disposition guard counts no sources for a containment",
+        }
+    # Checked in this order; the first match decides (#7707 decision 3).
+    unknown = next(
+        (
+            reason
+            for hit, reason in (
+                (not sent, "the run did not send the counts"),
+                (
+                    oi.get("guarded") is False,
+                    "no guard counted sources for this dismissal",
+                ),
+                (
+                    oi.get("declares_fields") is False,
+                    "this plugin's conclusion does not name the fields it rests on",
+                ),
+                (oi.get("reader") is False, "the guarded reader was off for this run"),
+                (
+                    oi.get("reader") is None,
+                    "the run did not say whether the guarded reader was on",
+                ),
+            )
+            if hit
+        ),
+        None,
+    )
+    if unknown:
+        return {"value": None, "applies": True, **out, "reason": unknown}
+    return {"value": 1.0 if clean >= needed else 0.0, "applies": True, **out}
+
+
 def _counts(session: Any, kind: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """People's judgements of the kind: ``analyst``, ``false_person``."""
     from core.storage.models import DetectionRule, DetectionRuleVersion
@@ -786,6 +875,8 @@ def raise_line(lowest: str, factor: Dict[str, Any]) -> str:
             f"{left} of {questions} rule-guide questions left open; "
             "a run that answers them with a result it holds would raise it."
         )
+    if lowest == "outside_influence":
+        return _influence_line(factor)
     if lowest == "precedent":
         kind = factor.get("kind")
         if kind is None:
@@ -815,6 +906,34 @@ def raise_line(lowest: str, factor: Dict[str, Any]) -> str:
         k for k in ("capped", "citation_count", "grounded") if factor.get(k) is None
     ]
     return f"The run did not say {', '.join(unsaid)}; a run that says all three would."
+
+
+def _influence_line(factor: Dict[str, Any]) -> str:
+    if factor.get("reason"):
+        return f"Unknown: {factor['reason']}."
+    caps = factor.get("capabilities") or {}
+    clean, needed = factor.get("clean") or 0, factor.get("needed") or 1
+    if clean >= needed:
+        return f"{clean} of {needed} required sources rest only on fields the sensor observed."
+    # Name the first capability that is not clean, by what counts against it.
+    for name, c in caps.items():
+        if c.get("clean"):
+            continue
+        if c.get("subject"):
+            why = "rests on a field the subject wrote"
+        elif c.get("unreported"):
+            why = "rests on a field the guarded reader did not report"
+        else:
+            why = "names no field it rests on"
+        return (
+            f"{name} {why}; {clean} of {needed} required sources rest only on "
+            "fields the sensor observed."
+        )
+    line = (
+        f"{clean} of {needed} required sources rest only on fields the sensor observed"
+    )
+    # Every cited capability is clean, but too few were cited.
+    return f"{line}." if caps else f"{line}; the run cited no countable result."
 
 
 def _proven_line(factor: Dict[str, Any]) -> str:

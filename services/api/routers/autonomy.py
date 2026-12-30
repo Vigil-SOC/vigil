@@ -710,3 +710,34 @@ def test_target(
         )
     except TestRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.post(
+    "/emulation/test-containment/{action_id}",
+    dependencies=[*_READ, permission_gate("ai_chat.use")],
+    status_code=202,
+)
+def test_containment(
+    action_id: str,
+    http_request: Request,
+    current_user: User = Depends(get_current_active_user),
+    registry: MCPRegistry = Depends(provide_mcp_registry),
+) -> Dict[str, Any]:
+    """Test a carried-out contain_workload again (#7677): one MITRE analyst run,
+    started as the caller, runs one emulated step in its workload and proposes
+    nothing; Vigil records held, failed or unknown on the act. Refused with the
+    reason when it was released, its workload is not listed for tests, no
+    emulator is bound, its policy's rule declares no technique, or a test is
+    already running or awaiting its result."""
+    from core.auth import tool_principal
+    from core.response.containment_tests import TestRefused, queue_again
+    from services.api.routers.orchestrator import _person
+
+    try:
+        return queue_again(
+            action_id,
+            _person(current_user, tool_principal.sid_of(http_request)),
+            registry,
+        )
+    except TestRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

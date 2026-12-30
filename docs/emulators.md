@@ -341,6 +341,56 @@ the act was carried out, `word` `contained`, and the act's `action_id`. Tetragon
 writes the same event in both modes, so Vigil's record that the act was in
 force stands in for Defender's block word.
 
+### Testing a containment after it is carried out
+
+After a `contain_workload` is carried out, Vigil tests it once with one emulated
+step in that workload (#7677). The daemon's hourly `weakness_retest` pass offers
+the test: an act is due when it is executed on real data, not undone, in force
+or can't tell, has no `parameters.outcome`, and has no `containment_test` intake
+row since it was carried out that is still queued or working. The row runs the
+MITRE analyst (`agent-run-mitre_analyst`) on the act's Case with a brief naming
+the act, the workload, the policy and its rule's declared techniques: run one
+step in the workload that should trip the policy, from a process already in the
+pod, and propose nothing.
+
+An unattended test runs only where a run no person started could make the
+emulator call (`ceiling_hold` for the gaps workflow: the emulator's class,
+four-eyes, the workflow's cap and bar, a crown jewel). Otherwise the act reads
+test due with the reason, and a person's Test again
+(`POST /api/autonomy/emulation/test-containment/{action_id}`) queues the same
+row as theirs. Test again is refused, with the reason, when the act was
+released, its workload is not listed for tests, no emulator is bound, its
+policy's rule declares no technique, the gaps workflow is off, or a test is
+queued, working or awaiting its result. A run that cannot be scored is read
+again each pass, and reads unknown 24 hours after it finished. Engagement steps never write a result.
+
+The result is `parameters.outcome`: `outcome`, `run_id`, `at`, `reason` and
+`kind` `containment_test` (a weakness retest writes the same key without it; the
+hold and a rule's enforcements read only a containment test's). The first result
+a run writes stands; a later answer in the same run writes none. A test queued
+before a Release is refused at its emulator call.
+
+| What happened | Outcome | When |
+|---|---|---|
+| the call failed or was not reached; a complete answer with no step in the workload, or no exit | `unknown`, with the reason | at the answer |
+| exit 0 while the act reads in force | `failed` | at the answer |
+| exit 0 while Vigil can't tell it is in force | `unknown` | at the answer |
+| a non-zero exit, tied as above (the act in force, the rule declares the technique, a cited Finding resolves to it) | `held` | the next pass after the run finished |
+| a non-zero exit not tied 30 minutes (`reconstruction.LAG`) after the run finished | `unknown`, "no Finding resolving to the policy named the workload" | the first pass after that |
+
+A run that finished with no result yet reads awaiting result: it is not due
+again. Each result writes one line on the Case and one `containment.tested`
+audit entry. `list_approval_actions` returns `outcome`, or, until there is one,
+`test`: `state` (`due`, `not_tested`, `testing`, `awaiting_result`) and
+`reason`, worked out when the act is read.
+
+A failed result holds the next `contain_workload` under that policy that a run
+no person started would carry (`enforce_held`): when the newest test under the
+policy's rule reads failed and no person has approved a `contain_workload`
+under it since, the act waits with one sentence naming the failed test's
+workload, run and date. A person's approval never meets it. A rule's
+enforcements add `held`, `failed` and `latest_test`.
+
 ### Real attempts: what a control blocked when somebody really tried
 
 The by-layer map also gives each technique `real_attempts`, apart from
@@ -754,7 +804,7 @@ What the test answers sets the weakness's state, once the answer is complete
 Each state change appends to `history` with the retest's run as its source.
 Each retest writes one line on the weakness's Case and one `weakness.retested`
 audit entry; the fix's step writes `weakness.fixed`. Each carried-out act on
-the weakness gets `parameters.weakness_outcome`: `held` when not proven,
+the weakness gets `parameters.outcome`: `held` when not proven,
 `failed` when proven again, with the retest's `run_id` and `at`. An agent reads
 them with `list_approval_actions(weakness=...)` before proposing the next block
 or fix.

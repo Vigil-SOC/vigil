@@ -24,7 +24,7 @@ complete answer (``done: true``, or no handle) or a failed call counts:
 * the call failed or errored: ``unknown``, never closed.
 
 The outcome, ``held`` (not proven) or ``failed`` (proven again), goes on each
-act the retest speaks for, ``parameters.weakness_outcome`` (``outcome``,
+act the retest speaks for, ``parameters.outcome`` (``outcome``,
 ``run_id``, ``at``): a block in force or ended since the weakness was last
 proven, and a fix fixed since then.
 Every retest writes one line on the weakness's Case and one audit entry; a
@@ -223,10 +223,14 @@ def _case_priority(case_id: Optional[str]) -> Optional[str]:
 
 
 def ceiling_hold(
-    tool: str, target: str, case_id: Optional[str] = None
+    tool: str,
+    target: str,
+    case_id: Optional[str] = None,
+    workflow: Optional[str] = None,
 ) -> Optional[str]:
-    """Why an unattended threat-hunt run would not make ``tool``'s test call on
-    ``target``, or None; modelled on ``emulation.blocked``. A ceiling that
+    """Why an unattended run of ``workflow`` (the threat hunt when None; a
+    containment test passes the gaps workflow) would not make ``tool``'s test
+    call on ``target``, or None; modelled on ``emulation.blocked``. A ceiling that
     cannot be read is a reason. Beyond the act flags, a direct call no person
     started meets four-eyes, the workflow's cap and bar (``direct_act_refusal``)
     and a crown jewel's hold (``unattended_refusal``); the retest's run starts
@@ -243,8 +247,9 @@ def ceiling_hold(
         read_ceiling,
         tool_classes,
     )
-    from core.workflows.routing import SCHEDULED_WORKFLOW as HUNT
+    from core.workflows.routing import SCHEDULED_WORKFLOW
 
+    flow = workflow or SCHEDULED_WORKFLOW
     try:
         stored = read_ceiling()
         if stored.stopped:
@@ -252,14 +257,14 @@ def ceiling_hold(
         effect = tool_classes([tool]).get(tool)
         if is_read(effect):
             return None
-        if not effective_act(stored, effect, HUNT):
+        if not effective_act(stored, effect, flow):
             return ceiling_refusal(tool, effect)
         if stored.four_eyes:
             return f"four-eyes is on, so {tool} waits for a person"
-        held = cap_held(stored, HUNT, lambda: _case_priority(case_id))
-        held = held or bar_held(stored, HUNT, None)
+        held = cap_held(stored, flow, lambda: _case_priority(case_id))
+        held = held or bar_held(stored, flow, None)
     except Exception as exc:  # noqa: BLE001
-        logger.error("weakness retest of %s not checked; held: %s", tool, exc)
+        logger.error("test call of %s not checked; held: %s", tool, exc)
         return "The test tool's class or the autonomy ceiling could not be read"
     if held:
         return f"{held}, so {tool} waits for a person"
@@ -498,7 +503,7 @@ def _record(
         if outcome:
             said = {"outcome": outcome, "run_id": run_id, "at": _stamp(now)}
             for act in speaks_for:
-                params = {**(act["parameters"] or {}), "weakness_outcome": said}
+                params = {**(act["parameters"] or {}), "outcome": said}
                 session.execute(
                     text("""
                         UPDATE public.approval_actions
@@ -552,8 +557,14 @@ def _record(
     return after
 
 
-def _note(case_id: Optional[str], line: str, details: Dict[str, Any]) -> None:
-    """One line on the weakness's Case. Never raises: the record stands."""
+def _note(
+    case_id: Optional[str],
+    line: str,
+    details: Dict[str, Any],
+    kind: str = "weakness_retest",
+) -> None:
+    """One line on the weakness's (or a tested act's) Case. Never raises: the
+    record stands."""
     if not case_id:
         return
     from core.auth.permissions import builtin_reader
@@ -563,9 +574,9 @@ def _note(case_id: Optional[str], line: str, details: Dict[str, Any]) -> None:
     try:
         # Vigil's own unattended work: it notes on restricted cases too.
         with builtin_reader():
-            _add_activity(case_id, "weakness_retest", line, details, write=OPEN)
+            _add_activity(case_id, kind, line, details, write=OPEN)
     except Exception:  # noqa: BLE001
-        logger.exception("weakness line not noted on case %s", case_id)
+        logger.exception("%s line not noted on case %s", kind, case_id)
 
 
 def mark_fixed(weakness: str, action_id: str, where: Optional[str]) -> None:

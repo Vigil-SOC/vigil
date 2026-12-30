@@ -303,6 +303,12 @@ const SCORE_FACTORS = [
     label: 'Score: rule guide',
     hint: 'A dismissal or blocked attempt on a case with a rule guide counts the guide’s questions the run answered with a result it holds.',
   },
+  {
+    key: 'confidence.outside_influence',
+    attr: 'confidence_outside_influence',
+    label: 'Score: outside influence',
+    hint: 'A dismissal or blocked attempt counts only if the evidence it rests on is something the sensor observed, not text the subject wrote.',
+  },
 ] as const
 // Agent runs read tool output through the guarded reader (#7700): on is tighter, as a factor's is.
 const GUARDED_READER = {
@@ -311,6 +317,10 @@ const GUARDED_READER = {
   label: 'Read tool output through a guarded reader',
   hint: 'Off, the deciding model and its judges read tool output as it is, including text the subject wrote: a command line, an email subject, a file name.',
 } as const
+// Reader off with this factor on: every dismissal reads unknown (#7709).
+const INFLUENCE_ATTR = 'confidence_outside_influence'
+const READER_OFF_WARNING =
+  'With the guarded reader off and Score: outside influence on, every dismissal reads unknown and is held on any workflow with a bar.'
 const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', GUARDED_READER.key, ...SCORE_FACTORS.map((f) => f.key)]
 // Vigil applying model cards itself (#6062): off is tighter, the other way round.
 const AUTO_MODEL_KEY = 'act.auto_model_changes'
@@ -2398,6 +2408,13 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
               const on = ceil[f.attr]
               const managedOn = onManaged[f.key]?.declared === true
               const refusal = offRefusal(f.key, on, ceil.stopped)
+              // Said before saving: reader off with the factor on, as it stands or once this switch flips.
+              const combo = !ceil.guarded_reader && ceil[INFLUENCE_ATTR]
+              const flipMakes = f.attr === GUARDED_READER.attr ? on && ceil[INFLUENCE_ATTR] : f.attr === INFLUENCE_ATTR && !on && !ceil.guarded_reader
+              const warn =
+                (f.attr === GUARDED_READER.attr || f.attr === INFLUENCE_ATTR) && (combo || (flipMakes && canRaise && refusal == null))
+                  ? READER_OFF_WARNING
+                  : null
               return (
                 <div className="lim-switch" key={f.key}>
                   <div className="toggle-row-text">
@@ -2409,6 +2426,11 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                     {refusal && canRaise && (
                       <span className="lim-class-note">
                         <Icon name={managedOn ? 'lock' : 'alert'} size={13} className="shrink-0" /> {refusal}
+                      </span>
+                    )}
+                    {warn && (
+                      <span className="lim-class-note">
+                        <Icon name="alert" size={13} className="shrink-0" /> {warn}
                       </span>
                     )}
                   </div>
