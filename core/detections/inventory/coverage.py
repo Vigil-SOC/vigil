@@ -881,13 +881,14 @@ def _containments(session: Any, runs: List[_Run]) -> Dict[str, Any]:
     undone, each such rule's declared techniques (parent level), and the rule
     each workload step's cited Finding resolves to."""
     from core.detections.inventory import caught
-    from core.response.enforce_record import _pair, _rows, _rule_ids
+    from core.response.enforce_record import _rows, _rule_ids
+    from core.response.enforce_record import _workload as _pair
 
     steps = [s for run in runs for s in [*run.steps, *run.unknown] if _step_workload(s)]
     out: Dict[str, Any] = {"acts": [], "rules": {}, "resolved": {}}
     if not steps:
         return out
-    rows = _rows(session)
+    rows = _rows(session, [KIND_CONTAIN])
     ids = _rule_ids(session, rows)
 
     def aware(at: Optional[datetime]) -> Optional[datetime]:
