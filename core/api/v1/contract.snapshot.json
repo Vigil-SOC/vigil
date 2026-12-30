@@ -5747,6 +5747,17 @@
             ],
             "title": "Four Eyes"
           },
+          "guarded_reader": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guarded Reader"
+          },
           "hold_crown_jewels": {
             "anyOf": [
               {
@@ -5827,6 +5838,10 @@
           },
           "four_eyes": {
             "title": "Four Eyes",
+            "type": "boolean"
+          },
+          "guarded_reader": {
+            "title": "Guarded Reader",
             "type": "boolean"
           },
           "held": {
@@ -5928,7 +5943,8 @@
           "confidence_seen_before",
           "confidence_rule_guide",
           "released_per_hour",
-          "auto_model_changes"
+          "auto_model_changes",
+          "guarded_reader"
         ],
         "title": "CeilingResponse",
         "type": "object"
@@ -10288,6 +10304,10 @@
             "title": "Four Eyes",
             "type": "boolean"
           },
+          "guarded_reader": {
+            "title": "Guarded Reader",
+            "type": "boolean"
+          },
           "held": {
             "default": [],
             "items": {
@@ -10395,7 +10415,8 @@
           "confidence_seen_before",
           "confidence_rule_guide",
           "released_per_hour",
-          "auto_model_changes"
+          "auto_model_changes",
+          "guarded_reader"
         ],
         "title": "ReleaseResponse",
         "type": "object"
@@ -10680,6 +10701,10 @@
             "title": "Four Eyes",
             "type": "boolean"
           },
+          "guarded_reader": {
+            "title": "Guarded Reader",
+            "type": "boolean"
+          },
           "held": {
             "default": [],
             "items": {
@@ -10795,7 +10820,8 @@
           "confidence_seen_before",
           "confidence_rule_guide",
           "released_per_hour",
-          "auto_model_changes"
+          "auto_model_changes",
+          "guarded_reader"
         ],
         "title": "ResumeResponse",
         "type": "object"

@@ -92,6 +92,7 @@ class CeilingConfig:
     confidence_seen_before: bool = False
     confidence_rule_guide: bool = False
     auto_model_changes: bool = False
+    guarded_reader: bool = False
 
 
 @dataclass

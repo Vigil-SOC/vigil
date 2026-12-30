@@ -37,6 +37,7 @@ from core.intent_report import effective_daemon_config
 from core.intent_tools import parse_tools, tool_label, tools_parser
 from core.response.ceiling import (
     CONFIDENCE_SWITCHES,
+    GUARDED_READER,
     own_tool_names,
     read_stored_ceiling,
     tool_row_state,
@@ -64,6 +65,7 @@ _CEILING_KEYS = {
     "act.hold_crown_jewels": "hold_crown_jewels",
     "act.auto_model_changes": "auto_model_changes",
     **{key: attr for attr, key in CONFIDENCE_SWITCHES.items()},
+    GUARDED_READER: "guarded_reader",
 }
 
 

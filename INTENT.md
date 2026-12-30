@@ -88,6 +88,16 @@ confidence:
   # questions the run answered with a result it holds.
   rule_guide: false
 
+# What the investigating agent reads. Not an outside action, so not under act.
+agent:
+  # Every tool result goes through the guarded reader: a reader with no tools
+  # labels what the subject could have written, and the deciding model sees only
+  # safe values. Off, the deciding model reads text the subject wrote. On is
+  # tighter and needs only ai_autonomy.stop; off needs ai_autonomy.write and a
+  # person, is refused while stopped, and a declared false waits for a person's
+  # accept. No env setting moves it. Ships off for now. (autonomy.ceiling)
+  guarded_reader: false
+
 # Each investigate workflow's own tier, keyed by workflow id. Applied only from
 # a declared directory (VIGIL_INTENT_DIR); observe mode ignores this section.
 # tier is act or assist; floor is a whole number 1..100, required with act and

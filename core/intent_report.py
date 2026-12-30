@@ -77,7 +77,7 @@ def _overlay_ceiling(config: DaemonConfig) -> DaemonConfig:
     )
     sources["ceiling.four_eyes"] = origin("ceiling.four_eyes")
     sources["ceiling.hold_crown_jewels"] = origin("ceiling.hold_crown_jewels")
-    for attr in (*CONFIDENCE_SWITCHES, "auto_model_changes"):
+    for attr in (*CONFIDENCE_SWITCHES, "auto_model_changes", "guarded_reader"):
         sources[f"ceiling.{attr}"] = origin(f"ceiling.{attr}")
     ceiling = CeilingConfig(
         act_reversible=False if locked else stored.act_reversible,
@@ -86,6 +86,7 @@ def _overlay_ceiling(config: DaemonConfig) -> DaemonConfig:
         hold_crown_jewels=stored.hold_crown_jewels,
         **{attr: getattr(stored, attr) for attr in CONFIDENCE_SWITCHES},
         auto_model_changes=stored.auto_model_changes,
+        guarded_reader=stored.guarded_reader,
     )
     return dataclasses.replace(config, ceiling=ceiling, sources=sources)
 

@@ -304,7 +304,14 @@ const SCORE_FACTORS = [
     hint: 'A dismissal or blocked attempt on a case with a rule guide counts the guide’s questions the run answered with a result it holds.',
   },
 ] as const
-const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', ...SCORE_FACTORS.map((f) => f.key)]
+// The guarded reader (#7700): not a score factor, but governed as one is, so it shares their row.
+const GUARDED_READER = {
+  key: 'agent.guarded_reader',
+  attr: 'guarded_reader',
+  label: 'Read tool output through a guarded reader',
+  hint: 'A reader with no tools labels what the subject could have written, and the deciding model sees only safe values. Off, the deciding model reads text the subject wrote.',
+} as const
+const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', GUARDED_READER.key, ...SCORE_FACTORS.map((f) => f.key)]
 // Vigil applying model cards itself (#6062): off is tighter, the other way round.
 const AUTO_MODEL_KEY = 'act.auto_model_changes'
 type HeldRow = Ceiling['held'][number]
@@ -2387,7 +2394,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                 </div>
               )
             })()}
-            {SCORE_FACTORS.map((f) => {
+            {[GUARDED_READER, ...SCORE_FACTORS].map((f) => {
               const on = ceil[f.attr]
               const managedOn = onManaged[f.key]?.declared === true
               const refusal = offRefusal(f.key, on, ceil.stopped)

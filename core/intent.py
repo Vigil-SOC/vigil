@@ -37,7 +37,7 @@ DEFAULT_INTENT_FILE = REPO_ROOT / "INTENT.md"
 # Tightening rules, one per field type. The label describes what applying the
 # declared value over the effective one would do to the daemon's autonomy.
 HIGHER_TIGHTER = (
-    "higher_tighter"  # thresholds, four_eyes, hold_crown_jewels, confidence.*
+    "higher_tighter"  # thresholds, four_eyes, hold_crown_jewels, confidence.*, agent.*
 )
 LOWER_TIGHTER = "lower_tighter"  # budgets, auto_* / enabled booleans
 # Neither tighter nor looser (the scheduled comparison window): a differing
@@ -136,6 +136,10 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         )
         for name in FACTORS
     ),
+    # The agent reads tool output through the guarded reader (#7700): on is
+    # tighter, no env setting, exempt from the environment locks. Its own class:
+    # it governs what the agent reads, not an outside action.
+    IntentField("agent.guarded_reader", "ceiling.guarded_reader", None, HIGHER_TIGHTER),
     IntentField(
         "investigate.enabled",
         "orchestrator.enabled",
