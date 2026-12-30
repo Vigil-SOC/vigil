@@ -714,3 +714,23 @@ coraza:
       read: [{field: state, map: {blocked: blocked, failed: failed, gone: gone}}]
       default: failed
     undo: coraza_unblock_request
+  # One address on the site's own Caddy list (docs/coraza.md#mark_ip): the
+  # mark appends <ip>/32 or /128 to the ranges of the one matcher tagged
+  # "@id": "vigil_mark" and answers marked once the running config holds it,
+  # with the route's handlers as rules; requested when Caddy took the write but
+  # did not answer the read-back. The read says gone once a Caddyfile reload
+  # drops it. Unmark takes the address back and removes only that range.
+  caddy_mark_ip:
+    act: mark_ip
+    carrier: Caddy
+    takes: [address]
+    id_arg: ip
+    note_arg: reason
+    act_state:
+      read: [{field: state, map: {marked: marked, requested: requested, unmarked: unmarked}}]
+      default: failed
+    state_read: {tool: caddy_read_mark, arg: ip}
+    read_state:
+      read: [{field: state, map: {marked: marked, failed: failed, gone: gone}}]
+      default: failed
+    undo: caddy_unmark_ip

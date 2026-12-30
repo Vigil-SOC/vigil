@@ -452,6 +452,285 @@ def unblock(config, args) -> dict:
     }
 
 
+# The one list Vigil fills for mark_ip: a remote_ip or client_ip matcher in a
+# route's match, tagged "@id": "vigil_mark" by the site. Vigil writes only its
+# ranges, never a route or handler, and never creates it.
+MARK_LIST = "vigil_mark"
+_MATCHERS = ("remote_ip", "client_ip")
+NO_LIST = "no object in Caddy's running config"
+
+
+def address_of(value) -> tuple[ipaddress._BaseNetwork | None, str | None]:
+    """One IPv4/IPv6 address as its single-host network, or why not."""
+    text = str(value or "").strip()
+    if "%" in text:  # a zone-scoped IPv6 address: Caddy refuses it
+        return None, f"{text!r} is not one IPv4 or IPv6 address"
+    try:
+        return ipaddress.ip_network(ipaddress.ip_address(text)), None
+    except ValueError:
+        pass
+    try:
+        net = ipaddress.ip_network(text, strict=True)
+    except ValueError:
+        return None, f"{text!r} is not one IPv4 or IPv6 address"
+    if net.prefixlen != net.max_prefixlen:
+        return None, f"{text!r} is a range, not one address"
+    return net, None
+
+
+def _same(entry, net) -> bool:
+    try:
+        return ipaddress.ip_network(str(entry).strip(), strict=False) == net
+    except ValueError:
+        return False
+
+
+def _tagged(node, path: list, out: list) -> None:
+    """The path of every object under ``node`` whose ``@id`` is the list's."""
+    if isinstance(node, dict):
+        if node.get("@id") == MARK_LIST:
+            out.append(path)
+        for key, value in node.items():
+            _tagged(value, path + [key], out)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            _tagged(item, path + [i], out)
+
+
+def _at(config, path: list):
+    node = config
+    for p in path:
+        node = node[p]
+    return node
+
+
+def _placed(config: dict, path: list) -> bool:
+    """Whether ``path`` is apps.http.servers.<s>.routes[i].match[j].<matcher>,
+    through any subroute handlers on the way."""
+    if path[:3] != ["apps", "http", "servers"] or len(path) < 8:
+        return False
+    rest = path[4:]
+    while len(rest) > 5:
+        if rest[0] != "routes" or not isinstance(rest[1], int) or rest[2] != "handle":
+            return False
+        if not isinstance(rest[3], int):
+            return False
+        handler = _at(config, path[: len(path) - len(rest) + 4])
+        if not isinstance(handler, dict) or handler.get("handler") != "subroute":
+            return False
+        rest = rest[4:]
+    return (
+        len(rest) == 5
+        and rest[0] == "routes"
+        and isinstance(rest[1], int)
+        and rest[2] == "match"
+        and isinstance(rest[3], int)
+        and rest[4] in _MATCHERS
+    )
+
+
+def mark_list(config: dict) -> tuple[tuple[list, dict] | None, str | None]:
+    """``((path, matcher), None)`` for the one vigil_mark matcher, or
+    ``(None, why it is refused)``."""
+    found: list = []
+    _tagged(config, [], found)
+    if not found:
+        return None, f'{NO_LIST} has "@id": "{MARK_LIST}"'
+    if len(found) > 1:
+        return (
+            None,
+            f'{len(found)} objects have "@id": "{MARK_LIST}"; Vigil will not guess',
+        )
+    path = found[0]
+    matcher = _at(config, path)
+    if not _placed(config, path):
+        return None, (
+            f"{MARK_LIST} is at /config/{'/'.join(map(str, path))}, not a remote_ip "
+            "or client_ip matcher in a route's match"
+        )
+    if not isinstance(matcher.get("ranges", []), list):
+        return None, f"{MARK_LIST}'s ranges is not a list"
+    return (path, matcher), None
+
+
+def _does(handlers) -> str:
+    """What a route's handlers are, by name: a reverse_proxy's upstreams and a
+    static_response's status (a 4xx is a deny), a subroute's own handlers."""
+    out = []
+    for h in handlers or []:
+        if not isinstance(h, dict):
+            continue
+        name = str(h.get("handler") or "?")
+        if name == "reverse_proxy":
+            dials = [
+                str(u.get("dial"))
+                for u in h.get("upstreams") or []
+                if isinstance(u, dict)
+            ]
+            out.append(f"reverse_proxy → {', '.join(dials) or 'dynamic upstreams'}")
+        elif name == "static_response":
+            status = str(h.get("status_code") or 200)
+            out.append(
+                f"static_response {status}"
+                + (" (deny)" if status.startswith("4") else "")
+            )
+        elif name == "subroute":
+            inner = [
+                _does(r.get("handle"))
+                for r in h.get("routes") or []
+                if isinstance(r, dict)
+            ]
+            out.append(f"subroute ({'; '.join(i for i in inner if i) or 'empty'})")
+        else:
+            out.append(name)
+    return ", ".join(out)
+
+
+def mark_rules(config: dict, path: list) -> list:
+    """The route holding the list, in the shape the case row draws."""
+    route_path = path[:-3]
+    route = _at(config, route_path)
+    return [
+        {
+            "rulebase": str(path[3]),
+            "name": str(
+                route.get("@id") or "/config/" + "/".join(map(str, route_path))
+            ),
+            "action": _does(route.get("handle")) or "no handler",
+            "group": path[-1],
+        }
+    ]
+
+
+def _held(config: dict, net) -> tuple[bool | None, tuple | None, str | None]:
+    """(whether the list holds ``net``, (path, matcher), why the list is refused)."""
+    found, why = mark_list(config)
+    if found is None:
+        return None, None, why
+    return any(_same(r, net) for r in found[1].get("ranges") or []), found, None
+
+
+def mark_ip(config, args) -> dict:
+    net, why = address_of(args.get("ip"))
+    if net is None:
+        return {"error": f"refused: {why}", "state": "failed"}
+    ip = str(net.network_address)
+    answer = {"ip": ip, "list": MARK_LIST}
+    with Admin(config) as admin:
+        running, etag, why = admin.config()
+        if running is None:
+            return {"error": why, "state": "failed", **answer}
+        present, found, why = _held(running, net)
+        if found is None:
+            return {"error": f"refused: {why}", "state": "failed", **answer}
+        path, matcher = found
+        if not present:
+            ranges = list(matcher.get("ranges") or []) + [str(net)]
+            try:
+                why = admin.patch(path, {**matcher, "ranges": ranges}, etag)
+            except httpx.TimeoutException:
+                why = None  # sent: it may still load, so it is read below
+            if why:
+                return {"error": why, "state": "failed", **answer}
+            try:
+                running, _, why = admin.config()
+            except httpx.HTTPError as e:
+                running, why = None, f"{type(e).__name__}: {e}"
+            if running is None:
+                return {
+                    "success": True,
+                    "state": "requested",
+                    **answer,
+                    "message": f"written, but not read back yet ({why})",
+                }
+            present, found, _ = _held(running, net)
+            if not present:
+                return {
+                    "error": "written, but Caddy's running config read back does not hold it",
+                    "state": "failed",
+                    **answer,
+                }
+            path = found[0]
+    rules = mark_rules(running, path)
+    return {
+        "success": True,
+        "state": "marked",
+        **answer,
+        "rules": rules,
+        "matcher": "/config/" + "/".join(map(str, path)),
+        "message": f"{net} is on {MARK_LIST}; its route: {rules[0]['action']}",
+    }
+
+
+def read_mark(config, args) -> dict:
+    net, why = address_of(args.get("ip"))
+    if net is None:
+        return {"error": why, "state": "failed"}
+    answer = {"ip": str(net.network_address), "list": MARK_LIST}
+    with Admin(config) as admin:
+        running, _, why = admin.config()
+    if running is None:
+        return {"error": why, "state": "failed", **answer}
+    present, found, why = _held(running, net)
+    if present:
+        return {"success": True, "state": "marked", **answer}
+    if found is None and not why.startswith(NO_LIST):
+        # A tag moved elsewhere: its ranges may still match, so not gone.
+        return {"error": f"refused: {why}", "state": "failed", **answer}
+    # A reload from the Caddyfile drops the range, and the @id with it.
+    return {
+        "success": True,
+        "state": "gone",
+        **answer,
+        **({"message": why} if why else {}),
+    }
+
+
+def unmark_ip(config, args) -> dict:
+    net, why = address_of(args.get("ip"))
+    if net is None:
+        return {"error": f"refused: {why}", "state": "failed"}
+    answer = {"ip": str(net.network_address), "list": MARK_LIST}
+    with Admin(config) as admin:
+        running, etag, why = admin.config()
+        if running is None:
+            return {"error": why, "state": "failed", **answer}
+        present, found, why = _held(running, net)
+        if not present:
+            if found is None and not why.startswith(NO_LIST):
+                return {"error": f"refused: {why}", "state": "failed", **answer}
+            return {
+                "success": True,
+                "state": "unmarked",
+                "range_present": False,
+                **answer,
+                "message": f"{net} was already off {MARK_LIST}",
+            }
+        path, matcher = found
+        # Only that entry; every other range as it was, in order.
+        ranges = [r for r in matcher.get("ranges") or [] if not _same(r, net)]
+        try:
+            why = admin.patch(path, {**matcher, "ranges": ranges}, etag)
+        except httpx.TimeoutException:
+            why = None  # sent: whether it loaded is read below
+        if why:
+            return {"error": why, "state": "failed", **answer}
+        running, _, why = admin.config()
+        if running is None or _held(running, net)[0]:
+            return {
+                "error": why or "removed, but Caddy's running config still holds it",
+                "state": "failed",
+                **answer,
+            }
+    return {
+        "success": True,
+        "state": "unmarked",
+        "range_present": True,
+        **answer,
+        "message": f"{net} is off {MARK_LIST}",
+    }
+
+
 async def handle_list_tools():
     target = {
         "host": {
@@ -460,6 +739,14 @@ async def handle_list_tools():
         },
         "rule_id": {"type": "string", "description": "The SecLang rule's id"},
         "note": {"type": "string"},
+    }
+    mark_schema = {
+        "type": "object",
+        "properties": {
+            "ip": {"type": "string", "description": "One IPv4 or IPv6 address"},
+            "reason": {"type": "string"},
+        },
+        "required": ["ip", "reason"],
     }
     return [
         types.Tool(
@@ -508,6 +795,39 @@ async def handle_list_tools():
                 "required": ["host", "rule_id"],
             },
         ),
+        types.Tool(
+            name="caddy_mark_ip",
+            description=(
+                f"Put one IPv4/IPv6 address on the site's own Caddy list ({VERSION}): "
+                f'append <ip>/32 or /128 to the ranges of the one matcher tagged "@id": '
+                f'"{MARK_LIST}" (a remote_ip or client_ip matcher in a route\'s match), '
+                "written on the config's Etag. The site's route decides what happens; "
+                "the answer names its handlers. Refused when there is no such matcher, "
+                "more than one, or it is elsewhere. Answers 'marked' once the running "
+                "config holds it."
+            ),
+            inputSchema=mark_schema,
+        ),
+        types.Tool(
+            name="caddy_read_mark",
+            description=(
+                f"Read whether the address is on {MARK_LIST} in Caddy's running config: "
+                "'marked', or 'gone' once a reload or an edit dropped it."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"ip": mark_schema["properties"]["ip"]},
+                "required": ["ip"],
+            },
+        ),
+        types.Tool(
+            name="caddy_unmark_ip",
+            description=(
+                f"Remove only this address's range from {MARK_LIST}, leaving every "
+                "other range in place. Answers 'unmarked' (also when it is already off)."
+            ),
+            inputSchema=mark_schema,
+        ),
     ]
 
 
@@ -515,6 +835,9 @@ _TOOLS = {
     "coraza_block_request": block,
     "coraza_read_block": read,
     "coraza_unblock_request": unblock,
+    "caddy_mark_ip": mark_ip,
+    "caddy_read_mark": read_mark,
+    "caddy_unmark_ip": unmark_ip,
 }
 
 

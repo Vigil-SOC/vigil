@@ -1,4 +1,8 @@
-# Coraza: blocking one request rule on one host
+# Coraza: blocking one request rule on one host, and marking an address
+
+The same integration also carries `mark_ip` on the site's own Caddy list
+([below](#mark_ip-one-address-on-the-sites-vigil_mark-list)); that needs Caddy
+alone, not the coraza-caddy module.
 
 Vigil can switch **one** SecLang rule from observe to block for **one** host
 on a [Caddy](https://caddyserver.com) edge that runs the
@@ -229,6 +233,121 @@ route to the admin endpoint. The runner refuses private addresses by default:
   shipped default): add the edge's host or address to
   `MCP_RUNNER_EGRESS_ALLOW`.
 - **Helm**: admit it in `mcpRunner.networkPolicy.extraEgress`.
+
+## mark_ip: one address on the site's `vigil_mark` list
+
+Vigil can put **one** IPv4 or IPv6 address on a list the site's own Caddy
+route matches on, and take it off again. The list is the `ranges` of one
+`remote_ip` or `client_ip` matcher the site tags `"@id": "vigil_mark"`; the
+route's own handler decides what happens to a marked address: a decoy
+upstream, a rate limit, a tighter backend, or a deny. Vigil writes membership
+only. It never writes a route or handler, never creates the list, and has no
+mode or action argument. It carries `mark_ip`
+([acts.md](acts.md)) beside Palo Alto: a proposal on an
+address offers each bound carrier, and the person picks one.
+
+```json
+{"match": [{"remote_ip": {"@id": "vigil_mark", "ranges": []}}],
+ "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "decoy:8000"}]}]}
+```
+
+A Caddyfile cannot write `@id`. Adapt the route as usual, with a placeholder
+range (a Caddyfile `remote_ip` needs one; TEST-NET `192.0.2.254` reaches
+nothing):
+
+```caddyfile
+http://shop.test {
+	@marked remote_ip 192.0.2.254
+	reverse_proxy @marked decoy:8000
+	reverse_proxy real:8000
+}
+```
+
+then tag that matcher with one admin call, at the path `GET /config/` shows
+for it:
+
+```sh
+curl -X PUT -H 'Content-Type: application/json' -d '"vigil_mark"' \
+  http://<admin>/config/apps/http/servers/srv0/routes/0/handle/0/routes/0/match/0/remote_ip/@id
+```
+
+**A reload drops the mark and the tag.** `caddy reload` from the Caddyfile, or
+a restart without `--resume`, loads the Caddyfile again: the ranges Vigil
+added are gone and so is the `@id`. The case row then reads *gone*, and a new
+mark is refused until the matcher is tagged again. Vigil never writes either
+back.
+
+### What it writes, and when it refuses
+
+`caddy_mark_ip(ip, reason)` reads `GET /config/` and its `Etag`, finds the one
+object tagged `vigil_mark`, and replaces that whole matcher object at its
+`/config/` path (`PATCH`, `If-Match` the `Etag` it read) with `<ip>/32` (or
+`/128`) appended to its `ranges`, every other range kept in order. It reads
+the config again and answers **marked** only when the range is there;
+**requested** when Caddy took the write but did not answer it, or the read
+after it, within 15 s (the state read decides). Asked again while the address
+is on the list (as `1.2.3.4` or `1.2.3.4/32`), it writes nothing and answers
+marked. The answer carries the route as the case row draws it: `rulebase` the
+server name, `name` the route's own `@id` or its `/config/` path, `action` its
+handlers (`reverse_proxy → <dials>`, `static_response 403 (deny)`, a
+subroute's own), `group` the matcher kind. A deny is listed, never refused.
+
+It is refused, and nothing written, when:
+
+- no object has `"@id": "vigil_mark"` (or Caddy's config changed: 412);
+- more than one has (Caddy itself refuses a config with a duplicate `@id`);
+- the tagged object is not a `remote_ip` or `client_ip` matcher in a route's
+  `match` under `apps.http.servers` (routes inside `subroute` handlers count);
+- the address is not one IPv4 or IPv6 address (a range such as
+  `10.0.0.0/24`, or a zone-scoped `fe80::1%eth0`, is refused).
+
+`caddy_unmark_ip(ip, reason)` removes only that address's range, on the
+`Etag` it read, and answers **unmarked** with `range_present`; with no
+`vigil_mark` left (after a reload) it answers unmarked, `range_present:
+false`. `caddy_read_mark(ip)` reads **marked** while the range is in the
+running config and **gone** once it is not, or once no `vigil_mark` is left.
+A tag moved somewhere a mark is refused reads **failed** (its ranges may still
+match), and so does Unmark.
+
+| Tool | Class | Answers |
+|---|---|---|
+| `caddy_mark_ip` (`ip`, `reason`) | irreversible | `marked`, with `list`, `rules` and `matcher` (its config path); `requested`; or `failed` with the refusal |
+| `caddy_unmark_ip` (`ip`, `reason`) | irreversible | `unmarked`, with `range_present`, or `failed` |
+| `caddy_read_mark` (`ip`) | read_unverified | `marked` or `gone`, or `failed` when Caddy cannot be read or the tag is misplaced |
+
+The classes are seeded by schema revision `0233_caddy_mark_classes`.
+
+**Test** also names the mark: whether `vigil_mark` exists, which matcher kind
+holds it, on which server and route, and what that route's handlers are, or
+why it would be refused. A site with only the block or only the mark set up
+passes.
+
+### Measured on Caddy v2.11.9
+
+On `caddy:2.11.9` (the mark needs no module) on an internal container
+network, the Caddyfile above with a `real` and a `decoy` upstream, and two
+clients:
+
+- **The Caddyfile adapts** a named site block to a top-level route with a
+  `host` matcher whose `subroute` holds the `remote_ip` route.
+- **`PUT …/remote_ip/@id` with `"vigil_mark"`** tags it (200), and
+  `GET /id/vigil_mark` then answers the matcher.
+- **`If-Match` is honoured on the path Vigil writes.** A `PATCH` of the
+  matcher at its `/config/` path with the read `Etag` loads; the same `PATCH`
+  again answers `412`. (`POST /id/vigil_mark/ranges` with a stale `If-Match`
+  answers 412 too; Vigil does not use it.)
+- **Write to route:** the mark answered in 12–14 ms, and the very next
+  request from the marked client reached the decoy; the other client kept
+  reaching the real upstream.
+- **Unmark** restored it: the next request reached the real upstream.
+- **An empty list matches nothing:** with `"ranges": []` both clients reached
+  the real upstream.
+- **`caddy reload`** from the Caddyfile dropped the range and the `@id`
+  (`GET /id/vigil_mark`: `unknown object ID`); traffic returned to the real
+  upstream and the read answered gone.
+- **A second `"@id": "vigil_mark"`** is refused by Caddy (400, `duplicate ID`).
+- **A deny handler** (`static_response` 403) was listed as `static_response
+  403 (deny)` and marked; the marked client then got 403.
 
 ## Measured on the pinned build
 
