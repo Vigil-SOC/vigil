@@ -7,6 +7,7 @@ Handles file storage, chain of custody, and evidence tracking.
 import hashlib
 import logging
 import os
+import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
@@ -118,6 +119,7 @@ class CaseEvidenceService:
         tags: Optional[List[str]] = None,
         session: Optional[Session] = None,
         legacy: Optional[CaseAuditLog] = None,
+        custody: Optional[Dict] = None,
     ) -> Optional[CaseEvidence]:
         """
         Add evidence to a case.
@@ -133,6 +135,8 @@ class CaseEvidenceService:
             tags: Tags
             session: Database session (optional)
             legacy: The case audit row written instead when the trail is not in use
+            custody: The first custody entry in place of "collected" (``action``,
+                ``notes`` and any detail; time and user are filled in)
 
         Returns:
             Created CaseEvidence or None
@@ -168,13 +172,12 @@ class CaseEvidenceService:
                         file_size = full_path.stat().st_size
 
                 # Initialize chain of custody
+                first = custody or {
+                    "action": "collected",
+                    "notes": "Evidence collected and added to case",
+                }
                 chain_of_custody = [
-                    {
-                        "timestamp": utcnow().isoformat(),
-                        "action": "collected",
-                        "user": collected_by,
-                        "notes": "Evidence collected and added to case",
-                    }
+                    {"timestamp": utcnow().isoformat(), "user": collected_by, **first}
                 ]
 
                 evidence = CaseEvidence(
@@ -228,6 +231,8 @@ class CaseEvidenceService:
         user: str,
         notes: Optional[str] = None,
         session: Optional[Session] = None,
+        detail: Optional[Dict] = None,
+        only_after: Optional[str] = None,
     ) -> bool:
         """
         Add an entry to evidence chain of custody.
@@ -239,6 +244,8 @@ class CaseEvidenceService:
             user: User who performed the action
             notes: Additional notes
             session: Database session (optional)
+            detail: Further fields kept on the entry, never on the trail
+            only_after: Write it only while the last entry's action is this one
 
         Returns:
             True if successful
@@ -268,9 +275,14 @@ class CaseEvidenceService:
                 if not evidence:
                     logger.error(f"Evidence {evidence_id} not found")
                     return False
+                if only_after and (
+                    (evidence.chain_of_custody or [{}])[-1].get("action") != only_after
+                ):
+                    return False  # another writer recorded the outcome first
 
                 # Add new entry to chain of custody
                 entry = {
+                    **(detail or {}),
                     "timestamp": utcnow().isoformat(),
                     "action": action,
                     "user": user,
@@ -298,6 +310,78 @@ class CaseEvidenceService:
                 raise
             logger.error("Error adding chain of custody entry: %s", exc)
             return False
+
+    def record_arrival(
+        self,
+        case_id: str,
+        evidence_id: int,
+        name: str,
+        data: bytes,
+        user: str,
+        detail: Optional[Dict] = None,
+    ) -> Optional[CaseEvidence]:
+        """A capture that arrived (#7656): ``data`` written under the case's own
+        evidence directory, and on the same row its ``file_path``, hashes and
+        size, an "arrived" custody entry and a ``case.evidence`` trail entry, in
+        one transaction. None when the row is gone or no longer waits."""
+        safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)[:120]
+        relative = os.path.join(case_id, f"{evidence_id}-{safe or 'capture'}")
+        path = self.resolve_case_file(relative, {case_id})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Each writer its own part file: two pollers may fetch the same capture.
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.part")
+        try:
+            tmp.write_bytes(data)
+            with unit_of_work() as session:
+                case_to_write(session, case_id)
+                evidence = (
+                    session.query(CaseEvidence)
+                    .filter(
+                        CaseEvidence.evidence_id == evidence_id,
+                        CaseEvidence.case_id == case_id,
+                    )
+                    .populate_existing()
+                    .first()
+                )
+                custody = (evidence.chain_of_custody or []) if evidence else []
+                if not custody or custody[-1].get("action") != "asked":
+                    tmp.unlink(missing_ok=True)
+                    return None
+                tmp.replace(path)
+                hashes = self.calculate_file_hashes(path)
+                size = path.stat().st_size
+                evidence.file_path = relative
+                evidence.file_hash_md5 = hashes["md5"]
+                evidence.file_hash_sha256 = hashes["sha256"]
+                evidence.file_size = size
+                evidence.chain_of_custody = [
+                    *custody,
+                    {
+                        **(detail or {}),
+                        "timestamp": utcnow().isoformat(),
+                        "action": "arrived",
+                        "user": user,
+                        "notes": f"{size} bytes, sha256 {hashes['sha256']}",
+                        "sha256": hashes["sha256"],
+                        "size": size,
+                    },
+                ]
+                case_trail.append_or_legacy(
+                    session,
+                    action=case_trail.EVIDENCE,
+                    signed_in=user,
+                    case_id=case_id,
+                    operator_text=evidence.name,
+                    ids=lambda: {
+                        "evidence_id": evidence_id,
+                        "file_hash_sha256": hashes["sha256"],
+                        "file_hash_md5": hashes["md5"],
+                    },
+                )
+                return evidence
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def get_case_evidence(
         self,

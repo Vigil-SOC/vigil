@@ -334,6 +334,57 @@ def read(reading: Dict[str, Any], answer: Any) -> str:
 
 # Acts whose carrier takes scope_arg beside id_arg.
 SCOPED_ACTS = ("block_tool", "contain_workload")
+# The one act whose carrier may ask its tool for a capture of the host (#7656).
+CAPTURE_ACT = "isolate_host"
+# The words a capture's read answers.
+CAPTURE_STATES = ("requested", "ready", "failed")
+
+
+def _capture(raw: Any, tool_of) -> Dict[str, Any]:
+    """The ``capture`` part (#7656): ``ask`` takes the act's id_arg and note_arg;
+    ``handle`` names the field of its answer the read and the fetch take as
+    their ``arg``; ``read.state`` reads requested, ready or failed."""
+    if not isinstance(raw, dict):
+        raise InvalidBinding("capture needs ask, handle, read and fetch")
+    ask = tool_of("capture.ask", raw.get("ask"))
+    if not ask:
+        raise InvalidBinding("the capture part needs ask")
+    if not _name(raw.get("handle")):
+        raise InvalidBinding(
+            "the capture part needs handle, the field of ask's answer the read and fetch take"
+        )
+    out: Dict[str, Any] = {"ask": ask, "handle": raw["handle"]}
+    for part in ("read", "fetch"):
+        value = raw.get(part)
+        if not isinstance(value, dict) or not _name(value.get("arg")):
+            raise InvalidBinding(f"the capture part needs {part}, with tool and arg")
+        named = tool_of(f"capture.{part}.tool", value.get("tool"))
+        if not named:
+            raise InvalidBinding(f"the capture part needs {part}, with tool and arg")
+        out[part] = {"tool": named, "arg": value["arg"]}
+    if out["fetch"]["arg"] == "max_bytes":
+        raise InvalidBinding("capture.fetch.arg must differ from max_bytes")
+    reading = _reading(raw["read"].get("state"), "capture.read.state")
+    words = {
+        reading["default"],
+        *(s for e in reading["read"] for s in e["map"].values()),
+    }
+    if words - set(CAPTURE_STATES):
+        raise InvalidBinding(
+            f"capture.read.state reads {sorted(words - set(CAPTURE_STATES))[0]!r}; "
+            f"one of {', '.join(CAPTURE_STATES)}"
+        )
+    out["read"]["state"] = reading
+    return out
+
+
+def capture_tools(entry: Dict[str, Any]) -> List[str]:
+    """The catalogue names of a carrier's capture ask, read and fetch tools."""
+    part = entry.get("capture") or {}
+    if not part:
+        return []
+    names = (part["ask"], part["read"]["tool"], part["fetch"]["tool"])
+    return [catalogue_name(entry["server"], t) for t in names]
 
 
 def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
@@ -393,7 +444,14 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
         "read_state": None,
         "undo": tool_of("undo", raw.get("undo")),
         "undo_from": raw.get("undo_from") or None,
+        "capture": None,
     }
+    if raw.get("capture") is not None:
+        if act != CAPTURE_ACT:
+            raise InvalidBinding(
+                f"capture goes on an {CAPTURE_ACT} carrier only, not {act}"
+            )
+        out["capture"] = _capture(raw["capture"], tool_of)
     if out["lookup"]:
         rows = raw.get("rows")
         if rows is not None and not _name(rows):
@@ -1635,6 +1693,9 @@ class BindingBody(BaseModel):
     read_state: Optional[Dict[str, Any]] = None
     undo: Optional[str] = None
     undo_from: Optional[str] = None
+    # isolate_host only (#7656): {ask, handle, read: {tool, arg, state},
+    # fetch: {tool, arg}}, the tools that capture the isolated host.
+    capture: Optional[Dict[str, Any]] = None
 
 
 class Unbound(ValueError):
@@ -1729,6 +1790,9 @@ def requested_carrier(
     raw = body.model_dump(exclude_none=True, exclude={"capability", "emulation"})
     found = carrier(raw, server, name[len(server) + 1 :])
     named = [found["lookup"], found["undo"], (found["state_read"] or {}).get("tool")]
+    if found["capture"]:
+        part = found["capture"]
+        named += [part["ask"], part["read"]["tool"], part["fetch"]["tool"]]
     # Checked against the server's own list while it is connected.
     connected = server in set(listed.values())
     for tool in filter(None, named):

@@ -643,12 +643,17 @@ class TaskScheduler:
         }
 
     async def _run_end_acts(self):
-        """Undo the acts whose end time passed or whose case closed (#6359)."""
+        """Undo the acts whose end time passed or whose case closed (#6359), and
+        read again the host captures still asked for (#7656)."""
+        from core.response.capture import poll
         from core.response.containment import end_due
 
         ended = await end_due()
         if ended:
             logger.info("Ended %d acts at their end time or case close", ended)
+        read = await poll()
+        if read:
+            logger.info("Recorded %d host captures from their tools", read)
 
     async def _run_check_containments(self):
         """Read each confirmed containment back from its tool (#7014)."""
