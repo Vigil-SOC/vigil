@@ -22,12 +22,15 @@ import { checkKey, type Outcome } from './providerOutcome'
 import { CLOUD_PROVIDERS, RESIDENCY_ICON, residencyLabel, residencyOf, type Residency } from '../../shared/residency'
 import { NO_ROUTE_NOTE, needsRouteOut, useNoRouteOut } from '../../shared/routeOut'
 
-type CardId = 'anthropic' | 'openai' | 'cloud' | 'ollama'
+type CardId = 'anthropic' | 'openai' | 'cloud' | 'ollama' | 'lemonade'
 // 'other' is the Another provider field: naming a provider there deselects every card.
 type Pick = CardId | 'other'
 
+const LEMONADE_PROVIDER = 'lemonade'
+const LEMONADE_BASE_URL = 'http://host.docker.internal:13305/v1'
+
 // copy is the board's, verbatim; local first, then the remote options as equals
-const CARDS: { id: CardId; title: string; name: string; body: string; providers: readonly string[]; kind: 'key' | 'cloud' | 'local' }[] = [
+const CARDS: { id: CardId; title: string; name: string; body: string; providers: readonly string[]; kind: 'key' | 'cloud' | 'local' | 'lemonade' }[] = [
   {
     id: 'ollama',
     title: 'Local (Ollama)',
@@ -35,6 +38,14 @@ const CARDS: { id: CardId; title: string; name: string; body: string; providers:
     body: 'Runs on the Ollama server you point it at. Slower, and weaker on hard investigations. Needs a GPU with 48 GB of memory.',
     providers: ['ollama'],
     kind: 'local',
+  },
+  {
+    id: 'lemonade',
+    title: 'Local (Lemonade)',
+    name: 'Lemonade (AMD)',
+    body: 'Runs on AMD Lemonade Server over its OpenAI-compatible API. Uses the shipped lemonade/* route profile on hardware you control.',
+    providers: [LEMONADE_PROVIDER],
+    kind: 'lemonade',
   },
   {
     id: 'anthropic',
@@ -63,7 +74,7 @@ const CARDS: { id: CardId; title: string; name: string; body: string; providers:
 ]
 
 export default function SetupProviderStep({ onRoutable }: { onRoutable: () => void }) {
-  const { providers, shown, keys, seeds, verdicts, phase, error, reload, saveKey, addProvider } = useBifrostProviders()
+  const { providers, shown, keys, seeds, verdicts, phase, error, reload, saveKey, addProvider, setBaseUrl } = useBifrostProviders()
   const [picked, setPicked] = useState<Pick | null>(null)
   const [cloudPick, setCloudPick] = useState<string | null>(null)
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
@@ -147,7 +158,7 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
     models: keyOf(name)?.models?.length ? keyOf(name)!.models : ['*'],
   })
 
-  const test = async (value: string) => {
+  const test = async (value: string, extra?: string) => {
     if (!provider || !card) return
     const existing = keyOf(provider)
     if (card.kind === 'local') {
@@ -167,6 +178,27 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
         // re-testing without a write names the URL the key already holds
         existing && !value ? stored : sent,
       )
+    } else if (card.kind === 'lemonade') {
+      const existingProvider = providers.find((p) => p.name === provider)
+      const sentUrl = value || existingProvider?.network_config?.base_url || LEMONADE_BASE_URL
+      setBusy(true)
+      setLocalErr(null)
+      try {
+        if (!exists(provider)) {
+          await addProvider(provider, {
+            network_config: { base_url: sentUrl },
+            custom_provider_config: { base_provider_type: 'openai', is_key_less: !extra },
+          })
+        } else if (value && value !== existingProvider?.network_config?.base_url) {
+          await setBaseUrl(provider, sentUrl)
+        }
+        const keyId = extra ? await save(provider, { ...keep(provider), value: extra }) : existing?.id
+        record(provider, await checkKey(provider, keyId, sentUrl))
+      } catch (e) {
+        record(provider, { tone: 'poor', text: bifrostError(e, 'Save failed.') })
+      } finally {
+        setBusy(false)
+      }
     } else {
       await run(provider, async () => (value ? save(provider, { ...keep(provider), value }) : existing?.id))
     }
@@ -319,6 +351,7 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
               provider={provider}
               name={card.name}
               existing={keyOf(provider)}
+              existingBaseUrl={providers.find((p) => p.name === provider)?.network_config?.base_url}
               outcome={outcomes[provider]}
               busy={busy}
               onTest={test}

@@ -18,47 +18,72 @@ export function OutcomeBanner({ outcome }: { outcome: Outcome }) {
 }
 
 const PICK_LABEL = { bedrock: 'AWS Bedrock', vertex: 'Google Vertex', azure: 'Azure' }
+const LEMONADE_DEFAULT_URL = 'http://host.docker.internal:13305/v1'
 
 /**
  * The key card under the provider cards. Anthropic/OpenAI take an inline key,
- * Ollama a server URL, and a cloud account opens the key dialog (Vertex needs
- * service-account JSON). With a key already held and nothing typed, "Test again"
- * only re-checks it; the stored secret is never rewritten.
+ * Ollama a server URL, Lemonade a server URL plus an optional API key, and a
+ * cloud account opens the key dialog (Vertex needs service-account JSON). With
+ * a key already held and nothing typed, "Test again" only re-checks it; the
+ * stored secret is never rewritten.
  */
 export default function ProviderKeyCard({
   kind,
   provider,
   name,
   existing,
+  existingBaseUrl,
   outcome,
   busy,
   onTest,
   onPickCloud,
   onOpenDialog,
 }: {
-  kind: 'key' | 'cloud' | 'local'
+  kind: 'key' | 'cloud' | 'local' | 'lemonade'
   provider: string
   /** "Anthropic", "OpenAI" — for the placeholder */
   name: string
   existing: BifrostKey | undefined
+  existingBaseUrl?: string
   outcome: Outcome | undefined
   busy: boolean
-  /** the typed key or server URL; '' retests what is stored */
-  onTest: (value: string) => Promise<void>
+  /** the typed key or server URL (plus optional API key for Lemonade); '' retests what is stored */
+  onTest: (value: string, extra?: string) => Promise<void>
   onPickCloud: (provider: string) => void
   onOpenDialog: () => void
 }) {
   const storedUrl = secretText(existing?.ollama_key_config?.url)
-  const [value, setValue] = useState(kind === 'local' && !isMasked(storedUrl) ? storedUrl : '')
-  const label = busy ? 'Testing…' : outcome ? 'Test again' : kind === 'local' ? 'Test server' : 'Test key'
+  const [value, setValue] = useState(
+    kind === 'local'
+      ? !isMasked(storedUrl)
+        ? storedUrl
+        : ''
+      : kind === 'lemonade'
+        ? existingBaseUrl || LEMONADE_DEFAULT_URL
+        : '',
+  )
+  const [optionalKey, setOptionalKey] = useState('')
+  const isServer = kind === 'local' || kind === 'lemonade'
+  const label = busy ? 'Testing…' : outcome ? 'Test again' : isServer ? 'Test server' : 'Test key'
   const submit = async () => {
     if (busy) return
-    await onTest(value.trim())
+    await onTest(value.trim(), kind === 'lemonade' ? optionalKey.trim() : undefined)
     if (kind === 'key') setValue('') // the secret is never kept on screen
+    if (kind === 'lemonade') setOptionalKey('')
   }
 
   return (
-    <SettingsCard title={kind === 'cloud' ? 'Cloud account' : kind === 'local' ? 'Ollama server' : 'API key'}>
+    <SettingsCard
+      title={
+        kind === 'cloud'
+          ? 'Cloud account'
+          : kind === 'local'
+            ? 'Ollama server'
+            : kind === 'lemonade'
+              ? 'Lemonade server'
+              : 'API key'
+      }
+    >
       <div className="flex flex-col gap-3">
         {kind === 'cloud' ? (
           <div className="su-actions">
@@ -87,51 +112,76 @@ export default function ProviderKeyCard({
             )}
           </div>
         ) : (
-          <div className="su-keyrow">
-            <div className="grow min-w-0">
-              {kind === 'local' ? (
-                <TextInput
-                  aria-label="Ollama server URL"
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && submit()}
-                  placeholder="env.OLLAMA_URL"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              ) : (
-                <PasswordInput
-                  aria-label="API key"
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && submit()}
-                  placeholder={existing ? '•••••••• (unchanged)' : `Paste ${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name} API key`}
-                  autoComplete="new-password"
-                />
-              )}
+          <div className="flex flex-col gap-2">
+            <div className="su-keyrow">
+              <div className="grow min-w-0">
+                {kind === 'local' ? (
+                  <TextInput
+                    aria-label="Ollama server URL"
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && submit()}
+                    placeholder="env.OLLAMA_URL"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                ) : kind === 'lemonade' ? (
+                  <TextInput
+                    aria-label="Lemonade server URL"
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && submit()}
+                    placeholder={LEMONADE_DEFAULT_URL}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                ) : (
+                  <PasswordInput
+                    aria-label="API key"
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && submit()}
+                    placeholder={existing ? '•••••••• (unchanged)' : `Paste ${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name} API key`}
+                    autoComplete="new-password"
+                  />
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn ghost test"
+                disabled={busy || (kind === 'key' && !value.trim() && !existing)}
+                onClick={submit}
+              >
+                <Icon name="bolt" size={14} />
+                {label}
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn ghost test"
-              disabled={busy || (kind === 'key' && !value.trim() && !existing)}
-              onClick={submit}
-            >
-              <Icon name="bolt" size={14} />
-              {label}
-            </button>
+            {kind === 'lemonade' && (
+              <PasswordInput
+                aria-label="Optional Lemonade API key"
+                value={optionalKey}
+                onChange={(e) => setOptionalKey(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submit()}
+                placeholder={existing ? '•••••••• (unchanged)' : 'Optional API key (leave blank for same-host keyless)'}
+                autoComplete="new-password"
+              />
+            )}
           </div>
         )}
         <p className="su-note">
           {kind === 'local'
             ? 'Vigil talks to Ollama over your network. No data leaves this site. Leave blank to use the address the deployment already set.'
-            : kind === 'cloud'
-              ? 'Credentials are stored encrypted in the model gateway and never shown again. Vertex takes a service-account JSON.'
-              : 'Stored encrypted in the model gateway and never shown again.'}
+            : kind === 'lemonade'
+              ? 'Vigil connects to AMD Lemonade Server as a custom OpenAI-compatible provider (lemonade/*). Replace host.docker.internal with a LAN address for another host, and leave the API key blank unless LEMONADE_API_KEY is set.'
+              : kind === 'cloud'
+                ? 'Credentials are stored encrypted in the model gateway and never shown again. Vertex takes a service-account JSON.'
+                : 'Stored encrypted in the model gateway and never shown again.'}
         </p>
-        {kind === 'local' && urlIsLoopback(value) && (
+        {isServer && urlIsLoopback(value) && (
           <p className="su-note warn">
             The gateway resolves this, and it runs in a container, so loopback is the container itself, not this
-            machine. Ollama on the host is <code>http://host.docker.internal:11434</code>.
+            machine. {kind === 'lemonade' ? 'Lemonade' : 'Ollama'} on the host is{' '}
+            <code>{kind === 'lemonade' ? LEMONADE_DEFAULT_URL : 'http://host.docker.internal:11434'}</code>.
           </p>
         )}
         {outcome && <OutcomeBanner outcome={outcome} />}
