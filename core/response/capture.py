@@ -567,10 +567,6 @@ def reading(
 def attach(actions, session=None) -> None:
     """Set ``capture`` on each isolation in ``actions`` that has a capture key:
     one query for the evidence rows they name. Only on rows the caller may read."""
-    from core.auth.permissions import may_read_case
-    from core.storage.models import Case, CaseEvidence
-    from core.storage.unit_of_work import unit_of_work
-
     of = {
         a.action_id: (a.execution_result or {}).get("capture")
         for a in actions
@@ -578,6 +574,19 @@ def attach(actions, session=None) -> None:
     }
     if not of:
         return
+    readings = _readings(of, session)
+    for a in actions:
+        if a.action_id in readings:
+            a.capture = readings[a.action_id]
+
+
+def _readings(of: Dict[str, Any], session=None) -> Dict[str, Any]:
+    """``reading`` of each action's capture key, the rows it names read in one
+    query on ``session`` (or one of its own)."""
+    from core.auth.permissions import may_read_case
+    from core.storage.models import Case, CaseEvidence
+    from core.storage.unit_of_work import unit_of_work
+
     named = {k: c.get("evidence_id") for k, c in of.items() if isinstance(c, dict)}
     ids = {i for i in named.values() if i is not None}
     readings: Dict[str, Any] = {}
@@ -597,6 +606,4 @@ def attach(actions, session=None) -> None:
         for key, capture in of.items():
             row, ok = rows.get(named.get(key), (None, True))
             readings[key] = reading(capture, row, ok)
-    for a in actions:
-        if a.action_id in readings:
-            a.capture = readings[a.action_id]
+    return readings
