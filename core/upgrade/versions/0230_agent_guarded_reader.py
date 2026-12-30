@@ -1,11 +1,11 @@
-"""Effect classes for the Coraza carrier's tools (#7681).
+"""The agent layer reads the guarded reader switch through a view (#7700).
 
 Chains after ``0229_mde_capture_classes``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0230_coraza_classes"
+revision = "0230_agent_guarded_reader"
 down_revision = "0229_mde_capture_classes"
 
 

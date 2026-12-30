@@ -111,7 +111,7 @@ yourself to keep it.
 | `coraza_unblock_request` (`host`, `rule_id`, `note`) | irreversible | `unblocked`, with `directive_present`, or `failed` |
 | `coraza_read_block` (`directive`) | read_unverified | `blocked` or `gone`, or `failed` when Caddy cannot be read |
 
-The classes are seeded by schema revision `0230_coraza_classes`.
+The classes are seeded by schema revision `0231_coraza_classes`.
 
 ## Setup on the edge
 

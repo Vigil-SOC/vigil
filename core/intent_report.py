@@ -34,7 +34,7 @@ from core.intent import (
 )
 from core.intent_tools import tool_label
 from core.response.ceiling import (
-    CONFIDENCE_SWITCHES,
+    ON_TIGHTER_SWITCHES,
     environment_locks_act,
     tool_row_state,
     try_read_stored_ceiling,
@@ -77,14 +77,14 @@ def _overlay_ceiling(config: DaemonConfig) -> DaemonConfig:
     )
     sources["ceiling.four_eyes"] = origin("ceiling.four_eyes")
     sources["ceiling.hold_crown_jewels"] = origin("ceiling.hold_crown_jewels")
-    for attr in (*CONFIDENCE_SWITCHES, "auto_model_changes"):
+    for attr in (*ON_TIGHTER_SWITCHES, "auto_model_changes"):
         sources[f"ceiling.{attr}"] = origin(f"ceiling.{attr}")
     ceiling = CeilingConfig(
         act_reversible=False if locked else stored.act_reversible,
         act_irreversible=False if locked else stored.act_irreversible,
         four_eyes=stored.four_eyes,
         hold_crown_jewels=stored.hold_crown_jewels,
-        **{attr: getattr(stored, attr) for attr in CONFIDENCE_SWITCHES},
+        **{attr: getattr(stored, attr) for attr in ON_TIGHTER_SWITCHES},
         auto_model_changes=stored.auto_model_changes,
     )
     return dataclasses.replace(config, ceiling=ceiling, sources=sources)

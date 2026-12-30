@@ -136,6 +136,10 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         )
         for name in FACTORS
     ),
+    # Agent runs read tool output through the guarded reader (#7700): on is
+    # tighter, no env setting, exempt from the environment locks. Its own class:
+    # it governs what the agent reads, not an outside action.
+    IntentField("agent.guarded_reader", "ceiling.guarded_reader", None, HIGHER_TIGHTER),
     IntentField(
         "investigate.enabled",
         "orchestrator.enabled",
