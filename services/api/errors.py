@@ -6,6 +6,8 @@ failures and let anything else propagate. ``BudgetExceeded`` is not a
 than an internal error. ``AccountLockedError`` is a 423, with ``Retry-After`` when the lock is timed;
 Medic's gateway reads it to time its next login. ``trail.Paused`` is a 503
 with ``Retry-After`` while a feed-on restore's entry waits to leave the box.
+A pool checkout timeout (SQLAlchemy's ``TimeoutError``) is a 503 with a short
+``Retry-After``: the database is busy, not the request wrong.
 These handlers render them as JSON, so no route needs its own ``try``/``except`` to produce an HTTP
 error response.
 
@@ -18,6 +20,7 @@ import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.audit.trail import Paused
@@ -140,6 +143,23 @@ async def trail_paused_handler(request: Request, exc: Paused) -> JSONResponse:
     )
 
 
+async def pool_timeout_handler(
+    request: Request, exc: PoolTimeoutError
+) -> JSONResponse:
+    # Every connection is checked out; a retry shortly is likely to get one.
+    logger.warning(
+        "%s %s -> 503 database pool exhausted", request.method, request.url.path
+    )
+    body = {
+        "detail": "The database is busy. Try again shortly.",
+        "code": "DB_POOL_BUSY",
+    }
+    trace_id, _ = current_trace_ids()
+    if trace_id:
+        body["trace_id"] = trace_id
+    return JSONResponse(status_code=503, content=body, headers={"Retry-After": "2"})
+
+
 async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     trace_id, _ = current_trace_ids()
     logger.exception(
@@ -183,7 +203,14 @@ class CatchUnhandledMiddleware:
             if started:  # headers already flushed; nothing sendable remains
                 raise
             request = Request(scope, receive)
-            response = await unhandled_error_handler(request, exc)
+            # A pool timeout raised outside ExceptionMiddleware (e.g. from a
+            # middleware touching the DB) still gets its 503.
+            handler = (
+                pool_timeout_handler
+                if isinstance(exc, PoolTimeoutError)
+                else unhandled_error_handler
+            )
+            response = await handler(request, exc)  # type: ignore[arg-type]
             await response(scope, receive, send)
 
 
@@ -195,6 +222,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(BudgetExceeded, budget_exceeded_handler)  # type: ignore[arg-type]
     app.add_exception_handler(AccountLockedError, account_locked_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Paused, trail_paused_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(PoolTimeoutError, pool_timeout_handler)  # type: ignore[arg-type]
     # Terminal net for the case above where the response had already started.
     app.add_exception_handler(Exception, unhandled_error_handler)
     app.add_middleware(CatchUnhandledMiddleware)
