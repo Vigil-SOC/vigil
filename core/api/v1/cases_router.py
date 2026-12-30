@@ -20,7 +20,7 @@ from datetime import date, datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -60,7 +60,7 @@ from core.cases.assignee import (
     with_owner_state,
 )
 from core.cases.case_brief import linked_values
-from core.cases.case_evidence_service import CaseEvidenceService
+from core.cases.case_evidence_service import ACCESSED, CaseEvidenceService, case_dirs
 from core.cases.case_handoff import (
     acknowledge_case,
     assignee_needs_assign,
@@ -80,6 +80,7 @@ from core.cases.case_handoff import (
     require_owner_can_write,
 )
 from core.cases.case_ioc_service import CaseIOCService
+from core.cases.case_records_service import case_to_read
 from core.cases.case_sla_service import open_case
 from core.cases.case_state import closure_view, detail_fields, run_ids
 from core.cases.case_status import (
@@ -123,7 +124,14 @@ from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWork
 from core.site import SiteUnreadable, UnknownZone, zone_findings
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
-from core.storage.models import Case, CaseClosureInfo, Finding, User, case_findings
+from core.storage.models import (
+    Case,
+    CaseClosureInfo,
+    CaseEvidence,
+    Finding,
+    User,
+    case_findings,
+)
 from core.storage.schemas import (
     CaseClosureInfoSchema,
     CaseEvidenceSchema,
@@ -1812,6 +1820,64 @@ def get_evidence(case_id: str, evidence_type: Optional[str] = None):
     evidence_service = CaseEvidenceService()
     evidence_list = evidence_service.get_case_evidence(case_id, evidence_type)
     return {"evidence": CaseEvidenceSchema.dump_many(evidence_list)}
+
+
+@router.get(
+    "/{case_id}/evidence/{evidence_id}/file",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "The stored file, as it was hashed.",
+            "content": {"application/octet-stream": {}},
+        },
+        404: {"description": "No such item, or it has no file stored in Vigil."},
+    },
+)
+def download_evidence_file(
+    case_id: str, evidence_id: int, current_user: User = Depends(get_current_user)
+):
+    """Stream one evidence item's stored file, after an ``accessed`` custody entry
+    for the caller (written on a closed case too). Read only from the evidence
+    directories of the case and the cases merged into it. 404 for an item with no
+    stored file: one kept in a tool, a URL, or a description only."""
+    service = CaseEvidenceService()
+    with unit_of_work() as session:
+        case_to_read(session, case_id)
+        row = (
+            session.query(CaseEvidence)
+            .filter(
+                CaseEvidence.evidence_id == evidence_id,
+                CaseEvidence.case_id == case_id,
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Evidence not found")
+        # Only a stored file is hashed; a reference (a URL, a share) is not.
+        try:
+            path = (
+                service.resolve_case_file(row.file_path, case_dirs(session, case_id))
+                if row.file_path and row.file_hash_sha256
+                else None
+            )
+        except ValueError:
+            path = None
+        if path is None or not path.is_file():
+            raise HTTPException(
+                status_code=404, detail="This evidence has no file stored in Vigil"
+            )
+        sha256 = row.file_hash_sha256
+    if not service.add_chain_of_custody_entry(
+        case_id,
+        evidence_id,
+        ACCESSED,
+        current_user.username,
+        "Downloaded the stored file",
+        detail={"sha256": sha256},
+    ):
+        raise HTTPException(status_code=500, detail="Failed to record the download")
+    # Streamed from disk: a capture may be as large as max_upload_size_mb.
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
 
 @router.post("/{case_id}/iocs", dependencies=_CASES_WRITE, response_model=CaseIOCSchema)

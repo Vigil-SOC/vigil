@@ -54,7 +54,10 @@ This directory is one Vigil case, read-only except scratch/.
                         left out, and says so, while a Parallel Run is on
   escalations.json      its escalations
   flows.json            per host pair sums of its network-flow findings (when any)
-  evidence/index.json   each evidence item: id, name, type, hashes, and its file
+  evidence/index.json   each evidence item: id, name, type, hashes, and its file;
+                        a host_capture item's capture: state (asked, arrived,
+                        failed, kept in tool), words and sha256. An archive
+                        has no file: unavailable says it is not unpacked
   evidence/<id>-<name>.txt   that item's text, extracted from the original file
   entities/keys.txt     the entity keys its findings name
   entities/history.json what Vigil remembers about them (recall_entity);
@@ -167,7 +170,9 @@ def case_flows(on_case: Any) -> Optional[Args]:
 
 
 def evidence_summary(row: Any) -> Args:
-    return {
+    from core.response.capture import HOST_CAPTURE, row_state
+
+    summary = {
         "evidence_id": row.evidence_id,
         "type": row.evidence_type,
         "name": row.name,
@@ -178,6 +183,37 @@ def evidence_summary(row: Any) -> Args:
         "collected_by": row.collected_by,
         "collected_at": row.collected_at.isoformat() if row.collected_at else None,
     }
+    if row.evidence_type == HOST_CAPTURE:
+        # A host capture's state and hash, as the case page and standing word it.
+        state = row_state(row.chain_of_custody, row.file_hash_sha256, row.file_size)
+        summary["capture"] = {k: state[k] for k in ("state", "words", "sha256", "at")}
+    return summary
+
+
+# Leading bytes of the archives a capture package may be; none is unpacked.
+_ARCHIVES = (
+    (b"PK\x03\x04", "zip"),
+    (b"\x1f\x8b", "gzip"),
+    (b"7z\xbc\xaf\x27\x1c", "7z"),
+    (b"Rar!", "rar"),
+    (b"BZh", "bzip2"),
+    (b"\xfd7zXZ\x00", "xz"),
+    (b"MSCF", "cab"),
+)
+
+
+def _archive(path: Any) -> Optional[str]:
+    """The archive kind of a file extraction does not take, else None. Office
+    files are zips that extract, so they are left to it."""
+    from core.documents.extract import ACCEPTED_TYPES
+
+    if path.suffix.lower() in ACCEPTED_TYPES:
+        return None
+    with open(path, "rb") as f:
+        head = f.read(512)
+    if len(head) >= 262 and head[257:262] == b"ustar":
+        return "tar"
+    return next((kind for magic, kind in _ARCHIVES if head.startswith(magic)), None)
 
 
 _texts: "OrderedDict[str, str]" = OrderedDict()
@@ -223,6 +259,11 @@ async def evidence_text(
         path = CaseEvidenceService().resolve_case_file(file_path, owners)
         if not path.is_file():
             raise FileNotFoundError(f"no file on disk at {file_path}")
+        if kind := await asyncio.to_thread(_archive, path):
+            raise EvidenceUnreadable(
+                f"evidence {evidence_id} is a {kind} archive: it is not readable "
+                "as text, and Vigil does not unpack it"
+            )
         return await asyncio.to_thread(_extract, path)
     except (ValueError, OSError, DocumentRefused) as exc:
         raise EvidenceUnreadable(

@@ -457,3 +457,146 @@ async def _reread(waiting: Dict[str, Any], registry) -> bool:
     if until:
         notes += f" until {until}"
     return await custody(KEPT, notes, location=place["location"], until=until, **read)
+
+
+# ---- What the case shows of it (#7658) ---------------------------------------
+
+OUTCOMES = (ASKED, ARRIVED, FAILED, KEPT)
+NOT_AVAILABLE = "not_available"
+# A capture recorded on a row the caller can't read, or one no longer there.
+UNREADABLE = "unreadable"
+
+
+def _bytes(n: Any) -> str:
+    if not isinstance(n, int):
+        return "size not recorded"
+    for unit, scale in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= scale:
+            return f"{n / scale:.1f} {unit} ({n} bytes)"
+    return f"{n} bytes"
+
+
+def row_state(custody: Any, sha256: Optional[str], size: Any) -> Dict[str, Any]:
+    """A host_capture row's state: its last asked/arrived/failed/kept entry (an
+    access entry after it changes nothing), with what that entry says."""
+    custody = custody if isinstance(custody, list) else []
+    last = next((e for e in reversed(custody) if e.get("action") in OUTCOMES), None)
+    asked = custody[0] if custody else {}
+    out: Dict[str, Any] = {
+        "state": last["action"] if last else NOT_AVAILABLE,
+        "at": last.get("timestamp") if last else None,
+        "carrier": asked.get("carrier"),
+        "sha256": None,
+        "size": None,
+        "location": None,
+        "until": None,
+    }
+    if last is None:
+        return {**out, "words": "No capture: its record has no custody entry for it"}
+    notes = str(last.get("notes") or "")
+    if last["action"] == ASKED:
+        words = (
+            f"Capture asked of {out['carrier'] or 'the tool'}; nothing has arrived yet"
+        )
+    elif last["action"] == ARRIVED:
+        out.update(sha256=sha256 or last.get("sha256"), size=size or last.get("size"))
+        words = f"Capture arrived: sha256 {out['sha256']}, {_bytes(out['size'])}"
+    elif last["action"] == FAILED:
+        words = f"Capture failed: {notes or 'the tool gave no words'}"
+    else:
+        out.update(location=last.get("location"), until=last.get("until"))
+        words = (
+            f"Capture {notes[:1].lower()}{notes[1:]}"
+            if notes
+            else "Capture kept in the tool"
+        )
+    return {**out, "words": words}
+
+
+def reading(
+    capture: Any, row: Any = None, readable: bool = True
+) -> Optional[Dict[str, Any]]:
+    """What ``execution_result.capture`` says, for the case page, standing and
+    /mcp alike. None when there is no capture key. ``row`` is the host_capture
+    evidence row it names, when it names one."""
+    if not isinstance(capture, dict) or not capture:
+        return None
+    base = {
+        "evidence_id": capture.get("evidence_id"),
+        "reason": None,
+        "has_file": False,
+        "case_id": None,
+    }
+    if "evidence_id" in capture:
+        if row is None or not readable:
+            which = f"(evidence {capture['evidence_id']})"
+            words = (
+                f"A capture is recorded {which} on a case you can't read"
+                if row is not None
+                else f"The capture's record {which} can't be found"
+            )
+            return {
+                **base,
+                **row_state(None, None, None),
+                "state": UNREADABLE,
+                "words": words,
+            }
+        state = row_state(row.chain_of_custody, row.file_hash_sha256, row.file_size)
+        # The row's own case: the act may be on several.
+        return {
+            **base,
+            **state,
+            "has_file": bool(row.file_path and row.file_hash_sha256),
+            "case_id": row.case_id,
+        }
+    empty = row_state(None, None, None)
+    if WOULD_HAVE_ASKED in capture:
+        what = capture[WOULD_HAVE_ASKED]
+        words = f"Practice data: Vigil would have asked {what}; nothing was called"
+        return {**base, **empty, "state": WOULD_HAVE_ASKED, "words": words}
+    reason = str(capture.get(NOT_AVAILABLE) or "no reason recorded")
+    return {
+        **base,
+        **empty,
+        "state": NOT_AVAILABLE,
+        "reason": reason,
+        "words": f"No capture: {reason}",
+    }
+
+
+def attach(actions, session=None) -> None:
+    """Set ``capture`` on each isolation in ``actions`` that has a capture key:
+    one query for the evidence rows they name. Only on rows the caller may read."""
+    from core.auth.permissions import may_read_case
+    from core.storage.models import Case, CaseEvidence
+    from core.storage.unit_of_work import unit_of_work
+
+    of = {
+        a.action_id: (a.execution_result or {}).get("capture")
+        for a in actions
+        if a.action_type == bindings.CAPTURE_ACT
+    }
+    if not of:
+        return
+    named = {k: c.get("evidence_id") for k, c in of.items() if isinstance(c, dict)}
+    ids = {i for i in named.values() if i is not None}
+    readings: Dict[str, Any] = {}
+    with unit_of_work(session) as session:
+        rows = {}
+        if ids:
+            found = (
+                session.query(CaseEvidence, Case)
+                .join(Case, Case.case_id == CaseEvidence.case_id)
+                .filter(
+                    CaseEvidence.evidence_id.in_(ids),
+                    CaseEvidence.evidence_type == HOST_CAPTURE,
+                )
+            )
+            rows = {e.evidence_id: (e, may_read_case(c)) for e, c in found.all()}
+        # Read inside the session: the rows' columns are not loaded after it.
+        for key, capture in of.items():
+            row, ok = rows.get(named.get(key), (None, True))
+            readings[key] = reading(capture, row, ok)
+    for a in actions:
+        if a.action_id in readings:
+            a.capture = readings[a.action_id]

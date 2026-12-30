@@ -9,6 +9,8 @@ ceiling exactly as before.
 A containment counts as confirmed only on the vendor's word. Asked for, carried
 out by hand, or not readable back is ``unconfirmed``. Recovery is never claimed:
 Vigil keeps no recovery check, so the read gives the facts one would rest on.
+An isolation carries its host capture's state, never worded as arrived unless
+its row says so.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from core.cases.assignee import task_is_open, with_handoff, with_owner_state
 from core.cases.case_records_service import case_to_read, tasks_on_case
 from core.cases.case_status import CLOSED
 from core.cases.closure import exact_outcome
+from core.response import capture
 from core.storage.models import CaseClosureInfo, Finding, case_findings
 from core.time import utcnow
 
@@ -123,6 +126,8 @@ def _act(session: Session, case: Any, action: Any, group: str) -> Dict[str, Any]
             else None
         ),
         "review_at": None if params.get("until") else _naive(params.get("review_at")),
+        # An isolation's host capture as ``capture.reading`` words it (#7658).
+        "capture": getattr(action, "capture", None),
     }
 
 
@@ -319,6 +324,7 @@ def standing(session: Session, case_id: str) -> Dict[str, Any]:
     alarm = case_alarm.view(session, row)
     tasks = tasks_on_case(session, case_id)
     actions = ApprovalService().list_on_case(case_id)
+    capture.attach(actions, session)
     containment = _containment(session, case, actions)
     # Asked as a close of a confirmed attack is: timed containment ends by itself.
     unsettled = close_check.unsettled(case_id, outcome="attack_confirmed")

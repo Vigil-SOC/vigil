@@ -33,7 +33,7 @@ from core.deps import provide_approvals, provide_mcp_registry
 from core.exceptions import NotFoundError
 from core.findings.overview import alert_values
 from core.integrations.mcp.registry import MCPRegistry
-from core.response import containment
+from core.response import capture, containment
 from core.response.approval_decisions import (
     ActionNotFound,
     decide_reject,
@@ -71,6 +71,7 @@ from core.response.proposal_targets import check_until
 from core.routing import Auth, RouterMeta
 from core.run_ids import run_id_for
 from core.storage.models import User
+from core.storage.schemas.case_api import CaptureReading
 
 router = APIRouter()
 
@@ -456,6 +457,13 @@ class PendingActionResponse(BaseModel):
             "On a case's read (`case_id`), for a carried-out block_ip or mark_ip: the "
             "findings, from anywhere, naming its address with a time after it was "
             "carried out. States no cause. Null on other rows and other reads."
+        ),
+    )
+    capture: Optional[CaptureReading] = Field(
+        default=None,
+        description=(
+            "On a case's read (`case_id`), for an isolate_host with a capture key: "
+            "its host capture's state and what it says. Null on other rows and reads."
         ),
     )
 
@@ -1156,6 +1164,7 @@ async def list_approvals(
         )
         # The findings naming each carried-out address act's address since.
         await asyncio.to_thread(service.attach_after, actions)
+        await asyncio.to_thread(capture.attach, actions)
     else:
         listed = service.list_actions(
             status=status_enum,

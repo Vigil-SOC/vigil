@@ -3604,6 +3604,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/evidence/{evidence_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Evidence File
+         * @description Stream one evidence item's stored file, after an ``accessed`` custody entry
+         *     for the caller (written on a closed case too). Read only from the evidence
+         *     directories of the case and the cases merged into it. 404 for an item with no
+         *     stored file: one kept in a tool, a URL, or a description only.
+         */
+        get: operations["get_api_cases_case_id_evidence_evidence_id_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/export/jira": {
         parameters: {
             query?: never;
@@ -13072,6 +13095,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/evidence/{evidence_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Evidence File
+         * @description Stream one evidence item's stored file, after an ``accessed`` custody entry
+         *     for the caller (written on a closed case too). Read only from the evidence
+         *     directories of the case and the cases merged into it. 404 for an item with no
+         *     stored file: one kept in a tool, a URL, or a description only.
+         */
+        get: operations["get_api_v1_cases_case_id_evidence_evidence_id_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/export/opencti": {
         parameters: {
             query?: never;
@@ -15830,6 +15876,43 @@ export interface components {
             ticket: string;
             /** Title */
             title?: string | null;
+        };
+        /**
+         * CaptureReading
+         * @description An isolation's host capture (#7658), from ``execution_result.capture`` and
+         *     the ``host_capture`` evidence row it names. ``state`` is the row's last custody
+         *     outcome (asked, arrived, failed, kept in tool), or not_available (``reason``),
+         *     would have asked (practice data: nothing was called) or unreadable (a row on a
+         *     case the caller can't read, or gone). Only arrived has a file.
+         */
+        CaptureReading: {
+            /** At */
+            at?: string | null;
+            /** Carrier */
+            carrier?: string | null;
+            /** Case Id */
+            case_id?: string | null;
+            /** Evidence Id */
+            evidence_id?: number | null;
+            /**
+             * Has File
+             * @default false
+             */
+            has_file: boolean;
+            /** Location */
+            location?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Size */
+            size?: number | null;
+            /** State */
+            state: string;
+            /** Until */
+            until?: string | null;
+            /** Words */
+            words: string;
         };
         /**
          * CarriedChallenge
@@ -23923,6 +24006,8 @@ export interface components {
              * @default false
              */
             can_change_responsible: boolean;
+            /** @description On a case's read (`case_id`), for an isolate_host with a capture key: its host capture's state and what it says. Null on other rows and reads. */
+            capture?: components["schemas"]["CaptureReading"] | null;
             /**
              * Confidence
              * @description The step score's value (parameters.step_score.value) on a containment an investigation filed; null on a row without one.
@@ -27746,6 +27831,7 @@ export interface components {
         StandingAct: {
             /** Action Id */
             action_id: string;
+            capture?: components["schemas"]["CaptureReading"] | null;
             /** Carried Out At */
             carried_out_at?: string | null;
             /** Confirmed At */
@@ -35654,6 +35740,47 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CaseClosedResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_cases_case_id_evidence_evidence_id_file: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                evidence_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored file, as it was hashed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description No such item, or it has no file stored in Vigil. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -52733,6 +52860,47 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CaseEvidenceSchema"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_cases_case_id_evidence_evidence_id_file: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                evidence_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored file, as it was hashed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description No such item, or it has no file stored in Vigil. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
