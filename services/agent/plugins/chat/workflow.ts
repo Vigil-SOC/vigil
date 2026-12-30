@@ -1,5 +1,6 @@
 import type { RunPayload } from "../../contracts/events.js";
 import { streamAgent, type AgentKinds, type AgentReport } from "../../core/agent.js";
+import { forPeople, guardedReads, hasHandle, openHandle, runValues, unmarked, type RunValues } from "../../core/guards.js";
 import type { Harness, Outcome } from "../../core/loop.js";
 import type { Message } from "../../core/provider.js";
 import { SpecError, type RunSpec } from "../../core/spec.js";
@@ -65,16 +66,58 @@ export async function* runChat(harness: Harness, options: ChatOptions): AsyncGen
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   // Delegated rather than pumped, so a reader's return() reaches the kernel's finally.
-  return reportOf(yield* (stream as AsyncGenerator<StreamEvent<string>, AgentReport>));
+  const report = yield* forReader(harness, options.run_id, stream as AsyncGenerator<StreamEvent<string>, AgentReport>);
+  return reportOf(report, await valuesOf(harness, options.run_id));
+}
+
+// The run's values as its ledger holds them now: what a handle in the answer stands for.
+async function valuesOf(harness: Harness, run_id: string): Promise<RunValues> {
+  return runValues(guardedReads(await harness.state.read(run_id)));
+}
+
+// The answer as a person reads it while it streams: each handle becomes the value it
+// stands for, marked as the subject's. A tail that could still be the start of a handle
+// waits for the next piece of text, or goes out as it is when the text stops.
+async function* forReader(harness: Harness, run_id: string, stream: AsyncGenerator<StreamEvent<string>, AgentReport>): AsyncGenerator<StreamEvent<string>, AgentReport> {
+  let held = "";
+  const shown = async (text: string): Promise<string> => (hasHandle(text) ? forPeople(text, await valuesOf(harness, run_id)) : text);
+  // A reader's return() lands on the yield, unwinds through here and closes the kernel's stream.
+  try {
+    for (;;) {
+      const next = await stream.next();
+      if (next.done === true) {
+        if (held !== "") yield { type: "text_delta", text: await shown(held) };
+        return next.value;
+      }
+      const event = next.value;
+      if (event.type === "text_delta") {
+        const text = held + event.text;
+        const cut = openHandle(text);
+        held = text.slice(cut);
+        if (cut > 0) yield { type: "text_delta", text: await shown(text.slice(0, cut)) };
+        continue;
+      }
+      // Reasoning is its own stream: the answer's held tail waits on through it.
+      if (held !== "" && event.type !== "reasoning_delta") {
+        const rest = held;
+        held = "";
+        yield { type: "text_delta", text: await shown(rest) };
+      }
+      yield event;
+    }
+  } finally {
+    await stream.return(undefined as never);
+  }
 }
 
 // Prose only: what each answer read is on the ledger, and the kernel carries it (#2281).
 function messageOf(turn: Turn): Message {
-  if (turn.role === "assistant") return { role: "assistant", content: turn.content, tool_calls: [] };
+  // An answer a person read showed the subject's values; the model gets them back withheld.
+  if (turn.role === "assistant") return { role: "assistant", content: unmarked(turn.content), tool_calls: [] };
   return { role: "user", content: turn.content };
 }
 
-function reportOf(report: AgentReport): ChatReport {
-  const answer = typeof report.value === "string" ? report.value : "";
+function reportOf(report: AgentReport, values: RunValues): ChatReport {
+  const answer = typeof report.value === "string" ? forPeople(report.value, values) : "";
   return { status: report.status === "waiting_approval" ? "waiting_approval" : report.status === "completed" ? "completed" : "failed", answer, reason: report.reason, pending: report.pending };
 }
