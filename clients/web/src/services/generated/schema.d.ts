@@ -2393,6 +2393,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autonomy/emulation/test-containment/{action_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Containment
+         * @description Test a carried-out contain_workload again (#7677): one MITRE analyst run,
+         *     started as the caller, runs one emulated step in its workload and proposes
+         *     nothing; Vigil records held, failed or unknown on the act. Refused with the
+         *     reason when it was released, its workload is not listed for tests, no
+         *     emulator is bound, its policy's rule declares no technique, or a test is
+         *     already running or awaiting its result.
+         */
+        post: operations["post_api_autonomy_emulation_test-containment_action_id"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autonomy/held/release": {
         parameters: {
             query?: never;
@@ -6079,8 +6104,9 @@ export interface paths {
          *     (``contain_workload``) or hosts (a rule-shaped ``block_request``) an act
          *     under it was carried out on, each one's span (carried out, undone or in
          *     force, seconds), how many of those a person undid, and the latest undo
-         *     (who, when, on which, its reason). Read from the approval rows; read-only
-         *     (#7573, #7680).
+         *     (who, when, on which, its reason), and how its contain_workload tests went:
+         *     ``held``, ``failed`` and ``latest_test`` (workload, outcome, run_id, at).
+         *     Read from the approval rows; read-only (#7573, #7680, #7677).
          */
         get: operations["get_api_detection-rules_enforcements"];
         put?: never;
@@ -18812,6 +18838,28 @@ export interface components {
             words: string;
         };
         /**
+         * ContainmentTest
+         * @description A carried-out contain_workload's test state while it has no result (#7677).
+         */
+        ContainmentTest: {
+            /**
+             * Held
+             * @description On due: an unattended run would not make the emulator call (the reason says why), so it waits for a person's Test again.
+             */
+            held?: boolean | null;
+            /**
+             * Reason
+             * @description Why, in words.
+             */
+            reason: string;
+            /**
+             * State
+             * @description due: Vigil offers it on its hourly pass, or a person's Test again starts it when `held`; not_tested: no test can run (released, not in force, workload not listed, no emulator, no declared technique, the gaps workflow off); testing: a test is queued or working; awaiting_result: its run finished and Vigil settles the result once Findings have had 30 minutes to arrive.
+             * @enum {string}
+             */
+            state: "due" | "not_tested" | "testing" | "awaiting_result";
+        };
+        /**
          * ContentBlock
          * @description Content block for message (text or image).
          */
@@ -24088,6 +24136,8 @@ export interface components {
             status?: string | null;
             /** Target */
             target?: unknown | null;
+            /** @description On a case's read (`case_id`), for a carried-out contain_workload with no test result yet (`parameters.outcome`): its test state, worked out now. Null on other rows and reads. */
+            test?: components["schemas"]["ContainmentTest"] | null;
             /** Title */
             title?: string | null;
             /**
@@ -33760,6 +33810,41 @@ export interface operations {
                 "application/json": components["schemas"]["WeaknessTestBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_autonomy_emulation_test-containment_action_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             202: {
