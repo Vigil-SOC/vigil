@@ -28,7 +28,7 @@ import { ContainmentTargets } from '../../shared/containment'
 import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
 import { CaseRecommendations } from './CaseContainments'
-import { CaseProposals } from './CaseProposals'
+import { CaseRules } from './CaseRules'
 import { isCaseAskItem } from './caseAsks'
 
 const DESC_LINES = 3
@@ -2756,7 +2756,7 @@ export function CasePage({
     <CaseRecommendations key={`recs-${id}`} caseId={id} closed={closed} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => { void loadNeeds(); onChanged() }} />
   ) : null
   // The rule copies drafted from this case, with their stage and proof, beside its acts (#7674).
-  const proposalsBlock = can('get /api/detection-engineering/cases/{case_id}/proposals') ? <CaseProposals key={`props-${id}`} caseId={id} /> : null
+  const rulesBlock = can('get /api/detection-engineering/cases/{case_id}/proposals') ? <CaseRules key={`rules-${id}`} caseId={id} /> : null
   // Read again after anything the card is worked out from changes: a side write, a decision, a run's end, the owner or a close.
   const standingKey = [recordKey, runStatusKey, combinedState, c?.ownerName, ...needsItems.map((it) => it.source_id)].join(' ')
   const standing = can('get /api/cases/{case_id}/standing') ? <CaseStanding key={`stands-${id}`} caseId={id} refreshKey={standingKey} fold={fold} /> : null
@@ -2949,7 +2949,7 @@ export function CasePage({
                 {standing}
                 {needsBlock}
                 {containBlock}
-                {proposalsBlock}
+                {rulesBlock}
                 <section className="case-closed" aria-label="Closed summary">
                   <span className="case-closed-line">
                     {closedLine(closure)}
@@ -3034,7 +3034,7 @@ export function CasePage({
                 {standing}
                 {needsBlock}
                 {containBlock}
-                {proposalsBlock}
+                {rulesBlock}
                 {closure?.person_conclusion && (
                   // Kept through a reopen (#7004): a person's conclusion stands on the open case.
                   <section className="case-closed" aria-label="Conclusion that stands">

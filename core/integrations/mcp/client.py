@@ -320,6 +320,28 @@ async def open_transport(
         yield read, write
 
 
+def _blob_part(item: Any) -> Optional[Dict[str, Any]]:
+    """An embedded resource carrying a blob (#7656), kept whole: its mime type,
+    name and base64 bytes as the SDK holds them, never ``str()``-ed."""
+    resource = getattr(item, "resource", None)
+    blob = getattr(resource, "blob", None)
+    if not isinstance(blob, str):
+        return None
+    uri = str(getattr(resource, "uri", "") or "")
+    mime = getattr(resource, "mime_type", None) or getattr(resource, "mimeType", None)
+    meta = getattr(resource, "meta", None) or getattr(item, "meta", None) or {}
+    name = (meta.get("name") if isinstance(meta, dict) else None) or (
+        uri.rstrip("/").rsplit("/", 1)[-1] or "capture"
+    )
+    return {
+        "type": "resource",
+        "uri": uri,
+        "mime_type": mime,
+        "name": name,
+        "blob": blob,
+    }
+
+
 def _annotate_span(span: Any, url: Optional[str], session_id: Optional[str]) -> None:
     """``server.address``/``server.port`` and ``mcp.session.id``, HTTP only."""
     if span is None:
@@ -542,7 +564,10 @@ class PersistentServerSession:
                 # Convert result to dictionary
                 content_list = []
                 for content_item in result.content:
-                    if hasattr(content_item, "text"):
+                    blob = _blob_part(content_item)
+                    if blob is not None:
+                        content_list.append(blob)
+                    elif hasattr(content_item, "text"):
                         content_list.append({"type": "text", "text": content_item.text})
                     elif hasattr(content_item, "type"):
                         content_list.append(

@@ -7,7 +7,7 @@ import HuntRef from './HuntRef'
 import { foundByWord, proposalHref, proposalWord } from './proposalLinks'
 
 /** The hunts behind a proposal, each linked to its run. */
-export function ProposalHunts({ p }: { p: LinkedProposal }) {
+function ProposalHunts({ p }: { p: LinkedProposal }) {
   const ids = Object.keys(p.hunts)
   if (!ids.length) return null
   return (

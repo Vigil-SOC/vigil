@@ -31,9 +31,10 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
   (``worked_techniques``).
 - a hunt's run reads the proposals the gaps run raised from it, and why each proven
   hypothesis that got none did not (``for_hunt``); a rule reads the proposals it answers
-  (``for_rule``); a Case reads the proposals drawn from it or from its hunts
-  (``for_case``). All are worked out on read from ``case_id``, ``origin.gap.runs``, the
-  attach and shadow events and the hunt's distil marker; nothing is stored.
+  (``for_rule``); a case reads the proposals on it (``for_case``). Each copy carries
+  its stage and its proof as the Rules list judges it. All are worked out on read
+  from ``origin.gap.runs``, the attach and shadow events and the hunt's distil
+  marker; nothing is stored.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import yaml
-from sqlalchemy import String, and_, cast, exists, func, or_, select, tuple_
+from sqlalchemy import String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from core.audit import trail
@@ -1871,18 +1872,19 @@ def _latest_stages(session: Session, rule_ids: Sequence[int]) -> Dict[int, Dict]
 
 
 def _proofs(
-    session: Session, copies: Mapping[int, Tuple[str, int, Optional[str]]]
+    session: Session, copies: Mapping[int, Tuple[str, Optional[int], Optional[str]]]
 ) -> Dict[int, Dict[str, Any]]:
-    """Each copy's proof, by rule id, from ``copies`` (rule id: language, version, stage):
-    how that version was shown to fire (``rollout.shown_to_fire``), a person's acceptance
-    of a runtime copy unproven, else why it is not proven as the Rules list says it
-    (``rollout.unproven``), and its stored Caught result. Worked out on read."""
+    """Each overlay copy's proof on the version its row reports (rule id -> (language,
+    version, stage)), as the Rules list judges it: ``shown`` how it was shown to fire
+    (``rollout.shown_to_fire``), the stored Caught result, a person's acceptance of a
+    runtime copy unproven, and, in shadow, ``why_not``, the reason it stays there
+    (``rollout.unproven``). Never the convert step's ``RUNTIME_PROOF`` note."""
     from core.detections.inventory import catalog, rollout
     from core.detections.inventory.rollout_limits import read_limits
 
-    if not copies:
+    pairs = [(rid, ver) for rid, (_, ver, _) in copies.items() if ver is not None]
+    if not pairs:
         return {}
-    keys = [(rid, ver) for rid, (_, ver, _) in copies.items()]
     checks = {
         (rid, ver): c or {}
         for rid, ver, c in session.execute(
@@ -1891,40 +1893,56 @@ def _proofs(
                 DetectionRuleVersion.version,
                 DetectionRuleVersion.checks,
             ).where(
-                tuple_(DetectionRuleVersion.rule_id, DetectionRuleVersion.version).in_(
-                    keys
+                or_(
+                    *(
+                        and_(
+                            DetectionRuleVersion.rule_id == rid,
+                            DetectionRuleVersion.version == ver,
+                        )
+                        for rid, ver in pairs
+                    )
                 )
             )
         )
     }
-    runtime = [k for k in keys if copies[k[0]][0] in rollout.RUNTIME]
+    runtime = [(r, v) for r, v in pairs if copies[r][0] in rollout.RUNTIME]
     accepted = rollout.accepted_unproven(session, runtime)
-    out = {
-        rid: {"caught": checks.get((rid, ver), {}).get("caught")}
-        for rid, (_, ver, _) in copies.items()
-    }
-    # A Caught reason naming a Case, or a run on one, the reader can't read names neither.
-    catalog.redact_caught(session, out.values())
     week = rollout._week(datetime.now(timezone.utc), read_limits().shadow_days)
+    out: Dict[int, Dict[str, Any]] = {}
+    for rid, ver in pairs:
+        caught = checks.get((rid, ver), {}).get("caught")
+        out[rid] = {
+            "caught": (
+                {k: caught.get(k) for k in ("result", "reason", "caught_at")}
+                if isinstance(caught, dict)
+                else None
+            ),
+        }
+    # A Caught reason may name a Case or run the reader can't read; the reason
+    # below quotes a Caught miss, so it is worked out from the redacted one.
+    catalog.redact_caught(session, out.values())
     gap: List[Optional[str]] = []  # read once, and only with a runtime copy unproven
-    for rid, (language, ver, stage) in copies.items():
-        proof = out[rid]
-        held = {**checks.get((rid, ver), {}), "caught": proof["caught"]}
-        hits = ((held.get("shadow") or {}).get("days")) or {}
-        count = sum(int(hits.get(d) or 0) for d in week)
-        proof["shown"] = rollout.shown_to_fire(held, language, count)
-        proof["accepted"] = accepted.get((rid, ver))
-        proof["unproven"] = None
-        if proof["shown"] or proof["accepted"]:
-            continue
-        if language in rollout.RUNTIME:
-            if not gap:
-                gap.append(rollout.emulation_gap())
-            proof["unproven"] = rollout.unproven(language, held, week, False, gap[0])
-        elif (
-            stage == "shadow"
-        ):  # the Rules list's reason for a SIEM copy kept in shadow
-            proof["unproven"] = rollout.unproven(language, held, week)
+    for rid, ver in pairs:
+        language, _, stage = copies[rid]
+        c = {**checks.get((rid, ver), {}), "caught": out[rid]["caught"] or {}}
+        given = accepted.get((rid, ver))
+        why_not = None
+        if stage == "shadow":  # the Rules list says why only of a copy in shadow
+            why_not = rollout.unproven(language, c, week, bool(given), "")
+            if why_not and language in rollout.RUNTIME:
+                if not gap:
+                    gap.append(rollout.emulation_gap())
+                why_not = rollout.unproven(language, c, week, False, gap[0])
+        hits = sum(
+            int(n or 0)
+            for d, n in ((c.get("shadow") or {}).get("days") or {}).items()
+            if d in week
+        )
+        out[rid].update(
+            shown=rollout.shown_to_fire(c, language, hits),
+            accepted=given,
+            why_not=why_not,
+        )
     return out
 
 
@@ -1932,8 +1950,8 @@ def _proposal_rows(
     session: Session, proposals: Sequence[DetectionProposal]
 ) -> List[Dict[str, Any]]:
     """Proposals in brief, batched as ``listing`` reads them: state, technique, the run
-    they were handed to, and each rule copy saved for them (attached from a gaps run, or
-    saved at shadow) with its current stage and its proof (``_proofs``)."""
+    they were handed to, and each rule copy saved for them (attached by a gaps run, or
+    saved at shadow) with its current stage and proof (``_proofs``)."""
     ids = [p.proposal_id for p in proposals]
     steps = _link_steps(session, ids)
     links = {p.proposal_id: _links(p, steps.get(p.proposal_id, ())) for p in proposals}
@@ -1945,20 +1963,17 @@ def _proposal_rows(
             select(DetectionRule).where(DetectionRule.id.in_(rule_ids))
         )
     }
-    versions = {
-        rid: (
-            stages[rid]["version"]
-            if rid in stages
-            else rules[rid].latest_version if rid in rules else None
-        )
-        for rid in rule_ids
-    }
+    # Only Vigil's own copies are judged, as the Rules list judges them.
     proofs = _proofs(
         session,
         {
-            rid: (rules[rid].language, versions[rid], stages.get(rid, {}).get("stage"))
+            rid: (
+                rules[rid].language,
+                stages[rid]["version"] if rid in stages else rules[rid].latest_version,
+                stages[rid]["stage"] if rid in stages else None,
+            )
             for rid in rule_ids
-            if rid in rules and versions[rid] is not None
+            if rid in rules and rules[rid].source == OVERLAY_SOURCE
         },
     )
     statuses = _run_statuses(session, (link["run_id"] for link in links.values()))
@@ -1986,7 +2001,11 @@ def _proposal_rows(
                         "name": rules[rid].name if rid in rules else None,
                         "language": rules[rid].language if rid in rules else None,
                         "status": rules[rid].status if rid in rules else "removed",
-                        "version": versions[rid],
+                        "version": (
+                            stages[rid]["version"]
+                            if rid in stages
+                            else rules[rid].latest_version if rid in rules else None
+                        ),
                         "stage": stages[rid]["stage"] if rid in stages else None,
                         "proof": proofs.get(rid),
                     }
@@ -2294,12 +2313,34 @@ def for_hunt(run_id: str) -> Dict[str, Any]:
     }
 
 
+def for_rule(rule_id: int) -> List[Dict[str, Any]]:
+    """The gaps-run proposals a rule copy answers (an attach event names it, or it is the
+    copy their stages follow), oldest first, each with the hunts behind it."""
+    with unit_of_work() as session:
+        attached = exists().where(
+            DetectionProposalEvent.proposal_id == DetectionProposal.proposal_id,
+            DetectionProposalEvent.evidence.contains(
+                {"step": "attach", "rule_ids": [rule_id]}
+            ),
+        )
+        found = session.scalars(
+            select(DetectionProposal)
+            .where(
+                DetectionProposal.origin["source"].astext == GAPS_RUN,
+                or_(DetectionProposal.rule_id == rule_id, attached),
+                ~_hidden(),
+            )
+            .order_by(DetectionProposal.created_at)
+        ).all()
+        return _proposal_rows(session, found)
+
+
 def for_case(case_id: str) -> List[Dict[str, Any]]:
-    """The proposals on a Case, oldest first, rejected and withdrawn ones too, each with
-    its rule copies, their stage and proof: one drawn from the Case (``case_id``, any
-    source), or a gaps-run one whose evidence names the Case or a hunt run on it (the
-    hunt's distil marker names its run; the run's ``trigger_context`` its Case). A Case
-    the caller can't read is not found (#4359). Case merges are not followed."""
+    """The proposals on a case, oldest first, rejected and withdrawn ones too, each with
+    its rule copies, their stage and proof. On the case: its ``case_id`` is the case
+    (any source), or a gaps run's evidence names the case or a hunt whose run is on it
+    (the hunt's distil marker, then the run's ``trigger_context.case_id``). Case merges
+    are not followed. A case the caller can't read is not found (#4359)."""
     with unit_of_work() as session:
         if (
             session.scalar(
@@ -2312,7 +2353,7 @@ def for_case(case_id: str) -> List[Dict[str, Any]]:
             select(EpisodicDistilMarker.investigation_id)
             .join(
                 WorkflowRun,
-                WorkflowRun.run_id == cast(EpisodicDistilMarker.origin_run_id, String),
+                cast(EpisodicDistilMarker.origin_run_id, String) == WorkflowRun.run_id,
             )
             .where(
                 EpisodicDistilMarker.investigation_kind == "hunt",
@@ -2337,28 +2378,6 @@ def for_case(case_id: str) -> List[Dict[str, Any]]:
                         ),
                     ),
                 ),
-                ~_hidden(),
-            )
-            .order_by(DetectionProposal.created_at)
-        ).all()
-        return _proposal_rows(session, found)
-
-
-def for_rule(rule_id: int) -> List[Dict[str, Any]]:
-    """The gaps-run proposals a rule copy answers (an attach event names it, or it is the
-    copy their stages follow), oldest first, each with the hunts behind it."""
-    with unit_of_work() as session:
-        attached = exists().where(
-            DetectionProposalEvent.proposal_id == DetectionProposal.proposal_id,
-            DetectionProposalEvent.evidence.contains(
-                {"step": "attach", "rule_ids": [rule_id]}
-            ),
-        )
-        found = session.scalars(
-            select(DetectionProposal)
-            .where(
-                DetectionProposal.origin["source"].astext == GAPS_RUN,
-                or_(DetectionProposal.rule_id == rule_id, attached),
                 ~_hidden(),
             )
             .order_by(DetectionProposal.created_at)

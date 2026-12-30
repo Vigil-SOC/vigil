@@ -1026,6 +1026,18 @@
             ],
             "title": "Capability"
           },
+          "capture": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capture"
+          },
           "carrier": {
             "anyOf": [
               {

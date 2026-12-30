@@ -5711,8 +5711,8 @@ export interface paths {
         };
         /**
          * Case Proposals
-         * @description The proposals on a Case, oldest first, rejected ones too, each with its rule copies,
-         *     their stage and proof. Not found on a Case the caller can't read.
+         * @description The proposals on a case, oldest first, each with its rule copies, their stage
+         *     and proof. Not found on a Case the caller can't read.
          */
         get: operations["get_api_detection-engineering_cases_case_id_proposals"];
         put?: never;
@@ -15337,6 +15337,10 @@ export interface components {
             address_arg?: string | null;
             /** Capability */
             capability?: string | null;
+            /** Capture */
+            capture?: {
+                [key: string]: unknown;
+            } | null;
             /** Carrier */
             carrier?: string | null;
             /** Emulation */

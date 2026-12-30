@@ -5,6 +5,7 @@ import {
   configApi, detectionRulesApi, type BlockCounts, type BlocksRead, type LayerBlock, type LayerBlocks, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
   type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerPath, type LayerRecord,
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
+  type RealAttemptLine, type RealAttempts, type RealAttemptsSection, type RealResult,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
@@ -14,6 +15,7 @@ import CrownJewelPaths from './CrownJewelPaths'
 import Emulate from './Emulate'
 import RunCampaign from './RunCampaign'
 import { ruleHref } from './proposalLinks'
+import { closureLabel } from '../cases/useCases'
 
 // "By layer": each technique's state per detection layer and for the layers together, as
 // GET /detection-rules/coverage?by_layer answers it. Nothing here recomputes a state.
@@ -331,6 +333,7 @@ export function LayerMap({ data, picked, sel, onSelect, onlyBy, onOnlyBy, childr
           ))}
         </div>
       )}
+      {data.real_attempts && <RealSection s={data.real_attempts} />}
       {children}
       <div className="de-cov-legend">
         {(Object.keys(STATE) as LayerState[]).map((s) => (
@@ -343,7 +346,7 @@ export function LayerMap({ data, picked, sel, onSelect, onlyBy, onOnlyBy, childr
       {rows.length === 0
         ? <p className="de-note">No technique in this scope{picked ? ' under the tactics shown' : ''}.</p>
         : <Grid layers={layers} tactics={shownTactics} rows={rows} sel={sel} onSelect={onSelect} />}
-      {pickedTech && sel && <CellPanel tech={pickedTech} layer={sel.layer} history={data.history} order={layers.map((l) => l.layer)} />}
+      {pickedTech && sel && <CellPanel tech={pickedTech} layer={sel.layer} history={data.history} order={layers.map((l) => l.layer)} real={data.real_attempts} />}
       {!sel?.technique && pickedRow && <RowPanel row={pickedRow} />}
       {(data.unlabelled?.length ?? 0) > 0 && (
         <p className="de-note">Sources with findings in the window but no technique label, so no row: {data.unlabelled!.join(', ')}.</p>
@@ -372,9 +375,12 @@ function Grid({ layers, tactics, rows, sel, onSelect }: { layers: CoverageLayer[
               <Fragment key={tactic}>
                 {techs.map((t, i) => {
                   const u = t.unknown?.steps ?? 0
+                  const r = realTotal(t.real_attempts)
+                  const title = [t.name, u ? unknownTitle(t) : '', r ? realTitle(t.real_attempts!) : ''].filter(Boolean).join(' · ')
                   return (
-                    <th key={t.technique} scope="col" className={`de-lay-tech${i === 0 ? ' first' : ''}`} title={u ? `${t.name}: ${unknownTitle(t)}` : t.name}>
+                    <th key={t.technique} scope="col" className={`de-lay-tech${i === 0 ? ' first' : ''}`} title={title}>
                       {t.technique}{u > 0 && <span className="de-lay-unk" aria-label={`(${plural(u, 'step')} not scored)`}>?{u}</span>}
+                      {r > 0 && <span className="de-lay-real-n" aria-label={`(${plural(r, 'real attempt')})`}>r{r}</span>}
                     </th>
                   )
                 })}
@@ -589,7 +595,7 @@ function RunLine({ run }: { run: LayerRun }) {
   )
 }
 
-function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; layer: string; history?: LayerHistory; order: string[] }) {
+function CellPanel({ tech, layer, history, order, real }: { tech: LayerTechnique; layer: string; history?: LayerHistory; order: string[]; real?: RealAttemptsSection }) {
   const cell = tech.layers[layer]
   if (!cell) return null
   const ev = cell.evidence ?? {}
@@ -650,6 +656,7 @@ function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; laye
           </ul>
         </div>
       )}
+      {tech.real_attempts && <RealDetail key={tech.technique} technique={tech.technique} r={tech.real_attempts} section={real} />}
       {history && <TechHistory tech={tech} history={history} order={order} />}
     </div>
   )
@@ -717,5 +724,85 @@ function JudgedDetail({ j }: { j: LayerJudged }) {
       {(j.emulation ?? 0) > 0 && <>, {j.emulation} raised by emulation counted apart</>}
       {j.result === 'unknown' && <span className="x1-muted"> · fewer than 20 judged</span>}
     </span>
+  )
+}
+
+// Real attempts (#7654): what happened when somebody really tried, from closed cases that concluded real.
+// Beside the cells, never in a state, validated or prevented; every count and note is the server's.
+const REAL: { key: RealResult; label: string }[] = [
+  { key: 'blocked', label: 'Blocked' },
+  { key: 'reached', label: 'Reached' },
+  { key: 'no_result', label: 'No result recorded' },
+]
+type RealCounts = Exclude<RealAttempts, { result: 'not_checked' }>
+const realCounts = (r?: RealAttempts): RealCounts | null => (r && !('result' in r) ? r : null)
+/** Any real attempt on a row; not checked counts as none here (the detail says why). */
+const realTotal = (r?: RealAttempts) => { const c = realCounts(r); return c ? c.blocked + c.reached + c.no_result : 0 }
+const realTitle = (r: RealAttempts) => { const c = realCounts(r)!; return `real attempts: ${REAL.map((k) => `${c[k.key]} ${k.label.toLowerCase()}`).join(', ')}` }
+const parentOf = (t: string) => t.split('.')[0]
+
+/** The section's window, what no row in scope places, and the server's notes, beside the judged-real summary. */
+function RealSection({ s }: { s: RealAttemptsSection }) {
+  return (
+    <div className="de-lay-msg" data-testid="coverage-real-attempts">
+      <div className="de-lay-measures" role="group" aria-label="Real attempts">
+        <span className="x1-muted">Real attempts · closed cases that concluded real, last {s.window_days} days</span>
+        {'result' in s
+          ? <span className="x1-muted">Not checked: {s.reason ?? 'no reason given'}</span>
+          : <span>Placed on no technique in scope: {REAL.map((k, i) => <Fragment key={k.key}>{i ? ', ' : ''}<b>{s.unplaced[k.key]}</b> {k.label.toLowerCase()}</Fragment>)}</span>}
+      </div>
+      {!('result' in s) && <ul className="de-lay-runs x1-muted">{s.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+    </div>
+  )
+}
+
+/** A technique's real attempts, apart from its emulated steps: three counts, each opening its alert lines. */
+function RealDetail({ technique, r, section }: { technique: string; r: RealAttempts; section?: RealAttemptsSection }) {
+  const [open, setOpen] = useState<RealResult | null>(null)
+  const c = realCounts(r)
+  const days = section?.window_days
+  return (
+    <div className="de-lay-real" data-testid="coverage-layer-real">
+      <span className="de-lay-mark">Real attempts{days ? `, last ${days} days` : ''} · not emulation: alerts on closed cases that concluded real</span>
+      {!c
+        ? <span className="x1-muted">Not checked: {(r as { reason: string | null }).reason ?? 'no reason given'}</span>
+        : (
+          <>
+            <div className="de-lay-lift" role="group" aria-label="Real attempts by result">
+              {REAL.map((k) => (
+                <button
+                  key={k.key} type="button" className={`de-cov-lens-b${open === k.key ? ' on' : ''}`} aria-pressed={open === k.key} aria-expanded={open === k.key}
+                  disabled={!c[k.key]} onClick={() => setOpen(open === k.key ? null : k.key)}
+                >{k.label} <b>{c[k.key]}</b></button>
+              ))}
+              {c.shared > 0 && <span className="x1-muted">{c.shared} shared with another technique</span>}
+            </div>
+            {open && (
+              <ul className="de-lay-runs">
+                {c.alerts.filter((a) => a.result === open).map((a, i) => <RealLine key={a.finding_id ?? `r${i}`} a={a} technique={technique} />)}
+              </ul>
+            )}
+            {section && !('result' in section) && <ul className="de-lay-runs x1-muted">{section.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+          </>
+        )}
+    </div>
+  )
+}
+
+/** One alert: its id (to the alert), its case (to the case), the outcome word and time; restricted ones unlinked. */
+function RealLine({ a, technique }: { a: RealAttemptLine; technique: string }) {
+  const others = a.techniques.filter((t) => parentOf(t) !== parentOf(technique))
+  return (
+    <li className="de-lay-block">
+      {a.restricted || !a.finding_id || !a.case_id
+        ? <span className="x1-muted">On a case you cannot read</span>
+        : <>
+          <Link className="de-link x1-mono" to={`/overview?alert=${encodeURIComponent(a.finding_id)}`}>{a.finding_id}</Link>
+          {' · case '}<Link className="de-link x1-mono" to={`/cases?case=${encodeURIComponent(a.case_id)}`}>{a.case_id}</Link>
+        </>}
+      {' · '}{closureLabel(a.outcome)}{' · '}<UtcTime at={a.at} utc fallback="no time" />
+      {a.shared && <> · <b>shared</b>{others.length > 0 && <>, also <span className="x1-mono">{others.join(', ')}</span></>}</>}
+      {a.blocked?.length ? <BlockLines b={{ blocked: a.blocked.map((x) => ({ ...x, kind: null })) }} /> : null}
+    </li>
   )
 }
