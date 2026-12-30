@@ -8801,6 +8801,19 @@
             "description": "A containment an investigation filed: its step score's value, band ('none' when no factor is in force, 'unknown' when value is null), lowest factor, the line on what would raise it, and the factors.",
             "title": "Step Score"
           },
+          "target_named": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A containment: whether Vigil found its target named in its case's telemetry findings (result: named, not_named, unknown or not_applicable, with a reason), and the counts read. Holds nothing.",
+            "title": "Target Named"
+          },
           "title": {
             "title": "Title",
             "type": "string"

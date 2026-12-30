@@ -1632,6 +1632,13 @@ export interface AgentAgreement {
   by_workflow: WorkflowAgreement[]
   /** By workflow, then by stored step: dismissal (also every row without one), blocked_attempt, or any other. */
   step_scores: Record<string, Record<string, StepScoreTally>>
+  /** By workflow: its containments a hold on unnamed targets would have held (not named, unknown) of those checked (#7711). */
+  target_holds: Record<string, TargetHoldTally>
+}
+
+export interface TargetHoldTally {
+  held: number
+  of: number
 }
 
 export type AnalyticsRange = '24h' | '7d' | '30d' | 'all'
@@ -1692,6 +1699,7 @@ export const analyticsApi = {
         overall: res.data.overall,
         by_workflow: res.data.by_workflow ?? [],
         step_scores: res.data.step_scores ?? {},
+        target_holds: res.data.target_holds ?? {},
       })),
 }
 

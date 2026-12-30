@@ -32,6 +32,7 @@ from core.llm.providers.registry import get_registry, infer_provider_type
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.ip_address import FINDING_IP_KEYS
+from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -1229,7 +1230,43 @@ def get_agent_agreement(
     return {
         **agent_agreement(db, start_time, end_time, readable=readable),
         "step_scores": step_score_tally(db, start_time, end_time, readable),
+        "target_holds": target_hold_tally(db, start_time, end_time, readable),
     }
+
+
+def target_hold_tally(
+    db: Session, start_time: datetime, end_time: datetime, readable=None
+) -> Dict[str, Dict[str, int]]:
+    """Per workflow, how many of its runs' containments filed in the window a
+    hold on unnamed targets would have held (#7711): ``held`` is not named and
+    unknown, ``of`` adds named. Not applicable, and a row with no stored result,
+    is in neither."""
+    result = ApprovalActionRow.parameters["target_named"]["result"].astext
+    run_id = func.coalesce(
+        ApprovalActionRow.workflow_run_id, ApprovalActionRow.parameters["run_id"].astext
+    )
+    query = (
+        select(WorkflowRun.workflow_id, result, func.count())
+        .select_from(ApprovalActionRow)
+        .join(WorkflowRun, WorkflowRun.run_id == run_id)
+        .where(
+            result.in_(("named", "not_named", "unknown")),
+            WorkflowRun.deleted_at.is_(None),
+            ApprovalActionRow.created_at >= start_time,
+            ApprovalActionRow.created_at <= end_time,
+        )
+        .group_by(WorkflowRun.workflow_id, result)
+    )
+    if readable is not None:
+        query = query.join(
+            Case, Case.case_id == WorkflowRun.trigger_context["case_id"].astext
+        ).where(readable)
+    out: Dict[str, Dict[str, int]] = {}
+    for workflow_id, said, n in db.execute(query):
+        tally = out.setdefault(workflow_id, {"held": 0, "of": 0})
+        tally["of"] += n
+        tally["held"] += n if said != "named" else 0
+    return out
 
 
 def _after_hold() -> Dict[str, int]:

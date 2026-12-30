@@ -465,6 +465,160 @@ def _linked_jewel(
     return None, None
 
 
+# The Entity Key kinds each containment's target is compared as (#7711).
+_TARGET_KINDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "isolate_host": ("host",),
+        "disable_user": ("user", "email"),
+        "revoke_session": ("user", "email"),
+        "block_ip": ("ip",),
+        "mark_ip": ("ip",),
+        "block_domain": ("domain",),
+        "quarantine_file": ("hash",),
+        "block_agent": ("agent",),
+        "slow_agent": ("agent",),
+        "contain_workload": ("workload",),
+    }
+)
+_NOT_CHECKED: Mapping[str, str] = MappingProxyType(
+    {
+        "block_tool": "no finding names a tool",
+        "revoke_grant": "no finding names a grant",
+        "block_request": "its host is a listed application, checked at entry",
+        "open_fix": "a fix's cloud resource is checked against its failing control",
+        "custom": "a custom action names no kind of target",
+    }
+)
+CONTAINMENT_KINDS = frozenset(_TARGET_KINDS) | frozenset(_NOT_CHECKED)
+
+
+def _target_keys(action_type: str, target: str) -> tuple[list[str], Optional[str]]:
+    """``(keys, None)``: the target minted as each kind it is compared as; or
+    ``([], reason)`` when its form is one no finding names."""
+    import ipaddress
+
+    from core.memory.entity_keys import entity_key, normalise_key
+    from core.response.proposal_targets import _HASH, workload_key
+
+    t = (target or "").strip()
+    if action_type in ("block_ip", "mark_ip") and "/" in t:
+        try:
+            net = ipaddress.ip_network(t, strict=False)
+        except ValueError:
+            return [], "not an address"
+        if net.num_addresses > 1:
+            return [], "a network prefix names no one address"
+        t = str(net.network_address)
+    if action_type == "quarantine_file" and not _HASH.fullmatch(t):
+        return [], "a file path, which no finding names as a hash"
+    if action_type in ("block_agent", "slow_agent"):
+        keys = [normalise_key(t if t.lower().startswith("agent:") else f"agent:{t}")]
+    elif action_type == "contain_workload":
+        keys = [normalise_key(workload_key(t) or "")]
+    else:
+        keys = [entity_key(kind, t) for kind in _TARGET_KINDS[action_type]]
+    keys = [k for k in keys if k]
+    return (keys, None) if keys else ([], "the target mints no Entity Key")
+
+
+def _folded(key: str) -> str:
+    """A host's short name or an account's local part, for the fold signal only."""
+    kind, _, value = key.partition(":")
+    if kind == "host":
+        return value.split(".", 1)[0]
+    if kind in ("user", "email"):
+        return value.rsplit("\\", 1)[-1].split("@", 1)[0]
+    return value
+
+
+def target_named(
+    action_type: str, target: str, case_id: Optional[str]
+) -> dict[str, Any]:
+    """Whether a containment's target is named in its case's telemetry findings
+    (#7711): ``named``, ``not_named``, ``unknown`` (they name nothing of that
+    kind) or ``not_applicable`` with a reason. Records counts, never another
+    case's or finding's id. Holds nothing; raises when a read fails."""
+    from core.memory.entity_keys import entity_key, finding_entity_keys
+    from core.memory.entity_links import linked, said_by
+    from core.memory.source_tier import (
+        InvestigationKind,
+        SourceTier,
+        resolve_source_tier,
+    )
+
+    kinds = _TARGET_KINDS.get(action_type)
+    if kinds is None:
+        why = _NOT_CHECKED.get(action_type, "not a containment")
+        return {"result": "not_applicable", "reason": why}
+    out: dict[str, Any] = {"kind": "|".join(kinds)}
+    if not case_id:
+        return {**out, "result": "not_applicable", "reason": "no case"}
+    keys, why = _target_keys(action_type, target)
+    if why:
+        return {**out, "result": "not_applicable", "reason": why}
+    out["key"] = keys[0]
+    query = (
+        select(Finding.entity_context, Finding.ip_addresses, Finding.data_source)
+        .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
+        .where(case_findings.c.case_id == case_id)
+    )
+    with unit_of_work() as session:
+        rows = session.execute(query).all()
+    telemetry: list[dict] = []
+    skipped = {"feed": 0, "not_evidence": 0}
+    named: set[str] = set()
+    for context, ips, source in rows:
+        tier = resolve_source_tier(source or "", InvestigationKind.CASE)
+        if tier is not SourceTier.TELEMETRY:
+            skipped["feed" if tier is SourceTier.FEED else "not_evidence"] += 1
+            continue
+        telemetry.append({"entity_context": context})
+        named.update(k for k in (entity_key("ip", ip) for ip in ips or []) if k)
+    named.update(finding_entity_keys(telemetry))
+    same = {k for k in named if k.partition(":")[0] in kinds}
+    folded = {_folded(k) for k in same}
+    out.update(
+        named_of_kind=len(same),
+        telemetry_read=len(telemetry),
+        feed_skipped=skipped["feed"],
+        not_evidence_skipped=skipped["not_evidence"],
+        # A difference of form only (a short name, a local part): never a match.
+        folds=any(_folded(k) in folded for k in keys),
+    )
+    if any(k in same for k in keys):
+        return {**out, "result": "named"}
+    if not same:
+        return {**out, "result": "unknown"}
+    refused = 0
+    for link in linked(keys, now_only=True):
+        if link["refused"]:
+            refused += 1
+        elif link["linked_key"] in named:
+            return {
+                **out,
+                "result": "named",
+                "through": link["linked_key"],
+                "link_source": said_by(link),
+            }
+    return {
+        **out,
+        "result": "not_named",
+        **({"links_refused": refused} if refused else {}),
+    }
+
+
+def target_named_stamp(
+    action_type: str, target: str, case_id: Optional[str]
+) -> dict[str, Any]:
+    """:func:`target_named`, or ``unknown`` with the exception's type when a read
+    fails: the check never fails a filing."""
+    try:
+        return target_named(action_type, target, case_id)
+    except Exception as exc:  # noqa: BLE001 — recorded, never raised
+        logger.warning("target of %s not checked: %s", action_type, exc)
+        return {"result": "unknown", "error": type(exc).__name__}
+
+
 def finding_keys(
     *, case_id: Optional[str] = None, finding_ids: Iterable[str] = ()
 ) -> list[str]:

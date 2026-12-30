@@ -42,6 +42,7 @@ import {
   type Ceiling,
   type InvestigationReplayResponse,
   type StepScoreTally,
+  type TargetHoldTally,
   type AgreementTally,
   type BandAgreement,
   type StepBand,
@@ -563,7 +564,11 @@ function heldLine(label: string, n: number, after: AfterHold): string | null {
 const STEP_LABELS: Record<string, string> = { dismissal: 'Dismissals', blocked_attempt: 'Blocked attempts' }
 
 /** The workflow's 30 days per step (dismissals first, then blocked attempts, then any other): scores by band, then what each hold left for people. */
-function stepLines(steps: Record<string, StepScoreTally> | undefined, agreement: AgreementTally | undefined): string[] {
+function stepLines(
+  steps: Record<string, StepScoreTally> | undefined,
+  agreement: AgreementTally | undefined,
+  targetHolds?: TargetHoldTally,
+): string[] {
   const split = agreement?.by_step_score ?? {}
   // A step judged in the window may have no run started in it, and the reverse.
   const all = [...new Set([...Object.keys(steps ?? {}), ...Object.keys(split)])]
@@ -588,6 +593,9 @@ function stepLines(steps: Record<string, StepScoreTally> | undefined, agreement:
     })
   const noStep = (agreement?.no_step?.agreed ?? 0) + (agreement?.no_step?.disagreed ?? 0)
   if (noStep) lines.push(`${noStep} judged on a run that named no step, in no band`)
+  // Not named and unknown, of those checked; the hold itself is not on yet (#7711).
+  if (targetHolds?.of)
+    lines.push(`Hold on targets the evidence does not name, if on: would have held ${targetHolds.held} of ${targetHolds.of} containments`)
   return lines.filter((line): line is string => line != null)
 }
 
@@ -1730,7 +1738,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
     const change = lastChange(entry)
     const unattributed = w.agreement?.unattributed ?? 0
     const replayed = replayLine(replay, w.id)
-    const steps = stepLines(w.steps, w.agreement)
+    const steps = stepLines(w.steps, w.agreement, w.targetHolds)
     return (
       <div className={`lim-row lim-wf${choices.length < 2 ? ' lim-wf-static' : ''}`} key={w.id}>
         <span className="lim-row-title">

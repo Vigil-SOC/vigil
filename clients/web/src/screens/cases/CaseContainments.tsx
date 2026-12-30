@@ -11,6 +11,7 @@ import { ContainmentReview } from '../../shared/ContainmentReview'
 import { ReopenAnswer } from '../../shared/ReopenAnswer'
 import { ResponsibleLine } from '../../shared/Responsible'
 import { StepScore } from '../../shared/StepScore'
+import { TargetNamed } from '../../shared/TargetNamed'
 import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle, rejectWords } from '../../shared/disposition'
 import { visibleText } from '../../shared/visibleText'
 import { reviewWords } from '../../shared/review'
@@ -49,6 +50,8 @@ type Params = {
   until?: string
   ended?: string
   step_score?: unknown
+  /** Whether the target is named in the case's telemetry evidence (#7711). */
+  target_named?: unknown
   /** The retest of the weakness the act was on as the retest recorded it: held, or failed (proven again). */
   weakness_outcome?: { outcome?: string; run_id?: string; at?: string }
 }
@@ -315,6 +318,7 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                     <StepScore score={params.step_score} />
                   </div>
                 )}
+                {!undoesOf(a) && <TargetNamed value={params.target_named} />}
                 {proposed && !a.restricted && reviewWords(a.review) && (
                   <p className="needs-row-reason">{reviewWords(a.review)}</p>
                 )}
