@@ -65,11 +65,7 @@ from core.workflows.handoff_cases import (
     resolve_narrative,
     resolve_projection,
 )
-<<<<<<< HEAD
-=======
-from core.workflows.hidden_run import hide_run_reply, resolve_typed
 from core.workflows.run_resume import run_kind_of
->>>>>>> 66c5eb1d0 (Avoid rebuilding agents and scanning skills when reading custom-agent runs (#7530))
 from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
 from core.workflows.workflow_ai_generator import WorkflowAIGenerator

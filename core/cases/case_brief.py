@@ -23,11 +23,7 @@ from core.cases.case_state import (
 from core.storage.database_data_service import get_database_data_service
 from core.storage.unit_of_work import unit_of_work
 from core.workflows import catalog
-<<<<<<< HEAD
-=======
 from core.workflows.run_resume import run_kind_of
-from core.workflows.run_status import RUN_CASE_STATE, STOPPED_RUN_STATUSES
->>>>>>> 66c5eb1d0 (Avoid rebuilding agents and scanning skills when reading custom-agent runs (#7530))
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import (
     AGENT_RUN_PREFIX,
@@ -278,10 +274,6 @@ def _rows(read: dict, shown: int) -> List[str]:
 async def _read(ref: dict, workflows: Any) -> dict:
     """One run's projection and row; a failed read is that run's alone."""
     try:
-<<<<<<< HEAD
-        hunt = catalog.is_hunt(workflows, ref.get("workflow_id"))
-=======
->>>>>>> 66c5eb1d0 (Avoid rebuilding agents and scanning skills when reading custom-agent runs (#7530))
         view, row = await asyncio.gather(
             read_projection(ref["run_id"]),
             asyncio.to_thread(WorkflowRunService().get_run, ref["run_id"]),
