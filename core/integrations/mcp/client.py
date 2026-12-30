@@ -135,20 +135,10 @@ def _describe(e: BaseException, server_name: Optional[str] = None) -> str:
     """A connect failure as Settings shows it: the runner's own words, else the
     first error inside a task group (the HTTP transports raise one), by type,
     with the HTTP status a remote server refused it with."""
-<<<<<<< HEAD
-    while isinstance(e, BaseExceptionGroup) and e.exceptions:
-        e = e.exceptions[0]
-=======
-    from core.integrations.mcp.oauth_client import GrantHeld
     from core.platform.log_redaction import safe_summary
 
     while isinstance(e, BaseExceptionGroup) and e.exceptions:
         e = e.exceptions[0]
-    if isinstance(e, GrantHeld):
-        if server_name:
-            _remote_refusals.pop(server_name, None)
-        return safe_summary(str(e))
->>>>>>> 9075ef521 (Keep MCP connect errors to one line with URLs stripped of credentials and queries (#7287))
     msg = str(e) if isinstance(e, RunnerError) else f"{type(e).__name__}: {e}"
     status = _remote_refusals.pop(server_name, None) if server_name else None
     # The status stays visible however long the message is.
