@@ -550,6 +550,7 @@ class _Step:
     hostname: Optional[str] = None
     address: Optional[str] = None
     subject: Optional[str] = None
+    workload: Optional[str] = None  # <ns>/<name> it ran in (#7676)
     target: Optional[str] = None
     unlisted_target: Optional[str] = None
     target_cites: List[Tuple[str, str]] = field(default_factory=list)
@@ -630,8 +631,9 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             index = step.get("index")
             at = catalog._when(step.get("started_at"))
             order = index if isinstance(index, int) else 10**6 + seq
-            # An engagement step may name only an address (D3).
-            host = step.get("hostname") or step.get("address")
+            # An engagement step may name only an address (D3); a workload
+            # step names its workload (#7676).
+            host = step.get("hostname") or step.get("address") or step.get("workload")
             campaign = step.get("campaign")
             cites, target_cites = (
                 [
@@ -657,6 +659,7 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                         "hostname",
                         "address",
                         "subject",
+                        "workload",
                         "target",
                         "unlisted_target",
                         "exit",
@@ -852,6 +855,136 @@ def tie_blocks(
     return tied, beside
 
 
+# A Tetragon containment in force across a workload step (#7676).
+CONTAINED = "contained"
+KIND_CONTAIN = "contain_workload"
+CONTAINED_MEANS = (
+    "by Vigil's record, a contain_workload on this workload was in force across "
+    "the step, its policy's alert names the workload, and the runner exited {exit}"
+)
+
+
+def _step_workload(step: _Step) -> Optional[str]:
+    """The ``<ns>/<name>`` a step ran in, case-folded: its workload, else an
+    engagement step's ``workload:`` subject."""
+    subject = str(step.subject or "")
+    found = step.workload or (
+        subject[len("workload:") :] if subject.lower().startswith("workload:") else ""
+    )
+    return str(found).strip().casefold() or None
+
+
+def _containments(session: Any, runs: List[_Run]) -> Dict[str, Any]:
+    """What ``tie_containment`` reads, once per report: each executed
+    contain_workload on real data with its Tetragon rule and when it was first
+    undone, each such rule's declared techniques (parent level), and the rule
+    each workload step's cited Finding resolves to."""
+    from core.detections.inventory import caught
+    from core.response.enforce_record import _pair, _rows, _rule_ids
+
+    steps = [s for run in runs for s in [*run.steps, *run.unknown] if _step_workload(s)]
+    out: Dict[str, Any] = {"acts": [], "rules": {}, "resolved": {}}
+    if not steps:
+        return out
+    rows = _rows(session)
+    ids = _rule_ids(session, rows)
+
+    def aware(at: Optional[datetime]) -> Optional[datetime]:
+        return at.replace(tzinfo=timezone.utc) if at and not at.tzinfo else at
+
+    undone: Dict[str, datetime] = {}
+    for r in rows:
+        undoes = (r.parameters or {}).get("undoes")
+        if undoes and r.status != "rejected" and r.executed_at:
+            at = aware(r.executed_at)
+            undone[undoes] = min(undone.get(undoes, at), at)
+    for r in rows:
+        pair = _pair(r.target)
+        if (
+            (r.parameters or {}).get("undoes")
+            or r.status != "executed"
+            or not r.executed_at
+            or not pair
+            or r.action_id not in ids
+        ):
+            continue
+        out["acts"].append(
+            {
+                "action_id": r.action_id,
+                "workload": pair[0].casefold(),
+                "shown": pair[0],
+                "policy": pair[2],
+                "rule_id": ids[r.action_id],
+                "executed_at": aware(r.executed_at),
+                "undone_at": undone.get(r.action_id),
+            }
+        )
+    wanted = {a["rule_id"] for a in out["acts"]}
+    if wanted:
+        out["rules"] = {
+            rid: {technique_parent(t) for t in techniques or []}
+            for rid, techniques in session.execute(
+                select(DetectionRule.id, DetectionRule.techniques).where(
+                    DetectionRule.id.in_(wanted)
+                )
+            )
+        }
+        fids = {f for s in steps for f, ds in s.cites if ds != LOGLM}
+        out["resolved"] = {
+            fid: r["rule_id"]
+            for fid, r in caught.resolve_cited(session, fids).items()
+            if r.get("resolved")
+        }
+    return out
+
+
+def tie_containment(step: _Step, held: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The block lines tying a workload step to a Tetragon containment (#7676),
+    beside Defender's ``tie_blocks``; none unless all hold: an executed
+    contain_workload on the step's workload was in force across its window
+    (executed at or before its start, not undone by its end), its policy's rule
+    declares the step's technique (parent level, as Caught compares), a Finding
+    the step cites resolves to that rule (its join already names the workload),
+    and the runner reported a non-zero exit. Exit 0 never ties."""
+    workload = _step_workload(step)
+    start = step.started_at
+    end = step.ended_at or start
+    want = technique_parent(step.technique)
+    # A null exit (a timeout) is not a step reported stopped.
+    if not workload or start is None or not want or not step.exit or not _failed(step):
+        return []
+    tied = []
+    for act in held.get("acts") or []:
+        undone = act["undone_at"]
+        if (
+            act["workload"] != workload
+            or act["executed_at"] > start
+            or (undone is not None and undone <= end)
+            or want not in held["rules"].get(act["rule_id"], set())
+        ):
+            continue
+        fid = next(
+            (f for f, _ in step.cites if held["resolved"].get(f) == act["rule_id"]),
+            None,
+        )
+        if fid is None:
+            continue
+        tied.append(
+            {
+                "kind": KIND_CONTAIN,
+                "program": act["policy"],
+                "device": act["shown"],
+                "at": act["executed_at"].isoformat(),
+                "word": CONTAINED,
+                "source": "tetragon",
+                "finding_id": fid,
+                "action_id": act["action_id"],
+                "matched": CONTAINED_MEANS.format(exit=step.exit),
+            }
+        )
+    return tied
+
+
 def _tie(
     runs: List[_Run],
     reads: Dict[str, Any],
@@ -882,7 +1015,10 @@ def _tie(
             fids = dict.fromkeys(f for f, _ in [*step.cites, *step.target_cites])
             blocks = [b for f in fids for b in reads["blocks"].get(f, ())]
             wmi = step.event_read is not None and step.started_at is not None
-            if not wmi:
+            if _step_workload(step):
+                # A workload step's block is a Tetragon containment (#7676).
+                step.tied = tie_containment(step, reads.get("containments") or {})
+            elif not wmi:
                 step.tied, step.beside = tie_blocks(step, blocks, addresses_of)
             else:
                 start = step.started_at
@@ -1474,6 +1610,15 @@ def _reads(
         out["errors"][
             "blocks"
         ] = f"the blocks the alerts recorded could not be read: {exc}"
+    # The containments a workload step may be tied to (#7676), read apart.
+    try:
+        with get_db_manager().session_scope() as session:
+            out["containments"] = _containments(session, runs)
+    except Exception as exc:  # noqa: BLE001 -- said; no workload step ties
+        out["errors"][
+            "containments"
+        ] = f"the workload containments could not be read: {exc}"
+        out["containments"] = {}
     if attempts:  # apart from every read the cells and judged_real rest on
         try:
             with get_db_manager().session_scope() as session:
@@ -2060,6 +2205,11 @@ def _by_layer(
             **({"engagements": engaged} if engaged else {}),
             **({"error": emulation_error} if emulation_error else {}),
             **({"blocks_not_read": errors["blocks"]} if "blocks" in errors else {}),
+            **(
+                {"containments_not_read": errors["containments"]}
+                if "containments" in errors
+                else {}
+            ),
             # What each run's emulators reported that was never scored, and why.
             "set_aside": [
                 {

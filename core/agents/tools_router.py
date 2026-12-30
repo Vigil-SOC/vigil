@@ -263,7 +263,7 @@ def _scoped(
     registry: Optional["MCPRegistry"] = None,
 ) -> Dict[str, Any]:
     """An emulator's call as sent: the hostname and target in their listed
-    spelling, and the listed hosts in ``allowed_hosts`` when the schema declares
+    spelling, a workload as its listed ``<ns>/<name>``, and the listed hosts in ``allowed_hosts`` when the schema declares
     that argument, as ``_bounded`` fills a declared row cap. Never sent
     otherwise: it would be a keyword the tool does not take."""
     scoped = {**args}
@@ -272,6 +272,9 @@ def _scoped(
         listed = limits.listed(name) if name else None
         if listed:
             scoped[field] = listed
+    workload = str(args.get("workload") or "").strip()
+    if workload and (listed := limits.listed_workload(workload)):
+        scoped["workload"] = listed
     declared = (_schema_properties(tool, registry) or {}).get("allowed_hosts")
     if declared is None:
         return scoped
@@ -762,6 +765,14 @@ async def _run(
             held = (
                 f"{tool} does not declare target in its input schema, so it "
                 "cannot act toward a second host; call it without target"
+            )
+    # The same for a workload (#7676): a tool that cannot enter a pod is refused.
+    if held is None and limits is not None and str(raw.get("workload") or "").strip():
+        if "workload" not in (_schema_properties(tool, registry) or {}):
+            held = (
+                f"{tool} does not declare workload in its input schema, so it "
+                "cannot run a step inside a workload; call one that does, or "
+                "name a hostname"
             )
     # A weakness_test tool (#7380) is never an emulator (one binding per tool):
     # held to test_targets, read the same way on each call.

@@ -27,6 +27,10 @@ targets a tool bound to ``weakness_test`` may test, each a hostname or an
 agreeing that an application on it may be fuzzed, so neither list widens the
 other. ``target_refusal`` and ``unlisted_targets`` are its checks before and
 after a call; ``blocked`` and the schedule read ``hosts`` only.
+
+A ``workload:<namespace>/<name>`` key in ``test_targets`` (#7676) is a Kubernetes
+workload an emulator may run in: a call names ``workload`` in place of
+``hostname`` and ``refusal`` holds it to those keys alone, no host needed.
 """
 
 from __future__ import annotations
@@ -60,6 +64,9 @@ CHANGED = "autonomy.emulation_changed"
 UNLISTED = "emulation.unlisted_host"
 UNLISTED_TARGET = "weakness.unlisted_target"
 AGENT_KEY = "agent:"
+WORKLOAD_KEY = "workload:"
+# A Kubernetes namespace (a DNS-1123 label): what a bare <ns>/<name> must start with.
+NAMESPACE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", re.IGNORECASE)
 LIMITS_POINTER = "Settings → Limits & autonomy → Emulators"
 MAX_HOST = 253  # longest DNS name
 # The schedule's fields, in the order a trail entry names them.
@@ -84,6 +91,23 @@ class Emulation:
         names the target its host is."""
         want = target_key(target)
         return next((t for t in self.test_targets if t.lower() == want), None)
+
+    @property
+    def workloads(self) -> Tuple[str, ...]:
+        """The listed workloads as ``<ns>/<name>``, in their listed spelling."""
+        return tuple(
+            t[len(WORKLOAD_KEY) :]
+            for t in self.test_targets
+            if t.lower().startswith(WORKLOAD_KEY)
+        )
+
+    def listed_workload(self, workload: str) -> Optional[str]:
+        """The listed ``<ns>/<name>`` that ``workload`` (bare or a ``workload:``
+        key) names, ignoring case, or None."""
+        want = workload_name(workload)
+        if not want:
+            return None
+        return next((w for w in self.workloads if w.lower() == want.lower()), None)
 
     def listed(self, hostname: str) -> Optional[str]:
         """The listed entry ``hostname`` names, ignoring case, or None."""
@@ -122,11 +146,29 @@ def valid_host(entry: Any) -> bool:
     )
 
 
+def workload_name(value: Any) -> Optional[str]:
+    """``<ns>/<name>`` of a bare workload or a ``workload:`` key, or None: both
+    halves non-empty, no whitespace, neither starting '-'."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.lower().startswith(WORKLOAD_KEY):
+        text = text[len(WORKLOAD_KEY) :]
+    ns, slash, name = text.partition("/")
+    if not slash or re.search(r"\s", text) or len(text) > MAX_HOST:
+        return None
+    if not ns or not name or "/" in name or ns.startswith("-") or name.startswith("-"):
+        return None
+    return text
+
+
 def valid_target(entry: Any) -> bool:
-    """One test target: an ``agent:`` Entity Key, or a hostname (an IP address
-    included) that is not a URL."""
+    """One test target: an ``agent:`` or ``workload:<ns>/<name>`` Entity Key, or a
+    hostname (an IP address included) that is not a URL."""
     if not valid_host(entry):
         return False
+    if entry.lower().startswith(WORKLOAD_KEY):
+        return workload_name(entry) is not None
     if entry.lower().startswith(AGENT_KEY):
         return len(entry) > len(AGENT_KEY)
     if "/" in entry or "@" in entry:
@@ -138,6 +180,15 @@ def valid_target(entry: Any) -> bool:
         return True
     except ValueError:
         return False
+
+
+def as_target(entry: Any) -> Any:
+    """``entry`` as stored: a bare ``<ns>/<name>`` becomes its ``workload:`` key
+    when ``<ns>`` is a Kubernetes namespace, so ``example.com/api`` stays refused."""
+    name = workload_name(entry) if isinstance(entry, str) else None
+    if name and not valid_target(entry) and NAMESPACE.match(name.partition("/")[0]):
+        return WORKLOAD_KEY + entry.strip()
+    return entry
 
 
 def target_key(target: str) -> str:
@@ -371,12 +422,12 @@ def proposed(
     ``test_targets`` put in place of what it replaces (None keeps it). Refuses,
     422, an address that is not one IP address or is keyed by a host not listed
     after the change, a schedule value out of its bounds, and a test target that
-    is neither a hostname nor an ``agent:`` key."""
+    is neither a hostname nor an ``agent:`` or ``workload:`` key."""
     listed = current.hosts if hosts is None else _unique(hosts, str.lower)
     if test_targets is not None:
         if bad := target_problem(test_targets):
             raise EmulationRefusal(422, bad)
-        targets = _unique(test_targets, str.lower)
+        targets = _unique(map(as_target, test_targets), str.lower)
     else:
         targets = current.test_targets
     fields = {k: v for k, v in (schedule or {}).items() if v is not None}
@@ -400,12 +451,13 @@ def proposed(
 
 def target_problem(targets: List[Any]) -> Optional[str]:
     """Why ``targets`` holds an entry that is not a test target, or None."""
-    bad = [t for t in targets if not valid_target(t)]
+    bad = [t for t in targets if not valid_target(as_target(t))]
     if not bad:
         return None
     return (
-        "A test target is one hostname (no whitespace, no leading '-', not a URL) "
-        "or an Entity Key starting 'agent:': " + ", ".join(repr(t) for t in bad)
+        "A test target is one hostname (no whitespace, no leading '-', not a URL), "
+        "an Entity Key starting 'agent:', or 'workload:<namespace>/<name>': "
+        + ", ".join(repr(t) for t in bad)
     )
 
 
@@ -498,15 +550,31 @@ def _write_locked(
 
 def refusal(emulation: Emulation, tool: str, args: Dict[str, Any]) -> Optional[str]:
     """Why a call to ``tool``, an emulator, may not leave, or None. The caller
-    asks only for a tool bound as an emulator."""
-    if not emulation.hosts:
+    asks only for a tool bound as an emulator. A call naming a ``workload`` is
+    held to the listed workloads alone (#7676); any other to the host list."""
+    hostname = str(args.get("hostname") or "").strip()
+    workload = str(args.get("workload") or "").strip()
+    if hostname and workload:
+        return f"{tool} is an emulator: a call names a hostname or a workload, not both"
+    if workload:
+        if emulation.listed_workload(workload) is None:
+            listed = ", ".join(emulation.workloads)
+            return f"workload {workload!r} is not listed for emulation; " + (
+                f"emulators run only in: {listed}"
+                if listed
+                else f"no workload is listed; list one as workload:<namespace>/<name> "
+                f"under test targets in {LIMITS_POINTER}"
+            )
+    elif not emulation.hosts:
         return (
             f"{tool} is an emulator and no host is listed for emulation; "
             f"list the hosts it may run on under {LIMITS_POINTER}"
         )
-    hostname = str(args.get("hostname") or "").strip()
-    if not hostname and not str(args.get("handle") or "").strip():
-        return f"{tool} is an emulator: a call names a hostname, or a handle to read"
+    if not hostname and not workload and not str(args.get("handle") or "").strip():
+        return (
+            f"{tool} is an emulator: a call names a hostname, a workload, "
+            "or a handle to read"
+        )
     if hostname and emulation.listed(hostname) is None:
         return (
             f"hostname {hostname!r} is not listed for emulation; "
@@ -545,6 +613,11 @@ def target_refusal(
             return None
         return (
             f"{tool} tests for weaknesses: a call names a target, or a handle to read"
+        )
+    if target.lower().startswith(WORKLOAD_KEY):
+        return (
+            f"target {target!r} is a workload, listed for emulators to run in; "
+            f"{tool} tests a hostname, URL or agent"
         )
     if emulation.listed_target(target) is None:
         return (
@@ -618,10 +691,23 @@ def blocked(emulation: Emulation, registry: Any = None) -> Optional[str]:
 
 
 def unlisted_hosts(emulation: Emulation, answer: Any) -> List[str]:
-    """Hostnames the answer's steps name that are not listed, once each."""
-    hosts = [str(s.get("hostname") or "").strip() for s in answer_steps(answer)]
+    """Hostnames the answer's steps name that are not listed, once each, then
+    the workloads not listed, as ``workload:`` keys."""
+    steps = answer_steps(answer)
+    hosts = [str(s.get("hostname") or "").strip() for s in steps]
+    workloads = [str(s.get("workload") or "").strip() for s in steps]
     return list(
-        _unique((h for h in hosts if h and emulation.listed(h) is None), str.lower)
+        _unique(
+            [
+                *(h for h in hosts if h and emulation.listed(h) is None),
+                *(
+                    WORKLOAD_KEY + (workload_name(w) or w)
+                    for w in workloads
+                    if w and emulation.listed_workload(w) is None
+                ),
+            ],
+            str.lower,
+        )
     )
 
 

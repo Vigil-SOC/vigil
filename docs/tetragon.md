@@ -272,4 +272,5 @@ Deployments `web` and `other` in namespace `demo`:
   its event names the node and `runc`, not the pod. A shell started by a
   process already in the pod (`kubectl exec ... -- env sh`, or an exploited
   service starting one) is named by its pod and workload
-  (`process.pod.workload`), so map those events to a workload.
+  (`process.pod.workload`), so map those events to a workload. An emulator
+  step run in a workload follows the same rule ([docs/emulators.md](emulators.md#workloads)).

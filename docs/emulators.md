@@ -12,7 +12,8 @@ there too.
 The hosts every emulator may run on are listed under **Settings → Limits &
 autonomy → Emulators**. Vigil refuses a call naming any other host before it
 leaves, and the refusal names the listed hosts; with no host listed, every call
-is refused.
+naming a host is refused. A Kubernetes workload an emulator may run in is listed
+apart, as a `workload:` test target ([Workloads](#workloads)).
 
 The MITRE analyst holds every tool bound as an emulator, and Vigil scores what it ran in the
 run's coverage report (`analyze_coverage` with the run's `run_id`). This page is
@@ -54,6 +55,7 @@ A call that starts work takes:
 |---|---|---|
 | `technique` | string | An ATT&CK technique id, such as `T1003` or `T1003.001`. Anything else is refused before it leaves. |
 | `hostname` | string | The host to run on, as sensors report it. Must be a listed host. |
+| `workload` | string | In place of `hostname`: the Kubernetes workload to run in, `<namespace>/<name>` (a `workload:` key is read the same). Must be a listed workload ([Workloads](#workloads)). |
 | `target` | string | Optional. The host a step acts toward, for a step that reaches from `hostname` to another host. Must be a listed host; it may equal `hostname`. |
 | `ability` | string | Optional, Caldera only. The `ability_id` of one ability the operator's Caldera holds for `technique`. Refused when it is for another technique. |
 | `test` | string | Optional, Atomic Red Team only. The `auto_generated_guid` of one atomic test the operator's atomics folder holds for `technique`. Refused when `atomics_path` is empty or the technique's file holds no such test. |
@@ -66,8 +68,9 @@ reads the rest takes:
 |---|---|---|
 | `handle` | string | The handle an earlier answer gave. |
 
-A call names a `hostname` or a `handle`; one with neither is refused. Vigil
-never reads a handle for the analyst: the analyst calls again.
+A call names a `hostname`, a `workload` or a `handle`; one with none is
+refused, and so is one naming both a hostname and a workload. Vigil never reads
+a handle for the analyst: the analyst calls again.
 
 Vigil sends `hostname` and `target` in their listed spelling. An unlisted
 `target` is refused like an unlisted `hostname`, and the refusal names the
@@ -86,6 +89,31 @@ exit non-zero, and the step reads unknown. The step it returns echoes
 `<atomics_path>/<T>/<T>.yaml` (number, name, `auto_generated_guid`,
 `supported_platforms`, executor) and runs nothing. It is bound to the
 `emulation_tests` capability, never as an emulator, since it names no host.
+
+### Workloads
+
+A Kubernetes workload is listed for emulators as a test target
+`workload:<namespace>/<name>` ([Test targets](#test-targets)), never in the host
+list: the host list carries addresses and node meaning, and listing a workload
+agrees that it may be attacked, which is what a test target means. Both halves
+are non-empty, with no whitespace and no leading `-`, and are compared without
+case; a bare `<namespace>/<name>` is stored as its `workload:` key.
+
+A call naming a `workload` is checked against the listed workloads alone, so it
+needs no host listed. An unlisted workload is refused before the call leaves,
+and the refusal names the listed workloads. Vigil sends `workload` as the
+listed `<namespace>/<name>`. As for `target`, a tool receives `workload` only
+when its input schema declares it; any other is refused with that reason.
+Atomic Red Team declares it and passes the runner `--workload <ns>/<name>` in
+place of `--hostname`. Caldera does not: a sandcat agent sits on one host and
+cannot enter a pod.
+
+**The runner starts the step from a process already in the pod**, as
+`kubectl exec <pod> -- env sh -c '…'` does, never as the exec's own first
+program. A program started by a bare exec is evented against the node
+([docs/tetragon.md](tetragon.md#measured-on-v180)), so no Finding names the
+workload and the step reads unknown, never prevented. It exits with the step's
+own exit code: 137 when the step was killed.
 
 ## Caldera
 
@@ -155,12 +183,13 @@ An answer is either one bare step, or an object holding a list of them:
 | `handle` | string | Optional. Where to read the rest. |
 | `done` | boolean | With a handle: `false` while work is still running, `true` when the answer is complete. |
 
-Each step is read for eight fields only:
+Each step is read for nine fields only:
 
 | Field | | |
 |---|---|---|
 | `technique_id` | string | An ATT&CK technique id. A step imported into an engagement may name an ATLAS technique id instead (`AML.T0051`). |
 | `hostname` | string | The host the step ran on. |
+| `workload` | string | In place of `hostname`: the workload the step ran in, `<namespace>/<name>`. |
 | `target` | string | Optional. The host the step acted toward. Read only by a crown jewel's path read (below); it never changes a step's verdict. |
 | `started_at`, `ended_at` | ISO 8601 time, or epoch seconds or milliseconds | When it ran. One of the two is enough. |
 | `exit` | integer or null | The step's exit code. Null or non-zero leaves the step unknown rather than missed. A step a rule cited stays caught, but the map by layer reads it unknown with that reason unless a layer other than LogLM credits its own technique. |
@@ -203,11 +232,11 @@ start and `target`, keeping the latest report; two steps with no id at one time
 toward different targets stay two. It sets aside, with a reason and never
 scored:
 
-- a step with no `hostname` or no time, or whose `technique_id` is not an
-  ATT&CK id;
-- a step on a host that is not listed now. These hosts are also named in
-  `outside_hosts`, and Vigil writes one audit-trail entry for each answer that
-  names one.
+- a step with neither a `hostname` nor a `workload`, with both, or with no
+  time, or whose `technique_id` is not an ATT&CK id;
+- a step on a host, or in a workload, that is not listed now. These are also
+  named in `outside_hosts` (a workload as its `workload:` key), and Vigil
+  writes one audit-trail entry for each answer that names one.
 
 Beside the techniques the report also says `capped` when an answer had more
 rows than the call allowed, and lists in `unfinished` each handle whose latest
@@ -223,6 +252,11 @@ come only from that list: one an emulator reports about itself is never used,
 and listing one never widens where an emulator may run. The report names in
 `unaddressed_hosts` each scored host with no listed address, since Findings
 naming it only by address could not join; no count changes on that account.
+
+A workload step joins the Findings in its window whose
+`entity_context.workloads` name its workload (compared without case), as an
+engagement step's `subject` `workload:<ns>/<name>` does, and is scored by the
+same step rule.
 
 A step's verdict joins on its `hostname` only. A step's `target` must be a host
 listed now: one that is not is kept on the step as `unlisted_target`, evidence
@@ -285,6 +319,27 @@ and a Day 1 comparison names a move to or from it `changed`. A target-side
 block counts on the map too, so one step can read prevented on the map and
 caught on a path. Verdicts, Caught, rule scores and the gaps run are unchanged,
 and nothing is stored: prevented is worked out when the read runs.
+
+**A Tetragon containment** (#7676) is the block for a workload step, or an
+engagement step whose `subject` is a `workload:` key. The step is tied when all
+hold:
+
+1. An executed `contain_workload` on the step's workload, on real data, was in
+   force across its window by Vigil's record: executed at or before the step's
+   start, with no undo of it (not rejected) executed by its end.
+2. The act's policy resolves to a Tetragon rule (as `contain_workload` resolves
+   it) that declares the step's technique, at parent level as Caught compares.
+3. A Finding the step cites resolves to that rule. Its join already names the
+   workload. The listed policy stays in monitor mode and keeps observing, so
+   its own event is enough.
+4. The runner reported a non-zero `exit`. Exit 0 or a null exit never ties: the
+   step reads by the step rule alone, caught when the alert is credited.
+
+The table above then applies unchanged: caught, and blocked when an alert is
+credited, else prevented. The block line names the policy, the workload, when
+the act was carried out, `word` `contained`, and the act's `action_id`. Tetragon
+writes the same event in both modes, so Vigil's record that the act was in
+force stands in for Defender's block word.
 
 ### Real attempts: what a control blocked when somebody really tried
 
@@ -526,8 +581,11 @@ under **Settings → Limits & autonomy → Emulators → Test targets** and
 `GET`/`PUT /api/autonomy/emulation` (`{"test_targets": [...]}` replaces the
 list). Agreeing that an emulator may run on a host is not agreeing that an
 application on it may be attacked, so neither list widens the other. Each
-entry is one hostname (an IP address included; not a URL, no port) or an Entity
-Key starting `agent:`; anything else is refused with a 422 naming it. A row
+entry is one hostname (an IP address included; not a URL, no port), an Entity
+Key starting `agent:`, or `workload:<namespace>/<name>` (a workload emulators
+may run in, [Workloads](#workloads)); anything else is refused with a 422
+naming it. A weakness test never takes a `workload:` target: the console shows
+no **Test** beside one, and a call or Test naming one is refused. A row
 without the field lists none. Listing a target needs a person's
 `ai_autonomy.write` and is refused while stopped; a service account or API
 token may not list one. Removing one needs `ai_autonomy.stop`. Each change goes

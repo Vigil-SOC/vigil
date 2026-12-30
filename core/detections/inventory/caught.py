@@ -293,8 +293,13 @@ def _from_runs(
         for row in episode["payload"].get("techniques") or []:
             for step in row.get("steps") or []:
                 host = step.get("hostname")
-                # Where the step ran: its host, else the identity it targeted.
-                place = host or step.get("subject")
+                # Where the step ran: its host, else the identity it targeted
+                # or the workload it ran in (#7676).
+                workload = step.get("workload")
+                subject = step.get("subject") or (
+                    f"workload:{workload}" if workload else None
+                )
+                place = host or subject
                 verdict = step.get("verdict")
                 began, ended = (
                     catalog._when(step.get(k)) for k in ("started_at", "ended_at")
@@ -309,7 +314,7 @@ def _from_runs(
                             run_id,
                             engaged,
                             host,
-                            None if host else step.get("subject"),
+                            None if host else subject,
                             _cited([step]),
                         )
                     )

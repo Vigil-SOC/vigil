@@ -455,11 +455,13 @@ def _host_literal(value: str) -> bool:
 def unlisted_rule_hosts(hosts: list) -> Tuple[list, Tuple[str, ...]]:
     """(the hosts not in emulation ``test_targets``, the listed targets).
     Blocking (the stored row): call off the loop."""
-    from core.response.emulation import AGENT_KEY, read_emulation
+    from core.response.emulation import AGENT_KEY, WORKLOAD_KEY, read_emulation
 
     limits = read_emulation()
     listed = tuple(
-        x for x in limits.test_targets if not x.lower().startswith(AGENT_KEY)
+        x
+        for x in limits.test_targets
+        if not x.lower().startswith((AGENT_KEY, WORKLOAD_KEY))
     )
     return [h for h in hosts if not limits.listed_target(h)], listed
 

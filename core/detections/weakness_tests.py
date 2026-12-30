@@ -86,6 +86,11 @@ def queue(
             "Limits & autonomy → Outside tools first",
         )
     listed = emulation.read_stored().listed_target(target or "")
+    if listed is not None and listed.lower().startswith(emulation.WORKLOAD_KEY):
+        raise TestRefused(
+            422,
+            f"{listed} is a workload listed for emulators; no weakness test takes it",
+        )
     if listed is None:
         raise TestRefused(422, f"{target!r} is not a listed test target")
     if tool and tool not in tools:

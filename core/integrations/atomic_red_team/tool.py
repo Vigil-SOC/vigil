@@ -1,13 +1,17 @@
 """Atomic Red Team MCP server (stdio).
 
-Thin invoke of one Atomic technique on a ``hostname``. Vigil marks this tool
-as an emulator and refuses a call on a host not listed under Settings → Limits
-& autonomy before it reaches this server (``core.response.emulation``). The
-operator installs the runner, which must accept ``--technique`` and
-``--hostname``, ``--target <host>`` (the host a step acts toward), passed only
-when a call names a target, and ``--test-guid <guid>`` (one atomic test), passed
-only when a call names a test; a runner that does not take a flag should exit
-non-zero, and the step reads unknown. A step run for one test echoes
+Thin invoke of one Atomic technique on a ``hostname``, or inside a Kubernetes
+``workload`` (#7676). Vigil marks this tool as an emulator and refuses a call on
+a host or workload not listed under Settings → Limits & autonomy before it
+reaches this server (``core.response.emulation``). The operator installs the
+runner, which must accept ``--technique``; ``--hostname <host>`` or
+``--workload <ns>/<name>``, exactly one, as the call names it; ``--target
+<host>`` (the host a step acts toward), passed only when a call names a target;
+and ``--test-guid <guid>`` (one atomic test), passed only when a call names a
+test. A runner that does not take a flag should exit non-zero, and the step
+reads unknown. With ``--workload`` the runner starts the step from a process
+already in the pod (as ``kubectl exec … -- env sh`` does), and exits non-zero
+when the step was stopped (docs/emulators.md). A step run for one test echoes
 ``variation`` (the test's GUID) and ``variation_name`` (#6787).
 
 ``atomic_red_team_list_tests`` reads ``<atomics_path>/<T>/<T>.yaml`` from the
@@ -52,11 +56,12 @@ logger = logging.getLogger(__name__)
 
 RUNNER_TIMEOUT = 180
 
-# argv the operator-installed runner must accept. Technique and hostname are
-# required; ``--target`` only when a call names one; ``--atomics-path`` is
+# argv the operator-installed runner must accept. Technique and one of hostname
+# or workload are required; ``--target`` only when a call names one; ``--atomics-path`` is
 # omitted when the field is empty (runner default).
 _TECHNIQUE_FLAG = "--technique"
 _HOSTNAME_FLAG = "--hostname"
+_WORKLOAD_FLAG = "--workload"
 _TARGET_FLAG = "--target"
 _ATOMICS_FLAG = "--atomics-path"
 _TEST_FLAG = "--test-guid"
@@ -97,8 +102,13 @@ def _runner_argv(
     target: str,
     atomics_path: str,
     test: str = "",
+    workload: str = "",
 ) -> List[str]:
-    argv = [runner_path, _TECHNIQUE_FLAG, technique, _HOSTNAME_FLAG, hostname]
+    argv = [runner_path, _TECHNIQUE_FLAG, technique]
+    if hostname:
+        argv.extend([_HOSTNAME_FLAG, hostname])
+    if workload:
+        argv.extend([_WORKLOAD_FLAG, workload])
     if target:
         argv.extend([_TARGET_FLAG, target])
     if test:
@@ -111,6 +121,14 @@ def _runner_argv(
 def _one_host(name: str) -> bool:
     # Never something the runner could read as a flag, or two names.
     return bool(name) and not name.startswith("-") and not re.search(r"\s", name)
+
+
+def _workload(value: str) -> Optional[str]:
+    """``<ns>/<name>`` of a bare workload or a ``workload:`` key, or None."""
+    text = value[len("workload:") :] if value.lower().startswith("workload:") else value
+    ns, slash, name = text.partition("/")
+    ok = slash and _one_host(ns) and _one_host(name) and "/" not in name
+    return text if ok else None
 
 
 def _technique(value: Any) -> Optional[str]:
@@ -200,16 +218,24 @@ def execute_atomic(
     *,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> Dict[str, Any]:
-    """Invoke one Atomic technique. A missing hostname or a technique that is
-    not an ATT&CK id refuses before the runner; the host list is Vigil's check.
+    """Invoke one Atomic technique. A call naming neither or both of hostname and
+    workload, or a technique that is not an ATT&CK id, refuses before the
+    runner; the host and workload lists are Vigil's check.
 
     The returned trace uses the reconstruction spelling (``technique_id``,
-    ``started_at`` / ``ended_at``, ``hostname``) so a journaled result joins to
-    Findings in ``core.detections.reconstruction`` without translation.
+    ``started_at`` / ``ended_at``, ``hostname`` or ``workload``) so a journaled
+    result joins to Findings in ``core.detections.reconstruction`` without
+    translation.
     """
     args = arguments or {}
     hostname = str(args.get("hostname") or "").strip()
-    if not _one_host(hostname):
+    asked = str(args.get("workload") or "").strip()
+    if bool(hostname) == bool(asked):
+        return {"error": "a call names exactly one of hostname or workload"}
+    workload = _workload(asked) if asked else ""
+    if workload is None:
+        return {"error": f"workload {asked!r} is not one <namespace>/<name>"}
+    if hostname and not _one_host(hostname):
         return {"error": f"hostname {hostname!r} is not one hostname"}
     target = str(args.get("target") or "").strip()
     if target and not _one_host(target):
@@ -234,8 +260,12 @@ def execute_atomic(
         if chosen is None:
             return {"error": why}
     test = chosen["auto_generated_guid"] if chosen else ""
-    argv = _runner_argv(runner_path, technique, hostname, target, atomics_path, test)
-    # Echoed as evidence only; the join is on hostname. The variation labels the step.
+    argv = _runner_argv(
+        runner_path, technique, hostname, target, atomics_path, test, workload
+    )
+    # Where it ran: the join is on hostname or workload.
+    where = {"workload": workload} if workload else {"hostname": hostname}
+    # Echoed as evidence only. The variation labels the step.
     toward = {
         **({"target": target} if target else {}),
         **({"variation": test, "variation_name": chosen["name"]} if chosen else {}),
@@ -254,7 +284,7 @@ def execute_atomic(
     except subprocess.TimeoutExpired as exc:
         return {
             "technique_id": technique,
-            "hostname": hostname,
+            **where,
             **toward,
             "command": argv,
             "exit": None,
@@ -267,7 +297,7 @@ def execute_atomic(
 
     return {
         "technique_id": technique,
-        "hostname": hostname,
+        **where,
         **toward,
         "command": argv,
         "exit": completed.returncode,
@@ -284,11 +314,12 @@ async def handle_list_tools() -> List[types.Tool]:
             name="atomic_red_team_execute",
             description=(
                 "Execute one Atomic Red Team technique on a named hostname, "
-                "optionally toward a second listed host (target). "
-                "Hosts are limited to the ones the operator lists in Settings → "
-                "Limits & autonomy; any other hostname is refused and the "
-                "refusal names the listed hosts. Returns an action trace step "
-                "(technique_id, hostname, command, exit, stdout/stderr, "
+                "or inside a Kubernetes workload, optionally toward a second "
+                "listed host (target). Name exactly one of hostname or workload. "
+                "Hosts and workloads are limited to the ones the operator lists "
+                "in Settings → Limits & autonomy; any other is refused and the "
+                "refusal names the listed ones. Returns an action trace step "
+                "(technique_id, hostname or workload, command, exit, stdout/stderr, "
                 "started_at/ended_at) that reconstruct_run and "
                 "analyze_coverage join to Findings. Does not capture or invent "
                 "sensor telemetry. With test (a GUID from "
@@ -305,10 +336,20 @@ async def handle_list_tools() -> List[types.Tool]:
                     "hostname": {
                         "type": "string",
                         "description": (
-                            "Host the technique runs on, as sensors report it. "
+                            "Host the technique runs on, as sensors report it; "
+                            "omit when naming workload. "
                             "Must be one of the hosts listed for emulation; "
                             "echoed on the trace so Findings on that host can "
                             "be correlated."
+                        ),
+                    },
+                    "workload": {
+                        "type": "string",
+                        "description": (
+                            "Kubernetes workload the technique runs in, as "
+                            "<namespace>/<name>, in place of hostname. Must be "
+                            "one listed for emulation; echoed on the trace so "
+                            "Findings naming that workload can be correlated."
                         ),
                     },
                     "target": {
@@ -330,7 +371,7 @@ async def handle_list_tools() -> List[types.Tool]:
                         ),
                     },
                 },
-                "required": ["technique", "hostname"],
+                "required": ["technique"],
             },
         ),
         types.Tool(
