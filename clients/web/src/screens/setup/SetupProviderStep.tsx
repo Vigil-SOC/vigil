@@ -13,7 +13,7 @@ import { Banner } from '../../shared/formKit'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { useBifrostProviders, bifrostError } from '../settings/useBifrost'
 import { KeyDialog } from '../settings/AiProvidersPanel'
-import { COMMON_PROVIDERS, secretEnvRef, secretText, type BifrostKey } from '../../services/bifrostApi'
+import { COMMON_PROVIDERS, keyRefusal, refusalText, secretEnvRef, secretText, type BifrostKey } from '../../services/bifrostApi'
 import { llmProviderApi, type LLMProvider } from '../../services/api'
 import ChoiceCard from './ChoiceCard'
 import ModelPlan from './ModelPlan'
@@ -193,7 +193,16 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
           await setBaseUrl(provider, sentUrl)
         }
         const keyId = extra ? await save(provider, { ...keep(provider), value: extra }) : existing?.id
-        record(provider, await checkKey(provider, keyId, sentUrl))
+        // Bifrost lists its own catalogue's lemonade models whether or not the
+        // server answers, so the model list proves nothing here: only a key's
+        // refusal is a real verdict.
+        const refusal = await keyRefusal(keyId)
+        record(
+          provider,
+          refusal
+            ? { tone: 'poor', text: refusalText(provider, refusal, sentUrl) }
+            : { tone: 'good', text: 'Lemonade saved. The gateway does not check that the server answers; run a chat to confirm it.' },
+        )
       } catch (e) {
         record(provider, { tone: 'poor', text: bifrostError(e, 'Save failed.') })
       } finally {
@@ -352,6 +361,7 @@ export default function SetupProviderStep({ onRoutable }: { onRoutable: () => vo
               name={card.name}
               existing={keyOf(provider)}
               existingBaseUrl={providers.find((p) => p.name === provider)?.network_config?.base_url}
+              keyLess={!!providers.find((p) => p.name === provider)?.custom_provider_config?.is_key_less}
               outcome={outcomes[provider]}
               busy={busy}
               onTest={test}

@@ -33,6 +33,7 @@ export default function ProviderKeyCard({
   name,
   existing,
   existingBaseUrl,
+  keyLess,
   outcome,
   busy,
   onTest,
@@ -45,6 +46,8 @@ export default function ProviderKeyCard({
   name: string
   existing: BifrostKey | undefined
   existingBaseUrl?: string
+  /** a Lemonade provider already created without a key; the gateway would ignore one added now */
+  keyLess?: boolean
   outcome: Outcome | undefined
   busy: boolean
   /** the typed key or server URL (plus optional API key for Lemonade); '' retests what is stored */
@@ -156,7 +159,13 @@ export default function ProviderKeyCard({
                 {label}
               </button>
             </div>
-            {kind === 'lemonade' && (
+            {kind === 'lemonade' && keyLess && (
+              <p className="su-note">
+                Added without an API key. To use one, remove the lemonade provider in Settings › AI models and add it
+                again with the key.
+              </p>
+            )}
+            {kind === 'lemonade' && !keyLess && (
               <PasswordInput
                 aria-label="Optional Lemonade API key"
                 value={optionalKey}

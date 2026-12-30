@@ -29,23 +29,10 @@ export async function checkKey(
   try {
     const { data } = await bifrostApi.providerModels(provider)
     names = (data.models || []).map((m) => m.name)
-  } catch (e) {
-    // A key-less provider has no key health probe of its own, so a failed
-    // model-list request is the only signal that the server could not be reached.
-    if (!keyId && provider === 'lemonade') {
-      const msg = (e as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-        || (e as Error)?.message
-        || 'Could not reach Lemonade.'
-      return { tone: 'poor', text: refusalText(provider, msg, url) }
-    }
+  } catch {
     /* the pass stands without a model list */
   }
-  const lead =
-    provider === 'ollama'
-      ? 'Ollama is reachable.'
-      : provider === 'lemonade'
-        ? 'Lemonade is reachable.'
-        : 'Key works.'
+  const lead = provider === 'ollama' ? 'Ollama is reachable.' : 'Key works.'
   if (!names.length) return { tone: 'good', text: lead }
   const verb = provider === 'ollama' ? 'installed' : 'available'
   return { tone: 'good', text: `${lead} ${modelList(names)} ${names.length === 1 ? 'is' : 'are'} ${verb}.` }
