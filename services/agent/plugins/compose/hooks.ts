@@ -1,11 +1,11 @@
 import type { SpendPayload } from "../../contracts/budget.js";
-import type { CheckpointPayload, DispatchPayload, NewEvent, ResolutionPayload } from "../../contracts/events.js";
+import type { CheckpointPayload, DispatchPayload, NewEvent, ResolutionPayload, TerminalPayload } from "../../contracts/events.js";
 import { callsIn, runSubturn, unwrittenNote, type Early, type PluginContext, type PluginHooks } from "../../core/agent.js";
 import type { Outcome } from "../../core/loop.js";
 import { scrub } from "../../core/security.js";
 import type { State } from "../../core/seams.js";
 import type { PhaseSpec, RunSpec } from "../../core/spec.js";
-import type { Mirror, PhaseUpdate } from "./mirror.js";
+import type { Mirror, PhaseUpdate, TerminalResult } from "./mirror.js";
 import { PHASE_APPROVAL, PHASE_SCHEMA, type ComposeKinds, type PhaseAnswer, type PhasePayload } from "./vocabulary.js";
 
 // The compose plugin's code: the playbook decided the order, so this walks it.
@@ -102,23 +102,28 @@ export function composeHooks(mirror: Mirror): PluginHooks {
     },
 
     ended: async (ctx, terminal) => {
-      const ledger = await readLedger(state(ctx), ctx.options.run_id);
-      // The kernel adds this line to a summary it delivers; compose writes its own,
-      // and like the kernel adds it only under an answer, never in place of one.
-      const answered = summarise(ledger.answers);
-      const note = answered === "" ? null : unwrittenNote(callsIn(await state(ctx).read(ctx.options.run_id)), ctx.options.spec.tools);
-      const summary = note === null ? answered : `${answered}\n\n${note}`;
-      await mirror.terminal(ctx.options.run_id, {
-        outcome: terminal.outcome,
-        reason: terminal.reason,
-        stop_cause: terminal.stop_cause,
-        summary,
-        cost_usd: ledger.spent,
-        ...(terminal.capped === undefined ? {} : { capped: terminal.capped }),
-        ...(terminal.citation_count === undefined ? {} : { citation_count: terminal.citation_count }),
-        ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
-      });
+      await mirror.terminal(ctx.options.run_id, await composeResult(state(ctx), ctx.options.run_id, ctx.options.spec, terminal));
     },
+  };
+}
+
+// A compose run's end as the console is told it: the terminal, under the summary the
+// steps' answers make. The worker tells a terminal it wrote off this too.
+export async function composeResult(held: State<ComposeKinds>, runId: string, spec: RunSpec, terminal: TerminalPayload): Promise<TerminalResult> {
+  const ledger = await readLedger(held, runId);
+  // The kernel adds this line to a summary it delivers; compose writes its own,
+  // and like the kernel adds it only under an answer, never in place of one.
+  const answered = summarise(ledger.answers);
+  const note = answered === "" ? null : unwrittenNote(callsIn(await held.read(runId)), spec.tools);
+  return {
+    outcome: terminal.outcome,
+    reason: terminal.reason,
+    stop_cause: terminal.stop_cause,
+    summary: note === null ? answered : `${answered}\n\n${note}`,
+    cost_usd: ledger.spent,
+    ...(terminal.capped === undefined ? {} : { capped: terminal.capped }),
+    ...(terminal.citation_count === undefined ? {} : { citation_count: terminal.citation_count }),
+    ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
   };
 }
 
