@@ -145,8 +145,13 @@ def _gate(session: Session, caller: User) -> sso_settings.SsoSettings:
     return settings
 
 
-async def _payload(request: Request) -> dict:
-    raw = await request.body()
+async def _body(request: Request) -> bytes:
+    # The one await a write needs. The handlers that write are plain ``def``: their
+    # trail appends wait on the trail lock, which must never happen on the event loop.
+    return await request.body()
+
+
+def _payload(raw: bytes) -> dict:
     if not raw:
         return {}
     try:
@@ -1091,14 +1096,15 @@ def list_users(
 
 
 @router.post("/Users", status_code=201)
-async def create_user(
+def create_user(
     request: Request,
     session: UnitOfWorkSession,
     caller: User = Depends(get_current_active_user),
+    raw: bytes = Depends(_body),
 ):
     try:
         settings = _gate(session, caller)
-        data = await _payload(request)
+        data = _payload(raw)
         external_id = _external(data, required=True)
         link = _match(session, settings.issuer, external_id)
         created = link is None
@@ -1178,12 +1184,13 @@ def get_user(
 
 
 @router.patch("/Users/{user_id}")
-async def patch_user(
+def patch_user(
     user_id: str,
     request: Request,
     session: UnitOfWorkSession,
     caller: User = Depends(get_current_active_user),
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    raw: bytes = Depends(_body),
 ):
     try:
         settings = _gate(session, caller)
@@ -1192,7 +1199,7 @@ async def patch_user(
             raise ScimFailure(404, "User not found")
         user, link = found
         _check_version(user, if_match)
-        fields = _ops(await _payload(request))
+        fields = _ops(_payload(raw))
         if isinstance(fields.get("externalId"), str) and fields["externalId"] not in (
             link.directory_id,
             "",
@@ -1433,14 +1440,15 @@ def list_groups(
 
 
 @router.post("/Groups", status_code=201)
-async def create_group(
+def create_group(
     request: Request,
     session: UnitOfWorkSession,
     caller: User = Depends(get_current_active_user),
+    raw: bytes = Depends(_body),
 ):
     try:
         settings = _gate(session, caller)
-        data = await _payload(request)
+        data = _payload(raw)
         external_id = _require_external(session, caller, data)
         if directory_groups.by_external(session, external_id) is not None:
             raise ScimFailure(
@@ -1481,12 +1489,13 @@ def get_group(
 
 
 @router.patch("/Groups/{group_id}")
-async def patch_group(
+def patch_group(
     group_id: str,
     request: Request,
     session: UnitOfWorkSession,
     caller: User = Depends(get_current_active_user),
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    raw: bytes = Depends(_body),
 ):
     try:
         settings = _gate(session, caller)
@@ -1494,7 +1503,7 @@ async def patch_group(
         if group is None:
             raise ScimFailure(404, "Group not found")
         _check_match(group.version or 1, if_match, "group")
-        parsed = _group_patch(await _payload(request))
+        parsed = _group_patch(_payload(raw))
         for kind, payload in parsed:
             if kind == "display":
                 _label(payload)

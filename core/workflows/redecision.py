@@ -327,7 +327,8 @@ async def start_redecision(
     if keys:
         spec["recall_keys"] = keys
     try:
-        note_run_start(
+        await asyncio.to_thread(
+            note_run_start,
             run_id=run_id,
             actor=actor,
             origin_kind="schedule",
@@ -371,7 +372,7 @@ async def start_redecision(
         logger.error("failed to enqueue re-decision %s: %s", run_id, exc)
         why = str(exc) if isinstance(exc, SubjectsRefused) else "run queue unavailable"
         WorkflowRunService().finalize_run(run_id, status="failed", error=why)
-        note_terminal(run_id, "failed", "")
+        await asyncio.to_thread(note_terminal, run_id, "failed", "")
         return _refused(why)
 
     remember_close(run_id, close)

@@ -518,7 +518,7 @@ async def _run(
             )
     if held is not None:
         if attributed(claims):
-            _outcome(claims, tool, raw, "refused")
+            await asyncio.to_thread(_outcome, claims, tool, raw, "refused")
         raise MCPFailure("refused", held, owner="operator")
     # Added after the agent's check, so never read as a key the model sent.
     args = _bounded(raw, body.bounds.max_rows, tool, registry)
@@ -531,7 +531,7 @@ async def _run(
                 args = cap_search_args(tool, args, close)
             except SearchAfterClose as exc:
                 if attributed(claims):
-                    _outcome(claims, tool, raw, "refused")
+                    await asyncio.to_thread(_outcome, claims, tool, raw, "refused")
                 raise MCPFailure("refused", str(exc)) from exc
     # Into what is sent only: an approval and the trail hold what the model asked.
     if limits is not None:
@@ -546,12 +546,12 @@ async def _run(
         denial = STOPPED
     if denial is not None:
         if attributed(claims) or _recording(tool, body) is not None:
-            _outcome(claims, tool, raw, "denied")
+            await asyncio.to_thread(_outcome, claims, tool, raw, "denied")
         raise Denied(denial)
 
     record = _recording(tool, body)
     if record is not None:
-        _intent(record, tool, raw)
+        await asyncio.to_thread(_intent, record, tool, raw)
     outcome = "failed"
     try:
         # Taken with the wait below, so PostgreSQL stops a read no earlier than
@@ -603,7 +603,7 @@ async def _run(
         return result, handled, tried["source"], served
     finally:
         if record is not None:
-            _outcome(record, tool, raw, outcome)
+            await asyncio.to_thread(_outcome, record, tool, raw, outcome)
 
 
 class SkillReadRequest(BaseModel):
@@ -684,7 +684,7 @@ async def invoke(
     # tokens existed comes back with none, and parking it again would loop.
     if body.principal is None:
         accepted(what)
-        _note_unbound(body.tool)
+        await asyncio.to_thread(_note_unbound, body.tool)
         return _failure(
             "refused", owner="vigil", detail="no principal: the call names nobody"
         )

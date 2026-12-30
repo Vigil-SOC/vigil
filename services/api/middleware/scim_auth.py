@@ -4,6 +4,8 @@ The handler never runs when the bearer is refused, so the note is taken here.
 The body and the Authorization header are not read and not logged.
 """
 
+import asyncio
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
@@ -15,5 +17,9 @@ class ScimAuthNoteMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         path = request.url.path
         if response.status_code == 401 and "/scim/" in path:
-            trail_events.refused("directory.auth_failed", reason="unauthenticated")
+            # Off the loop: the append waits on the trail lock, and the holder's
+            # commit may need this loop to run.
+            await asyncio.to_thread(
+                trail_events.refused, "directory.auth_failed", reason="unauthenticated"
+            )
         return response
