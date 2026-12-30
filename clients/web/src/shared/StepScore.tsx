@@ -18,6 +18,7 @@ const FACTOR_LABEL: Record<string, string> = {
   detector_score: 'Detector score',
   seen_before: 'Seen before',
   rule_guide: 'Rule guide',
+  outside_influence: 'Outside influence',
 }
 const BAND_LABEL: Record<string, string> = { high: 'High', medium: 'Medium', low: 'Low' }
 

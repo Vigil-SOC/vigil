@@ -101,6 +101,8 @@ class Ceiling:
     confidence_seen_before: bool = False
     # Added by #5782. Off unless stored on, as the three above.
     confidence_rule_guide: bool = False
+    # Added by #7709. Off unless stored on, as the four above.
+    confidence_outside_influence: bool = False
     # Proposals the ceiling releases in any 60 minutes (#5274). 0 releases none.
     released_per_hour: int = RELEASED_PER_HOUR
     # Vigil applies a model card itself, and undoes it when the follow-up reads
@@ -120,6 +122,7 @@ CONFIDENCE_SWITCHES = {
     "confidence_detector_score": "confidence.detector_score",
     "confidence_seen_before": "confidence.seen_before",
     "confidence_rule_guide": "confidence.rule_guide",
+    "confidence_outside_influence": "confidence.outside_influence",
 }
 
 # INTENT.md key of the ceiling's automatic model changes switch (#6062).
@@ -837,6 +840,7 @@ def update_ceiling(
     confidence_detector_score: Optional[bool] = None,
     confidence_seen_before: Optional[bool] = None,
     confidence_rule_guide: Optional[bool] = None,
+    confidence_outside_influence: Optional[bool] = None,
     released_per_hour: Optional[int] = None,
     auto_model_changes: Optional[bool] = None,
     guarded_reader: Optional[bool] = None,
@@ -873,6 +877,7 @@ def update_ceiling(
             ("confidence_detector_score", confidence_detector_score),
             ("confidence_seen_before", confidence_seen_before),
             ("confidence_rule_guide", confidence_rule_guide),
+            ("confidence_outside_influence", confidence_outside_influence),
             ("guarded_reader", guarded_reader),
         )
         if value is not None

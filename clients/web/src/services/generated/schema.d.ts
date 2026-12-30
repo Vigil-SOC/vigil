@@ -17943,6 +17943,8 @@ export interface components {
             confidence_blind_spots?: boolean | null;
             /** Confidence Detector Score */
             confidence_detector_score?: boolean | null;
+            /** Confidence Outside Influence */
+            confidence_outside_influence?: boolean | null;
             /** Confidence Precedent */
             confidence_precedent?: boolean | null;
             /** Confidence Proven Detection */
@@ -17974,6 +17976,8 @@ export interface components {
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */
             confidence_detector_score: boolean;
+            /** Confidence Outside Influence */
+            confidence_outside_influence: boolean;
             /** Confidence Precedent */
             confidence_precedent: boolean;
             /** Confidence Proven Detection */
@@ -24884,6 +24888,8 @@ export interface components {
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */
             confidence_detector_score: boolean;
+            /** Confidence Outside Influence */
+            confidence_outside_influence: boolean;
             /** Confidence Precedent */
             confidence_precedent: boolean;
             /** Confidence Proven Detection */
@@ -25279,6 +25285,8 @@ export interface components {
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */
             confidence_detector_score: boolean;
+            /** Confidence Outside Influence */
+            confidence_outside_influence: boolean;
             /** Confidence Precedent */
             confidence_precedent: boolean;
             /** Confidence Proven Detection */
@@ -28380,6 +28388,8 @@ export interface components {
             held_because?: unknown | null;
             /** Outcome */
             outcome: string;
+            /** Outside Influence */
+            outside_influence?: unknown | null;
             /** Proposed Actions */
             proposed_actions?: unknown[];
             /**

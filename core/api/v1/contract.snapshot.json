@@ -5681,6 +5681,17 @@
             ],
             "title": "Confidence Detector Score"
           },
+          "confidence_outside_influence": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Outside Influence"
+          },
           "confidence_precedent": {
             "anyOf": [
               {
@@ -5806,6 +5817,10 @@
           },
           "confidence_detector_score": {
             "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
+          "confidence_outside_influence": {
+            "title": "Confidence Outside Influence",
             "type": "boolean"
           },
           "confidence_precedent": {
@@ -5942,6 +5957,7 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
+          "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
           "guarded_reader"
@@ -10272,6 +10288,10 @@
             "title": "Confidence Detector Score",
             "type": "boolean"
           },
+          "confidence_outside_influence": {
+            "title": "Confidence Outside Influence",
+            "type": "boolean"
+          },
           "confidence_precedent": {
             "title": "Confidence Precedent",
             "type": "boolean"
@@ -10414,6 +10434,7 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
+          "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
           "guarded_reader"
@@ -10669,6 +10690,10 @@
             "title": "Confidence Detector Score",
             "type": "boolean"
           },
+          "confidence_outside_influence": {
+            "title": "Confidence Outside Influence",
+            "type": "boolean"
+          },
           "confidence_precedent": {
             "title": "Confidence Precedent",
             "type": "boolean"
@@ -10819,6 +10844,7 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
+          "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
           "guarded_reader"

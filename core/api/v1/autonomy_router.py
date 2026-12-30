@@ -91,6 +91,7 @@ class CeilingBody(BaseModel):
     confidence_detector_score: Optional[bool] = None
     confidence_seen_before: Optional[bool] = None
     confidence_rule_guide: Optional[bool] = None
+    confidence_outside_influence: Optional[bool] = None
     # Proposals the ceiling releases per hour (#5274). A higher number is a raise.
     released_per_hour: Optional[int] = Field(
         default=None, ge=0, le=RELEASED_PER_HOUR_MAX, strict=True
@@ -149,6 +150,7 @@ class CeilingResponse(BaseModel):
     confidence_detector_score: bool
     confidence_seen_before: bool
     confidence_rule_guide: bool
+    confidence_outside_influence: bool
     # Proposals the ceiling releases in any 60 minutes; 0 releases none (#5274).
     released_per_hour: int
     # On, the supervisory tick applies a qualifying model card itself and undoes
