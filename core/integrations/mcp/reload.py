@@ -219,21 +219,35 @@ async def _connect_sources(
     registry: Optional[MCPRegistry],
     failed: Dict[str, Any],
     declared: frozenset = frozenset(),
+    every: bool = False,
 ) -> List[str]:
     """Connect each enabled declared source, or server in ``declared``, that
-    has no session. A network failure backs off; a missing credential costs
-    nothing to check again."""
+    has no session; with ``every``, any enabled catalog server. A network
+    failure backs off; a missing credential costs nothing to check again."""
     if mcp_client is None:
         return []
     connected: List[str] = []
     now = time.monotonic()
     for name, server in list(svc.servers.items()):
-        if not (getattr(server, "source", False) or name in declared) or name in failed:
+        if (
+            not (every or getattr(server, "source", False) or name in declared)
+            or name in failed
+        ):
             continue
         if name in mcp_client.persistent_sessions and name in mcp_client.tools_cache:
             continue
         if not svc.is_server_enabled(name):
             continue
+        # Held until set up (or an admin connects it): not dialled, not failed.
+        if every and svc.setup_required(name):
+            continue
+        # Dormant on a credential already noted: no dial and no log line per tick.
+        if every:
+            missing = await asyncio.to_thread(
+                mcp_client._missing_credentials_for, server
+            )
+            if missing and mcp_client.last_missing_credentials.get(name) == missing:
+                continue
         key = await asyncio.to_thread(_dial_key, svc, server)
         dialled, not_before, delay = _backoff.get(name, ("", 0.0, 0.0))
         if dialled == key and now < not_before:
@@ -299,7 +313,15 @@ async def remerge_once(
     mcp_client, registry: Optional[MCPRegistry], last: Any = None
 ) -> Any:
     """One pass: re-merge when ``sources.applied`` moved since ``last``, else
-    retry the sources that are not connected. Returns what to pass next time."""
+    retry the sources that are not connected. Returns what to pass next time.
+
+    With a ``registry`` (an API worker) the pass covers every catalog server,
+    not only sources: the switch is shared in the DB but each worker holds its
+    own sessions and registry, so a connector switched on or off through one
+    worker reaches the others here, within ``_APPLIED_TTL_SECONDS`` (10s) plus
+    connect time. The daemon (no registry) keeps to sources and declared
+    integrations, as it must not start every enabled server as a second child.
+    """
     from core.sources import applied_sources
 
     svc = mcp_client.mcp_service
@@ -312,12 +334,13 @@ async def remerge_once(
             logger.info("Declared sources re-merged: %s", result)
         return seen
     declared = await asyncio.to_thread(_declared_servers)
+    every = registry is not None
     async with _lock():
         # A switch-off saved by another worker reaches this one's session here.
         dropped = []
         for name, server in list(svc.servers.items()):
             if (
-                (getattr(server, "source", False) or name in declared)
+                (every or getattr(server, "source", False) or name in declared)
                 and name in mcp_client.persistent_sessions
                 and not svc.is_server_enabled(name)
             ):
@@ -326,10 +349,20 @@ async def remerge_once(
                 _withdraw(registry, name)
                 dropped.append(name)
         failed: Dict[str, Any] = {}
-        connected = await _connect_sources(svc, mcp_client, registry, failed, declared)
+        # Dev mode dials on demand, so it leaves non-source servers to the call.
+        from core.integrations.mcp.registry import eager_connect_enabled
+
+        connected = await _connect_sources(
+            svc,
+            mcp_client,
+            registry,
+            failed,
+            declared,
+            every and eager_connect_enabled(),
+        )
     if dropped or connected:
         logger.info(
-            "Declared sources and integrations switched off: %s; connected: %s",
+            "MCP servers switched off: %s; connected: %s",
             ", ".join(dropped) or "none",
             ", ".join(connected) or "none",
         )
