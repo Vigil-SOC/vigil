@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import sys
 from contextlib import asynccontextmanager
 from html.parser import HTMLParser
@@ -105,10 +106,32 @@ logger = logging.getLogger(__name__)
 init_sentry()
 
 
+def _stop_inheriting_sockets() -> None:
+    """Keep sockets handed down by uvicorn's parent out of every child we spawn.
+
+    Under --workers/--reload uvicorn marks the listening socket inheritable, and
+    uvloop (libuv) spawns without close_fds, so MCP stdio servers and other
+    children would come up holding it. The worker never execs, so this is safe.
+    """
+    try:
+        fds = [int(fd) for fd in os.listdir("/proc/self/fd")]
+    except OSError:
+        return  # no procfs: nothing to do
+    for fd in fds:
+        if fd < 3:
+            continue
+        try:
+            if stat.S_ISSOCK(os.fstat(fd).st_mode) and os.get_inheritable(fd):
+                os.set_inheritable(fd, False)
+        except OSError:
+            pass  # the listdir fd itself, already closed
+
+
 # Delegates to _startup/_shutdown, defined further down alongside the rest of the
 # startup logic; they resolve at call time so the ordering here is fine.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _stop_inheriting_sockets()
     await _startup(app)
     from mcp.server.transport_security import TransportSecuritySettings
 
