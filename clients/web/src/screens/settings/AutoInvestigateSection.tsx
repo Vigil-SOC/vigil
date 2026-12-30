@@ -304,7 +304,14 @@ const SCORE_FACTORS = [
     hint: 'A dismissal or blocked attempt on a case with a rule guide counts the guide’s questions the run answered with a result it holds.',
   },
 ] as const
-const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', ...SCORE_FACTORS.map((f) => f.key)]
+// Agent runs read tool output through the guarded reader (#7700): on is tighter, as a factor's is.
+const GUARDED_READER = {
+  key: 'agent.guarded_reader',
+  attr: 'guarded_reader',
+  label: 'Read tool output through a guarded reader',
+  hint: 'Off, the deciding model and its judges read tool output as it is, including text the subject wrote: a command line, an email subject, a file name.',
+} as const
+const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', GUARDED_READER.key, ...SCORE_FACTORS.map((f) => f.key)]
 // Vigil applying model cards itself (#6062): off is tighter, the other way round.
 const AUTO_MODEL_KEY = 'act.auto_model_changes'
 type HeldRow = Ceiling['held'][number]
@@ -2387,7 +2394,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                 </div>
               )
             })()}
-            {SCORE_FACTORS.map((f) => {
+            {[GUARDED_READER, ...SCORE_FACTORS].map((f) => {
               const on = ceil[f.attr]
               const managedOn = onManaged[f.key]?.declared === true
               const refusal = offRefusal(f.key, on, ceil.stopped)
@@ -2396,6 +2403,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                   <div className="toggle-row-text">
                     <span className="toggle-row-label">{f.label}</span>
                     <span className="toggle-row-hint">{f.hint}</span>
+                    {f.key === GUARDED_READER.key && on && !canRaise && (
+                      <span className="toggle-row-hint">Turning it off needs permission to loosen autonomy.</span>
+                    )}
                     {refusal && canRaise && (
                       <span className="lim-class-note">
                         <Icon name={managedOn ? 'lock' : 'alert'} size={13} className="shrink-0" /> {refusal}

@@ -8,7 +8,7 @@ their content hash changes it applies the revision:
 - only keys whose declared value changed since the last applied revision
   are considered, each labeled against the current effective value;
   ``tighten``/``same`` are written, ``loosen`` is recorded as pending;
-- ``act.*``, ``confidence.*`` and ``workflows.<id>`` go to ``autonomy.ceiling``, ``investigate.*`` to
+- ``act.*``, ``confidence.*``, ``agent.*`` and ``workflows.<id>`` go to ``autonomy.ceiling``, ``investigate.*`` to
   ``orchestrator.settings``, ``compare.window`` to ``model_comparison.schedule``, the rest to the ``intent.applied`` row, which
   also records revision, per-key file/line, pending keys and state;
 - a ``workflows.<id>`` this install lacks, or that is not investigate-kind,
@@ -75,7 +75,7 @@ from core.intent_tools import tool_label, tools_parser
 from core.response.ceiling import (
     ACT,
     ASSIST,
-    CONFIDENCE_SWITCHES,
+    ON_TIGHTER_SWITCHES,
     Ceiling,
     CeilingRefusal,
     _locked_update,
@@ -128,14 +128,14 @@ _CEILING_ATTR = {
     "act.four_eyes": "four_eyes",
     "act.hold_crown_jewels": "hold_crown_jewels",
     "act.auto_model_changes": "auto_model_changes",
-    **{key: attr for attr, key in CONFIDENCE_SWITCHES.items()},
+    **{key: attr for attr, key in ON_TIGHTER_SWITCHES.items()},
 }
 # The environment lock does not force these off: it is about outside actions.
 _UNLOCKED = (
     "four_eyes",
     "hold_crown_jewels",
     "auto_model_changes",
-    *CONFIDENCE_SWITCHES,
+    *ON_TIGHTER_SWITCHES,
 )
 
 
