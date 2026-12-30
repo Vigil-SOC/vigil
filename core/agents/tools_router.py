@@ -536,27 +536,6 @@ async def _run(
     # Into what is sent only: an approval and the trail hold what the model asked.
     if limits is not None:
         args = _scoped(args, tool, limits, registry)
-<<<<<<< HEAD
-=======
-    if claims is not None and claims.run_id:
-        args = await asyncio.to_thread(_on_current_case, claims.run_id, args)
-
-    # A run from before its case's last close acts no more, a reopen included
-    # (#7150). Refused, not denied: a denial parks the run on a person, so this
-    # comes before the role and ceiling checks.
-    if (
-        claims is not None
-        and claims.run_id
-        and claims is not SYSTEM_UNDO
-        and body.action_id is None
-        and tool in await asyncio.to_thread(gated_tools, [tool])
-    ):
-        closed = await asyncio.to_thread(_closed_before, body, claims, tool, raw)
-        if closed is not None:
-            if attributed(claims) or _recording(tool, body) is not None:
-                await asyncio.to_thread(_outcome, claims, tool, raw, "denied")
-            raise closed
->>>>>>> 518c01823 (Audit-trail appends no longer run on the event loop, so a refusal and a save cannot stall the API (#7335))
 
     denial = None if claims is None else _denial(claims, tool, raw)
     # A run whose person can no longer read its own case parks on the reason
