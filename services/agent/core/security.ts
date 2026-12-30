@@ -158,6 +158,30 @@ export async function personalDataMasking(): Promise<boolean> {
   return setting.on;
 }
 
+// The guarded reader's switch (#7701), read once when a run starts through its one-row view
+// over the autonomy ceiling. Stored true is on, stored false is off, and a ceiling with no
+// guarded_reader key (NULL) is off until the default turns on (#7703). A switch that cannot
+// be read -- no row, no pool, an error, a timeout -- is on: failing toward the defence.
+export async function guardedReaderSetting(): Promise<{ on: boolean; from: "setting" | "unreadable" }> {
+  const store = settingStore;
+  if (store === undefined) return { on: true, from: "unreadable" };
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("agent_guarded_reader did not answer in 3s")), 3_000);
+    });
+    const { rows } = await Promise.race([store.query<{ value: unknown }>("SELECT value FROM agent_guarded_reader"), late]);
+    if (rows.length === 0) return { on: true, from: "unreadable" };
+    const value = rows[0]?.value;
+    return { on: !(value === false || value === null || value === undefined), from: "setting" };
+  } catch (error) {
+    logger("agent.security").warn("guarded reader setting could not be read; the reader is on", { error: error instanceof Error ? error.message : String(error) });
+    return { on: true, from: "unreadable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Credentials out, and with personal on, cards, IBANs and US SSNs as typed markers; nothing else:
 // addresses, accounts, hosts, hashes, ARNs and event text stay, so this is no anonymiser.
 export function redactCredentials<T>(value: T, personal = false): { value: T; redacted: number } {

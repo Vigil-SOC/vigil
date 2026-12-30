@@ -373,7 +373,12 @@ and a person, not while stopped or while the declared directory declares it
 on), and switching it on needs only `ai_autonomy.stop`. Its switch, "Read tool
 output through a guarded reader", sits beside the factors on Settings › Limits &
 autonomy. The agent reads the stored value through the `agent_guarded_reader`
-view, which shows `vigil_agent` that value and no other setting.
+view, which shows `vigil_agent` that value and no other setting, once when a
+run starts, and journals it on the run: a resumed run keeps the value it started
+with. A view the agent cannot read means on. With it on, every plugin's run,
+built-in or custom, reads every tool result through the reader except what the
+run wrote itself, and a result the reader withheld or found addressed to an AI
+counts as no source for a dismissal and is named in the run's declared gaps.
 
 ### Remote MCP sources: `sources/*.md`
 

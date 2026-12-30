@@ -14,6 +14,7 @@ import { JOIN_KEYS } from "../contracts/events.js";
 import { FAILURE_KIND_PROPS, isFailureKind, isFailureOwner, type FailureOwner } from "../contracts/sharedFacts.generated.js";
 import { isEmptyResult } from "./call-view.js";
 import { isVisibilityGap, scrub } from "./security.js";
+import { readerGap } from "./guards.js";
 import type { PluginManifest } from "../contracts/plugin.js";
 import type { ToolSpec } from "./spec.js";
 
@@ -386,7 +387,8 @@ export interface VisibilityGap {
 }
 
 // What the run could not answer, declared: questions never closed, what it said it could
-// not settle, and every call the estate failed to answer.
+// not settle (with each result the guarded reader withheld or found addressed to an AI),
+// and every call the estate failed to answer.
 export interface DeclaredGaps {
   open_questions: string[];
   declared: string[];
@@ -404,9 +406,16 @@ export function declaredGaps(
   declared: readonly string[] = [],
 ): DeclaredGaps {
   const record = recordOf(events);
+  // The reader's own gaps, for people on the case; the decider is never told of the flag.
+  const read = calls.flatMap((call) => {
+    const gap = readerGap(call);
+    return gap === null ? [] : [`${call.ref} (${call.tool}): ${gap}`];
+  });
+  const recall = events.find((one) => one.kind === "recall_read")?.payload as { read?: unknown; shown?: string } | undefined;
+  const recalled = recall === undefined ? null : readerGap({ ok: true, shown: recall.shown ?? "", read: recall.read });
   return {
     open_questions: [...record.questions.values()].filter((question) => question.status === "open").map((question) => question.question),
-    declared: [...declared],
+    declared: [...declared, ...read, ...(recalled === null ? [] : [`Opening recall: ${recalled}`])],
     visibility: calls.filter((call) => classOf(call) === "visibility_gap").map((call) => ({ ref: call.ref, tool: call.tool, failure: call.failure })),
   };
 }

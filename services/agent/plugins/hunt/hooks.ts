@@ -1,8 +1,8 @@
 import type { CallPayload, NewEvent, TerminalHandoff } from "../../contracts/events.js";
-import { forPeople, guardedRef, guardsOn, readOf, runValues, typeSafe, valuesBehind, type RunValues } from "../../core/guards.js";
+import { forPeople, guardedRef, readOf, runValues, typeSafe, valuesBehind, type RunValues } from "../../core/guards.js";
 import { recalledPayloadOf } from "../../contracts/memory.js";
 import { isStructured } from "../../contracts/plugin.js";
-import { defineTool, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
+import { defineTool, readByGuards, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
 import { agentCalls, callsIn, childOrdinal, requiredNeeds, runChild, SKILL_TOOL, type Early, type Ending, type Parked, type PluginContext, type PluginHooks } from "../../core/agent.js";
 import type { Blocker } from "../../core/brief.js";
 import { boardOf, classOf, notProposed, okWith, optionalTools, RECORD_TOOLS, recordRows, refusedWith, resolved, statementsOf, type ProposedLink, type RecordBackend } from "../../core/record.js";
@@ -821,13 +821,14 @@ export function servedRefsSince(calls: readonly CallPayload[], turn: number): st
   return since.filter((call) => !OWN.has(call.tool) && call.tool !== SKILL_TOOL && classOf(call) === "served").map((call) => call.ref);
 }
 
-// The expand tool reads raw payloads back off this run's own ledger.
+// The expand tool reads raw payloads back off this run's own ledger: local, but what it
+// returns is stored estate data, so the guarded reader reads it.
 function expandTool(ctx: PluginContext): RegisteredTool[] {
   const specs = ctx.options.spec.tools.filter((tool) => tool.id === "expand");
-  return specs.length === 0 ? [] : toolsFrom(specs, { expand: expandFrom(state(ctx), ctx.options.run_id) });
+  return specs.length === 0 ? [] : toolsFrom(specs, { expand: expandFrom(state(ctx), ctx.options.run_id) }).map(readByGuards);
 }
 
-// Experimental guards (core/guards.ts). A record names the result it came
+// The guards (core/guards.ts). A record names the result it came
 // from, and the code -- not the decider, which never read the rows -- fills in
 // what the critic argues against: the guarded view of the result, and who wrote
 // each field as the reader labelled it. Only that labelling can make a field
@@ -918,8 +919,9 @@ function asksDisposition(ctx: PluginContext): boolean {
   return isStructured(conclusion) && "disposition" in ((conclusion.schema["properties"] ?? {}) as Record<string, unknown>);
 }
 
+// The run's journaled guarded-reader switch: the kernel sets it before any hook runs.
 function guarded(ctx: PluginContext): boolean {
-  return guardsOn() && ctx.options.plugin.quarantine !== undefined;
+  return ctx.options.guarded === true;
 }
 
 

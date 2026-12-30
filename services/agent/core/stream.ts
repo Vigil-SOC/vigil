@@ -5,10 +5,11 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { GatewayExhausted } from "./limiter.js";
 import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
-import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, StopCause, TerminalPayload } from "../contracts/events.js";
+import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, RecallReadPayload, ResolutionPayload, StopCause, TerminalPayload } from "../contracts/events.js";
 import { factsPayloadOf, type FactsPayload } from "../contracts/facts.js";
 import { hasRecall, isRecalled, recalledNotesOf, recalledNotes, type RecallPayload } from "../contracts/memory.js";
 import { ToolBoundsViolation, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
+import { RECALL_REF } from "./guards.js";
 import {
   approvalId,
   TOOL_APPROVAL,
@@ -223,7 +224,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // presenting a later decision with something the earlier ones never saw. The
     // journaled event is that read, so a later turn and a resume re-render it.
     const log = await this.harness.state.read(this.cfg.run_id);
-    if (hasRecall(log)) return recalledNotesOf(log);
+    if (hasRecall(log)) return await this.guardedRecall(log, keys, recalledNotesOf(log));
 
     // The run's own start rather than the moment this ran, so a resumed run and a
     // replay sit inside the freshness boundary the first turn did. A turn driven
@@ -235,7 +236,26 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // an empty read is known-to-be-none, and a replay cannot tell either of those
     // from a read that never ran.
     await this.write({ run_id: this.cfg.run_id, run_kind: this.cfg.run_kind, kind: "recall", payload });
-    return isRecalled(payload) ? recalledNotes(payload) : [];
+    return await this.guardedRecall(log, keys, isRecalled(payload) ? recalledNotes(payload) : []);
+  }
+
+  // Under the guards the recalled rows are one result through the same reader and render
+  // as any other: other runs' notes hold text their subjects wrote. The read and what it
+  // rendered are journaled, so a later turn or a resume shows the same bytes and never
+  // asks the reader again.
+  private async guardedRecall(log: readonly { kind: string; payload: unknown }[], keys: readonly string[], notes: readonly string[]): Promise<readonly string[]> {
+    const guards = this.cfg.guards;
+    if (guards === undefined || notes.length === 0) return notes;
+    let shown = (log.find((one) => one.kind === "recall_read")?.payload as RecallReadPayload | undefined)?.shown;
+    if (shown === undefined) {
+      const result: ToolResult = { ok: true, rows: notes.map((note) => ({ note })), rowCount: notes.length, capped: false, sourceSystem: "memory" };
+      const read = await guards.read(RECALL_REF, JSON.stringify({ entity_keys: keys }), RECALL_REF, result, { text: notes.join("\n"), instruction_like: false, failure: null });
+      shown = read.shown;
+      const payload: RecallReadPayload = { read: read.read, shown };
+      await this.write({ run_id: this.cfg.run_id, run_kind: this.cfg.run_kind, kind: "recall_read", payload });
+    }
+    // The findings' lines, each one recalled note; the result's own tags stay out of the block.
+    return shown.split("\n").filter((line) => !/^<\/?vigil:tool_result/.test(line));
   }
 
   // The entity facts an investigation opens on (#4742), read by the harness as
@@ -548,7 +568,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       duration_ms: Math.max(0, Math.round(performance.now() - started)),
       ...(redacted === 0 ? {} : { redacted }),
     });
-    const parsed = parseArgs(tool.local ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
+    const parsed = parseArgs(unread(tool) ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
     if (parsed === null) {
       return finish({ ok: false, failure: { kind: "invalid_args", detail: "arguments were not valid JSON" } });
     }
@@ -608,12 +628,13 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // Guarded: an estate result that answered goes to the reader, and the model sees
     // its findings. A failure goes through the guards too: a backend's error can echo
     // the query, and with it a value a handle filled in. Local tools are the run
-    // talking to itself, so they reach the model as they are.
+    // talking to itself, so they reach the model as they are, unless marked as
+    // returning estate data or raw stored payloads (reads_estate).
     const tool = this.tools.find((granted) => granted.id === call.tool);
     const guards = this.cfg.guards;
     const guardRef = ref ?? guards?.refAt(this.calls.length + 1) ?? "";
     const guarded =
-      guards === undefined || tool === undefined || tool.local
+      guards === undefined || tool === undefined || unread(tool)
         ? undefined
         : result.ok
           ? await guards.read(call.tool, call.args, guardRef, result, wrapped)
@@ -1162,6 +1183,9 @@ function subjectOf(args: string): string {
   const points = Array.from(line);
   return points.length <= SUBJECT_CHARS ? line : `${points.slice(0, SUBJECT_CHARS).join("")}…`;
 }
+
+// A tool whose results reach the model as they are: the run's own local tools.
+const unread = (tool: RegisteredTool): boolean => tool.local && tool.reads_estate !== true;
 
 function schemaOf(tool: RegisteredTool): ToolSchema {
   return { id: tool.id, description: tool.description, parameters: tool.parameters };

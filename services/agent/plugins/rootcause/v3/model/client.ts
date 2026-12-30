@@ -4,7 +4,7 @@
 import { runSubturn, skillsIndex, skillTool, SKILL_TOOL, type PluginContext, type PluginHooks, type Subturn, type AgentKinds, type AgentOptions } from "../../../../core/agent.js";
 import { conform, schemaErrors, schemaIssues } from "../../../../core/stream.js";
 import type { CallPayload, RunKind } from "../../../../contracts/events.js";
-import { defineTool, type RegisteredTool, type ToolResult } from "../../../../contracts/tool.js";
+import { defineTool, readByGuards, type RegisteredTool, type ToolResult } from "../../../../contracts/tool.js";
 import type { Harness, Outcome } from "../../../../core/loop.js";
 import type { PluginManifest } from "../../../../contracts/plugin.js";
 import type { RunSpec } from "../../../../core/spec.js";
@@ -281,9 +281,10 @@ export class KernelModelClient implements ModelClient {
 
   // The evidence tool as the kernel holds it: its handler is the registry's run, scoped to the move in hand. The
   // kernel's dispatch conformed the args before handing them here, so the registry does not check them again.
+  // Local, but it answers with estate data, so the guarded reader reads it.
   private localTool(t: EvidenceTool): RegisteredTool {
     const { cfg, domains, range } = this.d;
-    return defineTool(
+    return readByGuards(defineTool(
       {
         id: t.name,
         description: t.description,
@@ -304,7 +305,7 @@ export class KernelModelClient implements ModelClient {
       },
       { maxRows: 1, timeoutMs: cfg.toolTimeoutMs + 60_000 },
       true,
-    );
+    ));
   }
 
   async runTurn(req: TurnRequest): Promise<TurnResult> {

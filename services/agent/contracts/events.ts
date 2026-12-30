@@ -55,6 +55,10 @@ export const RUN_EVENT_KINDS = [
   "question",
   // Two results the run read stated to be one event, on a key both of them hold (#5563).
   "join",
+  // The guarded reader's switch as the run started with it (#7701), and the reader's
+  // read of the opening recall: a resume renders from these and never reads again.
+  "guarded_reader",
+  "recall_read",
 ] as const;
 export type RunEventKind = (typeof RUN_EVENT_KINDS)[number];
 
@@ -86,6 +90,20 @@ export interface RunPayload {
   principal?: string;
   // Set on a child run: the run it was started by, and what for.
   parent?: ParentLink;
+}
+
+// Whether the run reads tool output through the guarded reader: the stored setting,
+// a setting that could not be read (on), or a run journaled before this event from
+// its own calls.
+export interface GuardedReaderPayload {
+  on: boolean;
+  from: "setting" | "unreadable" | "calls";
+}
+
+// The reader's findings over the opening recall, and what the model was shown of it.
+export interface RecallReadPayload {
+  read: unknown;
+  shown: string;
 }
 
 export interface ParentLink {
@@ -507,6 +525,8 @@ export interface RunEventPayloads {
   link: LinkPayload;
   question: QuestionPayload;
   join: JoinPayload;
+  guarded_reader: GuardedReaderPayload;
+  recall_read: RecallReadPayload;
 }
 
 // snapshot holds the digest presented to the lead. Selected only by replay and

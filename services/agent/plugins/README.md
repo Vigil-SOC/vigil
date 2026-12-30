@@ -79,7 +79,7 @@ answer and the records it cites. The answer stands only if the reviewer upholds
 it over at least one cited ref that is a real call. Otherwise the run ends on the
 fallback. Refs are checked by counting, whatever the reviewer says.
 
-`quarantine: { reader, guidance }` (experimental, `core/guards.ts`) is a different thing from `guard`. It is honoured only with `VIGIL_GUARDS=on`, and today only by hunt: every estate result goes to a tool-less reader child run, and the deciding agent sees its typed findings, with text the subject could have written reaching it only as a handle. The raw rows stay on the ledger.
+The guarded reader (`core/guards.ts`) is a different thing from `guard`. It is on for every plugin's run, built-in or custom, when the run's journaled switch is (`agent.guarded_reader`, read once at run start; a view it cannot read means on): every tool result from outside the run, in the main turn and in subturns, goes to a tool-less reader child run, and the deciding agent sees its typed findings, with text the subject could have written reaching it only as a handle. The raw rows stay on the ledger. Local tools reach the model as they are unless marked `reads_estate` (`readByGuards`, as hunt's `expand` and rootcause's evidence tools are). `quarantine: { reader?, guidance? }` only replaces the default reader prompt and decider guidance with the plugin's own words; nothing in a manifest turns the reader off.
 
 ## Hooks
 

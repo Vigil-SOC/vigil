@@ -129,9 +129,15 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
   if (min_results !== undefined && (typeof min_results !== "number" || !Number.isInteger(min_results) || min_results < 1)) {
     throw new SpecError(`${where}: min_results must be a positive integer`);
   }
+  // An override of the default reader prompt and decider guidance, either or both.
   const q = raw["quarantine"] as { reader?: unknown; guidance?: unknown } | undefined;
-  if (q !== undefined && (typeof q?.reader !== "string" || typeof q?.guidance !== "string")) throw new SpecError(`${where}: quarantine needs reader and guidance`);
-  const quarantine = q === undefined ? undefined : { reader: q.reader as string, guidance: q.guidance as string };
+  if (q !== undefined && (typeof q !== "object" || q === null || ![q.reader, q.guidance].every((one) => one === undefined || typeof one === "string"))) {
+    throw new SpecError(`${where}: quarantine's reader and guidance must be text`);
+  }
+  const quarantine =
+    q === undefined || (q.reader === undefined && q.guidance === undefined)
+      ? undefined
+      : { ...(q.reader === undefined ? {} : { reader: q.reader as string }), ...(q.guidance === undefined ? {} : { guidance: q.guidance as string }) };
 
   const needs = strings(raw["needs"] ?? [], `${where}: needs`);
   const optional = strings(raw["optional"] ?? [], `${where}: optional`);

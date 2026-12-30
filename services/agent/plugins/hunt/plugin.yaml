@@ -240,7 +240,8 @@ roles:
         benign_explanation_stands: {type: boolean}
         rationale: {type: string}
 
-# Experimental, honoured only with VIGIL_GUARDS=on (core/guards.ts): the
+# The hunt's own words for the guarded reader (core/guards.ts), in place of the
+# kernel's defaults; the run's switch, not this, decides whether it reads: the
 # agent never reads raw telemetry. A guarded reader, with no tools, reports
 # each result as findings saying who wrote each value; values the adversary could
 # have written reach the agent only as handles it can search with but not read.
