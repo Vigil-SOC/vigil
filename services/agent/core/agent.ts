@@ -1,4 +1,4 @@
-import { fieldKey, fieldLabel, guardedRef, Handles, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, type Read } from "./guards.js";
+import { fieldKey, fieldLabel, filled, forPeople, guardedReads, guardedRef, Handles, runValues, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, type Read } from "./guards.js";
 import type { SpendPayload } from "../contracts/budget.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
 import type {
@@ -2059,6 +2059,19 @@ async function end(
   if (typeof summary === "string" && summary.trim() !== "" && typeof deliver === "string") {
     const note = unwrittenNote(callsIn(events), ctx.options.spec.tools);
     if (note !== null) deliver = `${deliver}\n\n${note}`;
+  }
+  // What the run delivers goes to people: under the guarded reader each handle becomes the
+  // value it stands for, marked as the subject's (core/guards.ts), and an act's target the
+  // real value. Rendered here once, before the seal, and by no plugin besides.
+  if (ctx.guarded) {
+    const values = runValues(guardedReads(events));
+    const people = (text: string | undefined) => (text === undefined ? undefined : forPeople(text, values));
+    reason = forPeople(reason, values);
+    deliver = people(deliver);
+    title = people(title);
+    held_because = people(held_because);
+    proposed = proposed.map((one) => ({ ...one, target: filled(one.target, values), reason: forPeople(one.reason, values) }));
+    dropped = dropped.map((one) => ({ ...one, reason: forPeople(one.reason, values) }));
   }
   // After every charge this ending still takes, so the sealed header and the row agree.
   let finished_at: string | undefined;
