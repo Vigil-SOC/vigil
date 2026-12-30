@@ -194,7 +194,11 @@ missing, such as `policy block-shell has not earned enforce: no fresh Caught
 pass on v1`. A record that can't be read holds the act. A person's approval is
 never refused by it. A Tetragon rule on Detections → Rules shows the workloads
 it was enforced on with how long each lasted (or that it is in force), how many
-of those a person released, and the latest Release with its reason.
+of those a person released, and the latest Release with its reason. An
+enforcement its carrier reads *gone* (a policy deleted outside Vigil, or a
+Caddyfile reload for a SecLang rule) ends there in that record as on the act:
+it reads *gone since* that read, with how long it was in force, and is not
+counted as an undo; a later read that finds it held puts it back in force.
 
 ### Carrying `contain_workload`
 

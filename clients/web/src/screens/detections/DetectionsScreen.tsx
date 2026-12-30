@@ -1070,7 +1070,11 @@ function EnforcedLine({ e }: { e: RuleEnforcement }) {
   const test = e.latest_test
   const host = e.kind === 'block_request'
   const [undid, verb] = host ? ['unblocked', 'Unblock'] : ['released', 'Release']
-  const spans = e.enforcements.map((x) => `${x.on} ${x.in_force ? 'in force' : x.seconds != null ? spanText(x.seconds) : 'undone'}`)
+  // A span its carrier reads gone (#7716) ends there; it was not undone.
+  const spans = e.enforcements.map((x) => `${x.on} ${
+    x.in_force ? 'in force'
+      : x.gone_since ? `gone since ${x.gone_since.slice(0, 10)}${x.seconds != null ? `, in force ${spanText(x.seconds)}` : ''}`
+        : x.seconds != null ? spanText(x.seconds) : 'undone'}`)
   return (
     <div className="de-overlaps">
       Enforced on {host ? plural(e.enforced, 'host', 'hosts') : plural(e.enforced, 'workload', 'workloads')} ({spans.join('; ')})

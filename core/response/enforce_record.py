@@ -342,17 +342,22 @@ def _iso(at: Any) -> Optional[str]:
 
 def _span(row: ApprovalActionRow) -> Dict[str, Any]:
     """When an enforcement was carried out, when it was undone (None while in
-    force), and how long it lasted in seconds (None in force or untimed)."""
+    force), and how long it lasted in seconds (None in force or untimed). An act
+    its carrier reads gone (#7716) is not in force: its span ends at ``gone_since``,
+    with ``undone_at`` left None since no one undid it."""
     result = row.execution_result or {}
     out = result.get("released_outside")
     ended = result.get("undone_at") or (
         out.get("at") if isinstance(out, dict) else None
     )
     over = undone(row.action_type, result) or bool(ended)
+    # An undo or outside release wins over gone; a later held read pops gone_since.
+    gone = None if over else result.get("gone_since") or None
+    end_at = ended if over else gone
     seconds = None
-    if over and ended and row.executed_at:
+    if end_at and row.executed_at:
         try:
-            end = datetime.fromisoformat(str(ended).replace("Z", "+00:00"))
+            end = datetime.fromisoformat(str(end_at).replace("Z", "+00:00"))
             start = row.executed_at.replace(tzinfo=timezone.utc)
             end = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
             seconds = max(0, int((end - start).total_seconds()))
@@ -361,7 +366,8 @@ def _span(row: ApprovalActionRow) -> Dict[str, Any]:
     return {
         "carried_out_at": _iso(row.executed_at),
         "undone_at": _iso(ended) if over else None,
-        "in_force": not over,
+        "gone_since": _iso(gone),
+        "in_force": not (over or gone),
         "seconds": seconds,
     }
 
