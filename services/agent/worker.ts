@@ -186,7 +186,6 @@ async function reportEnded(state: State, job: RunJob, principal: string | undefi
     ...(terminal.finished_at === undefined ? {} : { finished_at: terminal.finished_at }),
     handoffs: terminal.handoffs ?? [],
     proposed_actions: terminal.proposed_actions ?? [],
-    dropped_suggestions: terminal.dropped_suggestions ?? [],
     ...(terminal.disposition === undefined ? {} : { disposition: terminal.disposition }),
     ...(terminal.title === undefined ? {} : { title: terminal.title }),
     ...(terminal.capped === undefined ? {} : { capped: terminal.capped }),
@@ -196,10 +195,6 @@ async function reportEnded(state: State, job: RunJob, principal: string | undefi
     ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
     ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
     ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
-    ...(terminal.asked === undefined ? {} : { asked: terminal.asked }),
-    ...(terminal.held_because === undefined ? {} : { held_because: terminal.held_because }),
-    ...(terminal.review === undefined ? {} : { review: terminal.review }),
-    ...(terminal.stopped_by === undefined ? {} : { stopped_by: terminal.stopped_by }),
   });
 }
 
@@ -561,38 +556,9 @@ async function settle(state: State, leases: Leases, job: RunJob, spec: RunSpec, 
   if (terminal !== null) {
     // Only compose was ever handed a mirror, so every other kind reached its end
     // with nobody to tell: the console read workflow_runs and showed a finished
-<<<<<<< HEAD
-    // hunt as running forever, with no duration and no cost. Off the terminal
-    // this already read, so one place reports for every kind there is.
-    if (job.run_kind !== "compose") {
-      const spent = await spentOn(state, job.run_id);
-      await report(job, principal, {
-        outcome: terminal.outcome,
-        reason: terminal.reason,
-        stop_cause: terminal.stop_cause,
-        summary: terminal.summary ?? "",
-        // A sealed hunt report already rounded to the row's four places. Other
-        // kinds keep the raw sum, which the column rounds on its own.
-        cost_usd: terminal.finished_at === undefined ? spent : roundCost(spent),
-        ...(terminal.finished_at === undefined ? {} : { finished_at: terminal.finished_at }),
-        handoffs: terminal.handoffs ?? [],
-        proposed_actions: terminal.proposed_actions ?? [],
-        ...(terminal.disposition === undefined ? {} : { disposition: terminal.disposition }),
-        ...(terminal.title === undefined ? {} : { title: terminal.title }),
-        ...(terminal.capped === undefined ? {} : { capped: terminal.capped }),
-        ...(terminal.citation_count === undefined ? {} : { citation_count: terminal.citation_count }),
-        ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
-        ...(terminal.blind_spots === undefined ? {} : { blind_spots: terminal.blind_spots }),
-        ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
-        ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
-        ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
-      });
-    }
-=======
     // hunt as running forever, with no duration and no cost. Compose's kernel
     // told it through the ended hook.
     if (job.run_kind !== "compose") await reportEnded(state, job, principal, terminal);
->>>>>>> 73f5dbaf6 (Report the terminal the ledger holds from every worker end path (#7275))
     told.delete(job.run_id);
     await leases.finish(job.run_id);
     return;
