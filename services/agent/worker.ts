@@ -198,6 +198,7 @@ async function reportEnded(state: State, job: RunJob, principal: string | undefi
     ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
     ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
     ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
+    ...(terminal.outside_influence === undefined ? {} : { outside_influence: terminal.outside_influence }),
     ...(terminal.asked === undefined ? {} : { asked: terminal.asked }),
     ...(terminal.held_because === undefined ? {} : { held_because: terminal.held_because }),
     ...(terminal.review === undefined ? {} : { review: terminal.review }),

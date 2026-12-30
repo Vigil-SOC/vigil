@@ -45,6 +45,7 @@ conclusion:                         # or `conclusion: prose`
   citations_field: citations        # optional; numbers results so the answer can cite them
   confidence_field: confidence      # optional; an enum of low|medium|high, scored against the case's closure
   disposition_field: disposition    # optional; an enum drawn from malicious|suspicious|benign|false_positive|inconclusive|needs_review; benign|false_positive closes the case where autonomy lets the run act
+  deciding_fields_field: deciding_fields  # optional; see below
   schema: { ... }                   # JSON schema the final answer must match
 guard:                              # optional second look before a guarded answer stands
   field: disposition
@@ -66,6 +67,15 @@ reads: { <tool id>: <server> }       # rootcause only: the telemetry tools its v
 many results from the estate (playbooks and record writes do not count) is asked
 once to keep going or confirm it is done. The ask is the next call's transient
 tail, journaled on its frame, so the run still replays exactly.
+
+`deciding_fields_field` names a conclusion field listing, for each cited result, the
+fields the answer rests on: `[{ ref, fields: [string] }]`, in the field names the guarded
+reader reported. The reviewer is shown it whole and told to check it, and the terminal's
+`outside_influence` counts who wrote each named field of each result the guard could count
+(observed, subject, outside, or unreported by the reader), which step confidence's
+outside-influence factor scores. A plugin with a `guard:` declares it the same way,
+requiring the field in its schema (an empty list allowed, or models leave it out);
+without it, the factor reads unknown for that plugin's dismissals. Investigate declares it.
 
 A required record needs a structured conclusion that names an `open_questions_field` its schema requires; the manifest is refused at load otherwise.
 

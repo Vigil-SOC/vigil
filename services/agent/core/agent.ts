@@ -1,4 +1,4 @@
-import { guardedRef, Handles, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, type Read } from "./guards.js";
+import { fieldKey, fieldLabel, guardedRef, Handles, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, type Read } from "./guards.js";
 import type { SpendPayload } from "../contracts/budget.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
 import type {
@@ -17,6 +17,7 @@ import type {
   RunPayload,
   Confidence,
   TerminalHandoff,
+  OutsideInfluence,
   TerminalPayload,
   UnboundPayload,
 } from "../contracts/events.js";
@@ -1615,7 +1616,15 @@ export const READER_NOTHING = "the reader reported nothing that counts";
 // guard does not leave uncounted, whose capability no earlier ref already counted. On a run
 // with the reader on, also one the reader reported findings over and did not flag as
 // addressed to it: a withheld, unread or flagged result counts for nothing, failing closed.
-export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], cited: readonly string[], guarded = false): { ref: string; kind?: string; why: string | null }[] {
+// `countable` marks a result the guard would count (why null) or one an earlier ref's
+// capability already counted.
+export function sourceReasons(
+  guard: GuardSpec,
+  tools: readonly ToolSpec[],
+  calls: readonly CallPayload[],
+  cited: readonly string[],
+  guarded = false,
+): { ref: string; kind?: string; why: string | null; countable?: true }[] {
   const provides = new Map(tools.map((tool) => [tool.id, typeof tool["provides"] === "string" ? (tool["provides"] as string) : tool.id]));
   const uncounted = new Set(guard.uncounted ?? []);
   const byRef = new Map(calls.map((call) => [call.ref, call]));
@@ -1634,9 +1643,9 @@ export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], call
       if (read === null || read.findings.length === 0 || read.addressed_to_reader) return { ref, kind, why: READER_NOTHING };
     }
     const by = counted.get(kind);
-    if (by !== undefined) return { ref, kind, why: `${kind} is already counted by ${by}` };
+    if (by !== undefined) return { ref, kind, why: `${kind} is already counted by ${by}`, countable: true };
     counted.set(kind, ref);
-    return { ref, kind, why: null };
+    return { ref, kind, why: null, countable: true };
   });
 }
 
@@ -1665,7 +1674,7 @@ async function askReviewer(
     run_kind: options.run_kind,
     role: REVIEW_ROLE,
     system: `${guard.reviewer_prompt.trim()}\n\n${REVIEW_RULES}`,
-    task: reviewTask(conclusion, calls, real, guard.field, structured?.citations_field, ctx.guarded ? unvouched(guard, ctx.options.spec.tools, calls, real) : []),
+    task: reviewTask(conclusion, calls, real, guard.field, structured?.citations_field, ctx.guarded ? unvouched(guard, ctx.options.spec.tools, calls, real) : [], structured?.deciding_fields_field),
     schema: REVIEW_SCHEMA,
     // No tool turns: the reviewer answers over what it is shown.
     max_turns: 0,
@@ -1691,8 +1700,9 @@ function reviewTask(
   guardedField: string,
   citationsField?: string,
   unread: readonly string[] = [],
+  decidingField?: string,
 ): string {
-  const keep = new Set([guardedField, ...(citationsField === undefined ? [] : [citationsField])]);
+  const keep = new Set([guardedField, ...[citationsField, decidingField].filter((one): one is string => one !== undefined)]);
   const answer = reviewAnswer(conclusion.value, keep);
   const citedSet = new Set(real);
   const cited = calls.filter((call) => citedSet.has(call.ref));
@@ -1713,6 +1723,9 @@ function reviewTask(
     `<vigil:answer>\n${answer}\n</vigil:answer>`,
     ...(omitted.length === 0 ? [heading] : [heading, `Cited results not shown (did not fit): ${omitted.join(", ")}.`]),
     ...(unread.length === 0 ? [] : [`Cited, but not counted as a source: ${unread.join(", ")} (${READER_NOTHING}).`]),
+    ...(decidingField === undefined
+      ? []
+      : [`The answer's ${decidingField} names, for each cited result, the fields it rests on: check they are the fields the answer actually rests on, and weigh a misnamed one as you would a wrong citation.`]),
     records.join("\n\n") || "The run made no tool calls.",
   ].join("\n\n");
 }
@@ -2088,7 +2101,7 @@ export function standing(
   plugin: PluginManifest,
   events: readonly { kind: string; payload: unknown }[],
   tools: readonly ToolSpec[],
-): Pick<TerminalPayload, "capped" | "citation_count" | "grounded" | "blind_spots" | "unserved_tools" | "guide_questions" | "guide_answered"> {
+): Pick<TerminalPayload, "capped" | "citation_count" | "grounded" | "blind_spots" | "unserved_tools" | "guide_questions" | "guide_answered" | "outside_influence"> {
   const last = (kind: string) => events.findLast((one) => one.kind === kind)?.payload;
   const conclusion = last("conclusion") as ConclusionPayload | undefined;
   const review = last("review") as ReviewPayload | undefined;
@@ -2111,6 +2124,54 @@ export function standing(
     ...(field === undefined || conclusion === undefined ? {} : { citation_count: citedBy(calls, citedRefs(conclusion.value[field])).served.length }),
     ...(typeof review?.grounded === "boolean" ? { grounded: review.grounded } : {}),
     ...(guide === null ? {} : { guide_questions: guide.length, guide_answered: guide.filter((item) => item.answered).length }),
+    ...(conclusion === undefined ? {} : { outside_influence: outsideInfluence(plugin, events, tools, calls, conclusion) }),
+  };
+}
+
+// Who wrote the fields a guarded answer rests on, as counts (#7707): one entry per cited result
+// the guard could count, by the reader value the run journaled, each named field by its label.
+// The backend decides what is clean and what it scores; nothing the run wrote leaves here.
+function outsideInfluence(
+  plugin: PluginManifest,
+  events: readonly { kind: string; payload: unknown }[],
+  tools: readonly ToolSpec[],
+  calls: readonly CallPayload[],
+  conclusion: ConclusionPayload,
+): OutsideInfluence {
+  const structured = isStructured(plugin.conclusion) ? plugin.conclusion : null;
+  const journaled = events.find((one) => one.kind === READER_SWITCH)?.payload as { on?: unknown } | undefined;
+  const reader = journaled === undefined ? null : journaled.on === true;
+  const guard = plugin.guard;
+  const decidingField = structured?.deciding_fields_field;
+  // Each named field by the ref the run cited it under, whichever scheme that ref is in.
+  const named = new Map<string, string[]>();
+  const entries = decidingField === undefined ? [] : conclusion.value[decidingField];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const { ref, fields } = (entry ?? {}) as { ref?: unknown; fields?: unknown };
+    if (typeof ref !== "string" || !Array.isArray(fields)) continue;
+    named.set(ref.trim(), [...(named.get(ref.trim()) ?? []), ...fields.filter((one): one is string => typeof one === "string")]);
+  }
+  const byRef = new Map(calls.map((call) => [call.ref, call]));
+  const cited = structured?.citations_field === undefined ? [] : citedBy(calls, citedRefs(conclusion.value[structured.citations_field])).served;
+  const results =
+    guard === undefined
+      ? []
+      : sourceReasons(guard, tools, calls, cited, reader === true).flatMap((one) => {
+          const call = byRef.get(one.ref);
+          if (one.countable !== true || one.kind === undefined || call === undefined) return [];
+          const fields = [...new Map([...(named.get(call.ref) ?? []), ...(named.get(guardedRef(call)) ?? [])].map((field) => [fieldKey(field), field])).values()];
+          const read = readOf(call.read);
+          const counts = { observed: 0, subject: 0, outside: 0, unreported: 0 };
+          for (const field of fields) counts[fieldLabel(read, field)] += 1;
+          return [{ capability: one.kind, ...counts }];
+        });
+  return {
+    guarded: guard !== undefined,
+    min_sources: guard?.min_sources ?? null,
+    declares_fields: decidingField !== undefined,
+    reader,
+    reader_prompt: plugin.quarantine === undefined ? "default" : "plugin",
+    results,
   };
 }
 

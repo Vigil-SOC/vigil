@@ -725,7 +725,9 @@ def rule_guide(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]
 
 def outside_influence(step: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     """Whether the results a dismissal rests on name only fields the sensor or an
-    outsider wrote, never the subject, as many capabilities as the guard needs."""
+    outsider wrote, never the subject, as many capabilities as the guard needs.
+    Unknown unless the terminal says ``guarded`` is true: a malformed or unsaid
+    ``guarded`` never scores (#7718)."""
     raw = facts.get("outside_influence")
     sent = isinstance(raw, dict)
     oi = raw if sent else {}
@@ -772,7 +774,7 @@ def outside_influence(step: str, facts: Dict[str, Any]) -> Dict[str, Any]:
             for hit, reason in (
                 (not sent, "the run did not send the counts"),
                 (
-                    oi.get("guarded") is False,
+                    oi.get("guarded") is not True,
                     "no guard counted sources for this dismissal",
                 ),
                 (

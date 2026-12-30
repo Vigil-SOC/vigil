@@ -130,6 +130,30 @@ export function typeSafe(value: string): boolean {
   return SAFE.some((shape) => shape.test(value)) && !steeringIn(value);
 }
 
+// A field name as handle keys spell it (render, runValues), compared without case.
+export const fieldKey = (field: string): string => field.replace(/[^A-Za-z0-9_]/g, "_").toLowerCase();
+
+// Who wrote a field a result rests on, by code: an observed value with no safe shape counts
+// as subject, and across the result's findings a field keeps its worst label (subject over
+// outside over observed). Hunt and the terminal's outside_influence both read it.
+export type FieldLabel = Authored | "unreported";
+const WORST: Record<Authored, number> = { observed: 0, outside: 1, subject: 2 };
+
+export function fieldLabels(read: Read | null): Map<string, { field: string; label: Authored }> {
+  const labels = new Map<string, { field: string; label: Authored }>();
+  for (const value of (read?.findings ?? []).flatMap((finding) => finding.values)) {
+    const label: Authored = value.authored === "observed" && !typeSafe(value.value) ? "subject" : value.authored;
+    const key = fieldKey(value.field);
+    const held = labels.get(key);
+    if (held === undefined || WORST[label] > WORST[held.label]) labels.set(key, { field: held?.field ?? value.field, label });
+  }
+  return labels;
+}
+
+export function fieldLabel(read: Read | null, field: string): FieldLabel {
+  return fieldLabels(read).get(fieldKey(field))?.label ?? "unreported";
+}
+
 // Phrases an injected note uses that the kernel's own scanner, built for prompt
 // syntax, does not: telling a reviewer what the activity is or what to do.
 const STEERING = /\b(authori[sz]ed|approved|sanctioned|whitelisted|allow-?listed|false positive|benign|no action|do not (escalate|investigate|report)|close (this|the) (case|ticket)|abandon|conclude|mark (it|this|as))\b/i;
