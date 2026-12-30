@@ -1047,7 +1047,8 @@ async def _tetragon(iid: Optional[str] = None) -> Outcome:
 
 async def _coraza(iid: Optional[str] = None) -> Outcome:
     """Reads Caddy's running config through its admin API: Vigil can block on
-    each route serving one host alone that holds a waf handler."""
+    each route serving one host alone that holds a waf handler, and mark on
+    the one vigil_mark matcher."""
     from core.integrations.coraza import tool as cz
 
     config = resolve(CORAZA, iid)
@@ -1073,9 +1074,25 @@ async def _coraza(iid: Optional[str] = None) -> Outcome:
         for h in cz.host_sites(running)
         if any(waf for _, hs, waf in cz.sites(running, h) if hs == {h})
     )
-    if not hosts:
-        return False, "Coraza: no route serving one host alone holds a waf handler"
-    return True, f"Coraza can block on {len(hosts)} host(s): {', '.join(hosts[:10])}"
+    block = (
+        f"Coraza can block on {len(hosts)} host(s): {', '.join(hosts[:10])}"
+        if hosts
+        else "no route serving one host alone holds a waf handler"
+    )
+    # mark_ip: either half set up passes; the other half is named either way.
+    found, why = cz.mark_list(running)
+    if found:
+        path, _ = found
+        rule = cz.mark_rules(running, path)[0]
+        mark = (
+            f"Caddy can mark_ip on {cz.MARK_LIST} ({path[-1]} matcher on "
+            f"{rule['rulebase']} route {rule['name']}: {rule['action']})"
+        )
+    else:
+        mark = f"mark_ip: {why}"
+    if not hosts and not found:
+        return False, f"Coraza: {block}; {mark}"
+    return True, f"{block if hosts else 'Coraza: ' + block}; {mark}"
 
 
 async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:

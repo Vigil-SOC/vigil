@@ -364,9 +364,12 @@ other act takes this hold. The finding exclusion list is not a way to declare
 shared exits: Vigil does not triage a finding from an excluded address at all.
 
 Palo Alto carries it with `pan_mark_ip` and Unmark is `pan_unmark_ip`
-([palo-alto.md](palo-alto.md)). Any connected server's tool can be bound as a
-`mark_ip` carrier with `takes: [address]`, as for any keyless act: a reverse
-proxy the site hosts, for one, with no outbound connection. The act tool takes
+([palo-alto.md](palo-alto.md)). A self-hosted Caddy edge carries it with
+`caddy_mark_ip` on the matcher the site tags `vigil_mark`, read back by
+`caddy_read_mark` (*gone* after a Caddyfile reload), and Unmark is
+`caddy_unmark_ip` ([coraza.md](coraza.md#mark_ip-one-address-on-the-sites-vigil_mark-list)),
+with no outbound connection. Any connected server's tool can be bound as a
+`mark_ip` carrier with `takes: [address]`, as for any keyless act. The act tool takes
 `id_arg` (the address) and `note_arg`, answers `marked` through `act_state` once
 the address is on the list, and its undo answers `unmarked`.
 

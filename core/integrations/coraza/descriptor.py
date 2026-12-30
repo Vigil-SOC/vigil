@@ -12,7 +12,8 @@ CORAZA = register_descriptor(
         category="Network Security",
         mcp_servers={
             # In-repo: appends and removes one Vigil-marked
-            # SecRuleUpdateActionById in one host's own waf handler, through
+            # SecRuleUpdateActionById in one host's own waf handler, and one
+            # address in the vigil_mark matcher's ranges, through
             # Caddy's admin API (Caddy v2.11.9, coraza-caddy v2.7.1, Coraza
             # v3.9.0). See docs/coraza.md.
             "coraza": {
@@ -76,7 +77,9 @@ CORAZA = register_descriptor(
             "one marked SecRuleUpdateActionById to that host's own waf handler "
             "through Caddy's admin API, and removes it on Unblock, so the rule "
             "observes again. Vigil ships no WAF and no rules, and changes no "
-            "directive it did not mark."
+            "directive it did not mark. It also carries mark_ip: one address "
+            "added to, and removed from, the ranges of the matcher the site "
+            "tags vigil_mark, whose route decides what happens."
         ),
         summary=(
             "Block requests matching one observed SecLang rule on one host of "
