@@ -228,6 +228,8 @@ class SplunkSearchTimeout(SplunkSearchError):
 class SearchResult:
     results: List[Dict]
     event_count: Optional[int] = None
+    # The job's full result count; ``results`` holds at most ``max_count``.
+    result_count: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
 
 
@@ -533,6 +535,7 @@ class SplunkService:
                 return SearchResult(
                     results=results,
                     event_count=_as_int(content.get("eventCount")),
+                    result_count=_as_int(content.get("resultCount")),
                     warnings=_messages(content, "WARN", "INFO"),
                 )
 
