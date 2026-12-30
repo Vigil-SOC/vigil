@@ -3100,6 +3100,8 @@ _KIND_RANK = {
     # An agent's waiting close, one decision for a person (#7152).
     "ready_to_close": 7.5,
     "held_close": 8,
+    # A containment whose test failed (#7678), ahead of a review.
+    "containment_test_failed": 8.9,
     # A containment with no end time, due for a person's review (#7015): last.
     "containment_review": 9,
 }
@@ -5376,6 +5378,167 @@ def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[st
     return items, hidden_ids
 
 
+# ---- A containment whose test failed (#7678) --------------------------------
+# A carried-out contain_workload whose emulated step ran to its end while it was in
+# force (containment_tests writes ``parameters.outcome``). Listed until a person
+# answers it (``answered`` inside that outcome) or a later test replaces the result.
+# Answered with Test again, Release (the undo) or Keep with a reason; Keep never
+# lifts enforce_record's hold on the policy.
+TEST_KIND = "containment_test_failed"
+
+
+def test_failed_due(action: PendingAction) -> bool:
+    """Whether this act's containment test failed and no person has answered it:
+    an executed contain_workload, not an undo, in force or Vigil can't tell."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+    from core.response.containment_tests import FAILED, KIND, KIND_TAG
+
+    params = action.parameters or {}
+    said = params.get("outcome")
+    return (
+        action.status == ActionStatus.EXECUTED.value
+        and action.action_type == KIND
+        and not params.get("undoes")
+        and isinstance(said, dict)
+        and said.get("kind") == KIND_TAG
+        and said.get("outcome") == FAILED
+        and not said.get("answered")
+        and (action.in_force or {}).get("state") in (IN_FORCE, CANT_TELL)
+    )
+
+
+def _test_failed_entries(
+    wanted: Optional[str],
+) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One item per act ``test_failed_due`` reads, as ``_review_entries`` lists its
+    own: hidden cases are placeholders, a closed case's item is listed too."""
+    from core.response.containment_tests import KIND, KIND_TAG
+    from core.response.enforce_record import _parse
+
+    outcome = ApprovalActionRow.parameters["outcome"]
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.action_type == KIND)
+            .where(outcome["kind"].astext == KIND_TAG)
+            .where(outcome["outcome"].astext == "failed")
+            .where(ApprovalActionRow.parameters["undoes"].astext.is_(None))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+        due = [a for a in map(_row_to_pending, rows) if test_failed_due(a)]
+    if not due:
+        return [], set()
+    runs, investigations, evidence_cases, _stored, statuses = _case_lookups(due)
+    resolved = {
+        a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
+        for a in due
+    }
+    if wanted is not None:
+        due = [a for a in due if wanted in resolved[a.action_id]]
+    hidden, _readers = _restricted_cases(
+        {c for a in due for c in resolved[a.action_id]}
+    )
+    items: List[Dict[str, Any]] = []
+    hidden_ids: set[str] = set()
+    for action in due:
+        cases = resolved[action.action_id]
+        said = action.parameters["outcome"]
+        at = _review_time(said.get("at"))
+        created = _iso_utc(at) if at else ""
+        order = (_KIND_RANK[TEST_KIND], created, action.action_id)
+        if any(c in hidden for c in cases):
+            if wanted is None:
+                item = _restricted_item(action, TEST_KIND)
+                item["created_at"] = created
+                item["_ord"] = order
+                items.append(item)
+            hidden_ids.update(c for c in cases if c in hidden)
+            continue
+        workload, _, policy = _parse(KIND, action.target) or (None, None, None)
+        items.append(
+            {
+                "kind": TEST_KIND,
+                "source_id": action.action_id,
+                "title": f"Containment test failed: {workload or action.target} "
+                f"under policy {policy or 'unknown'}",
+                "reason": "The emulated step ran to its end while this was in "
+                "force; until a later test holds or a person approves one, no run "
+                "alone enforces this policy",
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": cases[0] if cases else None,
+                "case_ids": cases,
+                "finding_id": None,
+                "run_id": None,  # no run waits on it: the failed one is below
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "containment_test": {
+                    "target": action.target,
+                    "workload": workload,
+                    "policy": policy,
+                    "run_id": said.get("run_id"),
+                    "at": said.get("at"),
+                    "reason": said.get("reason"),
+                    "undo_verb": "Release",
+                    "in_force": action.in_force["words"],
+                    "case_closed": bool(cases)
+                    and all(statuses.get(c) == CLOSED for c in cases),
+                },
+                "_ord": order,
+            }
+        )
+    return items, hidden_ids
+
+
+class TestNotFailed(Exception):
+    """The act is not waiting on an answer to a failed test with that run."""
+
+
+def keep_failed_test(
+    action_id: str,
+    run_id: str,
+    answer: Dict[str, Any],
+    pick: Optional[str] = None,
+    person: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Keep a contain_workload whose test failed: ``answer`` (who, at, reason) is
+    written as ``answered`` inside ``parameters.outcome``, under the row's lock.
+    The first answer stands: returns it and changes nothing; None when this one
+    was recorded. A closed case is reopened first with the reason, as a review's
+    answer is. Raises ``ActionNotFound``, ``ClosedAnswerRefused`` or
+    ``TestNotFailed`` (not that failed run, already replaced, or not in force)."""
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            raise ActionNotFound(action_id)
+        current = row.parameters or {}
+        said = (
+            current.get("outcome") if isinstance(current.get("outcome"), dict) else {}
+        )
+        if said.get("run_id") == run_id and said.get("answered"):
+            return said["answered"]
+        action = _row_to_pending(row)
+        if said.get("run_id") != run_id or not test_failed_due(action):
+            raise TestNotFailed(f"{action_id} is not waiting on that failed test")
+        closed = _reopen_to_answer(
+            session,
+            action,
+            answer.get("reason", ""),
+            answer.get("who", ""),
+            pick,
+            reopen=person,
+        )
+        if closed and not person:
+            raise TestNotFailed(
+                "Its case is closed: only a person in the console answers there"
+            )
+        # A new dict: an in-place change to a JSON column is not flushed.
+        row.parameters = {**current, "outcome": {**said, "answered": answer}}
+    return None
+
+
 # ---- Failed steps (#7013) ---------------------------------------------------
 # A containment or drafted fix that failed, a release owed for an hour, and an act
 # the tool never confirmed for a day come back to a person. All derived at each read
@@ -6098,6 +6261,10 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     reviews, hidden_reviews = _review_entries(wanted)
     items.extend(reviews)
     hidden_entries |= hidden_reviews
+    # A containment whose test failed, until a person answers it (#7678).
+    tests, hidden_tests = _test_failed_entries(wanted)
+    items.extend(tests)
+    hidden_entries |= hidden_tests
     # Open challenges, even while a run works the case (#7005).
     challenged, hidden_challenges = _challenge_entries(wanted)
     hidden_entries |= hidden_challenges
@@ -6245,7 +6412,12 @@ def add_decision_answers(
         if item["kind"] in ("approval", "checkpoint", "recommendation", REVIEW_KIND)
         and not item.get("restricted")
     ]
-    if not asked and not steps:
+    tests = [
+        item
+        for item in items
+        if item["kind"] == TEST_KIND and not item.get("restricted")
+    ]
+    if not asked and not steps and not tests:
         return
     four_eyes = read_ceiling().four_eyes and principal_id is not None
     with get_db_manager().session_scope() as session:
@@ -6253,6 +6425,9 @@ def add_decision_answers(
         # Run again and Mark dealt with take the permission an approval does (#7013).
         for item in steps:
             item["can_decide"] = allowed
+        # Keep and Release take the approve permission; Test again is gated on its own.
+        for item in tests:
+            item["containment_test"]["can_answer"] = allowed and not demo
         for item in asked:
             blocked = None if allowed else "permission"
             # A review is answered by an undo or a date: no proposal, no four-eyes.
@@ -6280,7 +6455,9 @@ def needs_you_case_ids() -> set[str]:
     return {
         one
         for item in needs_you()["items"]
-        if not (item.get("containment_review") or {}).get("case_closed")
+        if not (
+            item.get("containment_review") or item.get("containment_test") or {}
+        ).get("case_closed")
         for one in item["case_ids"]
     }
 

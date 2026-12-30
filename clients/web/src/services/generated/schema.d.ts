@@ -1141,6 +1141,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{action_id}/test-keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Failed Containment Test
+         * @description Keep a contain_workload whose test failed in force (#7678): the reason, who
+         *     and when are written as ``answered`` inside its ``parameters.outcome``, and it
+         *     leaves Needs you. The policy's hold on unattended enforcement stays until a
+         *     later test holds or a person approves one. The first answer stands. 409 when
+         *     the act is not waiting on that failed test. On a closed case it reopens a case
+         *     first with the same reason.
+         */
+        post: operations["post_api_approvals_action_id_test-keep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{action_id}/undo": {
         parameters: {
             query?: never;
@@ -12216,6 +12241,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{action_id}/test-keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Failed Containment Test
+         * @description Keep a contain_workload whose test failed in force (#7678): the reason, who
+         *     and when are written as ``answered`` inside its ``parameters.outcome``, and it
+         *     leaves Needs you. The policy's hold on unattended enforcement stays until a
+         *     later test holds or a person approves one. The first answer stands. 409 when
+         *     the act is not waiting on that failed test. On a closed case it reopens a case
+         *     first with the same reason.
+         */
+        post: operations["post_api_v1_approvals_action_id_test-keep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/{action_id}/undo": {
         parameters: {
             query?: never;
@@ -23074,6 +23124,48 @@ export interface components {
              */
             undo_verb: string;
         };
+        /** NeedsYouContainmentTest */
+        NeedsYouContainmentTest: {
+            /**
+             * At
+             * @description When the result was written.
+             */
+            at?: string | null;
+            /**
+             * Can Answer
+             * @description The caller may Keep or Release it: the approve permission, demo mode off. Test again takes ai_chat.use.
+             * @default false
+             */
+            can_answer: boolean;
+            /**
+             * Case Closed
+             * @description Every case it is on is closed: Keep reopens one first, with its reason.
+             */
+            case_closed: boolean;
+            /**
+             * In Force
+             * @description Whether it holds now, as the case page words it.
+             */
+            in_force: string;
+            /** Policy */
+            policy?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Run Id
+             * @description The failed test's run; sent back to Keep it.
+             */
+            run_id?: string | null;
+            /** Target */
+            target?: string | null;
+            /**
+             * Undo Verb
+             * @description Release.
+             */
+            undo_verb: string;
+            /** Workload */
+            workload?: string | null;
+        };
         /** NeedsYouHypothesis */
         NeedsYouHypothesis: {
             /**
@@ -23158,6 +23250,8 @@ export interface components {
             } | null;
             /** @description A containment_review: what is in force, who permitted it, and who owns the case. */
             containment_review?: components["schemas"]["NeedsYouContainmentReview"] | null;
+            /** @description A containment_test_failed: the workload, policy and failed run. */
+            containment_test?: components["schemas"]["NeedsYouContainmentTest"] | null;
             /**
              * Created At
              * @description '' when nothing recorded when it started waiting.
@@ -23198,10 +23292,10 @@ export interface components {
             jira?: components["schemas"]["NeedsYouJira"] | null;
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id (a ready_to_close one's is the waiting run's id). It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id (a ready_to_close one's is the waiting run's id). It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may. containment_test_failed: a carried-out contain_workload whose test failed, until a person answers it or a later test holds; its source_id is the action. Answered with Test again (POST /api/autonomy/emulation/test-containment/{source_id}), Release (POST /approvals/{source_id}/undo) or Keep (POST /approvals/{source_id}/test-keep). failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).
              * @enum {string}
              */
-            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case" | "containment_review" | "failed_step" | "released_outside";
+            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case" | "containment_review" | "containment_test_failed" | "failed_step" | "released_outside";
             /**
              * Proposed Again Id
              * @description released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.
@@ -28453,6 +28547,42 @@ export interface components {
             /** Unserved Tools */
             unserved_tools?: unknown | null;
         };
+        /** TestKeepAnswer */
+        TestKeepAnswer: {
+            /** At */
+            at: string;
+            /** Reason */
+            reason: string;
+            /** Who */
+            who?: string | null;
+        };
+        /** TestKeepRequest */
+        TestKeepRequest: {
+            /**
+             * Reason
+             * @description Why it stays in force. Required; on a closed case it is also the reopen's reason.
+             */
+            reason: string;
+            /**
+             * Reopen Case Id
+             * @description On an action whose every case is closed: which one to reopen, when it is on several.
+             */
+            reopen_case_id?: string | null;
+            /**
+             * Run Id
+             * @description The failed test being answered: the item's `run_id`, as shown.
+             */
+            run_id: string;
+        };
+        /** TestKeepResult */
+        TestKeepResult: {
+            answer: components["schemas"]["TestKeepAnswer"];
+            /**
+             * Answered
+             * @description False when the failed test was already answered: `answer` is the first one, and nothing changed.
+             */
+            answered: boolean;
+        };
         /**
          * ThemeConfig
          * @description Theme configuration.
@@ -31748,6 +31878,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewAnswerResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_approvals_action_id_test-keep": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestKeepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestKeepResult"];
                 };
             };
             /** @description Validation Error */
@@ -51580,6 +51747,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewAnswerResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_v1_approvals_action_id_test-keep": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestKeepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestKeepResult"];
                 };
             };
             /** @description Validation Error */

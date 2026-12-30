@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { approvalsApi, type ApprovalAction, type NeedsYouItem, type Reopen } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
 import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
@@ -7,7 +8,7 @@ import { ContainmentState, ContainmentTargets } from '../../shared/containment'
 import { PRACTICE, PRACTICE_WORDS } from '../../shared/practice'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
 import { CallArgs } from '../../shared/CallArgs'
-import { ContainmentReview } from '../../shared/ContainmentReview'
+import { ContainmentReview, TestAgain } from '../../shared/ContainmentReview'
 import { ReopenAnswer } from '../../shared/ReopenAnswer'
 import { ResponsibleLine } from '../../shared/Responsible'
 import { StepScore } from '../../shared/StepScore'
@@ -37,6 +38,9 @@ const UNDO: Record<string, { verb: string; done: string }> = {
   contain_workload: { verb: 'Release', done: 'contained' },
   mark_ip: { verb: 'Unmark', done: 'marked' },
 }
+/** Needs you items answered beside their step: a review due (#7015), a failed containment test (#7678). */
+const TEST_FAILED = 'containment_test_failed'
+const BESIDE_STEP = new Set<string>(['containment_review', TEST_FAILED])
 const pastOf = (verb: string) => (verb.endsWith('e') ? `${verb}d` : `${verb}ed`)
 /** Read again on the needs block's interval, so a requested act shows its vendor's answer. */
 const POLL_MS = 20_000
@@ -51,7 +55,7 @@ type Params = {
   step_score?: unknown
   /** How the act's test came out (#7677): a weakness retest's held or failed (proven again), or a
    *  contain_workload's emulated step: held, failed or unknown, with the reason. */
-  outcome?: { outcome?: string; run_id?: string; at?: string; reason?: string | null }
+  outcome?: { outcome?: string; run_id?: string; at?: string; reason?: string | null; answered?: { who?: string; at?: string; reason?: string } }
 }
 /** A rule a mark carrier found naming its list when it marked (#7597). */
 type MarkRule = { rulebase?: string; name?: string; action?: string; group?: string }
@@ -209,9 +213,10 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
     const of = undoesOf(a)
     if (of && !lifts.has(of)) lifts.set(of, a)
   }
-  // Due for review (#7015) and not among the asks above (a run carried it out): listed on its own.
+  // Due for review (#7015), or its test failed (#7678), and not among the asks above (a run carried it out): listed on its own.
   const asked = new Set(asks.map((a) => a.action_id))
-  const unlisted = needs.filter((item) => item.kind === 'containment_review' && !item.restricted && !asked.has(item.source_id))
+  const unlisted = needs.filter((item) => BESIDE_STEP.has(item.kind) && !item.restricted && !asked.has(item.source_id))
+  const unlistedLabel = unlisted.every((item) => item.kind === 'containment_review') ? 'Containment to review' : 'Containment to answer'
   if (asks.length === 0 && unlisted.length === 0) {
     return failed ? (
       <section className="case-needs case-recs" aria-label="Recommendations">
@@ -226,10 +231,10 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
     <section className="case-needs case-recs" aria-label="Recommendations">
       {unlisted.length > 0 && (
         <div className="needs-more">
-          <h3>Containment to review · {unlisted.length}</h3>
-          <ul aria-label="Containment to review">
+          <h3>{unlistedLabel} · {unlisted.length}</h3>
+          <ul aria-label={unlistedLabel}>
             {unlisted.map((item) => (
-              <li key={item.source_id}>
+              <li key={`${item.kind}:${item.source_id}`}>
                 <div className="needs-row">
                   <span className="needs-row-title">{visibleText(item.title)}</span>
                 </div>
@@ -319,7 +324,14 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                 {proposed && !a.restricted && reviewWords(a.review) && (
                   <p className="needs-row-reason">{reviewWords(a.review)}</p>
                 )}
-                {params.outcome?.outcome && <RetestLine retest={params.outcome} kind={a.action_type ?? ''} />}
+                {(params.outcome?.outcome || a.test) && (
+                  <RetestLine
+                    action={a}
+                    // the failed test's item beside the step offers Test again itself
+                    again={!needs.some((item) => item.kind === TEST_FAILED && item.source_id === id)}
+                    onQueued={() => void load()}
+                  />
+                )}
                 {a.disposition === 'accepted' && <AcceptedLine action={a} />}
                 {a.disposition === 'rejected' && <DecidedLine who={a.approved_by} reason={a.rejection_reason} />}
                 {a.disposition === 'rejected' && <AttemptLine action={a} state="rejected" />}
@@ -372,9 +384,14 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                 {a.after && <AfterLine action={a} />}
                 {a.disposition === 'accepted' && !a.restricted && (() => {
                   // Due for review (#7015): kept, given an end time or released, here beside the step.
-                  const review = needs.find((item) => item.kind === 'containment_review' && item.source_id === id && !item.restricted)
+                  // A failed containment test (#7678) is answered the same way, here beside the step; an act can have both.
+                  const beside = needs.filter((item) => BESIDE_STEP.has(item.kind) && item.source_id === id && !item.restricted)
+                  const review = beside.find((item) => item.kind === 'containment_review')
+                  const tests = beside.filter((item) => item.kind === TEST_FAILED).map((item) => (
+                    <ContainmentReview key={item.kind} item={item} onAnswered={onAnswered} buttonClass="btn neutral" onCase />
+                  ))
                   // The review item shows who answers itself: one line a step, not two.
-                  return review ? <ContainmentReview item={review} onAnswered={onAnswered} buttonClass="btn neutral" onCase /> : (
+                  return <>{tests}{review ? <ContainmentReview item={review} onAnswered={onAnswered} buttonClass="btn neutral" onCase /> : (
                     <ResponsibleLine
                       actionId={id}
                       responsible={a.responsible}
@@ -385,7 +402,7 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                       onChanged={() => { void load(); onAnswered() }}
                       className="needs-row-reason"
                     />
-                  )
+                  )}</>
                 })()}
                 {proposed && narrative && <p className="needs-row-reason">{narrative}</p>}
                 {proposed && rejecting === id && (
@@ -617,20 +634,48 @@ function Execution({
   )
 }
 
+/** A contain_workload's test state while it has no result (#7677), in words; awaiting_result's reason says so itself. */
+const TEST_STATE: Record<string, string> = { due: 'Test due', not_tested: 'Not tested', testing: 'Testing' }
+const IN_FORCE_STATES = new Set(['in_force', 'cant_tell'])
+
 /** How Vigil's test of the act came out, in plain words, and when: a weakness retest, or a
- *  contain_workload's emulated step in its workload. */
-function RetestLine({ retest, kind }: { retest: NonNullable<Params['outcome']>; kind: string }) {
-  const at = utcWhen(retest.at)
-  const words = kind === 'contain_workload'
-    ? retest.outcome === 'held'
-      ? 'Test held: the policy stopped the emulated step'
-      : retest.outcome === 'failed'
-        ? 'Test failed: the emulated step ran to its end while this was in force'
-        : `Test unknown${retest.reason ? `: ${retest.reason}` : ''}`
-    : retest.outcome === 'held'
-      ? 'Retest held: it did not prove the weakness again'
-      : retest.outcome === 'failed' ? 'Retest failed: it proved the weakness again' : `Retest: ${retest.outcome}`
-  return <p className="needs-row-reason">{words}{at && ` · ${at} UTC`}</p>
+ *  contain_workload's emulated step in its workload, with its run; or, with no result yet, why
+ *  it is due or not tested. A contain_workload in force offers Test again (#7678). */
+function RetestLine({ action, again, onQueued }: { action: ApprovalAction; again: boolean; onQueued: () => void }) {
+  const retest = paramsOf(action).outcome
+  const test = action.test
+  const workload = action.action_type === 'contain_workload'
+  const at = utcWhen(retest?.at)
+  const words = !retest?.outcome
+    ? test && (test.state === 'awaiting_result' ? test.reason : `${TEST_STATE[test.state] ?? test.state}: ${test.reason}`)
+    : workload
+      ? retest.outcome === 'held'
+        ? 'Test held: the policy stopped the emulated step'
+        : retest.outcome === 'failed'
+          ? 'Test failed: the emulated step ran to its end while this was in force'
+          : `Test unknown${retest.reason ? `: ${retest.reason}` : ''}`
+      : retest.outcome === 'held'
+        ? 'Retest held: it did not prove the weakness again'
+        : retest.outcome === 'failed' ? 'Retest failed: it proved the weakness again' : `Retest: ${retest.outcome}`
+  const kept = retest?.outcome === 'failed' ? retest.answered : undefined
+  const offer = again && workload && !action.restricted && IN_FORCE_STATES.has(action.in_force?.state ?? '')
+  return (
+    <>
+      {words && (
+        <p className="needs-row-reason">
+          {words}
+          {at && ` · ${at} UTC`}
+          {workload && retest?.run_id && <> · <Link to={`/workflows?run=${encodeURIComponent(retest.run_id)}`}>its run</Link></>}
+          {kept && <> · kept by {kept.who ?? 'someone'}{kept.reason ? `: “${kept.reason}”` : ''}</>}
+        </p>
+      )}
+      {offer && action.action_id && (
+        <div className="review-actions">
+          <TestAgain actionId={action.action_id} buttonClass="btn neutral" onQueued={onQueued} />
+        </div>
+      )}
+    </>
+  )
 }
 
 /** The site's own rules a mark found naming its list: Vigil says they named it, not what they do. */
