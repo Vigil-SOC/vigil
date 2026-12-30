@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { SpendPayload } from "./contracts/budget.js";
 import type { CallPayload, ConclusionPayload, ContentPayload, FramePayload } from "./contracts/events.js";
 import { runAgent, type AgentKinds } from "./core/agent.js";
-import { agentProjection, childLedgers, dispositionOf, modelCallsByTurn } from "./core/agent-view.js";
+import { agentProjection, childLedgers, dispositionOf, modelCallsByTurn, type ChildLedger } from "./core/agent-view.js";
 import { noAnswers } from "./core/answers.js";
 import { noAnnounce } from "./core/checkpoints.js";
 import { stable } from "./core/frames.js";
@@ -140,8 +140,7 @@ function costUsd(events: readonly { kind: string; payload: unknown }[]): number 
 
 // Every model call of the replayed run, own and subagents', in order: the spend payloads as
 // journaled, and a frame with no spend after it as a stopped call. The run is over here.
-async function callsOf(state: InProcessState<AgentKinds>, runId: string, events: Parameters<typeof modelCallsByTurn>[0]): Promise<ReplayCall[]> {
-  const children = await childLedgers(state, runId, events);
+function callsOf(events: Parameters<typeof modelCallsByTurn>[0], children: ChildLedger[]): ReplayCall[] {
   const { trailing } = modelCallsByTurn(events, { children, step: () => false, over: true });
   return trailing.map((one) => one.spend ?? { role: one.role, model_id: one.model_id, provider_type: one.provider_type, outcome: "stopped" as const });
 }
@@ -171,6 +170,8 @@ export interface InMemoryResult {
   calls: ReplayCall[];
   // The run's own ledger, for whoever judges it.
   events: Awaited<ReturnType<InProcessState<AgentKinds>["read"]>>;
+  // Its child runs' ledgers: the reviewer's, readers', a critic's.
+  children: ChildLedger[];
   // The run threw, or was cut off by its wall: no answer to judge.
   stopped: boolean;
   // Why the run parked rather than ended, when it did: no answer to judge either.
@@ -227,7 +228,8 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
     threw = true;
   }
   const events = await fresh.read(runId);
-  const result = { cost_usd: costUsd(events), calls: await callsOf(fresh, runId, events), events, parked };
+  const children = await childLedgers(fresh, runId, events);
+  const result = { cost_usd: costUsd(events), calls: callsOf(events, children), events, children, parked };
   if (threw) return { disposition: null, ...result, stopped: true };
   return { disposition: dispositionOf(agentProjection(runId, events)), ...result, stopped: signal.aborted };
 }
