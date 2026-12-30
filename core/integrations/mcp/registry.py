@@ -10,6 +10,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+from core.platform.log_redaction import safe_summary
+
 logger = logging.getLogger(__name__)
 
 
@@ -380,7 +382,11 @@ async def learn_undialled(mcp_client) -> List[str]:
                 f"No answer listing tools within {LEARN_TIMEOUT_S:.0f}s"
             )
         except Exception as exc:  # noqa: BLE001 — connect records its own
-            logger.warning("Could not learn the tools of %s: %s", name, exc)
+            logger.warning(
+                "Could not learn the tools of %s: %s",
+                name,
+                safe_summary(f"{type(exc).__name__}: {exc}"),
+            )
         finally:
             _learning.discard(name)
 

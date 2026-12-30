@@ -1,5 +1,6 @@
 """Redaction for values that must be named in a log line but never spelled out."""
 
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -30,3 +31,15 @@ def mask_email(address: str) -> str:
     if not sep or not local:
         return "***"
     return f"{local[0]}***@{domain}"
+
+
+_URL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
+_SUMMARY_MAX = 240
+
+
+def safe_summary(text: str, limit: int = _SUMMARY_MAX) -> str:
+    """An error message fit for a log line, a stored error or the UI: one line,
+    any URL without its credentials, query or fragment, at most ``limit`` chars."""
+    text = _URL.sub(lambda m: redact_url(m.group(0)), text)
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
