@@ -575,6 +575,16 @@ def _empty_scope(splunk, spl: str, found) -> Optional[str]:
             notes.append(_federated_note(spl))
         except Exception as exc:  # noqa: BLE001
             logger.info("Splunk federated scope unread: %s", exc)
+    # Events matched but the pipeline kept none: not the same as finding nothing.
+    if found.event_count and not found.results:
+        notes.append(
+            f"The search matched {found.event_count} events, but no rows came out of "
+            "its pipeline. An empty result here is not evidence the activity is "
+            "absent: stats, chart and timechart drop every event missing a field "
+            "named in their by clause (check those field names against the events), "
+            "and a later where or search can remove the rest. A threshold filter can "
+            "also correctly leave nothing."
+        )
     return " ".join(n for n in notes if n) or None
 
 
