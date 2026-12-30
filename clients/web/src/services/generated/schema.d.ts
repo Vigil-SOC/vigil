@@ -6104,8 +6104,9 @@ export interface paths {
          *     (``contain_workload``) or hosts (a rule-shaped ``block_request``) an act
          *     under it was carried out on, each one's span (carried out, undone or in
          *     force, seconds), how many of those a person undid, and the latest undo
-         *     (who, when, on which, its reason). Read from the approval rows; read-only
-         *     (#7573, #7680).
+         *     (who, when, on which, its reason), and how its contain_workload tests went:
+         *     ``held``, ``failed`` and ``latest_test`` (workload, outcome, run_id, at).
+         *     Read from the approval rows; read-only (#7573, #7680, #7677).
          */
         get: operations["get_api_detection-rules_enforcements"];
         put?: never;
@@ -18849,7 +18850,7 @@ export interface components {
             reason: string;
             /**
              * State
-             * @description due: Vigil offers it on its hourly pass, or a person's Test again starts it when `held`; not_tested: no test can run (released, not in force, workload not listed, no emulator, no declared technique); testing: a test is queued or working; awaiting_result: its run finished and Vigil settles the result once Findings have had 30 minutes to arrive.
+             * @description due: Vigil offers it on its hourly pass, or a person's Test again starts it when `held`; not_tested: no test can run (released, not in force, workload not listed, no emulator, no declared technique, the gaps workflow off); testing: a test is queued or working; awaiting_result: its run finished and Vigil settles the result once Findings have had 30 minutes to arrive.
              * @enum {string}
              */
             state: "due" | "not_tested" | "testing" | "awaiting_result";
