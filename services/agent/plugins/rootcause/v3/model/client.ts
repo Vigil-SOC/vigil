@@ -4,7 +4,7 @@
 import { runSubturn, skillsIndex, skillTool, SKILL_TOOL, type PluginContext, type PluginHooks, type Subturn, type AgentKinds, type AgentOptions } from "../../../../core/agent.js";
 import { conform, schemaErrors, schemaIssues } from "../../../../core/stream.js";
 import type { CallPayload, RunKind } from "../../../../contracts/events.js";
-import { defineTool, type RegisteredTool, type ToolResult } from "../../../../contracts/tool.js";
+import { defineTool, readByGuards, type RegisteredTool, type ToolResult } from "../../../../contracts/tool.js";
 import type { Harness, Outcome } from "../../../../core/loop.js";
 import type { PluginManifest } from "../../../../contracts/plugin.js";
 import type { RunSpec } from "../../../../core/spec.js";
@@ -239,11 +239,12 @@ export class KernelTurns {
   // The tools hooks grant: set once the run has a source to search.
   local: readonly RegisteredTool[] = [];
   private ctx: PluginContext;
-  constructor(harness: Harness<AgentKinds>, run: { run_id: string; run_kind: RunKind; spec: RunSpec; plugin: PluginManifest; tools: readonly RegisteredTool[]; started_by?: string; signal?: AbortSignal }) {
+  constructor(harness: Harness<AgentKinds>, run: { run_id: string; run_kind: RunKind; spec: RunSpec; plugin: PluginManifest; tools: readonly RegisteredTool[]; started_by?: string; signal?: AbortSignal; guarded: boolean }) {
     const hooks: PluginHooks = { tools: () => this.local };
-    const options: AgentOptions = { ...run, hooks };
+    const { guarded, ...given } = run;
+    const options: AgentOptions = { ...given, hooks };
     // No outer model loop here: runSubturn hands hooks its own turn counter.
-    this.ctx = { harness, options, turn: () => 0 };
+    this.ctx = { harness, options, turn: () => 0, guarded };
   }
   // The skills this run may load: the plugin's own and the operator's, read off the spec so a resume offers the same.
   get skills(): PluginManifest["skills"] { return this.ctx.options.plugin.skills; }
@@ -281,9 +282,10 @@ export class KernelModelClient implements ModelClient {
 
   // The evidence tool as the kernel holds it: its handler is the registry's run, scoped to the move in hand. The
   // kernel's dispatch conformed the args before handing them here, so the registry does not check them again.
+  // Local, but it answers with estate data, so the guarded reader reads it as it reads a remote tool.
   private localTool(t: EvidenceTool): RegisteredTool {
     const { cfg, domains, range } = this.d;
-    return defineTool(
+    return readByGuards(defineTool(
       {
         id: t.name,
         description: t.description,
@@ -304,7 +306,7 @@ export class KernelModelClient implements ModelClient {
       },
       { maxRows: 1, timeoutMs: cfg.toolTimeoutMs + 60_000 },
       true,
-    );
+    ));
   }
 
   async runTurn(req: TurnRequest): Promise<TurnResult> {
@@ -379,12 +381,17 @@ export class KernelModelClient implements ModelClient {
         continue;
       }
       // The kernel journals a search it refused before the tool ran too, which the tool never answered.
-      const mine = this.answered[at]?.key === JSON.stringify(input) ? this.answered[at++] : undefined;
+      // A guarded run fills a handle in the journaled args before the tool runs, so a search that ran
+      // with one is matched by order, and what it searched is the args the tool was given.
+      const handled = /\{\{h:/.test(call.arguments) && neverRan(call) === false;
+      const next = this.answered[at];
+      const mine = next !== undefined && (next.key === JSON.stringify(input) || handled) ? this.answered[at++] : undefined;
+      const ran = handled && mine !== undefined ? (JSON.parse(mine.key) as typeof input) : input;
       const text = mine?.output ?? call.result;
-      this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", neverRan(call) === false);
-      req.trace.write("query", { toolCallId: call.ref, tool: call.tool, input });
+      this.d.tools.note(call.ref, ran, mine?.ok ? mine.output : "", neverRan(call) === false);
+      req.trace.write("query", { toolCallId: call.ref, tool: call.tool, input: ran });
       const traceId = req.trace.write("tool-output", { toolCallId: call.ref, ok: call.ok, output: text, ...(typeof call.count === "number" ? { count: call.count } : {}) });
-      out.push({ id: call.ref, tool: call.tool, input, ok: call.ok, traceId, text });
+      out.push({ id: call.ref, tool: call.tool, input: ran, ok: call.ok, traceId, text });
     }
     return out;
   }

@@ -179,6 +179,8 @@ export function fold(events: readonly HuntEvent[]): Projection {
       // Entity facts likewise inform and settle nothing. A hunt's is its declared-only
       // opening read (#5212); the blind spots it matched are journalled as evidence.
       case "facts":
+      // The run's guarded-reader switch: how it read, not what it found.
+      case "guarded_reader":
         // None is state: the narrative is an account of the fold, so it cannot also be
         // an input to it.
         break;

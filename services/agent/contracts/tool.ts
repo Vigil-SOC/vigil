@@ -56,9 +56,17 @@ export interface RegisteredTool {
   // Whether this tool answers in this process. Dispatch reads it: the remote one
   // posts an id to a backend that has never heard of the run's own ledger.
   readonly local: boolean;
+  // A local tool whose results the guarded reader still reads (core/guards.ts): it returns
+  // raw stored payloads or estate data, not what the run wrote. Remote tools always are.
+  readonly guarded?: true;
   invoke(args: Record<string, unknown>): Promise<ToolResult>;
   check?(args: Record<string, unknown>): Promise<string[]>;
   close(): Promise<void>;
+}
+
+// A local tool marked as read by the guarded reader, like a remote one.
+export function readByGuards(tool: RegisteredTool): RegisteredTool {
+  return { ...tool, guarded: true };
 }
 
 // An adapter returning more rows than it was told to is a defect in the adapter,

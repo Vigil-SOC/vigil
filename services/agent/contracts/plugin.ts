@@ -105,9 +105,9 @@ export interface PluginManifest {
   // A second look at the other end: an answer that escalates (a malicious verdict
   // and the containment it proposes) reviewed by its own prompt, held to its own fallback.
   escalation_guard?: GuardSpec;
-  // Experimental (core/guards.ts), honoured only with VIGIL_GUARDS=on: the reader's
-  // prompt, and what the deciding agent is told, in this plugin's words. Not `guard`,
-  // which is the kernel reviewer's second look at a conclusion.
+  // The guarded reader's prompt, and what the deciding agent is told, in this plugin's
+  // words, in place of core/guards.ts's defaults. Optional, and no value turns the reader
+  // off: the run's switch does. Not `guard`, the kernel reviewer's second look at a conclusion.
   quarantine?: { reader: string; guidance: string };
   // Tool turns across the whole run, resumes included. Absent takes the
   // deployment's runtime.max_turns.

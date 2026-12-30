@@ -7,7 +7,7 @@ import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
 import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, StopCause, TerminalPayload } from "../contracts/events.js";
 import { factsPayloadOf, type FactsPayload } from "../contracts/facts.js";
-import { hasRecall, isRecalled, recalledNotesOf, recalledNotes, type RecallPayload } from "../contracts/memory.js";
+import { hasRecall, isRecalled, recalledNotesOf, recalledNotes, RECALL_TOOL, type RecallPayload } from "../contracts/memory.js";
 import { ToolBoundsViolation, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
 import {
   approvalId,
@@ -20,17 +20,21 @@ import {
   type TurnConfig,
 } from "./loop.js";
 import { ProviderError, stopCauseOf, type Cut, type Message, type Served, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
-import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
+import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, renderRecall, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { failuresOf, renderBrief, type Failed, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
 import { personalDataMasking, reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
 import { errorFields, logger } from "./log.js";
+import { recallReadOf } from "./guards.js";
 import { firstTerminal } from "../ledger/terminal.js";
 
 // Journaled from record without a checkpoint. An approvals entry would park
 // the run before the check runs; the dispatch id is the call's, not an approval id.
 const CANDIDATE_CHECK = "check_detection_candidate";
+
+// A local tool the guarded reader leaves alone: the run talking to itself.
+const exempt = (tool: RegisteredTool): boolean => tool.local && tool.guarded !== true;
 
 // The schema as a tool the kernel owns: never granted, never dispatched, and not a result
 // the run gathered. A valid call is the answer; anything else falls back to the emission turn.
@@ -180,12 +184,16 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const schema = this.cfg.schema;
     const submit = schema !== null && this.cfg.submit !== false;
     const offered = this.tools.map(schemaOf);
-    const built = prefixOf(
-      withInstructions(this.cfg.system, this.harness.instructions),
-      submit ? [...offered, { id: SUBMIT_TOOL, description: "Give your final answer, in the shape its parameters describe. Call it alone, once you can answer.", parameters: schema }] : offered,
-      await this.recalled(),
-      await this.facts(),
-    );
+    const recall = await this.recalled();
+    const built = {
+      ...prefixOf(
+        withInstructions(this.cfg.system, this.harness.instructions),
+        submit ? [...offered, { id: SUBMIT_TOOL, description: "Give your final answer, in the shape its parameters describe. Call it alone, once you can answer.", parameters: schema }] : offered,
+        [],
+        await this.facts(),
+      ),
+      recall,
+    };
     this.prefix = { ...built, system: mask(built.system, personal), recall: mask(built.recall, personal), ...(built.facts === undefined ? {} : { facts: mask(built.facts, personal) }) };
 
     const reserved = submit ? this.cfg.answer_within_cap === true : schema === null && this.cfg.max_turns > 0;
@@ -213,9 +221,13 @@ class Run<T, Kinds extends Record<string, unknown>> {
   //
   // The cue-shaped read stays for the caller that carries a parent run's own notes
   // forward: it names where to recall from rather than what to recall about.
-  private async recalled(): Promise<readonly string[]> {
+  //
+  // With the guarded reader on, the recalled rows are one result through the same render
+  // as a tool's, and the reader's read is journaled on the recall event beside them, so a
+  // rebuild shows the same bytes and never asks the reader again.
+  private async recalled(): Promise<string> {
     const keys = this.cfg.recall_keys ?? [];
-    if (keys.length === 0) return await this.harness.memory.recall(this.cfg.task, this.cfg.recall_limit);
+    if (keys.length === 0) return renderRecall(await this.harness.memory.recall(this.cfg.task, this.cfg.recall_limit));
 
     // Once per run and not once per turn. A workflow whose run is many turns --
     // a lead taking a fresh turn each iteration -- would otherwise read again
@@ -223,7 +235,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // presenting a later decision with something the earlier ones never saw. The
     // journaled event is that read, so a later turn and a resume re-render it.
     const log = await this.harness.state.read(this.cfg.run_id);
-    if (hasRecall(log)) return recalledNotesOf(log);
+    if (hasRecall(log)) return recallReadOf(log)?.shown ?? renderRecall(recalledNotesOf(log));
 
     // The run's own start rather than the moment this ran, so a resumed run and a
     // replay sit inside the freshness boundary the first turn did. A turn driven
@@ -234,8 +246,15 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // Journaled whether or not it found anything, and whether or not it happened:
     // an empty read is known-to-be-none, and a replay cannot tell either of those
     // from a read that never ran.
-    await this.write({ run_id: this.cfg.run_id, run_kind: this.cfg.run_kind, kind: "recall", payload });
-    return isRecalled(payload) ? recalledNotes(payload) : [];
+    const notes = isRecalled(payload) ? recalledNotes(payload) : [];
+    const text = renderRecall(notes);
+    const guards = this.cfg.guards;
+    const guarded =
+      guards === undefined || notes.length === 0
+        ? undefined
+        : await guards.read(RECALL_TOOL, JSON.stringify({ keys }), "recall", { ok: true, rows: notes.map((note) => ({ note })), rowCount: notes.length, capped: false, sourceSystem: "memory" }, { text, instruction_like: false, failure: null });
+    await this.write({ run_id: this.cfg.run_id, run_kind: this.cfg.run_kind, kind: "recall", payload: guarded === undefined ? payload : { ...payload, guarded } });
+    return guarded?.shown ?? text;
   }
 
   // The entity facts an investigation opens on (#4742), read by the harness as
@@ -548,7 +567,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       duration_ms: Math.max(0, Math.round(performance.now() - started)),
       ...(redacted === 0 ? {} : { redacted }),
     });
-    const parsed = parseArgs(tool.local ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
+    const parsed = parseArgs(exempt(tool) ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
     if (parsed === null) {
       return finish({ ok: false, failure: { kind: "invalid_args", detail: "arguments were not valid JSON" } });
     }
@@ -608,12 +627,13 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // Guarded: an estate result that answered goes to the reader, and the model sees
     // its findings. A failure goes through the guards too: a backend's error can echo
     // the query, and with it a value a handle filled in. Local tools are the run
-    // talking to itself, so they reach the model as they are.
+    // talking to itself, so they reach the model as they are, unless marked as
+    // returning stored or estate data (readByGuards).
     const tool = this.tools.find((granted) => granted.id === call.tool);
     const guards = this.cfg.guards;
     const guardRef = ref ?? guards?.refAt(this.calls.length + 1) ?? "";
     const guarded =
-      guards === undefined || tool === undefined || tool.local
+      guards === undefined || tool === undefined || exempt(tool)
         ? undefined
         : result.ok
           ? await guards.read(call.tool, call.args, guardRef, result, wrapped)

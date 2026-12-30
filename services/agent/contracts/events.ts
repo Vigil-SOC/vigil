@@ -55,6 +55,8 @@ export const RUN_EVENT_KINDS = [
   "question",
   // Two results the run read stated to be one event, on a key both of them hold (#5563).
   "join",
+  // The run's guarded-reader switch (core/guards.ts), journaled before its first turn.
+  "guarded_reader",
 ] as const;
 export type RunEventKind = (typeof RUN_EVENT_KINDS)[number];
 
@@ -480,13 +482,21 @@ export interface JoinPayload {
   value: string;
 }
 
+// The run's guarded-reader switch as it started: from the stored setting, from a setting that
+// could not be read (on), or from the ledger of a run begun before the switch was journaled.
+export interface GuardedReaderPayload {
+  on: boolean;
+  from: "setting" | "unreadable" | "ledger";
+}
+
 export interface RunEventPayloads {
   run: RunPayload;
   spend: SpendPayload;
   // The read of episodic memory the run opened on, verbatim. Journaled because
   // the prefix carries the rows but nothing else records them, and a rebuild that
   // re-reads memory reads a neighbourhood that has moved since (ADR 0015).
-  recall: RecallPayload;
+  // With the guarded reader on, the reader's read of the rows and what the prefix showed.
+  recall: RecallPayload & { guarded?: { shown: string; read: unknown } };
   // The entity-facts read an investigation opened on, verbatim, for the same reason:
   // the prefix carries the rows and a replay renders them from here, not the table.
   facts: FactsPayload;
@@ -507,6 +517,7 @@ export interface RunEventPayloads {
   link: LinkPayload;
   question: QuestionPayload;
   join: JoinPayload;
+  guarded_reader: GuardedReaderPayload;
 }
 
 // snapshot holds the digest presented to the lead. Selected only by replay and
