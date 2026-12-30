@@ -974,6 +974,30 @@ class CaseTasksResponse(BaseModel):
     tasks: list[CaseTaskRead]
 
 
+class CaptureReading(BaseModel):
+    """An isolation's host capture (#7658), from ``execution_result.capture`` and
+    the ``host_capture`` evidence row it names. ``state`` is the row's last custody
+    outcome (asked, arrived, failed, kept in tool), or not_available (``reason``),
+    would have asked (practice data: nothing was called) or unreadable (a row on a
+    case the caller can't read, or gone). Only arrived has a file."""
+
+    state: str
+    words: str
+    evidence_id: Optional[int] = None
+    # When the outcome was recorded; for asked, when it was asked.
+    at: Optional[str] = None
+    carrier: Optional[str] = None
+    sha256: Optional[str] = None
+    size: Optional[int] = None
+    # Kept in tool: where the tool keeps it, as text Vigil does not follow.
+    location: Optional[str] = None
+    until: Optional[str] = None
+    reason: Optional[str] = None
+    # Arrived: its file downloads from the evidence row on this case.
+    has_file: bool = False
+    case_id: Optional[str] = None
+
+
 class StandingAct(BaseModel):
     """One containment on the case. ``confirmed`` only on the vendor's word;
     ``unconfirmed`` was asked for, run by hand or can't be read back; ``words``
@@ -993,6 +1017,8 @@ class StandingAct(BaseModel):
     # Who answers for one with no end time, and when it is next reviewed.
     responsible: Optional[str] = None
     review_at: OptDateTime = None
+    # An isolation's host capture; null on other kinds and with no capture key.
+    capture: Optional[CaptureReading] = None
 
 
 class StandingContainment(BaseModel):

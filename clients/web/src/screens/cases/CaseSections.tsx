@@ -15,7 +15,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../shell/toast'
 import { saveText } from '../../shared/download'
 import { ENTITIES_CLEAR } from '../../shell/landing'
-import { errorDetail, refusedText } from './caseFormat'
+import { errorDetail, evidenceFileUrl, refusedText } from './caseFormat'
 import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
 import type { Phase } from './useCases'
 
@@ -124,6 +124,7 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
   const [refused, setRefused] = useState<Refused | null>(null)
   const { can, refreshUser } = useAuth()
   const canAdd = can('post /api/cases/{case_id}/evidence')
+  const canDownload = can('get /api/v1/cases/{case_id}/evidence/{evidence_id}/file')
   const items = data || []
 
   const submit = async () => {
@@ -180,7 +181,18 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
             return (
               <li key={e.evidence_id ?? e.name} title={e.description || undefined}>
                 <div className="side-row-main">{e.name}</div>
-                <div className="side-meta">{meta}</div>
+                <div className="side-meta">
+                  {meta}
+                  {/* Only a stored file is hashed: a URL or a description has nothing to download. */}
+                  {canDownload && e.file_hash_sha256 && e.evidence_id != null && (
+                    <>
+                      {' · '}
+                      <a className="text-accent-2 no-underline hover:underline" href={evidenceFileUrl(caseId, e.evidence_id)} download>
+                        Download
+                      </a>
+                    </>
+                  )}
+                </div>
               </li>
             )
           })}

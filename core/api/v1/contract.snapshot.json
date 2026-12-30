@@ -1291,6 +1291,129 @@
         "title": "ByStatusResponse",
         "type": "object"
       },
+      "CaptureReading": {
+        "description": "An isolation's host capture (#7658), from ``execution_result.capture`` and\nthe ``host_capture`` evidence row it names. ``state`` is the row's last custody\noutcome (asked, arrived, failed, kept in tool), or not_available (``reason``),\nwould have asked (practice data: nothing was called) or unreadable (a row on a\ncase the caller can't read, or gone). Only arrived has a file.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "carrier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carrier"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Id"
+          },
+          "has_file": {
+            "default": false,
+            "title": "Has File",
+            "type": "boolean"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "words": {
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "words"
+        ],
+        "title": "CaptureReading",
+        "type": "object"
+      },
       "CarriedChallenge": {
         "description": "An open challenge on a case merged into this one (#7006): answered on\nthe source, never on this case.",
         "properties": {
@@ -9711,6 +9834,17 @@
             "title": "Can Change Responsible",
             "type": "boolean"
           },
+          "capture": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaptureReading"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a case's read (`case_id`), for an isolate_host with a capture key: its host capture's state and what it says. Null on other rows and reads."
+          },
           "confidence": {
             "anyOf": [
               {
@@ -11306,7 +11440,7 @@
           },
           "run_kind": {
             "default": "hunt",
-            "description": "One of hunt, root_cause, adjudicate, investigate, compose, chat.",
+            "description": "One of hunt, root_cause, adjudicate, investigate, compose, chat, wide_hunt.",
             "title": "Run Kind",
             "type": "string"
           },
@@ -16518,6 +16652,72 @@
           }
         },
         "summary": "Add Evidence",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/evidence/{evidence_id}/file": {
+      "get": {
+        "operationId": "get_api_v1_cases_case_id_evidence_evidence_id_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "title": "Evidence Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "The stored file, as it was hashed."
+          },
+          "404": {
+            "description": "No such item, or it has no file stored in Vigil."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Evidence File",
         "tags": [
           "cases"
         ]

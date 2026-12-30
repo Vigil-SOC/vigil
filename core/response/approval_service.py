@@ -564,6 +564,9 @@ class PendingAction:
     # Set on a case's read only (#7600), never stored: for a carried-out address
     # act, the findings naming its address since (``count``, ``last_at``).
     after: Optional[Dict[str, Any]] = None
+    # Set on a case's read only (#7658), never stored: an isolation's host capture as
+    # ``capture.reading`` words it. None when the act has no capture key.
+    capture: Optional[Dict[str, Any]] = None
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:

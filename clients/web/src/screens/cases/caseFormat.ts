@@ -1,3 +1,4 @@
+import { basePath } from '../../config/basePath'
 import { NOT_CURRENT } from '../../shared/people'
 import { spanText } from '../../shared/duration'
 import { parseUtc, utcDayClock, utcWhen } from '../../shared/utc'
@@ -157,3 +158,7 @@ export function movedParts(merged: NonNullable<CaseRecordRow['merged']>): string
   if (merged.notes_moved) parts.push(`${merged.notes_moved} ${merged.notes_moved === 1 ? 'note' : 'notes'}`)
   return parts
 }
+
+/** A stored evidence file, streamed by the server, which records the download as custody (#7658). */
+export const evidenceFileUrl = (caseId: string, evidenceId: number) =>
+  `${basePath}/api/v1/cases/${encodeURIComponent(caseId)}/evidence/${evidenceId}/file`

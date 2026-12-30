@@ -21,6 +21,7 @@ import { ConfirmDialog } from '../../shared/ui'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
 import { isCaseAskAction, narrativeOf } from './caseAsks'
+import { evidenceFileUrl } from './caseFormat'
 
 /** Each kind's undo verb and the state it undoes; a kind with none (a session revoke) has no undo. */
 const UNDO: Record<string, { verb: string; done: string }> = {
@@ -366,6 +367,7 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                   />
                 )}
                 {a.disposition === 'accepted' && !a.restricted && <Standing action={a} />}
+                {a.disposition === 'accepted' && !a.restricted && a.capture && <CaptureLine capture={a.capture} caseId={caseId} />}
                 {a.after && <AfterLine action={a} />}
                 {a.disposition === 'accepted' && !a.restricted && (() => {
                   // Due for review (#7015): kept, given an end time or released, here beside the step.
@@ -495,6 +497,30 @@ function Standing({ action }: { action: ApprovalAction }) {
         Accepted by: {action.approved_by ?? NOT_RECORDED} · Run by: {ranBy} · Permitted by: {action.permitted_by ?? NOT_RECORDED}
       </p>
     </>
+  )
+}
+
+/** States the capture is recorded at: they carry its time. */
+const CAPTURE_TIMED = new Set(['asked', 'arrived', 'failed', 'kept in tool'])
+
+/** An isolation's host capture (#7658), as the server words it: only arrived has a package,
+ *  and only that one downloads. A kept-in-tool location stays text: Vigil does not follow it. */
+function CaptureLine({ capture, caseId }: { capture: NonNullable<ApprovalAction['capture']>; caseId: string }) {
+  const { can } = useAuth()
+  const download = capture.has_file && capture.evidence_id != null && can('get /api/v1/cases/{case_id}/evidence/{evidence_id}/file')
+  return (
+    <p className={capture.state === 'failed' ? 'needs-row-reason needs-error' : 'needs-row-reason'}>
+      {capture.words}
+      {capture.at && CAPTURE_TIMED.has(capture.state) && <> · <UtcTime at={capture.at} utc /></>}
+      {download && (
+        <>
+          {' · '}
+          <a className="text-accent-2 no-underline hover:underline" href={evidenceFileUrl(capture.case_id ?? caseId, capture.evidence_id!)} download>
+            Download
+          </a>
+        </>
+      )}
+    </p>
   )
 }
 

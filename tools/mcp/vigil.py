@@ -524,7 +524,10 @@ def get_case_standing(case_id: str) -> str:
     ``handoff`` or ``alarm``); ``containment``: each act's ``group`` (``confirmed``
     only on the vendor's word, ``unconfirmed`` when asked for, run by hand or not
     readable back, ``not_carried_out``, ``proposed``, ``released``) and ``words``
-    saying why; ``recovery``: open tasks and the case's alerts timed after its
+    saying why; an isolation's ``capture`` (null with none asked): ``state`` asked,
+    arrived (``sha256``, ``size``), failed, kept in tool (``location``, ``until``),
+    not_available (``reason``), would have asked (practice data) or unreadable, and
+    ``words``; only arrived means a package is on the case; ``recovery``: open tasks and the case's alerts timed after its
     newest containment, with no verdict; ``next``: what is owed, most pressing first,
     with ``who`` and ``due_at`` (null when no record says). Worked out on read; it
     changes nothing and holds nothing. What a run could not answer is on the run."""
