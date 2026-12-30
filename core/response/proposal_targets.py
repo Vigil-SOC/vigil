@@ -85,6 +85,10 @@ REASON_SENTENCES = {
         " (<namespace>/<name>@<policy>: the namespace a DNS-1123 label, the name"
         " and the policy DNS-1123 subdomains, lower case, no *)"
     ),
+    "target_not_a_request_rule": (
+        "the target is not a rule on a host (<host>@<rule id>: a bare host name"
+        " or address and a positive integer)"
+    ),
     "fix_refused": (
         "a fix is proposed with create_approval_action, which carries its files"
         " or text and checks them"
@@ -466,7 +470,39 @@ def unlisted_rule_hosts(hosts: list) -> Tuple[list, Tuple[str, ...]]:
     return [h for h in hosts if not limits.listed_target(h)], listed
 
 
+# ---- block_request on one rule: <host>@<rule id> (#7680) ---------------------
+_RULE_ID = re.compile(r"[1-9][0-9]{0,9}")
+
+
+def _rule_shaped(t: str) -> bool:
+    # An expression holds a quoted host, so never this shape.
+    return "@" in t and '"' not in t and not any(c.isspace() for c in t)
+
+
+def request_target(t: Any) -> Optional[Tuple[str, str]]:
+    """``<host>@<rule id>`` as (host, rule id), or None when it is not one: the
+    host a bare name or address, the id a positive integer."""
+    if not isinstance(t, str):
+        return None
+    host, at, rid = t.strip().partition("@")
+    if not at or not _host_literal(host) or not _RULE_ID.fullmatch(rid):
+        return None
+    return host, rid
+
+
+def request_key(value: Any) -> Optional[str]:
+    """``host:<host>`` for a rule-shaped block_request target, or None: the key
+    the crown-jewel hold and an Unblock's note read."""
+    found = request_target(value)
+    return f"host:{found[0]}" if found else None
+
+
 def _request(t: str) -> Optional[str]:
+    if _rule_shaped(t):
+        found = request_target(t)
+        if found is None:
+            return "target_not_a_request_rule"
+        return "rule_host_not_listed" if unlisted_rule_hosts([found[0]])[0] else None
     hosts, code = rule_hosts(t)
     if code:
         return code
@@ -505,7 +541,8 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     # An identity (256) and a grant: a resource and scope or a role and its scope.
     "revoke_grant": (1024, _grant),
     "open_fix": (2048, _cloud_resource),
-    # The target is the whole expression, so two rules on one host are two acts.
+    # The target is the whole expression, so two rules on one host are two acts;
+    # or one rule on one host, <host>@<rule id> (#7680).
     "block_request": (RULE_LIMIT, _request),
     # A label (63), a subdomain (253) and a policy (253), with / and @.
     "contain_workload": (571, _workload),
@@ -563,6 +600,8 @@ def target_kind(target: Any) -> str:
         return "grant"
     if workload_target(t) and "@" in t:
         return "workload"
+    if request_target(t):
+        return "request_rule"
     if t.startswith("arn:"):
         return "arn"
     if _GCP_RESOURCE.match(t):
@@ -621,6 +660,7 @@ TARGET_KIND_NOUNS = {
     "azure_resource": "an Azure resource's key",
     "expression": "a rule expression",
     "workload": "a workload under a policy",
+    "request_rule": "a rule on a host",
 }
 
 

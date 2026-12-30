@@ -27,6 +27,7 @@ import ProofCardExport from './ProofCardExport'
 import { RuleImportDialog } from './RuleLibraryDialogs'
 import { useToast } from '../../shell/toast'
 import { RulesLoading } from './DetectionsLoading'
+import { spanText } from '../../shared/duration'
 import './detections.css'
 
 // A refused listing read: said in words, with no rows left that read as current.
@@ -898,7 +899,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
                       </span>
                     </div>
                   )}
-                  {r.language === 'tetragon' && enforced[r.rule_id] && <EnforcedLine e={enforced[r.rule_id]} />}
+                  {(r.language === 'tetragon' || r.language === 'seclang') && enforced[r.rule_id] && <EnforcedLine e={enforced[r.rule_id]} />}
                   {(r.overlaps?.length ?? 0) > 0 && (
                     <div className="de-overlaps">
                       Overlaps{' '}
@@ -1063,15 +1064,18 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
   )
 }
 
-/** A Tetragon rule's record as an act: the workloads it was enforced on, and a person's Releases. */
+/** A Tetragon or SecLang rule's record as an act: where it was enforced, for how long, and a person's undos. */
 function EnforcedLine({ e }: { e: RuleEnforcement }) {
   const last = e.latest_release
+  const host = e.kind === 'block_request'
+  const [undid, verb] = host ? ['unblocked', 'Unblock'] : ['released', 'Release']
+  const spans = e.enforcements.map((x) => `${x.on} ${x.in_force ? 'in force' : x.seconds != null ? spanText(x.seconds) : 'undone'}`)
   return (
     <div className="de-overlaps">
-      Enforced on {plural(e.enforced, 'workload', 'workloads')}
-      {' · '}{e.released ? `${n(e.released)} released by a person` : 'none released'}
+      Enforced on {host ? plural(e.enforced, 'host', 'hosts') : plural(e.enforced, 'workload', 'workloads')} ({spans.join('; ')})
+      {' · '}{e.released ? `${n(e.released)} ${undid} by a person` : `none ${undid}`}
       {last && (
-        <> · latest Release by {last.by} on {last.workload}{last.at ? `, ${last.at.slice(0, 10)}` : ''} ({last.reason ?? 'no reason given'})</>
+        <> · latest {verb} by {last.by} on {last.on}{last.at ? `, ${last.at.slice(0, 10)}` : ''} ({last.reason ?? 'no reason given'})</>
       )}
     </div>
   )

@@ -49,12 +49,12 @@ const ROWS: Row[] = [
     ask: (next, now) => ({ title: `Count a catch as fresh proof for ${plural(next, 'day', 'days')}?`, body: `Older catches keep counting as current proof, so rules are tested again less often (now ${now.toLocaleString()}).` }),
   },
   {
-    field: 'enforce_live_days', title: 'Days live before a policy enforces unattended',
-    hint: 'A Tetragon policy needs a fresh caught attack and this long live with no finding a person judged false. Until then a run no person started leaves contain_workload to a person.',
+    field: 'enforce_live_days', title: 'Days live before a rule enforces unattended',
+    hint: 'A Tetragon policy or SecLang rule needs a fresh caught attack and this long live with no finding a person judged false. Until then a run no person started leaves contain_workload, and block_request on a rule, to a person.',
     refuses: (min, max) => `${min} to ${max} days. Fewer days asks first; a service account may only add days.`,
-    saved: 'Saved. The next unattended contain_workload reads it.',
+    saved: 'Saved. The next unattended contain_workload or block_request on a rule reads it.',
     label: 'Live for', unit: 'days', looser: 'down',
-    ask: (next, now) => ({ title: `Let a policy enforce unattended after ${plural(next, 'day', 'days')} live?`, body: next === 0 ? `A policy with a fresh caught attack enforces at once, with no time live to see what it matches (now ${now}).` : `Less time live to see what a policy matches before Vigil enforces it with no person (now ${now}).` }),
+    ask: (next, now) => ({ title: `Let a policy or rule enforce unattended after ${plural(next, 'day', 'days')} live?`, body: next === 0 ? `A policy or rule with a fresh caught attack enforces at once, with no time live to see what it matches (now ${now}).` : `Less time live to see what a policy or rule matches before Vigil enforces it with no person (now ${now}).` }),
   },
 ]
 
@@ -97,7 +97,7 @@ export default function RolloutLimitsCard({ notify, canWrite }: { notify: Sectio
     <SettingsCard
       wide
       title="Detection rules"
-      desc="How fast Vigil moves its own rules from shadow to live, how long a caught attack counts as fresh proof, and how long a Tetragon policy is live before Vigil enforces it unattended. The next rule sweep uses these; the next unattended contain_workload reads the last. Click a value to type a new one. Tightening applies at once; loosening asks you to confirm."
+      desc="How fast Vigil moves its own rules from shadow to live, how long a caught attack counts as fresh proof, and how long a Tetragon policy or SecLang rule is live before Vigil enforces it unattended. The next rule sweep uses these; the next unattended contain_workload or block_request on a rule reads the last. Click a value to type a new one. Tightening applies at once; loosening asks you to confirm."
     >
       {failed && (
         <div className="settings-banner err">

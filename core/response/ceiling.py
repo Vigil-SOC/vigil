@@ -2018,9 +2018,11 @@ def _act_values(args: Any) -> list[str]:
     names (#6229): the identity alone may not be the declared crown jewel; and
     the identity a revoke_grant target names (#6585); and the hosts a
     block_request expression is limited to (#7385); and a contain_workload's
-    ``workload:<namespace>/<name>``, without its policy (#7554)."""
+    ``workload:<namespace>/<name>``, without its policy (#7554); and a
+    rule-shaped block_request's ``host:<host>`` (#7680)."""
     from core.response.proposal_targets import (
         grant_identity,
+        request_key,
         rule_hosts,
         tool_scope,
         workload_key,
@@ -2028,7 +2030,7 @@ def _act_values(args: Any) -> list[str]:
 
     values = list(_string_values(args))
     hosts = [h for v in values for h in (rule_hosts(v)[0] or [])]
-    keyed = (tool_scope, grant_identity, workload_key)
+    keyed = (tool_scope, grant_identity, workload_key, request_key)
     return values + [k for f in keyed for k in map(f, values) if k] + hosts
 
 
@@ -2049,7 +2051,8 @@ def unattended_refusal(
     pass, an exception add or outside call naming a declared crown jewel is
     refused, and a dismissal of a crown jewel's finding always is (#5227); so is
     a containment act a person undid or rejected on that target (#5273), and a
-    contain_workload whose policy has not earned enforce (#7573).
+    contain_workload whose policy, or rule-shaped block_request whose rule, has
+    not earned enforce (#7573, #7680).
     """
     classes = tool_classes([tool])
     own = tool not in classes
@@ -2095,11 +2098,15 @@ def unattended_refusal(
 
             if held := reversal_held(tool, _string_values(args), args):
                 return held
-            # A workload's policy enforces unattended only once it has earned it (#7573).
-            if _kind_of_act(tool) == "contain_workload":
-                from core.response.enforce_record import enforce_held
+            # A workload's policy, or a rule on a host, enforces unattended only
+            # once it has earned it (#7573, #7680); an expression never asks.
+            from core.response.enforce_record import enforce_held, on_rule
 
-                return enforce_held(tool, _string_values(args), args)
+            kind = _kind_of_act(tool)
+            if kind == "contain_workload" or (
+                kind == "block_request" and on_rule(tool, _string_values(args), args)
+            ):
+                return enforce_held(tool, _string_values(args), args, kind=kind)
             return None
     return ceiling_refusal(tool, effect)
 

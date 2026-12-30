@@ -418,14 +418,23 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
         return value
 
     # The act tool's second argument beside id_arg: a scoped block_tool's one
-    # literal identity (#6229), contain_workload's policy (#7554). Both need
-    # it and no other act takes one.
+    # literal identity (#6229), contain_workload's policy (#7554), the rule id
+    # of a block_request that takes a rule on a host (#7680). Those need it and
+    # no other carrier takes one.
     scope_arg = raw.get("scope_arg")
-    if act in SCOPED_ACTS:
+    on_rule = (
+        act == "block_request"
+        and isinstance(raw.get("takes"), list)
+        and ("request_rule" in raw["takes"])
+    )
+    if act in SCOPED_ACTS or on_rule:
         scope_arg = need("scope_arg")
     elif scope_arg is not None:
         raise InvalidBinding(
-            f"scope_arg goes on a block_tool or contain_workload carrier only, not {act}"
+            "scope_arg goes on a block_request carrier only when it takes request_rule"
+            if act == "block_request"
+            else "scope_arg goes on a block_tool, contain_workload or block_request"
+            f" carrier only, not {act}"
         )
     label = raw.get("carrier")
     if label is not None and (not isinstance(label, str) or not label.strip()):
@@ -492,7 +501,7 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             raise InvalidBinding("state_read needs tool and arg")
         out["state_read"] = {"tool": tool_read, "arg": state_read["arg"]}
         out["read_state"] = _reading(raw.get("read_state"), "read_state")
-    if act in SCOPED_ACTS and out["lookup"]:
+    if (act in SCOPED_ACTS or on_rule) and out["lookup"]:
         raise InvalidBinding(f"{act} takes its target as is: drop lookup")
     if scope_arg in (out["id_arg"], out["note_arg"]):
         raise InvalidBinding("scope_arg must differ from id_arg and note_arg")

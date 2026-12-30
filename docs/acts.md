@@ -29,7 +29,7 @@ naming the part.
 | `carrier` | string | Optional. The label a case and a refusal show, such as `Cloudflare WAF`. The server's name otherwise. |
 | `id_arg` | string | The act tool's argument for the vendor's ID of the target. |
 | `note_arg` | string | The act tool's argument for Vigil's note (`Vigil <action id>: <title>`). |
-| `scope_arg` | string | Required on a `block_tool` or `contain_workload` carrier and refused on any other: the act tool's second argument, beside `id_arg`. On `block_tool`, the one literal identity a scoped block denies; on `contain_workload`, the sensor policy that enforces. |
+| `scope_arg` | string | Required on a `block_tool` or `contain_workload` carrier, and on a `block_request` carrier whose `takes` holds `request_rule`; refused on any other: the act tool's second argument, beside `id_arg`. On `block_tool`, the one literal identity a scoped block denies; on `contain_workload`, the sensor policy that enforces; on `block_request`, the rule id that blocks. |
 | `act_state` | reading | What the act's answer says. |
 | `state_read` | `{tool, arg}` | Optional. A tool that reads the act's state again, called with `arg` set to the act answer's field of the same name. |
 | `read_state` | reading | With `state_read`: what its answer says. |
@@ -54,7 +54,7 @@ and has no lookup:
 
 | Field | | |
 |---|---|---|
-| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key), `expression` (a rule expression), `workload` (`<namespace>/<name>@<policy>`). Any other target is refused on the row, in a sentence made from the label. |
+| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key), `expression` (a rule expression), `workload` (`<namespace>/<name>@<policy>`), `request_rule` (a rule on a host, `<host>@<rule id>`). Any other target is refused on the row, in a sentence made from the label. |
 
 ### A reading
 
@@ -192,9 +192,9 @@ current live stage row, a library rule from when the inventory first listed it.
 Otherwise the act waits for a person, and the case says the first thing
 missing, such as `policy block-shell has not earned enforce: no fresh Caught
 pass on v1`. A record that can't be read holds the act. A person's approval is
-never refused by it. A Tetragon rule on Detections → Rules shows how many
-workloads it was enforced on, how many of those a person released, and the
-latest Release with its reason.
+never refused by it. A Tetragon rule on Detections → Rules shows the workloads
+it was enforced on with how long each lasted (or that it is in force), how many
+of those a person released, and the latest Release with its reason.
 
 ### Carrying `contain_workload`
 
@@ -273,6 +273,44 @@ The crown-jewel hold reads the expression's host as well as the expression.
 The list is read again when the row is resolved, so a host taken off it since
 the ask leaves the row with nothing to approve. `until` works as for any act
 with an undo; nothing sets one by default.
+
+`block_request` also takes `<host>@<rule id>` (#7680): one SecLang rule the
+site's web edge runs in observe, switched to block for one host alone. The host
+is a bare name or address listed as a test target, as above, and the reason
+names the listed targets; the id is a positive integer. The target is read in
+this shape whenever it holds `@` and no space or quote; an expression keeps
+every check above unchanged. The list is read again when the row is resolved.
+The crown-jewel hold reads `host:<host>`, and a person's Unblock, and a
+rejection, write their note on `host:<host>`, so a later run on that host
+recalls it; the reversal hold still matches the whole target.
+
+The rule's record holds it as `contain_workload`'s policy record does: where the
+ceiling would carry it for a run no person started, the id resolves to one
+SecLang rule by its native key (Vigil's copy first, then a single library rule;
+two library rules and no copy hold the act). No person unblocked a
+`block_request` under that rule, on any host, in the last 7 days; no finding
+resolving to it was judged false by a person within `enforce_live_days`; its
+current version holds a fresh Caught pass; and it has been live that long.
+Otherwise the act waits for a person with the first thing missing, such as
+`rule 90001 has not earned enforce: no fresh Caught pass on v1`. A record that
+can't be read holds the act, and a person's approval is never refused by it. A
+SecLang rule on Detections → Rules shows the hosts it was enforced on, how long
+each lasted, how many a person unblocked, and the latest Unblock with its
+reason.
+
+### Carrying `block_request` on a rule
+
+Any MCP server can carry the rule shape once a person binds its tools. The
+carrier is keyless (`takes: [request_rule]`) and needs `scope_arg`. The
+contract:
+
+- The act tool takes `id_arg`, set to the host; `scope_arg`, set to the rule
+  id; and `note_arg`. It switches that rule to block for that host alone.
+- It reports `blocked`, through `act_state` or `read_state`, only once the
+  switch is active; until then, `requested`.
+- It refuses a host whose WAF instance serves other hosts, and a rule not
+  loaded there in observe.
+- The undo returns the rule to observe and answers `unblocked`.
 
 Cloudflare WAF carries it with `cf_waf_block_request` (`expression`,
 `description`), keyless. It reads the zone's `http_request_firewall_custom`
