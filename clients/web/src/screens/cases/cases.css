@@ -360,6 +360,8 @@
 :is(.case-needs, .case-dismissal) .step-score-factors li > span { white-space: nowrap; }
 :is(.case-needs, .case-dismissal) .needs-row-score { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; font-size: 13px; }
 :is(.case-needs, .case-dismissal) .needs-row-score-label { color: var(--tx2); }
+.case-needs .target-named { color: var(--tx0); overflow-wrap: anywhere; min-width: 0; }
+.case-needs .target-named-flag { color: var(--fair); }
 .case-dismissal { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .case-dismissal-check { font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; }
 

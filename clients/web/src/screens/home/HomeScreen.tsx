@@ -56,6 +56,7 @@ import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { rangeWhen } from '../../shared/countRange'
 import { fmtPercent } from '../../shared/percent'
+import { targetNamedWord } from '../../shared/TargetNamed'
 
 const POLL_MS = 20_000
 const VISIBLE = 4
@@ -442,7 +443,7 @@ function DecisionCard({
           : ''
   const meta = restricted
     ? 'Only the readers of its case can see or decide it'
-    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, (caseWait && waitReason) || failedStep ? item.waiting : item.waiting || item.reason]
+    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, targetNamedWord(item.target_named), (caseWait && waitReason) || failedStep ? item.waiting : item.waiting || item.reason]
         .filter(Boolean)
         .join(' · ')
   // An isolation or disable acts on a resolved vendor record: none, and there is nothing to approve.

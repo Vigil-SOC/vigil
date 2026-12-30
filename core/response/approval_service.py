@@ -53,12 +53,14 @@ from core.cases.closure import CLOSE_CHOICES
 from core.exceptions import SOCError
 from core.response.ceiling import (
     CEILING_KEY,
+    CONTAINMENT_KINDS,
     IRREVERSIBLE,
     RESUMED,
     REVERSIBLE,
     STOPPED,
     environment_locks_act,
     locked_flags,
+    target_named_stamp,
 )
 from core.response.config import (
     ResponseConfig,
@@ -645,6 +647,27 @@ def _decider_score(parameters: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+TARGET_NAMED = "target_named"
+
+
+def _stamp_target(
+    action_type: str, target: str, params: Optional[Dict]
+) -> Optional[Dict]:
+    """``params`` with whether a containment's target is named in its first case's
+    telemetry findings (#7711), stamped by Vigil, never taken from the caller. A
+    person's contain-again and an undo are not checked. Holds nothing."""
+    if action_type not in CONTAINMENT_KINDS:
+        return params
+    params = {k: v for k, v in (params or {}).items() if k != TARGET_NAMED}
+    if params.get("contains_again") or params.get("undoes"):
+        return params
+    cases = proposal_case_ids(params)
+    params[TARGET_NAMED] = target_named_stamp(
+        action_type, target, cases[0] if cases else None
+    )
+    return params
+
+
 def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
     action = PendingAction(
         action_id=row.action_id,
@@ -906,6 +929,7 @@ class ApprovalService:
         # Every route that files a proposal comes here: a run, the decoy rule, a
         # person at the console or over /mcp. A mark gets its default end time.
         parameters = with_default_until(action_type.value, parameters)
+        parameters = _stamp_target(action_type.value, target, parameters)
 
         # The branch that set requires_approval is appended to the caller's
         # narrative so the row records the rule it was decided by (#917).
@@ -1778,6 +1802,10 @@ class ApprovalService:
         now = utcnow()
         undoes = parameters.get("undoes")
         parameters = with_default_until(action_type, parameters) or {}
+        if not undoes:
+            parameters = _stamp_target(
+                action_type, target, {**parameters, "case_ids": case_ids}
+            )
         refusal: Optional[str] = None
         pending: Optional[PendingAction] = None
         # A refusal is raised after the transaction, as ``create_undo`` does.
@@ -6216,6 +6244,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
             "containment": (action.parameters or {}).get("containment"),
             # The score the person deciding sees (#5278); None when unscored.
             "step_score": _decider_score(action.parameters),
+            "target_named": (action.parameters or {}).get(TARGET_NAMED),
             **_checkpoint_fields(action),
         }
         item["_ord"] = (_ASK_RANK, action.created_at or "\uffff", action.action_id)

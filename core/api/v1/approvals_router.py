@@ -928,6 +928,14 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
+    target_named: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "A containment: whether Vigil found its target named in its case's "
+            "telemetry findings (result: named, not_named, unknown or "
+            "not_applicable, with a reason), and the counts read. Holds nothing."
+        ),
+    )
     group: Optional[
         Literal[
             "alarm",

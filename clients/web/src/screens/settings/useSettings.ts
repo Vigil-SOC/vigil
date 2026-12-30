@@ -34,6 +34,7 @@ import api, {
   type ToolClass,
   type AgentAgreement,
   type StepScoreTally,
+  type TargetHoldTally,
   type WorkflowAgreement,
 } from '../../services/api'
 import type { ApiWorkflow } from '../../data/mappers'
@@ -830,6 +831,8 @@ export interface InvestigateWorkflow {
   agreement: WorkflowAgreement | undefined
   /** Its step scores and holds over the same 30 days, by step. */
   steps: Record<string, StepScoreTally> | undefined
+  /** Its containments a hold on unnamed targets would have held, over the same 30 days. */
+  targetHolds: TargetHoldTally | undefined
 }
 
 /** Investigate-kind workflows, the only ones with their own tier, with their 30-day agreement. */
@@ -843,7 +846,7 @@ export function useInvestigateWorkflows() {
       workflowApi.listAll(),
       analyticsApi
         .getAgreement('30d')
-        .catch((): Pick<AgentAgreement, 'by_workflow' | 'step_scores'> => ({ by_workflow: [], step_scores: {} })),
+        .catch((): Pick<AgentAgreement, 'by_workflow' | 'step_scores' | 'target_holds'> => ({ by_workflow: [], step_scores: {}, target_holds: {} })),
     ])
       .then(([res, agreement]) => {
         if (cancelled) return
@@ -857,6 +860,7 @@ export function useInvestigateWorkflows() {
             name: w.name || w.id,
             agreement: agreement.by_workflow.find((row) => row.workflow_id === w.id),
             steps: agreement.step_scores[w.id],
+            targetHolds: agreement.target_holds[w.id],
           })),
         )
         setPhase('ready')

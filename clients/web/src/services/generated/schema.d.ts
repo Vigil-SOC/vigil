@@ -23348,6 +23348,13 @@ export interface components {
             step_score?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Target Named
+             * @description A containment: whether Vigil found its target named in its case's telemetry findings (result: named, not_named, unknown or not_applicable, with a reason), and the counts read. Holds nothing.
+             */
+            target_named?: {
+                [key: string]: unknown;
+            } | null;
             /** Title */
             title: string;
             /**
