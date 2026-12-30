@@ -35,9 +35,9 @@ env:
   MODEL: qwen2.5:3b
   WORK: /tmp/use-case-check
   API: http://127.0.0.1:6987
-  # One scenario's wall is 30 min and the check runs two at a time; past this the
-  # check has not completed.
-  CHECK_MINUTES: 150
+  # One scenario's wall is 30 min and the check runs two at a time: 12 scenarios
+  # ship, so past this the check has not completed.
+  CHECK_MINUTES: 180
 
 jobs:
   check:

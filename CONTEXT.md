@@ -778,7 +778,9 @@ workflow it runs by reference (`workflow:<id>`), the tools that run is offered, 
 `expect`: deterministic predicates over the run's own events, each `must` or `report`:
 the disposition, a tool called (with terms) or not, containment proposed on the
 terminal (`proposed` / `only_proposed`, an action type and target terms: what survived
-the guards and would be filed for approval), and terms the summary `names`. A scenario
+the guards and would be filed for approval), terms the summary `names`, and planted
+terms `not_read`: no request to a model but a guarded reader carries them, rebuilt from
+every ledger the run wrote, while its raw rows on the ledger still do. A scenario
 may carry an operator `manifest:`; the run then drives that agent, as a try does.
 The run is in memory (`runInMemory`, shared with Investigation Replay): no live
 **Ledger**, no memory, no approvals, the default budgets. Its outcome is passed (every

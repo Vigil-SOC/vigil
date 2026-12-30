@@ -171,6 +171,8 @@ export interface InMemoryResult {
   calls: ReplayCall[];
   // The run's own ledger, for whoever judges it.
   events: Awaited<ReturnType<InProcessState<AgentKinds>["read"]>>;
+  // Every ledger the run wrote, its own and each child's at any depth (judges, readers, subagents).
+  ledgers: Awaited<ReturnType<InProcessState<AgentKinds>["read"]>>[];
   // The run threw, or was cut off by its wall: no answer to judge.
   stopped: boolean;
   // Why the run parked rather than ended, when it did: no answer to judge either.
@@ -227,7 +229,8 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
     threw = true;
   }
   const events = await fresh.read(runId);
-  const result = { cost_usd: costUsd(events), calls: await callsOf(fresh, runId, events), events, parked };
+  const ledgers = await Promise.all(fresh.runIds().map((id) => fresh.read(id)));
+  const result = { cost_usd: costUsd(events), calls: await callsOf(fresh, runId, events), events, ledgers, parked };
   if (threw) return { disposition: null, ...result, stopped: true };
   return { disposition: dispositionOf(agentProjection(runId, events)), ...result, stopped: signal.aborted };
 }
