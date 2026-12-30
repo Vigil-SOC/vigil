@@ -371,6 +371,41 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.4.2 (2026-12-30)
+
+## What's Changed
+* Backport #6534: Microsoft Sentinel: ship the Azure SDK and drop its dead MCP server by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6535
+* Backport #6547: fix(integrations): refuse the cloud-metadata address on every integration connection by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6548
+* Backport #6609: security: fix 5 confirmed high-severity findings by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6614
+* Backport #6688: Desktop: open app windows only for the backend's own origin by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6692
+* Backport #6693: Splunk: key findings on the notable's own id, not its _cd bucket address by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6695
+* Backport #6613: Detection replay: refuse conditional groups (?(...) in |re patterns by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6615
+* Backport #6830: MCP connectors: upgrade axios past GHSA-6746-99mh-37fc by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6837
+* Backport #6832: Keep settings panels quiet when Confirm it's you is cancelled by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6840
+* Backport #6842: Stop Clear Workspace Data after its first failed step by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6880
+* Backport #6871: Reserve Vigil's own case activity types from caller-written entries by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6891
+* Backport #6887: Never let the default team read the decoy lead list by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6892
+* Backport #6894: Hold every case-write tool to a run's own case (#6686) by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6913
+* Backport #6972: Mask the gateway virtual key for readers who cannot set it, and redact it on the audit trail by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6985
+* Backport #7270: Postgres 16→19 migration no longer makes core.upgrade falsely refuse adopted 0.7/0.8 installs by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7280
+* Backport #7272: Hand a compose run back untouched when its worker loses the lease mid-attempt by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7281
+* Backport #7331: A live Splunk rule counts every result, not just the 100 rows it fetched by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7345
+* Backport #7347: Concurrent credential saves no longer lose one of them by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7357
+* Backport #7453: Root cause returns a failed Splunk search as a failed call with its kind, not "0 events matched" (#7434) by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7456
+* Backport #7468: A Splunk alert whose source address comes as a list joins its case (#7441) by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7473
+* Backport #7525: Retire expired keys after the key ring read, so a refresh cannot wait on its own request by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7527
+* Backport #7526: Key ring: retire expired signing keys in background task instead of on read by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7528
+* Backport #7660: Bump desktop tar override to ^8.1.4 (GHSA-q6pp-gp3x-fc7h) by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7684
+* Backport #7664: Root cause: an empty search refutes only if the source was recording in the searched window (#7649) by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7685
+* Backport #7275: Report the terminal the ledger holds from every worker end path by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7282
+* Backport #7284: A run's report on a case is withheld from case readers without findings.read by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7290
+* Backport #7287: Keep MCP connect errors to one line with URLs stripped of credentials and queries by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7288
+* Backport #7335: Audit-trail appends no longer run on the event loop, so a refusal and a save cannot stall the API by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7346
+* Backport #7530: Avoid rebuilding agents and scanning skills when reading custom-agent runs by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/7531
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.4.1...v1.4.2
+
 ## 1.4.1 (2026-12-18)
 
 ## What's Changed
