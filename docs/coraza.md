@@ -101,9 +101,9 @@ loads the Caddyfile again, without the pair. The rule observes again, and the
 next read answers *gone*; Vigil's record then says it can't tell whether the
 act is in force, rather than *blocked*, and the rule's record on Detections →
 Rules ends that enforcement at the read (*gone since*, with how long it was in
-force) until a later read finds it blocked again. Vigil never writes it back. Propose
-the act again if it is still needed, or add the directive to the Caddyfile
-yourself to keep it.
+force) until a later read finds it blocked again. Vigil never writes it back.
+Propose the act again if it is still needed, or add the directive to the
+Caddyfile yourself to keep it.
 
 ## Tools
 
