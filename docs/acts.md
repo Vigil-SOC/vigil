@@ -35,6 +35,7 @@ naming the part.
 | `read_state` | reading | With `state_read`: what its answer says. |
 | `undo` | string | Optional. The tool that undoes the act. An act kind with no undo verb takes none. |
 | `undo_from` | string | Optional, with `undo`. A field of the act's answer the undo is called with, under the same name (Cloudflare's `rule_id`). Without it the undo takes `id_arg` and `note_arg`, as the act does. |
+| `capture` | object | Optional, and refused on any carrier but `isolate_host`: the tools that capture the isolated host. See [Carrying a capture](#carrying-a-capture). |
 
 A target the vendor knows by its own ID is **looked up** first:
 
@@ -315,6 +316,83 @@ Palo Alto carries it with `pan_mark_ip` and Unmark is `pan_unmark_ip`
 proxy the site hosts, for one, with no outbound connection. The act tool takes
 `id_arg` (the address) and `note_arg`, answers `marked` through `act_state` once
 the address is on the list, and its undo answers `unmarked`.
+
+### Carrying a capture
+
+An `isolate_host` carrier may also capture the host it isolated (#7656). Its
+`capture` part names three tools, each a bare name of the carrier's own server:
+
+```json
+"capture": {
+  "ask": "mde_collect_package",
+  "handle": "action_id",
+  "read": {
+    "tool": "mde_get_machine_action",
+    "arg": "action_id",
+    "state": {
+      "read": [{"field": "status", "map": {"Pending": "requested", "InProgress": "requested", "Succeeded": "ready", "Failed": "failed", "Cancelled": "failed", "TimeOut": "failed"}}],
+      "default": "requested"
+    }
+  },
+  "fetch": {"tool": "mde_get_package", "arg": "action_id"}
+}
+```
+
+This is the part Microsoft Defender's `mde_isolate` ships with (#7657): it
+asks for an investigation package, which needs the app's
+`Machine.CollectForensics` permission; without it the ask is refused and the
+isolation's capture is `not_available` in Defender's words. `mde_get_package`
+downloads the package in the tool server; over `max_bytes` it answers the
+machine action and its device page in the portal, never the download link.
+A read Defender refuses for a moment (a 429) is a failed call, read again on
+the next pass; keep `default: requested` so a status the map does not name is
+read again too, rather than failing the capture.
+
+A part missing a tool, an `arg` or `handle` is refused with a 422 naming it.
+The contract:
+
+- **ask** takes the act's `id_arg`, set to the same vendor ID the isolation
+  used, and its `note_arg`. It answers at once; `handle` is the field of that
+  answer (a dotted path) that names the capture.
+- **read** takes `arg`, set to the handle. Its answer is read with `state`, a
+  [reading](#a-reading) that answers only `requested`, `ready` or `failed`.
+- **fetch** takes `arg`, set to the handle, and `max_bytes`, set to the upload
+  limit (`max_upload_size_mb`). It answers either the package as an MCP
+  embedded resource carrying a blob (its mime type and name kept), or
+  `{location, until?}` when the package stays in the tool. A row with a numeric
+  `size` beside the blob is the size the tool reports.
+
+Vigil asks straight after the isolation's answer is recorded as `requested` or
+`contained`, by a person's approval, the ceiling, or a run's own call, under
+the same permission and `action_id`. It never waits on the capture, a capture
+never changes the isolation, an undo asks for nothing, and an isolation on
+practice data records `would have asked` and calls nothing. The isolation's
+`execution_result.capture` is exactly one of `{evidence_id}`,
+`{not_available: "no connected carrier can capture"}` (the carrier has no
+capture part, or its tools are not connected), or `{not_available: <the
+tool's own words>}` when the ask refused; then no evidence row is made. A
+run that calls the ask tool itself on a run with a case, for a host isolated
+outside Vigil, gets the same row: no action, approval or count against the
+hourly cap.
+
+The capture is a `host_capture` evidence row on the isolation's first case,
+named for the host, its source the carrier label, its file empty. Its custody
+says, in order:
+
+- `asked`: who, what permitted it, the carrier, the three tools, the handle, the
+  vendor ID, the action, and the times Vigil called and was answered, with the
+  ask's answer (the vendor's own times in it).
+- then one of `arrived` (SHA-256, size, the read's answer), `failed` (the
+  tool's words), or `kept in tool` (location, and until when if the tool said).
+
+A capture still `asked` is read again on the daemon's minute pass and when its
+case is read. A `ready` one is fetched once: a package within the limit is
+written under the case's evidence directory and its path, hashes and size are
+set on the same row; one over the limit, by the size the tool reports or by
+its own, is `kept in tool`. A capture still asked when its case closes is no
+longer read, and stays `asked`. Vigil never fetches a URL itself: a location is
+recorded, never followed. A run that calls the fetch tool itself sees the
+package's name, mime type and size, never its bytes.
 
 ## When an act ends
 

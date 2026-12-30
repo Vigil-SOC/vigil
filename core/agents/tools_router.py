@@ -46,7 +46,7 @@ from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.mcp.surface import acting_as
 from core.llm.tool_schemas import CALL_INTEGRATION_TOOL
-from core.response import containment, emulation
+from core.response import capture, containment, emulation
 from core.response.approval_service import (
     ActionStatus,
     ApprovalService,
@@ -185,6 +185,20 @@ def _rows(result: Any) -> List[Any]:
             if isinstance(held, list):
                 return held
     return [result]
+
+
+# A package a tool sent as an embedded blob (#7656) reaches a run as what it is,
+# never its bytes: from a compromised host, and too large for any context.
+def _blob_summary(row: Any) -> Any:
+    if not (isinstance(row, dict) and isinstance(row.get("blob"), str)):
+        return row
+    return {
+        "type": "resource",
+        "name": row.get("name"),
+        "mime_type": row.get("mime_type"),
+        "size": len(row["blob"]) * 3 // 4 - row["blob"][-2:].count("="),
+        "note": "a package, not shown: Vigil keeps a capture it asked for as case evidence",
+    }
 
 
 # The ladder reports a failure in-band rather than raising, so that shape is read
@@ -472,8 +486,8 @@ def _note_checkpoint_call(
                     {"error": error}
                     if error
                     else {
-                        "answer": next(
-                            (r for r in _rows(result) if isinstance(r, dict)), {}
+                        "answer": _blob_summary(
+                            next((r for r in _rows(result) if isinstance(r, dict)), {})
                         )
                     }
                 ),
@@ -483,17 +497,42 @@ def _note_checkpoint_call(
         logger.exception("result of %s not recorded on its approval", tool)
 
 
+def _admits_capture(action: Any, tool: str) -> bool:
+    """Whether ``tool`` is the capture ask, read or fetch of the carrier that
+    carried ``action``, an isolation recorded requested or done (#7656): what
+    permitted the isolation permits its capture."""
+    from core.response.capture import _entry, _wants
+
+    if action is None or not _wants(action):
+        return False
+    entry = _entry((action.execution_result or {}).get("vendor"))
+    return entry is not None and tool in bindings.capture_tools(entry)
+
+
+def _capture_admitted(action_id: Optional[str], tool: str) -> bool:
+    if not action_id:
+        return False
+    try:
+        return _admits_capture(ApprovalService().get_action(action_id), tool)
+    except Exception:  # noqa: BLE001 — unreadable admits nothing
+        logger.exception("could not read approval %s", action_id)
+        return False
+
+
 def _approved_row_refusal(
     action_id: str, tool: str, args: Dict[str, Any]
 ) -> Optional[str]:
     """None when ``action_id`` is an approved, unheld row naming this exact call,
-    claimed for running (core/response/containment.py carry_out)."""
+    claimed for running (core/response/containment.py carry_out); or, once that
+    isolation is recorded, a call of its carrier's capture tools."""
     try:
         action = ApprovalService().get_action(action_id)
     except Exception:  # noqa: BLE001 — unreadable is not approved
         logger.exception("could not read approval %s", action_id)
         return f"{tool} changes the estate and its approval could not be read"
     params = (action.parameters or {}) if action is not None else {}
+    if _admits_capture(action, tool):
+        return None
     if (
         action is not None
         and action.status == ActionStatus.APPROVED.value
@@ -837,7 +876,14 @@ async def _run(
                 await asyncio.to_thread(_outcome, claims, tool, raw, "denied")
             raise closed
 
-    denial = None if claims is None else _denial(claims, tool, raw)
+    # A run no person started asks for its isolation's capture under what
+    # permitted the isolation (#7656), not under the ceiling's act flags again.
+    admitted = (
+        claims is not None
+        and not claims.username
+        and await asyncio.to_thread(_capture_admitted, body.action_id, tool)
+    )
+    denial = None if claims is None or admitted else _denial(claims, tool, raw)
     # A run whose person can no longer read its own case parks on the reason
     # (#4358): it reads that case at every step, so its next call is refused.
     if denial is None and claims is not None:
@@ -979,6 +1025,9 @@ async def _run(
             raise
         if action is not None:
             await containment.finish_direct(action, claims, result, handled)
+        if handled and claims is not None and body.action_id is None:
+            # A run's own capture ask leaves the same row on its case (#7656).
+            await capture.after_direct(tool, raw, result, claims)
         if approved:
             await asyncio.to_thread(
                 _note_checkpoint_call, body, claims, tool, raw, result, handled, None
@@ -1214,7 +1263,7 @@ async def invoke(
 
     await _note_skill_read(body)
 
-    rows = _rows(result)
+    rows = [_blob_summary(r) for r in _rows(result)]
     capped = len(rows) > body.bounds.max_rows
     rows = rows[: body.bounds.max_rows]
     return {

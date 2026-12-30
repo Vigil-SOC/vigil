@@ -1839,7 +1839,7 @@ export interface CoverageSiem {
 }
 
 export type CoverageState = 'proven' | 'unproven' | 'no_rule'
-export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender' | 'falco' | 'tetragon'
+export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender' | 'falco' | 'tetragon' | 'seclang'
 
 /** One ATT&CK technique on the coverage heat map. */
 export interface CoverageCell {
@@ -2004,7 +2004,32 @@ export interface LayerTechnique {
   tactic: string
   layers: Record<string, LayerCell>
   unknown?: LayerUnknown
+  /** Real attempts (#7654), beside the cells and never in them; absent on a Day 1 record. */
+  real_attempts?: RealAttempts
 }
+
+/** A real attempt's result, as the server decides it from the tool's block record and the case's conclusion. */
+export type RealResult = 'blocked' | 'reached' | 'no_result'
+/** One alert behind a technique's real attempts; ids null and restricted on a Case the reader can't read. */
+export interface RealAttemptLine {
+  finding_id: string | null
+  case_id: string | null
+  /** The deciding close's outcome word. */
+  outcome: string
+  result: RealResult
+  at: string
+  /** Its exact ATT&CK ids; shared when they span more than one technique. */
+  techniques: string[]
+  shared: boolean
+  restricted?: boolean
+  /** On a blocked line: the tool's own record of each block. */
+  blocked?: Pick<LayerBlock, 'source' | 'word' | 'device' | 'program' | 'at'>[]
+}
+export type RealAttemptsNotChecked = { result: 'not_checked'; reason: string | null }
+/** A technique row's real attempts: counts by result and the lines behind them, or not checked with why (never zeros). */
+export type RealAttempts = (Record<RealResult, number> & { shared: number; alerts: RealAttemptLine[] }) | RealAttemptsNotChecked
+/** The by-layer read's real-attempts section: its window, attempts no row in scope places, and the server's notes. */
+export type RealAttemptsSection = { window_days: number; unplaced: Record<RealResult, number>; notes: string[] } | (RealAttemptsNotChecked & { window_days: number })
 
 /** One run's emulator reports never scored (with why) and handles still unfinished. */
 export interface LayerSetAside extends Partial<LayerRunId> {
@@ -2113,6 +2138,8 @@ export interface CoverageByLayer {
   history?: LayerHistory
   /** Only when a crown_jewel is asked for (#6437). */
   crown_jewel?: CrownJewelPaths
+  /** Real attempts (#7654); absent on a Day 1 record. */
+  real_attempts?: RealAttemptsSection
   source: string
 }
 
@@ -2575,7 +2602,7 @@ export interface RuleEnforcement {
 export interface RuleDetail {
   rule_id: number
   title: string
-  /** The copy's language: splunk, elastic, wazuh, kql, falco, tetragon or sigma. */
+  /** The copy's language: splunk, elastic, wazuh, kql, falco, tetragon, seclang or sigma. */
   source: string
   /** 'overlay' for Vigil's own rules. */
   tool: string
@@ -2682,7 +2709,19 @@ export interface HuntRunLink {
   withheld: boolean
 }
 
-/** A gaps-run proposal in brief, as a hunt or a rule reads the ones it led to or answers. */
+/** A rule copy's proof on the version its stage follows, as the Rules list judges it. */
+export interface CopyProof {
+  /** How the version was shown to fire; null when it never was. */
+  shown: string | null
+  /** Its stored Caught result. */
+  caught: { result?: string; reason?: string; caught_at?: string } | null
+  /** A person's acceptance of a Falco or Tetragon copy unproven. */
+  accepted: { by: string | null; reason: string | null; at: string } | null
+  /** Why a copy in shadow is not proven, as the Rules list says it. */
+  why_not: string | null
+}
+
+/** A proposal in brief, as a hunt, a rule or a case reads the ones it led to or answers. */
 export interface LinkedProposal {
   proposal_id: string
   title: string
@@ -2695,7 +2734,7 @@ export interface LinkedProposal {
   rule_id: number | null
   rule_ids: number[]
   /** Each attached copy and its current stage; a removed one has ``status: 'removed'``. */
-  rules: { rule_id: number; name: string | null; language: string | null; status: string; version: number | null; stage: 'shadow' | 'live' | 'off' | null }[]
+  rules: { rule_id: number; name: string | null; language: string | null; status: string; version: number | null; stage: 'shadow' | 'live' | 'off' | null; proof: CopyProof | null }[]
   hunts: Record<string, HuntRunLink>
   /** What found each hunt's attack first, by hunt id: "loglm" or "hunt". */
   found_by?: Record<string, string>
@@ -2756,6 +2795,9 @@ export const detectionEngineeringApi = {
 
   /** The gaps-run proposals a rule copy answers, oldest first, each with its hunts. */
   ruleProposals: (ruleId: number) => api.get<{ proposals: LinkedProposal[] }>(`/detection-engineering/rules/${ruleId}/proposals`),
+
+  /** The proposals on a case, oldest first, rejected ones too, each copy with its stage and proof. */
+  caseProposals: (caseId: string) => api.get<{ proposals: LinkedProposal[] }>(`/detection-engineering/cases/${encodeURIComponent(caseId)}/proposals`),
 }
 
 /** The signed-in person's notices and live conditions (the bell's second source). */
@@ -2916,7 +2958,7 @@ export const detectionRulesApi = {
   addSource: (data: {
     name: string
     source_type: 'git' | 'local'
-    format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'falco' | 'tetragon' | 'auto'
+    format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'falco' | 'tetragon' | 'seclang' | 'auto'
     url?: string
     path?: string
     subdirectory?: string

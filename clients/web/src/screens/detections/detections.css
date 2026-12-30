@@ -540,6 +540,9 @@
 .de-lay-compare .de-x-in { height: 28px; width: auto; max-width: 100%; }
 .de-lay-lift { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 .de-lay-unk { margin-left: 3px; color: var(--fair); font-weight: 700; }
+/* Real attempts (#7654): neutral, never a state colour. */
+.de-lay-real-n { margin-left: 3px; color: var(--tx1); font-weight: 700; }
+.de-lay-real { display: grid; gap: 4px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--ln1); }
 .de-lay-hist { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; }
 
 /* Engagements (#5400) */

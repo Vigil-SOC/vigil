@@ -14,6 +14,11 @@ _SPL_COMMENT = re.compile(r"```.*?```", re.DOTALL)
 _KQL_LINE_COMMENT = re.compile(r"^\s*//.*$", re.MULTILINE)
 _WHITESPACE = re.compile(r"\s+")
 
+# Runtime rules, run by their sensor or web edge, never by Vigil (#7551, #7679),
+# by language, with the name each is shown by. Every runtime list derives from it.
+RUNTIME_NAMES = {"falco": "Falco", "tetragon": "Tetragon", "seclang": "SecLang"}
+RUNTIME_LANGUAGES = tuple(RUNTIME_NAMES)
+
 
 @dataclass
 class RuleRecord:

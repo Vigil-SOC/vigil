@@ -61,6 +61,7 @@ from sqlalchemy import Text, and_, case, cast, func, or_, select, text, tuple_
 from sqlalchemy.orm import aliased, defer
 
 from core.detections.inventory.readers import OVERLAY_SOURCE
+from core.detections.inventory.record import RUNTIME_NAMES
 from core.integrations.http_push.fields import RULE_KEY
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -211,9 +212,8 @@ SEES_TOOLS = ("elastic", "wazuh", "splunk", "microsoft_defender")
 # The tools whose findings resolve to a rule version (rule_for_finding):
 # Accurate and Caught run there. Accurate also grades PROVIDER_SOURCES.
 RESOLVES = ("elastic", "wazuh", "splunk")
-# Runtime rules (rollout.RUNTIME) resolve by language, not source: a library
+# Runtime rules (record.RUNTIME_NAMES) resolve by language, not source: a library
 # row carries its git source's name. Caught and Accurate judge them beside RESOLVES.
-RUNTIME_NAMES = {"falco": "Falco", "tetragon": "Tetragon"}
 RUNTIME_RULES = DetectionRule.language.in_(tuple(RUNTIME_NAMES))
 # Noisy, Silent and the never-firing count read a rule's own history.
 HISTORY_TOOLS = ("elastic", "wazuh", "splunk")
@@ -3299,7 +3299,7 @@ def _sensor_match(keys: Tuple[str, ...], by_key: Dict[str, List[DetectionRule]])
             ]
             return out
     return _unknown(
-        f"no Falco rule or Tetragon policy named {keys[-1]!r}"
+        f"no runtime rule ({', '.join(RUNTIME_NAMES.values())}) keyed {keys[-1]!r}"
         + (f" (nor Tetragon policy {keys[0]!r})" if len(keys) > 1 else "")
         + " is in the inventory"
     )
@@ -3341,8 +3341,9 @@ def _rule_ref(finding: Mapping[str, Any]) -> Any:
         return _defender_ref(finding)
     if source != "splunk" and source not in KEY_READERS:
         return _unknown(
-            "only Kibana, Wazuh, Splunk, Sentinel, Defender, Falco and Tetragon "
-            "rules resolve (a runtime rule through a push source's Rule Path); "
+            "only Kibana, Wazuh, Splunk, Sentinel, Defender and runtime "
+            f"({', '.join(RUNTIME_NAMES.values())}) rules resolve (a runtime rule "
+            "through a push source's Rule Path); "
             f"this finding is from {source}"
         )
     context = finding.get("entity_context")

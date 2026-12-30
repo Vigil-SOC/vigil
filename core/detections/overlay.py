@@ -11,9 +11,10 @@ product an integration the install has and every detection field one of
 only while microsoft-defender is configured) or ``sentinel/<id>.yaml`` (the same
 KQL YAML, run on the Sentinel workspace's Log Analytics, saved only while
 azure-sentinel is configured) or ``falco/<id>.yaml`` (one Falco rule, its macros
-and lists beside it) or ``tetragon/<id>.yaml`` (one Tetragon tracing policy).
-A Falco or Tetragon copy is a runtime copy (#7551): its sensor runs it, never
-Vigil, so it is linted and kept but never replayed, and a save may hold one with
+and lists beside it) or ``tetragon/<id>.yaml`` (one Tetragon tracing policy) or
+``seclang/<id>.conf`` (one SecLang request rule, run by the site's web edge, #7679).
+A Falco, Tetragon or SecLang copy is a runtime copy (#7551): its sensor or edge
+runs it, never Vigil, so it is linted and kept but never replayed, and a save may hold one with
 no SIEM copy. Every
 copy is parsed with the inventory readers, and the Sigma form and each Splunk
 and Elastic query linted, before any file is written; one bad part writes nothing. A copy keeps the id it
@@ -103,9 +104,11 @@ LAYOUT = {
     "kql": ("defender", ".yaml"),
     # The same KQL YAML, for a Sentinel workspace: its folder is its target.
     "sentinel": ("sentinel", ".yaml"),
-    # Runtime copies: a Falco rules file (one rule) and a Tetragon tracing policy.
+    # Runtime copies: a Falco rules file (one rule), a Tetragon tracing policy and a
+    # SecLang request rule, keyed by its id: action (seclang/<id>.conf).
     "falco": ("falco", ".yaml"),
     "tetragon": ("tetragon", ".yaml"),
+    "seclang": ("seclang", ".conf"),
 }
 RUNTIME = sync.RUNTIME_LANGUAGES
 # A slot that is not its copy's language: a Sentinel copy is KQL.
@@ -263,6 +266,9 @@ def _runtime_with_id(language: str, text: str) -> str:
 
 def _with_id(language: str, text: str) -> str:
     """``text`` with a fresh native id when it carries none."""
+    if language == "seclang":
+        # No id range is Vigil's, so none is made up: the author picks one (lint says so).
+        return text
     if language in RUNTIME:
         return _runtime_with_id(language, text)
     fresh = str(uuid.uuid4())
@@ -349,6 +355,61 @@ def _wazuh_with_id(text: str) -> str:
             "use another, or leave the id out"
         )
     return text
+
+
+def _seclang_unheld(key: str) -> None:
+    """Refuse a SecLang copy whose id another inventory source holds: the edge loads
+    one rule per id, so a duplicate stops it loading. Vigil's own copy may keep its id,
+    and so may its own file merged into the SecLang deploy target.
+    """
+    from core.detections.detection_rules_service import (
+        read_deploy_target,
+        read_saved_sources,
+    )
+
+    try:
+        target = read_deploy_target("seclang")
+    except Exception:  # noqa: BLE001 -- unread: every other source's id counts
+        target = None
+    deployed = readers.source_name(target) if target else None
+    with get_db_manager().session_scope() as session:
+        own = session.scalar(
+            select(DetectionRule.path).where(
+                DetectionRule.source == readers.OVERLAY_SOURCE,
+                DetectionRule.native_key == key,
+            )
+        )
+        rows = session.execute(
+            select(DetectionRule.source, DetectionRule.name, DetectionRule.path).where(
+                DetectionRule.language == "seclang",
+                DetectionRule.native_key == key,
+                DetectionRule.source != readers.OVERLAY_SOURCE,
+                DetectionRule.status != "removed",
+            )
+        ).all()
+    # The deploy PR adds the copy under its overlay file name (rollout._deploy_file).
+    own_file = Path(own).name if own else f"{_UNSAFE.sub('_', key).lstrip('.')}.conf"
+    held = next(
+        (
+            r
+            for r in rows
+            if not (r.source == deployed and Path(r.path or "").name == own_file)
+        ),
+        None,
+    )
+    if held is not None:
+        try:  # the library's own name, as Settings lists it
+            names = {
+                readers.source_name(s): s.get("name") for s in read_saved_sources()
+            }
+        except Exception:  # noqa: BLE001 -- its inventory key still names it
+            names = {}
+        where = names.get(held.source) or held.source
+        raise Refused(
+            f"seclang copy's id {key} is held by rule source {where} "
+            f"({held.source}, rule {held.name!r}): "
+            "the edge would refuse to load both; use an id no other rule holds"
+        )
 
 
 def _layout(slot: str, text: str) -> Tuple[str, str]:
@@ -607,7 +668,7 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
     ):
         raise Refused(
             "a rule needs a splunk, an elastic, a wazuh, a defender, a sentinel, "
-            "a falco or a tetragon copy"
+            "a falco, a tetragon or a seclang copy"
         )
     from core.detections.engineering import siem_replay
 
@@ -654,12 +715,14 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
                 "action): Vigil keeps tracing policies in observe mode only"
             )
         if language in sync.LINTED_LANGUAGES:
-            lint = lint_record(record)
+            lint = lint_record(record, copy=True)
             if lint and not lint["passed"]:
                 raise Refused(
                     f"{language} copy fails lint: {lint.get('rewrite_guidance')}",
                     lint=lint,
                 )
+        if language == "seclang":
+            _seclang_unheld(record.native_key)
         prepared.append((slot, text, record))
     if "sigma" in copies:
         lint = lint_sigma(rule_yaml=copies["sigma"])
@@ -892,6 +955,7 @@ def save_rule(
     attack_ended_at: Optional[str] = None,
     falco_yaml: Optional[str] = None,
     tetragon_yaml: Optional[str] = None,
+    seclang_conf: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Write each copy into the overlay and sync it; refuse the lot if any part fails.
 
@@ -913,7 +977,9 @@ def save_rule(
     ``falco_yaml`` is one Falco rule (a rules file, macros and lists allowed) and
     ``tetragon_yaml`` one Tetragon tracing policy, saved as ``falco/<name>.yaml`` and
     ``tetragon/<name>.yaml``: linted, never replayed, offered to the site's rule repo
-    by a deploy PR while in shadow or live."""
+    by a deploy PR while in shadow or live. ``seclang_conf`` is one SecLang request
+    rule (``pass`` only, an id no other source holds), saved as ``seclang/<id>.conf``
+    for the site's web edge to run in observe."""
     # A per-pod State Directory: an overlay only this pod knows has its rules
     # marked removed by every other pod's sync, so nothing is written.
     if state_dir_ephemeral():
@@ -929,6 +995,7 @@ def save_rule(
             ("sentinel", sentinel_yaml),
             ("falco", falco_yaml),
             ("tetragon", tetragon_yaml),
+            ("seclang", seclang_conf),
         )
         if text and text.strip()
     }

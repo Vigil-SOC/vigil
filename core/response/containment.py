@@ -182,11 +182,14 @@ async def _call(
     action_id: Optional[str] = None,
     timeout_ms: int = _READ_TIMEOUT_MS,
     every_row: bool = False,
+    as_data: bool = False,
 ) -> Tuple[Any, Optional[str]]:
     """(the tool's answer, None) or (None, why it failed), through ``_run``. The
     answer is its first row, or with ``every_row`` the list of its rows. An MCP
     tool's envelope (``{"results": [...]}``) may arrive as one of those rows, or
-    already unwrapped to one row per record (``_state_records`` reads both)."""
+    already unwrapped to one row per record (``_state_records`` reads both).
+    ``as_data`` reads an answer's own ``error`` field as data, for a reading to
+    map (a capture the tool reports failed); a failed call is still an error."""
     from core.agents.attribution import TrailWriteError
     from core.agents.mcp_tools import MCPFailure, row_error
     from core.agents.tools_router import (
@@ -220,7 +223,7 @@ async def _call(
     if not handled:
         return None, f"no such tool: {tool}"
     rows = _rows(result)
-    error = _errored(result) or row_error(rows)
+    error = _errored(result) or (None if as_data else row_error(rows))
     if error:
         return None, error
     if every_row:
@@ -764,6 +767,7 @@ async def _carry_out(
 ) -> PendingAction:
     from core.auth.tool_principal import bound_claims
     from core.integrations.mcp.surface import acting_as
+    from core.response import capture
     from core.response.approval_decisions import record_execution
 
     params = action.parameters or {}
@@ -799,15 +803,30 @@ async def _carry_out(
         return updated or action
     record_execution(updated, by)
     await _settle(updated)
-    return await read_state(updated, registry)
+    # The capture asks under the act's claims, and never changes the act (#7656).
+    await capture.after_act(updated, claims, registry)
+    # Read back: the capture's note is on the row now, not on ``updated``.
+    try:
+        fresh = await asyncio.to_thread(service.get_action, updated.action_id)
+    except Exception:  # noqa: BLE001 — the act is recorded either way
+        logger.exception("containment %s not read back", updated.action_id)
+        fresh = None
+    return await read_state(fresh or updated, registry)
 
 
 async def _practised(
     action: PendingAction, base: Dict[str, Any], service: ApprovalService
 ) -> Optional[PendingAction]:
     """End an act on practice data recorded and not run (#7216), said on its cases."""
+    from core.response import capture
     from core.response.approval_decisions import record_execution
 
+    try:  # what it would have asked (#7656); never holds the act up
+        noted = await asyncio.to_thread(capture.practice, action)
+    except Exception:  # noqa: BLE001
+        logger.exception("capture of practice act %s not noted", action.action_id)
+        noted = None
+    base = {**base, **({"capture": noted} if noted else {})}
     done = await asyncio.to_thread(
         service.mark_practice, action.action_id, {**base, "outcome": PRACTICE_WORDS}
     )
@@ -1465,10 +1484,15 @@ _CASE_CHECK_WAIT_S = 8.0
 _case_checks: Dict[str, "asyncio.Task[None]"] = {}
 
 
-async def _check_open(actions: List[PendingAction], registry) -> None:
+async def _check_open(
+    actions: List[PendingAction], registry, case_id: Optional[str] = None
+) -> None:
+    from core.response import capture
+
     registry = await live_registry(registry)
     await asyncio.gather(
-        *(_refresh(action, registry, OPEN_RECHECK) for action in actions)
+        *(_refresh(action, registry, OPEN_RECHECK) for action in actions),
+        *([capture.poll(registry, case_id)] if case_id else []),
     )
 
 
@@ -1487,6 +1511,8 @@ async def refresh_case(case_id: str, actions: List[PendingAction], registry) -> 
     Waits at most ``_CASE_CHECK_WAIT_S``. The check is not cancelled when the wait
     ends: a late vendor answer is still recorded, for the next read to show. One
     check per case runs at a time; a read that finds it running waits on it."""
+    from core.response import capture
+
     try:
         open_ = await asyncio.to_thread(
             _readable,
@@ -1502,14 +1528,18 @@ async def refresh_case(case_id: str, actions: List[PendingAction], registry) -> 
                 or _checkable(a, OPEN_RECHECK)
             ],
         )
+        # The case's captures still asked for, read again beside them (#7656).
+        captures = bool(await asyncio.to_thread(capture._waiting, case_id))
     except Exception:  # noqa: BLE001 — the list stands without the refresh
         logger.exception("containments of %s not screened", case_id)
         return
-    if not open_:
+    if not open_ and not captures:
         return
     task = _case_checks.get(case_id)
     if task is None or task.done():
-        task = _case_checks[case_id] = asyncio.create_task(_check_open(open_, registry))
+        task = _case_checks[case_id] = asyncio.create_task(
+            _check_open(open_, registry, case_id if captures else None)
+        )
         task.add_done_callback(lambda t: _check_done(case_id, t))
     await asyncio.wait({task}, timeout=_CASE_CHECK_WAIT_S)
 
@@ -2198,6 +2228,7 @@ async def finish_direct(
     ``_carry_out`` does. A row left running reads as started with no answer."""
     from core.agents.mcp_tools import row_error
     from core.agents.tools_router import _errored, _rows
+    from core.response import capture
     from core.response.approval_decisions import record_execution
 
     params = action.parameters or {}
@@ -2228,6 +2259,7 @@ async def finish_direct(
         if updated is not None and updated.status in ("executed", "failed"):
             await asyncio.to_thread(record_execution, updated, by)
             await _settle(updated)
+            await capture.after_act(updated, claims, None)
         elif updated is not None and isinstance(error, TimedOut):
             await asyncio.to_thread(record_execution, updated, by)
     except Exception:  # noqa: BLE001 — the call has been made either way

@@ -48,6 +48,8 @@ type Params = {
   until?: string
   ended?: string
   step_score?: unknown
+  /** The retest of the weakness the act was on as the retest recorded it: held, or failed (proven again). */
+  weakness_outcome?: { outcome?: string; run_id?: string; at?: string }
 }
 /** A rule a mark carrier found naming its list when it marked (#7597). */
 type MarkRule = { rulebase?: string; name?: string; action?: string; group?: string }
@@ -315,6 +317,7 @@ export function CaseRecommendations({ caseId, closed = false, needs, refreshKey,
                 {proposed && !a.restricted && reviewWords(a.review) && (
                   <p className="needs-row-reason">{reviewWords(a.review)}</p>
                 )}
+                {params.weakness_outcome?.outcome && <RetestLine retest={params.weakness_outcome} />}
                 {a.disposition === 'accepted' && <AcceptedLine action={a} />}
                 {a.disposition === 'rejected' && <DecidedLine who={a.approved_by} reason={a.rejection_reason} />}
                 {a.disposition === 'rejected' && <AttemptLine action={a} state="rejected" />}
@@ -587,6 +590,15 @@ function Execution({
   )
 }
 
+/** How Vigil's retest of the act's weakness came out, in plain words, and when. */
+function RetestLine({ retest }: { retest: NonNullable<Params['weakness_outcome']> }) {
+  const at = utcWhen(retest.at)
+  const words = retest.outcome === 'held'
+    ? 'Retest held: it did not prove the weakness again'
+    : retest.outcome === 'failed' ? 'Retest failed: it proved the weakness again' : `Retest: ${retest.outcome}`
+  return <p className="needs-row-reason">{words}{at && ` · ${at} UTC`}</p>
+}
+
 /** The site's own rules a mark found naming its list: Vigil says they named it, not what they do. */
 function MarkRules({ list, rules }: { list?: string; rules: MarkRule[] }) {
   return (
@@ -646,7 +658,8 @@ function AttemptLine({ action, state }: { action: ApprovalAction; state: string 
 
 /** The newest Release or Enable on an act: who did it and where it stands. */
 function LiftLine({ lift, state, verb, of }: { lift: ApprovalAction; state: string; verb: string; of: string }) {
-  const said = lift.approved_by === 'system' ? lift.reason?.split(`undid ${of}: `)[1] : undefined
+  // The undoer's reason, Vigil's own or a person's, after "<name> undid <id>: ".
+  const said = lift.reason?.split(`undid ${of}: `)[1]
   const by = lift.approved_by ? ` by ${lift.approved_by}${said ? ` (${said})` : ''}` : ''
   if (state === 'failed') return <p className="needs-error">{verb}{by} failed: {resultOf(lift).error ?? 'the vendor refused it'}</p>
   if (state === 'held') return <p className="needs-row-reason">{verb}{by} is held by the stop.</p>

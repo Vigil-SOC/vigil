@@ -238,12 +238,62 @@ then the proposal waits for a person with a sentence naming what is missing.
 Map `rule_path` as above, so the policy's findings resolve to it and a person's
 judgment of them counts.
 
+## Request rules (SecLang)
+
+A web edge (a reverse proxy running the Coraza or ModSecurity engine) runs
+request rules written in SecLang. Vigil reads them as a third runtime format,
+`seclang`, beside Falco and Tetragon: a rule library or a proposal can carry
+one, and the edge runs it, never Vigil.
+
+**Format.** A `.conf` file of `SecRule` and `SecAction` directives. Vigil reads
+only what the inventory needs: it joins `\` line continuations, keeps a
+`chain` and its links as one rule, and reads each rule's actions. The rule's
+`id:` is its key, `msg:` its title, and ATT&CK ids found in its `tag:` values
+(`tag:'attack/T1190'`, `tag:'T1190'`, any case) its techniques. A rule with no
+technique is listed and counts toward none. Other directives in a library file
+(`SecMarker`, `SecComponentSignature`, engine settings) are skipped. Under the
+`auto` format a `.conf` reads as SecLang only when it holds a `SecRule` or
+`SecAction`, so other config files in a repo add no rules.
+
+**Lint.** Every rule needs an `id` and a `phase`; a library rule without them
+gets no credit. A Vigil copy (`seclang/<id>.conf` in the overlay, the
+`seclang_conf` argument of `save_detection_rule`, or a proposal's `seclang`
+paste) must also:
+
+- hold exactly one rule (its chain included) and no other directive, such as
+  `SecRuleEngine`, `SecRuleRemove*`, `SecRuleUpdate*`, `Include` or
+  `SecAuditLog*`;
+- act only with `pass` (add `log` so the edge logs each match), and carry no
+  `deny`, `drop`, `block`, `redirect`, `proxy`, `allow`, `ctl:` or `exec`;
+- use an id no other inventory source holds. The save names the source that
+  holds it, such as a Core Rule Set library. The engine refuses to load two
+  rules with one id, so a Vigil copy never overrides a library rule. Vigil
+  reserves no id range and sets no id: the author picks one.
+
+**Shadow and live.** A SecLang copy follows [the same rollout](#vigils-copies-shadow-and-live)
+as a Falco rule. In shadow the deploy pull request adds the file to the
+SecLang rule repo (the git source marked as the deploy target, format
+`seclang`), and the edge runs it in observe once your pipeline applies it.
+It is proven only by an emulated or weakness-test step on a listed target that
+the rule matched; a real request it matched proves nothing, because an
+attacker shapes what a rule matches. Switching a rule to block for one host is
+a separate act, `block_request` on `<host>@<id>`.
+
+**Naming the rule.** The edge must post each match to an
+[HTTP push source](http-push.md) with the matched rule's id mapped as
+`rule_path` (the id the engine logs for the rule that matched). A
+finding whose `rule_path` is the copy's id resolves to it: in shadow it is
+stored as *Not triaged: in shadow* and counted on Detections; live, it is
+triaged. An id resolves to Vigil's copy first, else to the one library rule
+with that id.
+
 ## Vigil's copies: shadow and live
 
-A Falco rule or Tetragon policy Vigil drafts (a proposal's runtime copy) goes
-through the same rollout as a SIEM copy, read from its sensor's findings
-instead of from searches Vigil runs. Vigil never runs it; the sensor runs it
-once the pull request to your rule repo is merged.
+A Falco rule, Tetragon policy or SecLang request rule Vigil drafts (a
+proposal's runtime copy) goes through the same rollout as a SIEM copy, read
+from its sensor's or edge's findings instead of from searches Vigil runs.
+Vigil never runs it; the sensor or edge runs it once the pull request to your
+rule repo is merged.
 
 - **Shadow.** The sensor runs the copy in observe mode. A finding that resolves
   to the copy is stored but not triaged, and it is never sent to the

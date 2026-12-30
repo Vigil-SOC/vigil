@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
-from core.detections import wazuh_xml
+from core.detections import seclang, wazuh_xml
 from core.detections.engineering import sigma_text
 from core.detections.gaps import TACTICS, normalize_label
 from core.detections.inventory.record import RuleRecord
@@ -83,7 +83,9 @@ FORMAT_SUFFIXES = {
     "wazuh": (".xml",),
     "falco": (".yaml", ".yml"),
     "tetragon": (".yaml", ".yml"),
-    "auto": (".yml", ".yaml", ".toml", ".md", ".kql", ".xml"),
+    "seclang": (".conf",),
+    # A .conf reads as SecLang only when it holds a SecRule or SecAction.
+    "auto": (".yml", ".yaml", ".toml", ".md", ".kql", ".xml", ".conf"),
 }
 KQL_SKIPPED_DOCS = ("readme.md", "detectiontemplate.md")
 
@@ -533,6 +535,46 @@ def _tetragon(doc: Dict[str, Any], rel: str) -> RuleRecord:
     )
 
 
+def seclang_records(text: str, rel: str) -> List[RuleRecord]:
+    """Every SecLang rule in a .conf, keyed by its ``id`` (#7679). A rule with none is
+    still listed, by path, for lint to fail; other directives are skipped. A file of
+    one rule keeps its whole text, so a Vigil copy's lint sees every directive in it."""
+    rules, others = seclang.parse(text)
+    records = []
+    for n, rule in enumerate(rules, start=1):
+        rid = (rule.value("id") or "").strip()
+        tags = rule.values("tag")
+        records.append(
+            RuleRecord(
+                native_key=rid or f"{rel}#{n}",
+                name=rule.value("msg") or (f"SecLang rule {rid}" if rid else rel),
+                language="seclang",
+                path=rel,
+                query=rule.text,
+                techniques=_techniques(
+                    [m for t in tags for m in TECHNIQUE_IN_TEXT.findall(t.upper())]
+                ),
+                logic={
+                    "phase": rule.value("phase"),
+                    "action": rule.disruptive,
+                    "severity": rule.value("severity"),
+                },
+                content={
+                    "_content": text if len(rules) == 1 else rule.text,
+                    "msg": rule.value("msg"),
+                    "tags": tags,
+                    # What else its file holds: a copy's lint reads the whole file.
+                    "file_rules": len(rules),
+                    "file_others": others,
+                },
+            )
+        )
+    if len(records) == 1:
+        # A one-rule file (an overlay copy) ships whole: what is beside it is its version too.
+        records[0].logic["with"] = others
+    return records
+
+
 def _yaml_doc(fmt: str, doc: Dict[str, Any], rel: str) -> Optional[RuleRecord]:
     """The rule one YAML document holds, or None when it holds no query."""
     if fmt == "auto":
@@ -568,6 +610,11 @@ def parse_file(fmt: str, path: Path, rel: str, text: str) -> List[RuleRecord]:
     """The rules a file holds under ``fmt``: one per YAML document, at most one
     for any other file (a Wazuh ruleset file reads through wazuh_records())."""
     suffix = path.suffix
+    if suffix == ".conf":
+        # Under auto, a .conf holding no rule directive is some other config, not a rule.
+        if fmt not in ("seclang", "auto") or not seclang.HOLDS_RULES.search(text):
+            return []
+        return seclang_records(text, rel)
     if suffix == ".toml":
         return [_elastic(text, rel)]
     if suffix == ".md":
@@ -692,8 +739,17 @@ def read_source(source: Dict[str, Any], root: Path) -> List[RuleRecord]:
 
 
 def rule_files(root: Path, fmt: str) -> List[Path]:
-    """The files under ``root`` a source of ``fmt`` reads, sorted; .git skipped."""
-    return _files(root, FORMAT_SUFFIXES.get(fmt, FORMAT_SUFFIXES["auto"]))
+    """The files under ``root`` a source of ``fmt`` reads, sorted; .git skipped.
+    Under auto, a .conf counts only when it holds a SecLang rule directive."""
+    found = _files(root, FORMAT_SUFFIXES.get(fmt, FORMAT_SUFFIXES["auto"]))
+    if fmt in ("seclang", "auto"):
+        found = [
+            p
+            for p in found
+            if p.suffix != ".conf"
+            or seclang.HOLDS_RULES.search(p.read_bytes().decode("utf-8", "replace"))
+        ]
+    return found
 
 
 def read_file(fmt: str, path: Path, rel: str, raw: bytes) -> List[RuleRecord]:

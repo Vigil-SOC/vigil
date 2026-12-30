@@ -5702,6 +5702,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-engineering/cases/{case_id}/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Case Proposals
+         * @description The proposals on a case, oldest first, each with its rule copies, their stage
+         *     and proof. Not found on a Case the caller can't read.
+         */
+        get: operations["get_api_detection-engineering_cases_case_id_proposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-engineering/hunts/{run_id}": {
         parameters: {
             query?: never;
@@ -5786,7 +5807,7 @@ export interface paths {
         put?: never;
         /**
          * Accept Unproven Proposal
-         * @description A person accepts its Falco or Tetragon copy in shadow unproven by emulation,
+         * @description A person accepts its runtime copy in shadow unproven by emulation,
          *     with a reason; the rollout sweep may then move it live. Never moves it itself.
          */
         post: operations["post_api_detection-engineering_proposals_proposal_id_accept-unproven"];
@@ -15316,6 +15337,10 @@ export interface components {
             address_arg?: string | null;
             /** Capability */
             capability?: string | null;
+            /** Capture */
+            capture?: {
+                [key: string]: unknown;
+            } | null;
             /** Carrier */
             carrier?: string | null;
             /** Emulation */
@@ -39603,6 +39628,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SurveyStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-engineering_cases_case_id_proposals": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
