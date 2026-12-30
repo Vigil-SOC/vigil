@@ -318,6 +318,7 @@ const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
   blocked: 'Blocked',
   open_case: 'Case',
   containment_review: 'Containment to review',
+  containment_test_failed: 'Containment test failed',
   failed_step: 'Failed step',
   released_outside: 'Released outside Vigil',
 }
@@ -571,7 +572,7 @@ function DecisionCard({
   )
 }
 
-/** A containment left in force with no end time, due for review (#7015): answered here or on its case. */
+/** A containment left in force with no end time, due for review (#7015), or one whose test failed (#7678): answered here or on its case. */
 function ReviewCard({ item, onOpenCase, onAnswered }: { item: NeedsYouItem; onOpenCase: (id: string) => void; onAnswered: () => void }) {
   const caseId = item.case_id
   const caseTitle = item.case_title?.trim()
@@ -1282,8 +1283,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           {visible.length > 0 && (
             <div className="home-cards">
               {visible.map((item) =>
-                item.kind === 'containment_review' && !item.restricted ? (
-                  <ReviewCard key={item.source_id} item={item} onOpenCase={openCase} onAnswered={() => void load()} />
+                (item.kind === 'containment_review' || item.kind === 'containment_test_failed') && !item.restricted ? (
+                  <ReviewCard key={`${item.kind}:${item.source_id}`} item={item} onOpenCase={openCase} onAnswered={() => void load()} />
                 ) : (
                   <DecisionCard
                     key={item.source_id}
