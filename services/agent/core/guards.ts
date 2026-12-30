@@ -371,6 +371,31 @@ export function forModels(text: string): string {
   return text.replace(HANDLE, WITHHELD);
 }
 
+// A person-facing text coming back to a model (a chat transcript the client posts):
+// each value forPeople marked becomes the neutral marker again. The closing fence is the
+// opening one exactly, and no backtick run in the value is that long (code above), so a
+// match never runs through an earlier code span of the model's own.
+const PERSON_MARKER = /(?<!`)(`+) (?:(?!\1)[^\n])*? \1(?!`) \(written by the subject\)/g;
+
+export function peopleToModels(text: string): string {
+  return text.replace(PERSON_MARKER, WITHHELD);
+}
+
+// A handle as its real value, unmarked: for an action's target, which must name the real host.
+export function filled(text: string, values: RunValues): string {
+  return text.replace(HANDLE, (whole, key: string) => values.byKey.get(key) ?? whole);
+}
+
+// Text streaming out to a person: a trailing piece that could still become a handle is
+// held until the next piece completes it, or the stream ends. Capped, so a stray brace
+// is not held for ever.
+const PARTIAL = /\{(\{(h(:[A-Za-z0-9_.:-]{0,100}\}?)?)?)?$/;
+
+export function heldBack(text: string): { now: string; held: string } {
+  const at = PARTIAL.exec(text)?.index;
+  return at === undefined ? { now: text, held: "" } : { now: text.slice(0, at), held: text.slice(at) };
+}
+
 // The same, over every string in a JSON-shaped value: for payloads that leave whole.
 export function forModelsDeep<T>(value: T): T {
   if (typeof value === "string") return forModels(value) as T;

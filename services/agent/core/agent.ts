@@ -1,4 +1,4 @@
-import { guardedRef, Handles, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, type Read } from "./guards.js";
+import { filled, forPeople, guardedReads, guardedRef, Handles, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, runValues, type Read } from "./guards.js";
 import type { SpendPayload } from "../contracts/budget.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
 import type {
@@ -2040,8 +2040,21 @@ async function end(
   if (ended !== null) return report(ctx, ended.outcome, ended.reason, null);
   // As every workflow does: a failure with nothing to deliver leaves the summary
   // unset, since its reason is already the error column.
-  let deliver = summary === null ? undefined : (summary ?? (outcome === "failed" ? undefined : reason));
   const events = await ctx.harness.state.read(ctx.options.run_id);
+  // What leaves for people, rendered once and only here: a handle becomes its value,
+  // marked as written by the subject (core/guards.ts). An action's target is the real
+  // value, unmarked, so the act hits the real host. Plugins hand over unrendered text.
+  if (ctx.guarded) {
+    const values = runValues(guardedReads(events));
+    const shown = (text: string | undefined) => (text === undefined ? undefined : forPeople(text, values));
+    reason = forPeople(reason, values);
+    if (typeof summary === "string") summary = forPeople(summary, values);
+    title = shown(title);
+    held_because = shown(held_because);
+    proposed = proposed.map((one) => ({ ...one, target: filled(one.target, values), reason: forPeople(one.reason, values) }));
+    dropped = dropped.map((one) => ({ ...one, reason: forPeople(one.reason, values) }));
+  }
+  let deliver = summary === null ? undefined : (summary ?? (outcome === "failed" ? undefined : reason));
   // Only under an answer the run gave: a bare reason claims no save.
   if (typeof summary === "string" && summary.trim() !== "" && typeof deliver === "string") {
     const note = unwrittenNote(callsIn(events), ctx.options.spec.tools);

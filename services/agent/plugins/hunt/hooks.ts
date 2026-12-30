@@ -394,8 +394,9 @@ async function ending(ctx: PluginContext, book: HuntBook, narrated = true): Prom
   const built = buildReport(projection);
   const narrative = narrated ? await narrate(ctx, projection, built) : null;
   const events = (await state(ctx).read(ctx.options.run_id)) as readonly HuntEvent[];
-  // A person reads the report and the handoffs: handles become their values there,
-  // marked as written by the subject (core/guards.ts). A no-op with guards off.
+  // The report and reason leave unrendered: the kernel's end() renders them for people.
+  // Handoffs are hunt's own, filed as they land as well as on the terminal, so they are
+  // rendered here (core/guards.ts). A no-op with guards off.
   const values = runValues(guardedReads(events as never));
   const handoffs = events
     .filter((event) => event.kind === "handoff")
@@ -403,8 +404,8 @@ async function ending(ctx: PluginContext, book: HuntBook, narrated = true): Prom
   const hunt = projection.hunt;
   return {
     outcome: outcomeOf(hunt.outcome),
-    reason: forPeople(hunt.termination_reason ?? `ended ${hunt.outcome ?? ""}`.trim(), values),
-    summary: forPeople(renderReport(built, projection, narrative, recalledPayloadOf(events)), values),
+    reason: hunt.termination_reason ?? `ended ${hunt.outcome ?? ""}`.trim(),
+    summary: renderReport(built, projection, narrative, recalledPayloadOf(events)),
     handoffs,
   };
 }

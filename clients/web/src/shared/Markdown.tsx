@@ -78,6 +78,9 @@ function withoutKindWord(text: string, kind: string | undefined): string {
 /** "Zscaler (Zscaler)": a name of up to four words repeated in brackets right after itself reads once. */
 const SAID_TWICE = /(?<![\w.-])([\w-]+(?: [\w-]+){0,3}) \(\1\)/g
 
+/** What the agent writes after a value the subject wrote, shown as a code span (services/agent/core/guards.ts forPeople). */
+const SUBJECT = ' (written by the subject)'
+
 /** Blocks that are read as one paragraph: an id is drawn as its chip once in each (#2459). */
 const PARAGRAPHS = new Set(['paragraph', 'heading', 'tableCell'])
 
@@ -87,9 +90,11 @@ function remarkCite(pattern: RegExp, kindOf?: (id: string) => string | undefined
   const walk = (node: MdNode, inherited: Set<string>) => {
     if (!node.children || node.type === 'link' || node.type === 'linkReference') return
     const seen = PARAGRAPHS.has(node.type) ? new Set<string>() : inherited
-    const children = node.children.flatMap((child) => {
+    const children = node.children.flatMap((child, i, all) => {
       if (child.type === 'text' && child.value) return split(child.value.replace(SAID_TWICE, '$1'), pattern, seen)
-      if (child.type === 'inlineCode' && child.value && whole.test(child.value.trim())) {
+      // A value the subject wrote stays inert code, even when it reads as an id (#7702).
+      const subject = all[i + 1]?.type === 'text' && all[i + 1].value?.startsWith(SUBJECT)
+      if (child.type === 'inlineCode' && child.value && !subject && whole.test(child.value.trim())) {
         const id = child.value.trim()
         const again = seen.has(id)
         seen.add(id)

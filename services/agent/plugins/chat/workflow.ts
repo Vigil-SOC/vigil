@@ -1,5 +1,6 @@
 import type { RunPayload } from "../../contracts/events.js";
 import { streamAgent, type AgentKinds, type AgentReport } from "../../core/agent.js";
+import { forPeople, guardedReads, heldBack, peopleToModels, runValues, type RunValues } from "../../core/guards.js";
 import type { Harness, Outcome } from "../../core/loop.js";
 import type { Message } from "../../core/provider.js";
 import { SpecError, type RunSpec } from "../../core/spec.js";
@@ -65,12 +66,54 @@ export async function* runChat(harness: Harness, options: ChatOptions): AsyncGen
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   // Delegated rather than pumped, so a reader's return() reaches the kernel's finally.
-  return reportOf(yield* (stream as AsyncGenerator<StreamEvent<string>, AgentReport>));
+  return reportOf(yield* forPeopleAsItStreams(harness, options.run_id, stream as AsyncGenerator<StreamEvent<string>, AgentReport>));
+}
+
+const NO_VALUES: RunValues = { byKey: new Map(), byRef: new Map() };
+
+// The answer as a person reads it: each handle becomes its value, marked as written by
+// the subject, over the values the ledger holds when the text goes out. A handle split
+// across deltas is held until it is whole. The ledger is read only when a handle shows.
+async function* forPeopleAsItStreams(harness: Harness, run_id: string, stream: AsyncGenerator<StreamEvent<string>, AgentReport>): AsyncGenerator<StreamEvent<string>, AgentReport> {
+  let held = "";
+  let values: RunValues | null = null;
+  const shown = async (text: string): Promise<string> => {
+    if (text.includes("{{h:")) values ??= runValues(guardedReads(await harness.state.read(run_id)));
+    return forPeople(text, values ?? NO_VALUES);
+  };
+  try {
+    for (;;) {
+      const next = await stream.next();
+      if (next.done) {
+        if (held !== "") yield { type: "text_delta", text: await shown(held) };
+        return next.value;
+      }
+      const event = next.value;
+      if (event.type !== "text_delta") {
+        // A new result may hold values a later handle names.
+        if (event.type === "tool_result") values = null;
+        // Whatever was held is not finished by text that comes after a call.
+        if (held !== "" && event.type !== "reasoning_delta" && event.type !== "usage") {
+          yield { type: "text_delta", text: await shown(held) };
+          held = "";
+        }
+        yield event;
+        continue;
+      }
+      const { now, held: rest } = heldBack(held + event.text);
+      held = rest;
+      if (now !== "") yield { type: "text_delta", text: await shown(now) };
+    }
+  } finally {
+    // A reader's return() still reaches the kernel's finally.
+    await stream.return(undefined as never);
+  }
 }
 
 // Prose only: what each answer read is on the ledger, and the kernel carries it (#2281).
 function messageOf(turn: Turn): Message {
-  if (turn.role === "assistant") return { role: "assistant", content: turn.content, tool_calls: [] };
+  // What a person was shown goes back to the model with the subject's values withheld.
+  if (turn.role === "assistant") return { role: "assistant", content: peopleToModels(turn.content), tool_calls: [] };
   return { role: "user", content: turn.content };
 }
 
