@@ -179,6 +179,7 @@ from core.detections.inventory import (
     wazuh_shadow,
 )
 from core.detections.inventory.catalog import REPO_PREFIX
+from core.detections.inventory.record import RUNTIME_LANGUAGES
 from core.detections.inventory.rollout_limits import DEFAULTS as DEFAULT_LIMITS
 from core.detections.inventory.rollout_limits import RolloutLimits, read_limits
 from core.findings.source_evidence import rule_guide
@@ -223,8 +224,8 @@ DEFENDER_FOLDER = "defender/"  # the only record that a kql copy targets Defende
 SENTINEL = "azure-sentinel"
 SENTINEL_FOLDER = "sentinel/"  # ... and that one targets Sentinel
 # Why a kql copy in neither folder never runs: each KQL step says the same.
-# Runtime copies: their sensor runs them (sync.RUNTIME_LANGUAGES).
-RUNTIME = ("falco", "tetragon")
+# Runtime copies: their sensor or edge runs them.
+RUNTIME = RUNTIME_LANGUAGES
 # Why a runtime copy in shadow is not proven by emulation, first that holds.
 NO_EMULATOR = "no emulator is bound"
 NO_HOST = "no host is listed for emulation (listed: none)"
@@ -2007,7 +2008,11 @@ def _deploy_file(copy: Copy) -> Tuple[str, bytes]:
     ext = (
         "yml"
         if copy.language == "splunk"
-        else "yaml" if copy.language in RUNTIME else "toml"
+        else (
+            "conf"
+            if copy.language == "seclang"
+            else "yaml" if copy.language in RUNTIME else "toml"
+        )
     )
     name = posixpath.basename(copy.path or "") or f"vigil-rule-{copy.rule_id}.{ext}"
     return name, copy.toml.encode()
@@ -2091,13 +2096,24 @@ def _pr_body(
         )
     if copy.language in RUNTIME:
         name, _ = _deploy_file(copy)
-        kind = "Falco rule" if copy.language == "falco" else "Tetragon tracing policy"
+        kind = {
+            "falco": "Falco rule",
+            "tetragon": "Tetragon tracing policy",
+            "seclang": "SecLang request rule",
+        }[copy.language]
+        runner = "web edge" if copy.language == "seclang" else "sensor"
+        # A request rule is proven by an emulated or weakness-test step that it matched.
+        proof = (
+            "an emulated or weakness-test step on a listed target"
+            if copy.language == "seclang"
+            else "emulation"
+        )
         return (
             f"Vigil {kind} {copy.rule_id} v{copy.version}, {copy.name!r} ({copy.key}), "
             f"is in {copy.stage} in Vigil. This adds it as {name}, exactly as Vigil "
-            f"stores it ({copy.path or 'its overlay file'}), so the sensor runs it in "
+            f"stores it ({copy.path or 'its overlay file'}), so the {runner} runs it in "
             "observe mode once your pipeline applies the merged file. It is not "
-            "proven yet: it is proven by emulation once the sensor runs it. Vigil "
+            f"proven yet: it is proven by {proof} once the {runner} runs it. Vigil "
             "closes this PR if the rule leaves shadow before it is merged."
         )
     splunk = copy.language == "splunk"

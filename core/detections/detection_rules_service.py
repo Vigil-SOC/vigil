@@ -89,8 +89,9 @@ FORMAT_ENV_VARS = {
 }
 
 # Formats whose live overlay rules Vigil offers to a customer repo by pull request;
-# a runtime copy (falco, tetragon) is offered from shadow, as its sensor must run it.
-DEPLOY_FORMATS = ("splunk", "elastic", "wazuh", "falco", "tetragon")
+# a runtime copy (falco, tetragon, seclang) is offered from shadow, as its sensor or
+# web edge must run it to observe.
+DEPLOY_FORMATS = ("splunk", "elastic", "wazuh", "falco", "tetragon", "seclang")
 
 
 _CONFIG_FILENAME = "detection_sources.json"
@@ -691,7 +692,7 @@ class DetectionRulesService:
         Args:
             name: Display name for the source
             source_type: 'local'
-            format: 'sigma', 'splunk', 'elastic', 'kql', 'wazuh', 'falco', 'tetragon' or 'auto'
+            format: 'sigma', 'splunk', 'elastic', 'kql', 'wazuh', 'falco', 'tetragon', 'seclang' or 'auto'
             url: Unused; kept for the request shape
             path: Local directory path
             subdirectory: Subdirectory within the path containing rules

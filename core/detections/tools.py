@@ -732,6 +732,7 @@ class SecurityDetectionsTools:
         attack_ended_at: Optional[str] = None,
         falco_yaml: Optional[str] = None,
         tetragon_yaml: Optional[str] = None,
+        seclang_conf: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Save one rule's copies into Vigil's overlay; each Splunk and Elastic
@@ -753,7 +754,9 @@ class SecurityDetectionsTools:
         ``falco_yaml`` (a Falco rules file with one rule) and ``tetragon_yaml`` (one
         Tetragon TracingPolicy) are runtime copies: linted and kept, never replayed,
         and proven only by emulation once their sensor runs them. In shadow Vigil
-        offers each to the site's rule repo as a deploy PR.
+        offers each to the site's rule repo as a deploy PR. ``seclang_conf`` (one
+        SecLang request rule, ``pass`` only) is a runtime copy the site's web edge
+        runs in observe once its PR merges.
         """
         result = await asyncio.to_thread(
             save_rule,
@@ -769,6 +772,7 @@ class SecurityDetectionsTools:
             attack_ended_at=attack_ended_at,
             falco_yaml=falco_yaml,
             tetragon_yaml=tetragon_yaml,
+            seclang_conf=seclang_conf,
         )
         if result.get("gap_proposals"):
             result["gap_replays"] = list(

@@ -34,7 +34,7 @@ export interface StageFields {
   sampled?: SampledCount | null
   /** Named Splunk instance for an overlay Splunk copy; absent/null for base copies. */
   instance?: string | null
-  /** A Falco or Tetragon copy in shadow or live: its sensor's findings counted since its stage began. */
+  /** A runtime copy (Falco, Tetragon, SecLang) in shadow or live: its sensor's or edge's findings counted since its stage began. */
   sensor?: SensorCounts | null
 }
 
@@ -160,7 +160,7 @@ export const NEW_VERSION = 'new version'
 
 /** A runtime copy's ``unproven`` starts so (rollout.NOT_PROVEN), then says why. */
 const NOT_PROVEN = 'not proven: '
-export const RUNTIME_LANGS = new Set(['falco', 'tetragon'])
+export const RUNTIME_LANGS = new Set(['falco', 'tetragon', 'seclang'])
 
 /** How long Vigil's own move back to shadow stays amber on the rule's line. */
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000
@@ -226,7 +226,7 @@ export function unprovenNote(r: StageFields): string | null {
       : 'Once one of its shadow runs hits, Vigil moves it live after 7 quiet days.')
 }
 
-/** Where a Falco or Tetragon copy stands on its sensor's findings, as the Rollout panel and its
+/** Where a runtime copy stands on its sensor's or edge's findings, as the Rollout panel and its
  * proposal say it; null for any other rule. */
 export function sensorNote(r: StageFields): string | null {
   const c = r.sensor
@@ -235,13 +235,13 @@ export function sensorNote(r: StageFields): string | null {
   const old = !!r.stage_since && Date.now() - new Date(r.stage_since).getTime() > 14 * 24 * 60 * 60 * 1000
   const counted = `${findings(c.findings)} ${old ? 'in the last 14 days' : r.stage === 'live' ? 'since it went live' : 'since it entered shadow'}${c.findings ? `, at most ${c.busiest.toLocaleString()} in a day` : ''}`
   if (r.stage === 'live') {
-    return `Live: its sensor's findings reach triage and cases (${counted}). A day over the hit limit, or half its findings judged not real, moves it back to shadow.`
+    return `Live: its sensor's or edge's findings reach triage and cases (${counted}). A day over the hit limit, or half its findings judged not real, moves it back to shadow.`
   }
   const proof = r.unproven?.startsWith(NOT_PROVEN)
     ? `Not proven: ${r.unproven.slice(NOT_PROVEN.length)}. It moves live once emulation catches it, or once a person accepts it unproven on its proposal.`
     : c.accepted
       ? `Accepted unproven by ${c.accepted.by ? who(c.accepted.by) : 'a person'}${c.accepted.reason ? `: ${c.accepted.reason}` : ''}. It is still not proven by emulation.`
       : 'Proven: emulation caught it.'
-  return `In shadow its sensor runs it in observe mode; Vigil counts the findings that name it and keeps them out of triage and cases (${counted}). ${proof} ` +
+  return `In shadow its sensor or edge runs it in observe mode; Vigil counts the findings that name it and keeps them out of triage and cases (${counted}). ${proof} ` +
     'It goes live after its shadow days with no day over the hit limit and a lint pass.'
 }

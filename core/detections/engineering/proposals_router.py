@@ -122,7 +122,8 @@ class TuneRequest(BaseModel):
 class ConvertRequest(BaseModel):
     # The native copies a person pastes, by SIEM: splunk (YAML), elastic (TOML), wazuh
     # (XML), microsoft_defender and azure_sentinel (plain KQL); and by runtime sensor:
-    # falco (a rules file holding one rule) and tetragon (one TracingPolicy).
+    # falco (a rules file holding one rule), tetragon (one TracingPolicy) and,
+    # by web edge, seclang (one SecLang request rule).
     pasted: Dict[
         Literal[
             "splunk",
@@ -132,6 +133,7 @@ class ConvertRequest(BaseModel):
             "azure_sentinel",
             "falco",
             "tetragon",
+            "seclang",
         ],
         str,
     ]
@@ -312,7 +314,7 @@ def accept_unproven_proposal(
     body: ReasonRequest,
     current_user: User = Depends(get_current_user),
 ):
-    """A person accepts its Falco or Tetragon copy in shadow unproven by emulation,
+    """A person accepts its runtime copy in shadow unproven by emulation,
     with a reason; the rollout sweep may then move it live. Never moves it itself."""
     with _answers():
         return _shown(

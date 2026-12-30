@@ -111,7 +111,11 @@ from core.detections.inventory import (
     wazuh,
     wazuh_sees,
 )
-from core.detections.inventory.record import RuleRecord, fingerprint
+from core.detections.inventory.record import (
+    RUNTIME_LANGUAGES,
+    RuleRecord,
+    fingerprint,
+)
 from core.detections.lint import lint_record
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -131,8 +135,6 @@ ESCU_NAME = re.compile(r"^ESCU - (.+) - Rule$")
 # The check and stage reason on a copy a failed skill import's undo removed.
 IMPORT_FAILED = "import_failed"
 IMPORT_FAILED_REASON = "import failed"
-# A runtime sensor's rule or policy: the sensor runs it, never Vigil (#7551).
-RUNTIME_LANGUAGES = ("falco", "tetragon")
 # Overlay copies with stage rows. A Defender (kql) copy is staged but has no linter
 # (its lint reads 'none', never a pass), so the sweep never promotes it on its own.
 # A runtime copy's stage only says whether its deploy PR stands.
@@ -394,11 +396,11 @@ def _link_replaced(
             row["proof"] = {**row["proof"], "replaces": replaced}
 
 
-def _lint(record: RuleRecord, now: str) -> Dict[str, Any]:
-    """checks['lint'] for a repo or overlay rule, linted as a save lints it. One
-    with nothing to lint gets result 'none' and why, so it is linted once a
+def _lint(record: RuleRecord, now: str, copy: bool = False) -> Dict[str, Any]:
+    """checks['lint'] for a repo or overlay rule (``copy``), linted as a save lints
+    it. One with nothing to lint gets result 'none' and why, so it is linted once a
     version like the rest; 'none' is no fail, so the rule stays coverage."""
-    report = lint_record(record)
+    report = lint_record(record, copy=copy)
     if report is None:
         return {"result": "none", "reason": _no_lint(record), "checked_at": now}
     return {
@@ -704,7 +706,7 @@ def sync_source(
                 # Every staged copy (and an overlay Wazuh copy, deployable by a
                 # person) is linted on each sync, so one passed by an older lint
                 # is re-judged; an unchanged verdict on the same version is kept.
-                lint = _lint(record, now)
+                lint = _lint(record, now, copy=True)
                 if fp == latest_fp and (
                     kept.get("result"),
                     kept.get("findings"),
@@ -868,7 +870,7 @@ def sync_source(
                 versions.append(_version_row(rule_id, 1, r, fp))
                 if saved_keys.get(r.native_key) == fp:
                     saved.append((rule_id, 1, r, fp))
-                lint = None if siem else _lint(r, now)
+                lint = None if siem else _lint(r, now, copy=overlay)
                 stage(rule_id, 1, r.language, "shadow", "new rule", lint)
                 checks = _checks({}, r, now)
                 if lint:

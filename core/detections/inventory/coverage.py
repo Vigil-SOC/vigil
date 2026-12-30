@@ -65,6 +65,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from sqlalchemy import and_, func, select
 
 from core.detections.inventory import catalog, defender_blocks
+from core.detections.inventory.record import RUNTIME_LANGUAGES
 from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
@@ -83,7 +84,7 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 SIEMS = ("elastic", "splunk", "wazuh")
-RUNTIME_LENSES = ("falco", "tetragon")
+RUNTIME_LENSES = RUNTIME_LANGUAGES
 # The map's lenses: the SIEMs plus the read-only provider inventories and runtime
 # sensor formats. SIEMS alone still decides which sources by_layer gives alert-label credit.
 LENSES = (*SIEMS, *catalog.PROVIDER_SOURCES, *RUNTIME_LENSES)
@@ -362,7 +363,7 @@ def coverage() -> Dict[str, Any]:
             "Active and disabled rules in the inventory (detection_rules, their "
             "latest version's checks) and alerts mapped to a technique "
             "(finding_mitre_predictions). Proven: an active SIEM copy passes Runs "
-            "and Sees, or an active Falco or Tetragon copy passes Caught (emulation "
+            "and Sees, or an active runtime copy (Falco, Tetragon, SecLang) passes Caught (emulation "
             "is a runtime rule's only proof). Caught: an active rule's latest version passed the caught "
             "check (it alerted on a real attack step: a scored run, or a proven "
             "hunt or Case). Caught stale: every caught rule's pass is older than "

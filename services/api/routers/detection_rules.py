@@ -77,9 +77,7 @@ class AddSourceRequest(BaseModel):
 
     name: str
     source_type: str  # 'local'; a git repo is imported (/libraries/import)
-    format: (
-        str  # 'sigma', 'splunk', 'elastic', 'kql', 'wazuh', 'falco', 'tetragon', 'auto'
-    )
+    format: str  # 'sigma', 'splunk', 'elastic', 'kql', 'wazuh', 'falco', 'tetragon', 'seclang', 'auto'
     url: Optional[str] = None
     path: Optional[str] = None
     subdirectory: str = ""

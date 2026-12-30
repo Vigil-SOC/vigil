@@ -41,7 +41,7 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
   const line = stageLine(row)
   const waiting = waitingNote(row, mayDeploy && may.revert)
   const unproven = line?.held ? null : unprovenNote(row)
-  // A Falco or Tetragon copy: what its sensor's findings show, in shadow or live.
+  // A runtime copy: what its sensor's or edge's findings show, in shadow or live.
   const sensor = line?.held ? null : sensorNote(row)
   // The move that switched it off: an older release of an off rule wrote another off row.
   const offMove = row.stage === 'off' ? data?.stages.find((r) => r.to_stage === 'off' && r.from_stage !== 'off') : undefined

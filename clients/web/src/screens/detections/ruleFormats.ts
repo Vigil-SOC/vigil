@@ -6,5 +6,6 @@ export const FORMAT_OPTIONS = [
   { value: 'kql', label: 'KQL (MD/YAML/KQL)' },
   { value: 'falco', label: 'Falco (YAML)' },
   { value: 'tetragon', label: 'Tetragon (YAML)' },
+  { value: 'seclang', label: 'SecLang (CONF)' },
   { value: 'auto', label: 'Auto-detect' },
 ]
