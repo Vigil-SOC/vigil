@@ -2609,8 +2609,9 @@ export interface RuleEnforcement {
   enforced: number
   released: number
   latest_release: { on: string; by: string; at: string | null; reason: string | null } | null
-  /** Each carried-out act: the workload or host, and how long it lasted (seconds null while in force or untimed). */
-  enforcements: { on: string; carried_out_at: string | null; undone_at: string | null; in_force: boolean; seconds: number | null }[]
+  /** Each carried-out act: the workload or host, and how long it lasted (seconds null while in force or untimed).
+   *  gone_since: its carrier read it gone then and no one undid it (#7716); the span ends there. */
+  enforcements: { on: string; carried_out_at: string | null; undone_at: string | null; gone_since: string | null; in_force: boolean; seconds: number | null }[]
   /** A contain_workload's tests after it was carried out (#7677): how many held and failed, and the newest. */
   held?: number
   failed?: number
