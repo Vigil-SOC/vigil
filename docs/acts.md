@@ -6,7 +6,7 @@ domain, end an account's sessions, quarantine a file, block or slow an AI agent,
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
-Alto, agentgateway and Tetragon in `core/integrations/bindings.yaml`. A person's binding replaces the
+Alto, agentgateway, Tetragon and Coraza in `core/integrations/bindings.yaml`. A person's binding replaces the
 shipped one for that tool; `{}` binds nothing.
 
 The ceiling, the crown-jewel hold, a person's reversal hold, the hourly cap and
@@ -311,6 +311,17 @@ contract:
 - It refuses a host whose WAF instance serves other hosts, and a rule not
   loaded there in observe.
 - The undo returns the rule to observe and answers `unblocked`.
+
+Coraza carries it ([coraza.md](coraza.md)) on a Caddy edge running
+coraza-caddy, keyless, with `coraza_block_request` (`host`, `rule_id`,
+`note`): it appends one marked `SecRuleUpdateActionById <id> "deny,status:403"`
+to the `waf` handler of the route that serves that host alone, on the config's
+`Etag`, and answers `blocked` once Caddy's running config holds it. It refuses
+a route that serves other hosts too, and a rule not defined in that handler's
+directives in `pass`. Unblock is `coraza_unblock_request` on the same host and
+rule (no `undo_from`), which removes only that directive. `coraza_read_block`
+reads `gone` once a reload from the Caddyfile has dropped it. Both acts are
+classed irreversible.
 
 Cloudflare WAF carries it with `cf_waf_block_request` (`expression`,
 `description`), keyless. It reads the zone's `http_request_firewall_custom`
