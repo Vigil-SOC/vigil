@@ -380,7 +380,10 @@ export class KernelModelClient implements ModelClient {
         continue;
       }
       // The kernel journals a search it refused before the tool ran too, which the tool never answered.
-      const mine = this.answered[at]?.key === JSON.stringify(input) ? this.answered[at++] : undefined;
+      // Under the guarded reader the tool took a handle's value in place of the handle the call journals,
+      // so a call naming one that ran is the next answer whatever its key.
+      const named = call.arguments.includes("{{h:") && neverRan(call) !== true;
+      const mine = this.answered[at] !== undefined && (named || this.answered[at]!.key === JSON.stringify(input)) ? this.answered[at++] : undefined;
       const text = mine?.output ?? call.result;
       this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", neverRan(call) === false);
       req.trace.write("query", { toolCallId: call.ref, tool: call.tool, input });

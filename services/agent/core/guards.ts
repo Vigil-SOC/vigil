@@ -93,10 +93,20 @@ export class Handles {
 
   // Filled into a call's arguments, JSON-escaped so the value sits inside the
   // string the decider wrote the handle in. An unknown handle is left as written.
-  resolve(rawArgs: string): string {
+  // A value can itself hold a handle (a guarded view read back, as hunt's expand
+  // returns), so it is filled a few levels deep.
+  resolve(rawArgs: string, depth = 3): string {
     return rawArgs.replace(HANDLE, (whole, key: string) => {
       const value = this.held.get(key);
-      return value === undefined ? whole : JSON.stringify(value).slice(1, -1);
+      if (value === undefined) return whole;
+      return JSON.stringify(depth > 1 ? this.fill(value, depth - 1) : value).slice(1, -1);
+    });
+  }
+
+  private fill(text: string, depth: number): string {
+    return text.replace(HANDLE, (whole, key: string) => {
+      const value = this.held.get(key);
+      return value === undefined ? whole : depth > 1 ? this.fill(value, depth - 1) : value;
     });
   }
 
@@ -277,7 +287,8 @@ export function journaledGuards(events: readonly { kind: string; payload: unknow
   const held = events.find((one) => one.kind === "guarded_reader")?.payload as { on?: unknown } | undefined;
   if (held !== undefined) return held.on === true;
   const calls = events.filter((one) => one.kind === "call").map((one) => one.payload as { shown?: unknown; read?: unknown });
-  if (calls.length === 0) return null;
+  // No calls, but a recall already shown raw (a new run journals the switch before any turn).
+  if (calls.length === 0) return events.some((one) => one.kind === "recall") ? events.some((one) => one.kind === "recall_read") : null;
   return calls.some((call) => call.shown !== undefined || "read" in call);
 }
 
