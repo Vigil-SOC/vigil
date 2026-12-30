@@ -1,8 +1,8 @@
 import type { CallPayload, NewEvent, TerminalHandoff } from "../../contracts/events.js";
-import { forPeople, guardedRef, guardsOn, readOf, runValues, typeSafe, valuesBehind, type RunValues } from "../../core/guards.js";
+import { forPeople, guardedReads, guardedRef, readOf, runValues, typeSafe, valuesBehind, type RunValues } from "../../core/guards.js";
 import { recalledPayloadOf } from "../../contracts/memory.js";
 import { isStructured } from "../../contracts/plugin.js";
-import { defineTool, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
+import { defineTool, readByGuards, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
 import { agentCalls, callsIn, childOrdinal, requiredNeeds, runChild, SKILL_TOOL, type Early, type Ending, type Parked, type PluginContext, type PluginHooks } from "../../core/agent.js";
 import type { Blocker } from "../../core/brief.js";
 import { boardOf, classOf, notProposed, okWith, optionalTools, RECORD_TOOLS, recordRows, refusedWith, resolved, statementsOf, type ProposedLink, type RecordBackend } from "../../core/record.js";
@@ -396,7 +396,7 @@ async function ending(ctx: PluginContext, book: HuntBook, narrated = true): Prom
   const events = (await state(ctx).read(ctx.options.run_id)) as readonly HuntEvent[];
   // A person reads the report and the handoffs: handles become their values there,
   // marked as written by the subject (core/guards.ts). A no-op with guards off.
-  const values = runValues(callsIn(events as never));
+  const values = runValues(guardedReads(events as never));
   const handoffs = events
     .filter((event) => event.kind === "handoff")
     .map((event) => toTerminalHandoff(event.payload as Handoff, projection, values));
@@ -445,7 +445,7 @@ async function reportOut(ctx: PluginContext, ports: HuntPorts, projection: Proje
   try {
     if (ports.onHandoff !== undefined) {
       const unfiled = projection.handoffs.filter((handoff) => !filed.has(handoff.case_id));
-      const values = unfiled.length === 0 ? undefined : runValues(callsIn((await state(ctx).read(runId)) as never));
+      const values = unfiled.length === 0 ? undefined : runValues(guardedReads((await state(ctx).read(runId)) as never));
       for (const handoff of unfiled) {
         if (await ports.onHandoff(runId, toTerminalHandoff(handoff, projection, values))) filed.add(handoff.case_id);
       }
@@ -824,7 +824,8 @@ export function servedRefsSince(calls: readonly CallPayload[], turn: number): st
 // The expand tool reads raw payloads back off this run's own ledger.
 function expandTool(ctx: PluginContext): RegisteredTool[] {
   const specs = ctx.options.spec.tools.filter((tool) => tool.id === "expand");
-  return specs.length === 0 ? [] : toolsFrom(specs, { expand: expandFrom(state(ctx), ctx.options.run_id) });
+  // Local, but it returns raw stored payloads, so the guarded reader reads it as it reads the estate.
+  return specs.length === 0 ? [] : toolsFrom(specs, { expand: expandFrom(state(ctx), ctx.options.run_id) }).map(readByGuards);
 }
 
 // Experimental guards (core/guards.ts). A record names the result it came
@@ -918,8 +919,9 @@ function asksDisposition(ctx: PluginContext): boolean {
   return isStructured(conclusion) && "disposition" in ((conclusion.schema["properties"] ?? {}) as Record<string, unknown>);
 }
 
+// The run's own journaled switch: no second source of truth.
 function guarded(ctx: PluginContext): boolean {
-  return guardsOn() && ctx.options.plugin.quarantine !== undefined;
+  return ctx.guarded;
 }
 
 

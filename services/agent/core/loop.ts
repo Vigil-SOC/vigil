@@ -32,9 +32,6 @@ export interface Harness<Kinds extends Record<string, unknown> = Record<never, n
   budget: Budget;
   memory: Memory;
   state: State<Kinds>;
-  // Experimental (core/guards.ts): the guarded reader's model, when it is
-  // not the run's own. A reader only extracts and labels, so a cheaper one serves.
-  guards_provider?: Provider;
   // The run's operator instructions (Config.instructions). On the harness rather
   // than each turn, so every model call the run makes -- plugin turns, subturns,
   // compose phases, children -- carries them from the one place prompts are built.
@@ -54,8 +51,9 @@ export interface TurnConfig {
   own_cap?: true;
   // A run limit parks the run for an operator to extend (a hunt) rather than ending it.
   parks?: true;
-  // Experimental (core/guards.ts): estate results go to a guarded reader,
-  // and the model sees its findings; handles in arguments are filled at dispatch.
+  // Set when the run's guarded-reader switch is on (core/guards.ts): every result but a
+  // run-written one goes to a guarded reader, and the model sees its findings; handles
+  // in arguments are filled at dispatch.
   guards?: {
     // The ref of this pass's nth result, numbered after the calls already on the
     // ledger: a resumed run reusing r1 would point old handles at new values.
@@ -148,7 +146,7 @@ export interface Attempt {
   duration_ms?: number;
   // Credentials masked out of result as it entered the run. Absent when there were none.
   redacted?: number;
-  // Experimental guards (core/guards.ts): what the model was shown in place
+  // Guarded (core/guards.ts): what the model was shown in place
   // of wrapped.text, and the reader's findings it was rendered from.
   shown?: string;
   read?: unknown;

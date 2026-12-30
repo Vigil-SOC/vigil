@@ -158,6 +158,36 @@ export async function personalDataMasking(): Promise<boolean> {
   return setting.on;
 }
 
+// The guarded reader's switch (agent.guarded_reader), read once when a run starts through its
+// one-row view on the masking setting's pool. No cache and no last value: true is on, false and
+// an absent key (NULL) are off, and anything else -- no pool, no row, an error, a timeout or a
+// value that is not a boolean -- is on, failing toward the defence.
+export type ReaderSetting = { on: boolean; from: "setting" | "unreadable" };
+export async function storedGuardedReader(): Promise<ReaderSetting> {
+  const unreadable = (why: string): ReaderSetting => {
+    logger("agent.security").warn("guarded reader setting could not be read; the reader is on", { error: why });
+    return { on: true, from: "unreadable" };
+  };
+  const store = settingStore;
+  if (store === undefined) return unreadable("no settings pool");
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("system_config did not answer in 3s")), 3_000);
+    });
+    const { rows } = await Promise.race([store.query<{ value: unknown }>("SELECT value FROM agent_guarded_reader"), late]);
+    if (rows.length === 0) return unreadable("no autonomy.ceiling row");
+    const value = rows[0]?.value;
+    if (value === true) return { on: true, from: "setting" };
+    if (value === false || value === null || value === undefined) return { on: false, from: "setting" };
+    return unreadable(`guarded_reader is ${JSON.stringify(value)}, not a boolean`);
+  } catch (error) {
+    return unreadable(error instanceof Error ? error.message : String(error));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Credentials out, and with personal on, cards, IBANs and US SSNs as typed markers; nothing else:
 // addresses, accounts, hosts, hashes, ARNs and event text stay, so this is no anonymiser.
 export function redactCredentials<T>(value: T, personal = false): { value: T; redacted: number } {

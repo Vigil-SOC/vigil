@@ -1,4 +1,4 @@
-import { guardedRef, Handles, guardsOn, READER_SCHEMA, readOf, render, guardedFailure, type Read } from "./guards.js";
+import { guardedRef, Handles, quarantineOf, READER_SCHEMA, READER_SWITCH, readOf, recallReadOf, render, guardedFailure, type Read } from "./guards.js";
 import type { SpendPayload } from "../contracts/budget.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
 import type {
@@ -32,7 +32,7 @@ import { registryOf, type Registry } from "./registry.js";
 import { ADDED_SKILLS, withAddedSkills } from "../plugins/registry.js";
 import { DENIAL_RECHECK_MS } from "./leases.js";
 import { logger } from "./log.js";
-import { clamp, reasoned, scrub } from "./security.js";
+import { clamp, reasoned, scrub, storedGuardedReader, type ReaderSetting } from "./security.js";
 import { isEmptyResult } from "./call-view.js";
 import type { ToolDispatch } from "./seams.js";
 import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
@@ -69,6 +69,8 @@ export interface PluginContext {
   options: AgentOptions;
   // The model turn the loop is on: the turn a call answering now is journaled under.
   turn(): number;
+  // The run's guarded-reader switch, as journaled when it started (readerSwitch).
+  guarded: boolean;
 }
 
 // Before the loop: park on a question of the plugin's own, or end the run here.
@@ -294,6 +296,21 @@ export function isAgentRun(events: readonly { kind: string; payload: unknown }[]
   return sections["engine"] === "plugin";
 }
 
+// The run's guarded-reader switch, journaled once before its first turn and read back on every
+// resume, whatever the setting says now: handles are rebuilt from journaled reads, so a run must
+// never mix raw and guarded history. A run already under way with nothing journaled (it started
+// before the switch was) follows its own ledger: on if any call it made was read.
+export async function readerSwitch(state: Harness<Kinds>["state"], run: { run_id: string; run_kind: RunKind }, stored?: ReaderSetting): Promise<boolean> {
+  const held = await state.read(run.run_id);
+  const journaled = held.find((one) => one.kind === READER_SWITCH);
+  if (journaled !== undefined) return (journaled.payload as { on?: unknown }).on === true;
+  // A journaled recall counts: its rows were read raw, before the switch existed.
+  const begun = held.some((one) => one.kind === "frame" || one.kind === "call" || one.kind === "recall");
+  const { on, from } = begun ? { on: callsIn(held).some((call) => call.shown !== undefined), from: "ledger" } : (stored ?? (await storedGuardedReader()));
+  await state.append(run.run_id, [{ run_id: run.run_id, run_kind: run.run_kind, kind: READER_SWITCH, payload: { on, from } } as unknown as Event]);
+  return on;
+}
+
 // For a caller that wants the report and nothing that happened on the way to it.
 export async function runAgent(harness: Harness<Kinds>, options: AgentOptions): Promise<AgentReport> {
   const stream = streamAgent(harness, options);
@@ -309,13 +326,17 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
   // Read off the spec, never the request: a resume has none, and the run event holds it.
   const options = { ...given, plugin: withAddedSkills(given.plugin, given.spec.sections[ADDED_SKILLS]) };
   const { run_id } = options;
-  if ((await harness.state.latestSeq(run_id)) === null) await open(harness, options);
+  // A new run reads the setting before it opens, so its own opening hook sees the value it journals.
+  const fresh = (await harness.state.latestSeq(run_id)) === null;
+  const stored = fresh ? await storedGuardedReader() : undefined;
+  if (fresh) await open(harness, options, stored!.on);
+  const guarded = await readerSwitch(harness.state, options, stored);
   await journalAnswers(harness.state, run_id, options.run_kind, options.answers ?? noAnswers);
 
   // The kernel's turn counter, advanced by work() and read by the run's tools.
   const clock = { turn: 0 };
   const turn = () => clock.turn;
-  const ctx: PluginContext = { harness: equipped(harness, options, turn), options, turn };
+  const ctx: PluginContext = { harness: equipped(harness, options, turn, guarded), options, turn, guarded };
   // The lease went to another worker, which is driving the run now: hand it back
   // untouched. A terminal written here would end the run it is in the middle of.
   if (options.signal?.aborted === true) return report(ctx, "aborted", abortReason(options), null);
@@ -413,8 +434,8 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
 
 // The registry and dispatch the run actually holds: the deployment's tools, the
 // plugin's own, and the skill loader, each shaped by the plugin if it asks.
-function equipped(harness: Harness<Kinds>, options: AgentOptions, turn: () => number): Harness<Kinds> {
-  const ctx: PluginContext = { harness, options, turn };
+function equipped(harness: Harness<Kinds>, options: AgentOptions, turn: () => number, guarded: boolean): Harness<Kinds> {
+  const ctx: PluginContext = { harness, options, turn, guarded };
   const own = [...(options.hooks?.tools?.(ctx) ?? []), ...recordToolsFor(ctx), ...concludeToolFor(ctx)];
   const registry =
     options.tools === undefined
@@ -559,7 +580,7 @@ function dismissalAsk(ctx: PluginContext, guard: GuardSpec, cited: readonly stri
   const calls = callsIn(events);
   const { served } = citedBy(calls, cited);
   const required = guard.min_sources;
-  const counted = required === undefined ? [] : sourcesOf(guard, spec.tools, calls, served);
+  const counted = required === undefined ? [] : sourcesOf(guard, spec.tools, calls, served, ctx.guarded);
   const short = required !== undefined && counted.length < required;
   const linked = recordModeOf(plugin) !== "required" || grounded(events, calls, served);
   if (!short && linked) return null;
@@ -576,7 +597,7 @@ function dismissalAsk(ctx: PluginContext, guard: GuardSpec, cited: readonly stri
 function dismissalText(ctx: PluginContext, guard: GuardSpec, ask: DismissalAsk, calls: readonly CallPayload[], cited: readonly string[]): string {
   const parts: string[] = [];
   if (ask.short) {
-    const idle = sourceReasons(guard, ctx.options.spec.tools, calls, cited).filter((one) => one.why !== null);
+    const idle = sourceReasons(guard, ctx.options.spec.tools, calls, cited, ctx.guarded).filter((one) => one.why !== null);
     parts.push(
       `Not yet: ${DISMISSAL_ASK}, so several results from one capability count once. Your answer cites ${ask.counted.length} (${ask.counted.join(", ") || "none"}); an answer of ${guard.guarded.join(" or ")} needs ${ask.required}.`,
       ...(idle.length === 0 ? [] : [`Cited, but adding no counted capability: ${idle.map((one) => `${one.ref} (${one.why})`).join("; ")}.`]),
@@ -707,7 +728,7 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
     const backend = backendOf(ctx);
     base.record = () => backend.board();
   }
-  const quarantine = guardsOn() ? options.plugin.quarantine : undefined;
+  const quarantine = ctx.guarded ? quarantineOf(options.plugin) : undefined;
   const cfg = quarantine === undefined ? base : { ...base, system: `${base.system}\n\n${quarantine.guidance}`, guards: guardsFor(ctx, base, held, calls, quarantine.reader) };
   const framer = await Framer.open(
     harness.state,
@@ -1187,11 +1208,12 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
   const available = dedupe([...(options.tools ?? []), ...(options.hooks?.tools?.({ ...ctx, turn: () => turn }) ?? [])]);
   const known = new Set(available.map((tool) => tool.id));
   const scoped: Harness<Kinds> = { ...harness, registry: registryOf(available, { [sub.role]: sub.tools.filter((id) => known.has(id)) }) };
-  const calls = callsIn(await harness.state.read(options.run_id));
+  const held = await harness.state.read(options.run_id);
+  const calls = callsIn(held);
   turn = calls.reduce((max, call) => Math.max(max, call.turn), 0);
   let count = calls.length;
   const own = sub.resume === true ? calls.filter((call) => call.role === sub.role) : [];
-  const cfg: TurnConfig = {
+  const base: TurnConfig = {
     run_id: options.run_id,
     run_kind: options.run_kind,
     role: sub.role,
@@ -1214,6 +1236,13 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
     ...(sub.cite === true ? { refs: { prefix: CALL_REF, offset: count } } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   };
+  // With the run's reader on, a subturn's results are read as the main turn's are, its handles
+  // rebuilt from the same ledger. refAt numbers past every call on it, as both ref schemes do.
+  const quarantine = ctx.guarded ? quarantineOf(options.plugin) : undefined;
+  const cfg: TurnConfig =
+    quarantine === undefined
+      ? base
+      : { ...base, ...(sub.tools.length === 0 ? {} : { system: `${base.system}\n\n${quarantine.guidance}` }), guards: guardsFor(ctx, base, held, calls, quarantine.reader) };
   const framer = await Framer.open(harness.state, options.run_id, options.run_kind, sub.skills ?? [], own.map((call) => call.ref));
   const stream = streamTurn<T, Kinds>(cfg, scoped);
   let asked = false;
@@ -1251,6 +1280,7 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
       role: sub.role,
       ...(seen.attempt.duration_ms === undefined ? {} : { duration_ms: seen.attempt.duration_ms }),
       ...(seen.attempt.redacted === undefined ? {} : { redacted: seen.attempt.redacted }),
+      ...(seen.attempt.shown === undefined ? {} : { shown: seen.attempt.shown, read: seen.attempt.read }),
       ...actorOf(options.started_by),
     };
     await harness.state.append(options.run_id, [event(options, "call", call)]);
@@ -1545,7 +1575,7 @@ export async function reviewOf(ctx: PluginContext, conclusion: ConclusionPayload
   const required = recordModeOf(plugin) === "required";
   const held = required ? await ctx.harness.state.read(ctx.options.run_id) : [];
   const isGrounded = required ? grounded(held, calls, real) : undefined;
-  const sources = guard.min_sources === undefined ? undefined : { counted: sourcesOf(guard, ctx.options.spec.tools, calls, real), required: guard.min_sources };
+  const sources = guard.min_sources === undefined ? undefined : { counted: sourcesOf(guard, ctx.options.spec.tools, calls, real, ctx.guarded), required: guard.min_sources };
   const short = sources !== undefined && sources.counted.length < sources.required;
   const ask = short || isGrounded === false ? await askBefore(ctx, guard, cited) : undefined;
   const reviewed = await askReviewer(ctx, guard, conclusion, calls, real);
@@ -1577,10 +1607,15 @@ async function askBefore(ctx: PluginContext, guard: GuardSpec, cited: readonly s
   return result === null || result.kind === "ask" || result.kind === "asked" ? undefined : result.kind;
 }
 
+// Said of every cited result a guarded run's reader did not vouch for, whatever the cause.
+export const READER_NOTHING = "the reader reported nothing that counts";
+
 // Why each cited ref adds a counted capability or does not, by the one rule the review
 // applies: it needs a call, served, non-empty, from a tool the deployment declares and the
-// guard does not leave uncounted, whose capability no earlier ref already counted.
-export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], cited: readonly string[]): { ref: string; kind?: string; why: string | null }[] {
+// guard does not leave uncounted, whose capability no earlier ref already counted. On a run
+// with the reader on, also one the reader reported findings over and did not flag as
+// addressed to it: a withheld, unread or flagged result counts for nothing, failing closed.
+export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], cited: readonly string[], guarded = false): { ref: string; kind?: string; why: string | null }[] {
   const provides = new Map(tools.map((tool) => [tool.id, typeof tool["provides"] === "string" ? (tool["provides"] as string) : tool.id]));
   const uncounted = new Set(guard.uncounted ?? []);
   const byRef = new Map(calls.map((call) => [call.ref, call]));
@@ -1594,6 +1629,10 @@ export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], call
     const kind = provides.get(call.tool);
     if (kind === undefined) return { ref, why: `${call.tool} is not a tool this deployment declares as a source` };
     if (uncounted.has(kind) || uncounted.has(call.tool)) return { ref, kind, why: `${uncounted.has(kind) ? kind : call.tool} is one of this guard's uncounted capabilities (${[...uncounted].join(", ")})` };
+    if (guarded) {
+      const read = readOf(call.read);
+      if (read === null || read.findings.length === 0 || read.addressed_to_reader) return { ref, kind, why: READER_NOTHING };
+    }
     const by = counted.get(kind);
     if (by !== undefined) return { ref, kind, why: `${kind} is already counted by ${by}` };
     counted.set(kind, ref);
@@ -1604,9 +1643,13 @@ export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], call
 // The independent sources a guarded answer cites, by capability: each cited result
 // that was served and found something, from a tool outside the guard's uncounted ones.
 // The reviewer is told the same rule; this is the part a record's text cannot argue with.
-export function sourcesOf(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], real: readonly string[]): string[] {
-  return sourceReasons(guard, tools, calls, real).flatMap((one) => (one.why === null && one.kind !== undefined ? [one.kind] : [])).sort();
+export function sourcesOf(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], real: readonly string[], guarded = false): string[] {
+  return sourceReasons(guard, tools, calls, real, guarded).flatMap((one) => (one.why === null && one.kind !== undefined ? [one.kind] : [])).sort();
 }
+
+// The cited refs a guarded run's reader did not vouch for: what the reviewer is told of them.
+const unvouched = (guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], real: readonly string[]): string[] =>
+  sourceReasons(guard, tools, calls, real, true).flatMap((one) => (one.why === READER_NOTHING ? [one.ref] : []));
 
 async function askReviewer(
   ctx: PluginContext,
@@ -1622,7 +1665,7 @@ async function askReviewer(
     run_kind: options.run_kind,
     role: REVIEW_ROLE,
     system: `${guard.reviewer_prompt.trim()}\n\n${REVIEW_RULES}`,
-    task: reviewTask(conclusion, calls, real, guard.field, structured?.citations_field),
+    task: reviewTask(conclusion, calls, real, guard.field, structured?.citations_field, ctx.guarded ? unvouched(guard, ctx.options.spec.tools, calls, real) : []),
     schema: REVIEW_SCHEMA,
     // No tool turns: the reviewer answers over what it is shown.
     max_turns: 0,
@@ -1647,6 +1690,7 @@ function reviewTask(
   real: readonly string[],
   guardedField: string,
   citationsField?: string,
+  unread: readonly string[] = [],
 ): string {
   const keep = new Set([guardedField, ...(citationsField === undefined ? [] : [citationsField])]);
   const answer = reviewAnswer(conclusion.value, keep);
@@ -1668,6 +1712,7 @@ function reviewTask(
     // Scrub first, then fence: scrub rewrites a <vigil: marker, so it must not see these.
     `<vigil:answer>\n${answer}\n</vigil:answer>`,
     ...(omitted.length === 0 ? [heading] : [heading, `Cited results not shown (did not fit): ${omitted.join(", ")}.`]),
+    ...(unread.length === 0 ? [] : [`Cited, but not counted as a source: ${unread.join(", ")} (${READER_NOTHING}).`]),
     records.join("\n\n") || "The run made no tool calls.",
   ].join("\n\n");
 }
@@ -1920,7 +1965,7 @@ export function stamped(options: AgentOptions): RunSpec {
   return { ...options.spec, sections: { ...options.spec.sections, engine: "plugin", plugin: options.plugin.id } };
 }
 
-async function open(harness: Harness<Kinds>, options: AgentOptions): Promise<void> {
+async function open(harness: Harness<Kinds>, options: AgentOptions, guarded: boolean): Promise<void> {
   const spec = stamped(options);
   if (options.hooks?.open !== undefined) {
     const base: RunPayload = {
@@ -1932,7 +1977,7 @@ async function open(harness: Harness<Kinds>, options: AgentOptions): Promise<voi
       ...(options.principal === undefined ? {} : { principal: options.principal }),
       ...(options.origin === undefined ? {} : { origin: options.origin }),
     };
-    await options.hooks.open({ harness, options, turn: () => 0 }, base);
+    await options.hooks.open({ harness, options, turn: () => 0, guarded }, base);
     return;
   }
   const unbound = unboundNeeds(options.plugin, options.spec.tools).map((capability) =>
@@ -2079,21 +2124,30 @@ async function report(
   return { status, reason, pending, calls: calls.length, turns: calls.reduce((max, call) => Math.max(max, call.turn), 0) };
 }
 
-// Experimental (core/guards.ts): the reader is a child run with no tools that
-// answers in READER_SCHEMA; handles live for the run, and are rebuilt from the
-// journaled findings when a run resumes.
+// Budgets already widened for the reader calls a resumed run's ledger holds: once per
+// budget, however many turns and subturns build guards over it.
+const seeded = new WeakSet<object>();
+
+// The guards (core/guards.ts): the reader is a child run with no tools that answers in
+// READER_SCHEMA, on the run's own model; handles live for the run, and are rebuilt
+// from the journaled findings by every turn and subturn that builds them.
 function guardsFor(ctx: PluginContext, turn: TurnConfig, held: Ledger, prior: readonly CallPayload[], prompt: string): NonNullable<TurnConfig["guards"]> {
   const handles = new Handles();
   const budget = ctx.harness.budget;
   // A resumed run's allowance is seeded from every spend on the ledger, the readers'
   // included, while the widening below lived only in the process that ran them.
-  const readerCalls = held.filter((event) => event.kind === "spend" && (event.payload as SpendPayload).role === "reader").length;
-  if (readerCalls > 0) budget.raise({ max_calls: budget.limits.max_calls + readerCalls }, "bookkeeping");
+  if (!seeded.has(budget)) {
+    seeded.add(budget);
+    const readerCalls = held.filter((event) => event.kind === "spend" && (event.payload as SpendPayload).role === "reader").length;
+    if (readerCalls > 0) budget.raise({ max_calls: budget.limits.max_calls + readerCalls }, "bookkeeping");
+  }
   // What the decider already wrote or was briefed with is not new text from the
   // data: a value it named itself is shown as it is, whoever the reader says wrote it.
   let said = `${turn.task}\n${prior.map((call) => call.arguments).join("\n")}`.toLowerCase();
   const known = (value: string) => value.length > 0 && said.includes(value.toLowerCase());
-  for (const call of prior) {
+  const recall = recallReadOf(held);
+  const rebuilt = [...(recall === null ? [] : [{ tool: "recall", ref: "recall", shown: recall.shown, read: recall.read }]), ...prior];
+  for (const call of rebuilt) {
     const read = readOf(call.read);
     if (read !== null) render(call.tool, guardedRef(call), { ok: true, rows: [], rowCount: 0, capped: false, sourceSystem: call.tool }, { text: "", instruction_like: false, failure: null }, read, handles, known);
   }
@@ -2123,11 +2177,10 @@ function guardsFor(ctx: PluginContext, turn: TurnConfig, held: Ledger, prior: re
       let read: Read | null = null;
       const calls = budget.spent.calls;
       try {
-        const provider = ctx.harness.guards_provider ?? ctx.harness.provider;
         // Without the operator instructions: the reader extracts quarantined results
         // as they are, and a "write in Japanese" would have it rephrase the evidence.
         const { instructions: _unused, ...plain } = ctx.harness;
-        const outcome = await runChild<unknown>({ ...ctx, harness: { ...plain, provider } }, `reader:${await childOrdinal(ctx, "reader")}`, reader);
+        const outcome = await runChild<unknown>({ ...ctx, harness: plain }, `reader:${await childOrdinal(ctx, "reader")}`, reader);
         read = outcome.status === "completed" ? readOf(outcome.value) : null;
       } catch (error) {
         if (turn.signal?.aborted === true || hardStop(error)) throw error;

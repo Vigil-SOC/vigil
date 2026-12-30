@@ -14,6 +14,7 @@ import { JOIN_KEYS } from "../contracts/events.js";
 import { FAILURE_KIND_PROPS, isFailureKind, isFailureOwner, type FailureOwner } from "../contracts/sharedFacts.generated.js";
 import { isEmptyResult } from "./call-view.js";
 import { isVisibilityGap, scrub } from "./security.js";
+import { readerGaps } from "./guards.js";
 import type { PluginManifest } from "../contracts/plugin.js";
 import type { ToolSpec } from "./spec.js";
 
@@ -386,7 +387,8 @@ export interface VisibilityGap {
 }
 
 // What the run could not answer, declared: questions never closed, what it said it could
-// not settle, and every call the estate failed to answer.
+// not settle (with each result the guarded reader withheld or flagged), and every call the
+// estate failed to answer.
 export interface DeclaredGaps {
   open_questions: string[];
   declared: string[];
@@ -406,7 +408,7 @@ export function declaredGaps(
   const record = recordOf(events);
   return {
     open_questions: [...record.questions.values()].filter((question) => question.status === "open").map((question) => question.question),
-    declared: [...declared],
+    declared: [...declared, ...readerGaps(events, calls)],
     visibility: calls.filter((call) => classOf(call) === "visibility_gap").map((call) => ({ ref: call.ref, tool: call.tool, failure: call.failure })),
   };
 }
