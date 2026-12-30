@@ -15,7 +15,9 @@ only (docs/emulators.md), so they correlate on hostname and window alone, plus
 (#5369) any address the operator listed for that host: a Finding naming one as
 its source or destination joins, and its citation names the ``matched_address``.
 A step's own ``address`` (an engagement step, #5396) joins the same way, and its
-``subject`` (one Entity Key, #5592) joins a Finding whose entity context mints it.
+``subject`` (one Entity Key, #5592) joins a Finding whose entity context mints it;
+a step's ``workload`` (``<ns>/<name>``, #7676) joins as the subject
+``workload:<ns>/<name>``, so a Finding whose ``entity_context.workloads`` names it.
 A step's ``target`` (the host it acted toward, #6437) joins Findings naming the
 target or its listed addresses, in the same window, into ``target_citations``
 only: verdict, citations, Caught and the map never read it. One whose source
@@ -402,18 +404,24 @@ def _entities_from_step(step: Dict[str, Any]) -> Dict[str, List[str]]:
         user = step.get("user") or step.get("username")
         users = [user] if user else []
     address = normal_address(step.get("address"))
-    subject = step.get("subject")
-    if isinstance(subject, str) and subject:
-        from core.memory.entity_keys import normalise_key
+    from core.memory.entity_keys import normalise_key
 
-        subject = normalise_key(subject)
+    subjects = [step.get("subject")]
+    # A workload step (#7676) joins as that workload's Entity Key.
+    workload = step.get("workload")
+    if isinstance(workload, str) and workload.strip():
+        bare = workload.strip()
+        subjects.append(
+            bare if bare.lower().startswith("workload:") else f"workload:{bare}"
+        )
+    keys = [normalise_key(s) for s in subjects if isinstance(s, str) and s]
     return {
         "hostnames": _as_values(hostnames),
         "src_ips": _as_values(src_ips),
         "users": _as_values(users),
         "addresses": [address] if address else [],
-        # An engagement step's Entity Key (#5592).
-        "subjects": [subject] if isinstance(subject, str) and subject else [],
+        # An engagement step's Entity Key (#5592), and a workload's (#7676).
+        "subjects": [k for k in keys if k],
     }
 
 
@@ -490,6 +498,7 @@ def _naive_utc(value: datetime) -> datetime:
 
 _EVIDENCE_KEYS = (
     "hostname",
+    "workload",
     "host",
     "computer_name",
     "src_ip",
@@ -502,6 +511,8 @@ _EVIDENCE_KEYS = (
 STEP_FIELDS = (
     "technique_id",
     "hostname",
+    # A Kubernetes workload (<ns>/<name>) the step ran in, in place of hostname (#7676).
+    "workload",
     "target",
     "started_at",
     "ended_at",
@@ -551,7 +562,7 @@ class EmulatedSteps:
         }
 
 
-def _set_aside_reason(step: Dict[str, Any], listed: Any) -> Optional[str]:
+def _set_aside_reason(step: Dict[str, Any], emulation: Any) -> Optional[str]:
     # A bound emulator runs ATT&CK techniques on hosts, never ATLAS ones.
     from core.threat_intel.mitre_lookup import ATTACK_ID
 
@@ -559,9 +570,15 @@ def _set_aside_reason(step: Dict[str, Any], listed: Any) -> Optional[str]:
     if not isinstance(tid, str) or not ATTACK_ID.match(tid.strip()):
         return f"technique {tid!r} is not an ATT&CK technique id"
     host = step.get("hostname")
-    if not isinstance(host, str) or not host.strip():
-        return "it names no hostname"
-    if listed(host.strip()) is None:
+    workload = step.get("workload")
+    if isinstance(workload, str) and workload.strip():
+        if isinstance(host, str) and host.strip():
+            return "it names both a hostname and a workload"
+        if emulation.listed_workload(workload) is None:
+            return f"workload {workload.strip()!r} is not listed for emulation"
+    elif not isinstance(host, str) or not host.strip():
+        return "it names no hostname or workload"
+    elif emulation.listed(host.strip()) is None:
         return f"hostname {host.strip()!r} is not listed for emulation"
     if _window(step) is None:
         return "it names no time"
@@ -570,8 +587,8 @@ def _set_aside_reason(step: Dict[str, Any], listed: Any) -> Optional[str]:
 
 def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
     """The steps of a run's emulator answers: only results the agent layer stamped
-    as an emulator's, only ``STEP_FIELDS`` of each. A step with no hostname, no
-    time, a technique that is not an ATT&CK id or a host not listed now is set
+    as an emulator's, only ``STEP_FIELDS`` of each. A step with no hostname or
+    listed workload, no time, a technique that is not an ATT&CK id or a host not listed now is set
     aside with its reason, never scored; a step reported twice counts once (by
     ``id``, else technique, host, start and target), its latest report kept. A
     ``target`` not listed now is kept as ``unlisted_target``: evidence only."""
@@ -601,11 +618,17 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
                 done[str(row["handle"])] = row.get("done")
         for raw in answer_steps(rows):
             step = {k: raw[k] for k in STEP_FIELDS if k in raw}
-            reason = _set_aside_reason(step, emulation.listed)
+            reason = _set_aside_reason(step, emulation)
             if reason is not None:
                 host = step.get("hostname")
                 if reason.startswith("hostname"):
                     outside.setdefault(host.strip().lower(), host.strip())
+                elif reason.startswith("workload"):
+                    # A workload outside the list, named as its Entity Key.
+                    key = str(step["workload"]).strip()
+                    if not key.lower().startswith("workload:"):
+                        key = "workload:" + key
+                    outside.setdefault(key.lower(), key)
                 aside[(reason, repr(sorted(step.items(), key=str)))] = {
                     **step,
                     "tool": entry.get("tool"),
@@ -613,6 +636,12 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
                 }
                 continue
             step["technique_id"] = step["technique_id"].strip().upper()
+            # A hostname that is not a name never joins, keys or reads as the host.
+            if not (isinstance(step.get("hostname"), str) and step["hostname"].strip()):
+                step.pop("hostname", None)
+            workload = step.pop("workload", None)
+            if isinstance(workload, str) and workload.strip():
+                step["workload"] = emulation.listed_workload(workload)
             label = step.pop("variation", None)
             if isinstance(label, str) and label.strip():
                 step["variation"] = label.strip()
@@ -629,7 +658,7 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
                 if step_id not in (None, "")
                 else (
                     step["technique_id"],
-                    step["hostname"].strip().lower(),
+                    (step.get("hostname") or step.get("workload")).strip().lower(),
                     _window(step)[0],  # type: ignore[index]
                     target.lower(),
                 )
@@ -738,7 +767,7 @@ def judge_step(
     hosts = _entities_from_step(raw)["hostnames"]
     if hosts:
         out["hostname"] = hosts[0]
-    for key in ("target", UNLISTED_TARGET, "variation"):
+    for key in ("workload", "target", UNLISTED_TARGET, "variation"):
         if isinstance(raw.get(key), str) and raw[key]:
             out[key] = raw[key]
     if "exit" in raw:
@@ -826,7 +855,10 @@ def variation_counts(
     labelled = [
         s for s in steps if isinstance(s, dict) and isinstance(s.get("variation"), str)
     ]
-    timed = [(s, _window(s), str(s.get("hostname") or "").casefold()) for s in labelled]
+    timed = [
+        (s, _window(s), str(s.get("hostname") or s.get("workload") or "").casefold())
+        for s in labelled
+    ]
     tangled: Set[int] = set()
     for i, (a, wa, ha) in enumerate(timed):
         for b, wb, hb in timed[i + 1 :]:

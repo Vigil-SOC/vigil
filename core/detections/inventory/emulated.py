@@ -110,6 +110,7 @@ def marks(
                     "step": record["index"] if label in (None, "") else label,
                     "technique": technique,
                     "hostname": step.get("hostname"),
+                    **({"workload": step["workload"]} if step.get("workload") else {}),
                     "marked_at": now,
                 }
     return out
@@ -144,11 +145,14 @@ def _stored(session: Any, ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
 
 
 def names_listed(finding: Mapping[str, Any], emulation: Any) -> bool:
-    """Whether the finding names a host or an address listed for emulation."""
+    """Whether the finding names a host, an address or a workload (#7676) listed
+    for emulation."""
     context = finding.get("entity_context")
     if not isinstance(context, dict):
         return False
     if any(emulation.listed(h) for h in _entities_from_context(context)["hostnames"]):
+        return True
+    if any(emulation.listed_workload(w) for w in _as_values(context.get("workloads"))):
         return True
     listed = {a for addrs in emulation.addresses.values() for a in addrs}
     return bool(listed) and any(
@@ -221,7 +225,7 @@ def mark_episodes(episodes: Iterable[Mapping[str, Any]]) -> int:
                         "technique_id": row["technique_id"],
                         **{
                             k: step[k]
-                            for k in ("hostname", "started_at", "ended_at")
+                            for k in ("hostname", "workload", "started_at", "ended_at")
                             if step.get(k)
                         },
                     }

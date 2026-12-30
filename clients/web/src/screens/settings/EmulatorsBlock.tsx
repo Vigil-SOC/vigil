@@ -8,9 +8,21 @@ import type { useEmulation } from './useSettings'
 
 // As core/response/emulation.py: one hostname, nothing a runner could read as a flag
 const validHost = (h: string) => h.length > 0 && h.length <= 253 && !h.startsWith('-') && !/\s/.test(h)
-// As valid_target there: an agent: Entity Key, or one hostname that is not a URL (an IP address included)
+// As workload_name there: <namespace>/<name>, both halves non-empty, neither starting “-”
+const WORKLOAD = /^workload:/i
+const isWorkload = (t: string) => WORKLOAD.test(t)
+const workloadOk = (t: string) => {
+  const [ns, name, ...rest] = t.replace(WORKLOAD, '').split('/')
+  return !rest.length && !!ns && !!name && !ns.startsWith('-') && !name.startsWith('-')
+}
+// As as_target there: a bare <namespace>/<name>, its namespace a DNS-1123 label, is listed as its workload: key
+const NAMESPACE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/i
+const asTarget = (t: string) =>
+  !isWorkload(t) && !/^agent:/i.test(t) && workloadOk(t) && NAMESPACE.test(t.split('/')[0]) ? `workload:${t}` : t
+// As valid_target there: an agent: or workload: Entity Key, or one hostname that is not a URL (an IP address included)
 const targetError = (t: string) => {
-  if (!validHost(t)) return 'One hostname or agent: key, with no spaces and no leading “-”.'
+  if (!validHost(t)) return 'One hostname, agent: or workload: key, with no spaces and no leading “-”.'
+  if (isWorkload(t)) return workloadOk(t) ? '' : 'Name the workload as workload:<namespace>/<name>.'
   if (/^agent:/i.test(t)) return t.length > 6 ? '' : 'Name the agent after “agent:”.'
   if (t.includes('://') || t.includes('/') || t.includes('@')) return 'A hostname, not a URL: list the host the URL is on.'
   if (t.includes(':') && !isIPv6(t)) return 'A hostname without a port.'
@@ -243,7 +255,7 @@ function TestTargets({
       })
   }
   const listed = data.test_targets
-  const typed = value.trim()
+  const typed = asTarget(value.trim())
   const error = !typed
     ? ''
     : targetError(typed) || (listed.some((t) => t.toLowerCase() === typed.toLowerCase()) ? 'Already listed.' : '')
@@ -255,7 +267,8 @@ function TestTargets({
         Test targets
         <span>
           The applications and AI agents a tool bound to Weakness test may test: a hostname, or an agent: key. A call
-          on any other target is refused before it leaves; a URL passes when its host is listed.
+          on any other target is refused before it leaves; a URL passes when its host is listed. A
+          workload:&lt;namespace&gt;/&lt;name&gt; key lists a Kubernetes workload an emulator may run a step in instead.
         </span>
       </span>
       <span className={`lim-row-tag${listed.length ? '' : ' fair'}`}>
@@ -287,15 +300,18 @@ function TestTargets({
           {listed.map((t) => (
             <span className="chip" key={t}>
               <span className="lim-tool-name">{t}</span>
-              <button
-                type="button"
-                className="lim-emu-test"
-                aria-label={`Test ${t}`}
-                disabled={busy || starting}
-                onClick={() => openTest(t)}
-              >
-                Test
-              </button>
+              {/* No weakness test takes a workload: emulators run in it */}
+              {!isWorkload(t) && (
+                <button
+                  type="button"
+                  className="lim-emu-test"
+                  aria-label={`Test ${t}`}
+                  disabled={busy || starting}
+                  onClick={() => openTest(t)}
+                >
+                  Test
+                </button>
+              )}
               {canLower && (
                 <button
                   type="button"
@@ -313,13 +329,20 @@ function TestTargets({
       )}
       <ConfirmDialog
         open={pending != null}
-        title={`Let weakness tests test ${pending ?? ''}?`}
-        body="Every tool bound to Weakness test may then attack this target to prove what is weak in it. Your name goes on the audit trail."
+        title={pending && isWorkload(pending) ? `Let emulators run in ${pending}?` : `Let weakness tests test ${pending ?? ''}?`}
+        body={
+          pending && isWorkload(pending)
+            ? 'Every tool bound as an emulator that can enter a workload may then run attack steps inside it. Your name goes on the audit trail.'
+            : 'Every tool bound to Weakness test may then attack this target to prove what is weak in it. Your name goes on the audit trail.'
+        }
         confirmLabel="List target"
         busy={busy}
         onConfirm={() => {
           if (!pending) return
-          save({ test_targets: [...listed, pending] }, `${pending} listed. Weakness tests may test it now.`)
+          save(
+            { test_targets: [...listed, pending] },
+            `${pending} listed. ${isWorkload(pending) ? 'Emulators may run in it now.' : 'Weakness tests may test it now.'}`,
+          )
           setPending(null)
           setValue('')
         }}
