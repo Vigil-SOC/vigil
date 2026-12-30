@@ -8,7 +8,9 @@ when its rule resolves to one rule of that language (Vigil's copy first, then
 one library rule), no person undid an act of that kind under it on any target
 within ``reversals.HOLD``, no finding resolving to it was judged false by a
 person within ``enforce_live_days``, its current version holds a fresh Caught
-pass, and it has been live that long. Otherwise the act waits for a person,
+pass, and it has been live that long; a contain_workload's policy also must not
+have its newest test read failed with no person's approval under it since
+(#7677). Otherwise the act waits for a person,
 with one sentence naming the first thing missing. A person's approval never
 meets this hold. Everything is read from rows Vigil already keeps; the same
 approval rows give a rule's enforcements on its detail.
@@ -217,6 +219,10 @@ def enforce_held(
                     f"until {_when(last.approved_at + HOLD)} only a person may "
                     "enforce it"
                 )
+            if kind == "contain_workload" and (
+                failed := _failed_test(session, rule.id)
+            ):
+                return PersonHold(head + failed)
             days = limits.enforce_live_days
             window = now - timedelta(days=days)
             # A finding resolving to it a person judged false within those days.
@@ -273,6 +279,63 @@ def enforce_held(
     return None
 
 
+def _tested(row: ApprovalActionRow) -> Optional[Dict[str, Any]]:
+    """A carried-out contain_workload's containment test result
+    (``parameters.outcome``), or None; a weakness retest's on the same key is not."""
+    from core.response.containment_tests import KIND_TAG
+
+    said = (row.parameters or {}).get("outcome")
+    if (
+        row.action_type != "contain_workload"
+        or row.status != "executed"
+        or not isinstance(said, dict)
+        or said.get("kind") != KIND_TAG
+    ):
+        return None
+    return said if said.get("outcome") and said.get("at") else None
+
+
+def _failed_test(session: Any, rule_id: int) -> Optional[str]:
+    """Why a failed test holds this rule's next unattended contain_workload
+    (#7677): the newest test under it reads failed, and no person approved a
+    contain_workload under it since. None otherwise."""
+    rows = _rows(session, ["contain_workload"])
+    ids = _rule_ids(session, rows)
+    mine = [r for r in rows if ids.get(r.action_id) == rule_id]
+    tests = [(r, t) for r in mine if (t := _tested(r))]
+    if not tests:
+        return None
+    row, test = max(tests, key=lambda rt: str(rt[1]["at"]))
+    if test["outcome"] != "failed":
+        return None
+    at = _parse_at(test["at"])
+    if any(
+        r.approved_at
+        and at is not None
+        and r.approved_at.replace(tzinfo=timezone.utc) > at
+        and r.status in ("approved", "executed")
+        and not (r.parameters or {}).get("undoes")
+        and by_person(r.approved_by, r.approved_by_principal_id)
+        for r in mine
+    ):
+        return None
+    return (
+        f"its test on {_parse('contain_workload', row.target)[0]} failed on "
+        f"{_when(at)} (run "
+        f"{test.get('run_id') or 'not recorded'}): the emulated step ran to its end "
+        "while the act was in force. Until a later test holds, or a person approves "
+        "one, only a person may enforce it"
+    )
+
+
+def _parse_at(value: Any) -> Optional[datetime]:
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def _iso(at: Any) -> Optional[str]:
     return at.isoformat() if isinstance(at, datetime) else at or None
 
@@ -306,7 +369,8 @@ def _span(row: ApprovalActionRow) -> Dict[str, Any]:
 def enforcements() -> Dict[int, Dict[str, Any]]:
     """Per Tetragon or SecLang rule id: the workloads or hosts an act under it
     was carried out on, how long each lasted, how many of those a person undid,
-    and the latest undo."""
+    the latest undo, and how its acts' tests went (``held``, ``failed``,
+    ``latest_test``)."""
     from core.storage.unit_of_work import unit_of_work
 
     with unit_of_work() as session:
@@ -323,10 +387,18 @@ def enforcements() -> Dict[int, Dict[str, Any]]:
         on = _parse(original.action_type, original.target)[0]
         seen = out.setdefault(
             rule_id,
-            {"kind": original.action_type, "on": [], "released": set(), "latest": None},
+            {
+                "kind": original.action_type,
+                "on": [],
+                "released": set(),
+                "latest": None,
+                "tests": [],
+            },
         )
         if not undoes and row.status == "executed":
             seen["on"].append({"on": on, **_span(row)})
+            if test := _tested(row):
+                seen["tests"].append({"workload": on, **test})
         elif undoes and _released(row):
             seen["released"].add(on)
             seen["latest"] = {
@@ -342,6 +414,17 @@ def enforcements() -> Dict[int, Dict[str, Any]]:
             "released": len(seen["released"] & {e["on"] for e in seen["on"]}),
             "latest_release": seen["latest"],
             "enforcements": seen["on"],
+            # A contain_workload's tests (#7677): how many held and failed, the newest.
+            "held": sum(t["outcome"] == "held" for t in seen["tests"]),
+            "failed": sum(t["outcome"] == "failed" for t in seen["tests"]),
+            "latest_test": max(
+                (
+                    {k: t.get(k) for k in ("workload", "outcome", "run_id", "at")}
+                    for t in seen["tests"]
+                ),
+                key=lambda t: str(t["at"]),
+                default=None,
+            ),
         }
         for rid, seen in out.items()
         if seen["on"]

@@ -387,6 +387,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/auth/sso/mapping": [["roles.manage"], ["teams.manage"], ["users.write"]],
   "post /api/auth/sso/sync": [["roles.manage"], ["teams.manage"], ["users.write"]],
   "post /api/autonomy/emulation/test": [["ai_autonomy.read"], ["ai_chat.use"]],
+  "post /api/autonomy/emulation/test-containment/{action_id}": [["ai_autonomy.read"], ["ai_chat.use"]],
   "post /api/autonomy/held/release": [["ai_decisions.approve"]],
   "post /api/autonomy/held/{action_id}/release": [["ai_decisions.approve"]],
   "post /api/autonomy/resume": [["ai_autonomy.write"]],
