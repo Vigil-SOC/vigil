@@ -632,6 +632,10 @@ services:
       DAEMON_DRY_RUN: ${DAEMON_DRY_RUN:-false}
       # Notifications
       DAEMON_SLACK_ENABLED: ${DAEMON_SLACK_ENABLED:-true}
+      # Triage timeouts. LLM_JOB_TIMEOUT is also set on llm-worker: the daemon adds
+      # it to DAEMON_TRIAGE_TIMEOUT when waiting on a queued job, so both must agree.
+      LLM_JOB_TIMEOUT: ${LLM_JOB_TIMEOUT:-180}
+      DAEMON_TRIAGE_TIMEOUT: ${DAEMON_TRIAGE_TIMEOUT:-60}
       # Scheduler
       DAEMON_THREAT_HUNT_INTERVAL: ${DAEMON_THREAT_HUNT_INTERVAL:-86400}
       # Ages out only the episodic read log; findings/events are kept until deleted
@@ -773,6 +777,9 @@ services:
       - BIFROST_ADMIN_PASSWORD=${BIFROST_ADMIN_PASSWORD:-}
       - REDIS_URL=redis://redis:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is empty - start the stack with ./start.sh, which mints it}
+      # Concurrent model calls per worker replica, and per-job timeout (also on soc-daemon).
+      - LLM_MAX_CONCURRENT=${LLM_MAX_CONCURRENT:-5}
+      - LLM_JOB_TIMEOUT=${LLM_JOB_TIMEOUT:-180}
       # Same value as the backend and daemon (see x-intent-env).
       - VIGIL_SKILL_SCANNER=${VIGIL_SKILL_SCANNER-/opt/skillspector/bin/skillspector}
       - VIGIL_SKILL_SCANNER_MODEL=${VIGIL_SKILL_SCANNER_MODEL:-}
