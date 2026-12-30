@@ -734,7 +734,11 @@ def _for(user: User, case: Optional[dict], session=None) -> Optional[dict]:
 
 
 @router.get("/{case_id}", response_model=CaseDetailResponse)
-def get_case(case_id: str, session: OptionalUnitOfWorkSession):
+def get_case(
+    case_id: str,
+    session: OptionalUnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
     """
     Get a specific case by ID.
 
@@ -897,11 +901,7 @@ def restrict_case(
         case_readers.http_restricter(session, current_user),
         body.reader_teams,
     )
-<<<<<<< HEAD
-    return CaseSchema.dump(case)
-=======
-    return _for(current_user, _readers_response(session, case), session)
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.patch(
@@ -931,11 +931,7 @@ def change_case_readers(
         add_teams=body.add_teams,
         remove_teams=body.remove_teams,
     )
-<<<<<<< HEAD
-    return CaseSchema.dump(case)
-=======
-    return _for(current_user, _readers_response(session, case), session)
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.delete(
@@ -954,11 +950,7 @@ def lift_case_restriction(
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
     )
-<<<<<<< HEAD
-    return CaseSchema.dump(case)
-=======
-    return _for(current_user, _readers_response(session, case), session)
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 def _stale_fields(case: dict, expected: CaseExpected) -> List[CaseFieldConflict]:
@@ -1155,30 +1147,6 @@ def claim_case_route(
 
 
 @router.post(
-<<<<<<< HEAD
-=======
-    "/{case_id}/acknowledge",
-    dependencies=_CASES_WRITE,
-    response_model=CaseSchema,
-    openapi_extra=_BETA["openapi_extra"],
-)
-@covered(hides=True)
-def acknowledge_case_route(
-    case_id: str,
-    session: UnitOfWorkSession,
-    current_user: User = Depends(get_current_user),
-):
-    """Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
-
-    Only the owner may, while the handoff that gave it to them, or a confirmed
-    attack, waits on them; a case with nothing waiting is a 409.
-    """
-    case = acknowledge_case(session, case_id, current_user.username)
-    return _for(current_user, CaseSchema.dump(case), session)
-
-
-@router.post(
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
     "/{case_id}/findings/{finding_id}",
     dependencies=[*_CASES_WRITE, permission_gate("findings.read")],
     response_model=CaseSchema,
@@ -1525,16 +1493,7 @@ def merge_cases(
 
 
 @router.post("/search", response_model=CaseSearchResponse)
-<<<<<<< HEAD
-def search_cases(data: SearchRequest):
-=======
-@covered(hides=True)
-def search_cases(
-    data: SearchRequest,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-):
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
+def search_cases(data: SearchRequest, current_user: User = Depends(get_current_user)):
     """Advanced case search."""
     from core.cases.case_search_service import CaseSearchService
 
@@ -1553,12 +1512,8 @@ def search_cases(
         limit=data.limit,
         offset=data.offset,
     )
-<<<<<<< HEAD
-=======
-    _know_cases(request, [c.get("case_id") for c in results.get("results") or []])
     reads = reads_run_content(current_user.user_id)
     results["results"] = [
         case_for_reader(c, reads) for c in results.get("results") or []
     ]
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
     return results

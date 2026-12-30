@@ -19,11 +19,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
-<<<<<<< HEAD
-=======
-from core.cases.closure import CHANNEL_JIRA, closed_by_person, trust_word
 from core.cases.run_reports import withhold_reports
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case

@@ -135,16 +135,11 @@ async def clear_all_cases(
 @router.post(
     "/{case_id}/activities", dependencies=_CASES_WRITE, response_model=CaseSchema
 )
-<<<<<<< HEAD
-async def add_case_activity(case_id: str, activity: ActivityAdd):
-=======
-@covered(hides=True)
-def add_case_activity(
+async def add_case_activity(
     case_id: str,
     activity: ActivityAdd,
     current_user: User = Depends(get_current_user),
 ):
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
     """
     Add an activity/action to a case.
 
@@ -181,16 +176,11 @@ def add_case_activity(
 @router.post(
     "/{case_id}/resolution-steps", dependencies=_CASES_WRITE, response_model=CaseSchema
 )
-<<<<<<< HEAD
-async def add_resolution_step(case_id: str, step: ResolutionStepAdd):
-=======
-@covered(hides=True)
-def add_resolution_step(
+async def add_resolution_step(
     case_id: str,
     step: ResolutionStepAdd,
     current_user: User = Depends(get_current_user),
 ):
->>>>>>> cc1901dc9 (A run's report on a case is withheld from case readers without findings.read (#7284))
     """
     Add a resolution step to a case.
 
