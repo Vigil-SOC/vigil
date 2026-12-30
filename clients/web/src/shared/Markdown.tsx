@@ -87,9 +87,11 @@ function remarkCite(pattern: RegExp, kindOf?: (id: string) => string | undefined
   const walk = (node: MdNode, inherited: Set<string>) => {
     if (!node.children || node.type === 'link' || node.type === 'linkReference') return
     const seen = PARAGRAPHS.has(node.type) ? new Set<string>() : inherited
-    const children = node.children.flatMap((child) => {
+    const children = node.children.flatMap((child, i, all) => {
       if (child.type === 'text' && child.value) return split(child.value.replace(SAID_TWICE, '$1'), pattern, seen)
-      if (child.type === 'inlineCode' && child.value && whole.test(child.value.trim())) {
+      // A value an agent marks as the subject's is shown as written, never swapped for a chip.
+      const subjects = all[i + 1]?.type === 'text' && all[i + 1].value?.startsWith(' (written by the subject)')
+      if (child.type === 'inlineCode' && child.value && !subjects && whole.test(child.value.trim())) {
         const id = child.value.trim()
         const again = seen.has(id)
         seen.add(id)

@@ -2152,6 +2152,11 @@
       color: var(--accent-2);
    }
 
+   /* A long unbroken value (a file name, a command line) wraps inside a narrow bubble or card. */
+   .md :not(pre)>code {
+      overflow-wrap: anywhere;
+   }
+
    .md pre {
       background: var(--bg);
       border: 1px solid var(--line-soft);

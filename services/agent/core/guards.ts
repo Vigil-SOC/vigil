@@ -349,10 +349,11 @@ function plain(value: string): string {
 
 // A subject-written value as an inert Markdown code span: the fence is longer than any
 // backtick run in the value, so the value cannot close it, and the padding (stripped by
-// the renderer) lets a value start or end with a backtick.
+// the renderer) lets a value start or end with a backtick. Never a single backtick, so a
+// one-backtick span the model wrote around the text cannot be closed by it either.
 function code(value: string): string {
   const shown = plain(value);
-  const fence = "`".repeat(Math.max(0, ...[...shown.matchAll(/`+/g)].map((run) => run[0].length)) + 1);
+  const fence = "`".repeat(Math.max(1, ...[...shown.matchAll(/`+/g)].map((run) => run[0].length)) + 1);
   return `${fence} ${shown} ${fence}`;
 }
 
@@ -360,16 +361,49 @@ function code(value: string): string {
 // person once the value is shown, so it goes with the handle.
 const HINT = / \((written by the subject|withheld); put the handle in a query to search for this value\)/g;
 
+// A handle the model put in a code span of its own (`{{h:…}}`) loses those backticks: the
+// value gets its own span, which theirs would otherwise break open.
+const QUOTED = /(`*)\{\{h:([A-Za-z0-9_.:-]+)\}\}(`*)/g;
+
 export function forPeople(text: string, values: RunValues): string {
-  return text.replace(HINT, "").replace(HANDLE, (whole, key: string) => {
+  return text.replace(HINT, "").replace(QUOTED, (whole, before: string, key: string, after: string) => {
     const value = values.byKey.get(key);
-    return value === undefined ? whole : `${code(value)} (written by the subject)`;
+    if (value === undefined) return whole;
+    const quoted = before !== "" && before === after;
+    // An unmatched run stays, spaced off so it does not lengthen the value's fence.
+    return `${quoted || before === "" ? "" : `${before} `}${code(value)} (written by the subject)${quoted ? "" : after}`;
   });
 }
 
 export function forModels(text: string): string {
   return text.replace(HANDLE, WITHHELD);
 }
+
+// A handle in a field an act is aimed at, as its real value and unmarked: the act has to
+// hit the real host. The field's shape is still checked downstream (proposal_targets.py).
+export function filled(text: string, values: RunValues): string {
+  return text.replace(HANDLE, (whole, key: string) => values.byKey.get(key) ?? whole);
+}
+
+// forPeople's marker, read back: a person-facing text a client returns to a model (a chat
+// transcript) carries the neutral marker in its place, never the value. The fence is matched
+// whole, so a backtick run inside the value cannot end it early.
+const PERSON_MARK = /(?<!`)(`+) [^\n]*? \1(?!`) \(written by the subject\)/g;
+
+export function unmarked(text: string): string {
+  return text.replace(PERSON_MARK, WITHHELD);
+}
+
+// The longest tail of a stream that could still become a handle: held back until the next
+// piece completes it or shows it is not one.
+const OPEN_HANDLE = /\{(?:\{(?:h(?::[A-Za-z0-9_.:-]*\}?)?)?)?$/;
+
+export function openHandle(text: string): number {
+  const open = OPEN_HANDLE.exec(text);
+  return open === null ? text.length : open.index;
+}
+
+export const hasHandle = (text: string): boolean => text.search(HANDLE) >= 0;
 
 // The same, over every string in a JSON-shaped value: for payloads that leave whole.
 export function forModelsDeep<T>(value: T): T {
