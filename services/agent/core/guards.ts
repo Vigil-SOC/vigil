@@ -275,6 +275,15 @@ function plain(value: string): string {
   return flat.length <= PEOPLE_CAP ? flat : `${flat.slice(0, PEOPLE_CAP)}…`;
 }
 
+// A subject-written value as an inert Markdown code span: the fence is longer than any
+// backtick run in the value, so the value cannot close it, and the padding (stripped by
+// the renderer) lets a value start or end with a backtick.
+function code(value: string): string {
+  const shown = plain(value);
+  const fence = "`".repeat(Math.max(0, ...[...shown.matchAll(/`+/g)].map((run) => run[0].length)) + 1);
+  return `${fence} ${shown} ${fence}`;
+}
+
 // The decider-facing hint that follows a handle in a guarded view: meaningless to a
 // person once the value is shown, so it goes with the handle.
 const HINT = / \((written by the subject|withheld); put the handle in a query to search for this value\)/g;
@@ -282,7 +291,7 @@ const HINT = / \((written by the subject|withheld); put the handle in a query to
 export function forPeople(text: string, values: RunValues): string {
   return text.replace(HINT, "").replace(HANDLE, (whole, key: string) => {
     const value = values.byKey.get(key);
-    return value === undefined ? whole : `\`${plain(value)}\` (written by the subject)`;
+    return value === undefined ? whole : `${code(value)} (written by the subject)`;
   });
 }
 
@@ -307,7 +316,7 @@ export function valuesBehind(texts: readonly string[], values: RunValues): strin
   for (const ref of [...refs].sort()) {
     const held = values.byRef.get(ref);
     if (held === undefined || held.length === 0) continue;
-    lines.push(`- ${ref}: ${held.map((one) => `${one.field} = \`${plain(one.value)}\`${one.authored === "subject" ? " (written by the subject)" : one.authored === "outside" ? " (outside source)" : ""}`).join("; ")}`);
+    lines.push(`- ${ref}: ${held.map((one) => `${one.field} = ${code(one.value)}${one.authored === "subject" ? " (written by the subject)" : one.authored === "outside" ? " (outside source)" : ""}`).join("; ")}`);
   }
   return lines;
 }
