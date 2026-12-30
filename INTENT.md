@@ -87,6 +87,10 @@ confidence:
   # Dismissals and blocked attempts on a case with a rule guide: the guide's
   # questions the run answered with a result it holds.
   rule_guide: false
+  # Dismissals and blocked attempts: the results the run rests on name only fields
+  # the sensor observed, never text the subject wrote, as many sources as the
+  # disposition guard needs. Reads unknown while agent.guarded_reader is off.
+  outside_influence: false
 
 # What the agent reads (#7700). guarded_reader on: every run reads tool output
 # through the guarded reader, so the deciding model and its judges do not read
@@ -355,10 +359,10 @@ switch beside Four-eyes, or `PUT /api/v1/autonomy`. Turning it off needs
 `ai_autonomy.write` and a person, and is refused while stopped or while the
 declared directory declares it on; turning it on needs only `ai_autonomy.stop`.
 
-A step score counts only the `confidence.*` factors switched on. There are seven:
+A step score counts only the `confidence.*` factors switched on. There are eight:
 `precedent`, `blind_spots` and `run_quality` ship on, and `proven_detection`,
-`detector_score`, `seen_before` and `rule_guide` ship off. With all seven off it
-reads "no factors in force" and holds nothing. Switching a factor off is a
+`detector_score`, `seen_before`, `rule_guide` and `outside_influence` ship off.
+With all eight off it reads "no factors in force" and holds nothing. Switching a factor off is a
 loosening, with the same rule as the hold: `ai_autonomy.write` and a person, not
 while stopped or while the declared directory declares it on; switching it on
 needs only `ai_autonomy.stop`. The switches sit beside the hold on Settings ›

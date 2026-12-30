@@ -150,6 +150,9 @@ class TerminalUpdate(BaseModel):
     # result answers (#5780). Loose like the rest; read by the step score, not stored.
     guide_questions: Optional[Any] = None
     guide_answered: Optional[Any] = None
+    # Counts per cited result of who wrote the fields a dismissal rests on (#7709).
+    # Loose like the rest; read by the step score, not stored.
+    outside_influence: Optional[Any] = None
     # How a call was held and who stopped the run (#6503). Loose like the rest: a
     # wrong type is left out of the row's ending, never grounds to refuse the terminal.
     asked: Optional[Any] = None
@@ -175,7 +178,8 @@ class TerminalUpdate(BaseModel):
         return kept or None
 
     def standing(self) -> Dict[str, Any]:
-        """The three facts, the blind-spot count, the unserved tools and the guide counts; None where unsaid."""
+        """The three facts, the blind-spot count, the unserved tools, the guide
+        counts and the outside-influence counts; None where unsaid."""
 
         def tally(value: Any) -> Optional[int]:
             ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
@@ -187,12 +191,44 @@ class TerminalUpdate(BaseModel):
             **self.facts(),
             "guide_questions": tally(self.guide_questions),
             "guide_answered": tally(self.guide_answered),
+            "outside_influence": self._outside_influence(tally),
             "blind_spots": count if readable else None,
             "unserved_tools": (
                 [t for t in tools if isinstance(t, str)][:20]
                 if readable and isinstance(tools, list)
                 else []
             ),
+        }
+
+    def _outside_influence(self, tally: Any) -> Optional[Dict[str, Any]]:
+        """The outside-influence object read loosely: a wrong-typed field is None,
+        a malformed result is dropped. None when there is no object."""
+        raw = self.outside_influence
+        if not isinstance(raw, dict):
+            return None
+
+        def flag(key: str) -> Optional[bool]:
+            return raw.get(key) if isinstance(raw.get(key), bool) else None
+
+        counts = ("observed", "subject", "outside", "unreported")
+        results = []
+        for entry in raw.get("results") if isinstance(raw.get("results"), list) else []:
+            if not isinstance(entry, dict):
+                continue
+            capability = entry.get("capability")
+            read = {k: tally(entry.get(k)) for k in counts}
+            if isinstance(capability, str) and capability and None not in read.values():
+                results.append({"capability": capability[:64], **read})
+            if len(results) == 50:
+                break
+        prompt = raw.get("reader_prompt")
+        return {
+            "guarded": flag("guarded"),
+            "min_sources": tally(raw.get("min_sources")),
+            "declares_fields": flag("declares_fields"),
+            "reader": flag("reader"),
+            "reader_prompt": prompt if prompt in ("default", "plugin") else None,
+            "results": results,
         }
 
     def facts(self) -> Dict[str, Any]:
