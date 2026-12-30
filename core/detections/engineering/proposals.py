@@ -31,8 +31,10 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
   (``worked_techniques``).
 - a hunt's run reads the proposals the gaps run raised from it, and why each proven
   hypothesis that got none did not (``for_hunt``); a rule reads the proposals it answers
-  (``for_rule``). Both are worked out on read from ``origin.gap.runs``, the attach events
-  and the hunt's distil marker; nothing is stored.
+  (``for_rule``); a case reads the proposals on it (``for_case``). Each copy carries
+  its stage and its proof as the Rules list judges it. All are worked out on read
+  from ``origin.gap.runs``, the attach and shadow events and the hunt's distil
+  marker; nothing is stored.
 """
 
 from __future__ import annotations
@@ -1869,11 +1871,87 @@ def _latest_stages(session: Session, rule_ids: Sequence[int]) -> Dict[int, Dict]
     return latest
 
 
+def _proofs(
+    session: Session, copies: Mapping[int, Tuple[str, Optional[int], Optional[str]]]
+) -> Dict[int, Dict[str, Any]]:
+    """Each overlay copy's proof on the version its row reports (rule id -> (language,
+    version, stage)), as the Rules list judges it: ``shown`` how it was shown to fire
+    (``rollout.shown_to_fire``), the stored Caught result, a person's acceptance of a
+    runtime copy unproven, and, in shadow, ``why_not``, the reason it stays there
+    (``rollout.unproven``). Never the convert step's ``RUNTIME_PROOF`` note."""
+    from core.detections.inventory import catalog, rollout
+    from core.detections.inventory.rollout_limits import read_limits
+
+    pairs = [(rid, ver) for rid, (_, ver, _) in copies.items() if ver is not None]
+    if not pairs:
+        return {}
+    checks = {
+        (rid, ver): c or {}
+        for rid, ver, c in session.execute(
+            select(
+                DetectionRuleVersion.rule_id,
+                DetectionRuleVersion.version,
+                DetectionRuleVersion.checks,
+            ).where(
+                or_(
+                    *(
+                        and_(
+                            DetectionRuleVersion.rule_id == rid,
+                            DetectionRuleVersion.version == ver,
+                        )
+                        for rid, ver in pairs
+                    )
+                )
+            )
+        )
+    }
+    runtime = [(r, v) for r, v in pairs if copies[r][0] in rollout.RUNTIME]
+    accepted = rollout.accepted_unproven(session, runtime)
+    week = rollout._week(datetime.now(timezone.utc), read_limits().shadow_days)
+    out: Dict[int, Dict[str, Any]] = {}
+    for rid, ver in pairs:
+        caught = checks.get((rid, ver), {}).get("caught")
+        out[rid] = {
+            "caught": (
+                {k: caught.get(k) for k in ("result", "reason", "caught_at")}
+                if isinstance(caught, dict)
+                else None
+            ),
+        }
+    # A Caught reason may name a Case or run the reader can't read; the reason
+    # below quotes a Caught miss, so it is worked out from the redacted one.
+    catalog.redact_caught(session, out.values())
+    gap: List[Optional[str]] = []  # read once, and only with a runtime copy unproven
+    for rid, ver in pairs:
+        language, _, stage = copies[rid]
+        c = {**checks.get((rid, ver), {}), "caught": out[rid]["caught"] or {}}
+        given = accepted.get((rid, ver))
+        why_not = None
+        if stage == "shadow":  # the Rules list says why only of a copy in shadow
+            why_not = rollout.unproven(language, c, week, bool(given), "")
+            if why_not and language in rollout.RUNTIME:
+                if not gap:
+                    gap.append(rollout.emulation_gap())
+                why_not = rollout.unproven(language, c, week, False, gap[0])
+        hits = sum(
+            int(n or 0)
+            for d, n in ((c.get("shadow") or {}).get("days") or {}).items()
+            if d in week
+        )
+        out[rid].update(
+            shown=rollout.shown_to_fire(c, language, hits),
+            accepted=given,
+            why_not=why_not,
+        )
+    return out
+
+
 def _proposal_rows(
     session: Session, proposals: Sequence[DetectionProposal]
 ) -> List[Dict[str, Any]]:
-    """Gaps-run proposals in brief, batched as ``listing`` reads them: state, technique,
-    the run they were handed to, and each attached rule copy with its current stage."""
+    """Proposals in brief, batched as ``listing`` reads them: state, technique, the run
+    they were handed to, and each rule copy saved for them (attached by a gaps run, or
+    saved at shadow) with its current stage and proof (``_proofs``)."""
     ids = [p.proposal_id for p in proposals]
     steps = _link_steps(session, ids)
     links = {p.proposal_id: _links(p, steps.get(p.proposal_id, ())) for p in proposals}
@@ -1885,6 +1963,19 @@ def _proposal_rows(
             select(DetectionRule).where(DetectionRule.id.in_(rule_ids))
         )
     }
+    # Only Vigil's own copies are judged, as the Rules list judges them.
+    proofs = _proofs(
+        session,
+        {
+            rid: (
+                rules[rid].language,
+                stages[rid]["version"] if rid in stages else rules[rid].latest_version,
+                stages[rid]["stage"] if rid in stages else None,
+            )
+            for rid in rule_ids
+            if rid in rules and rules[rid].source == OVERLAY_SOURCE
+        },
+    )
     statuses = _run_statuses(session, (link["run_id"] for link in links.values()))
     unfinished = _unfinished_gap_runs(session)
     hunts = _hunt_runs(session, _gap_case_ids((p.origin for p in proposals), "hunt"))
@@ -1916,6 +2007,7 @@ def _proposal_rows(
                             else rules[rid].latest_version if rid in rules else None
                         ),
                         "stage": stages[rid]["stage"] if rid in stages else None,
+                        "proof": proofs.get(rid),
                     }
                     for rid in link["rule_ids"]
                 ],
@@ -2236,6 +2328,56 @@ def for_rule(rule_id: int) -> List[Dict[str, Any]]:
             .where(
                 DetectionProposal.origin["source"].astext == GAPS_RUN,
                 or_(DetectionProposal.rule_id == rule_id, attached),
+                ~_hidden(),
+            )
+            .order_by(DetectionProposal.created_at)
+        ).all()
+        return _proposal_rows(session, found)
+
+
+def for_case(case_id: str) -> List[Dict[str, Any]]:
+    """The proposals on a case, oldest first, rejected and withdrawn ones too, each with
+    its rule copies, their stage and proof. On the case: its ``case_id`` is the case
+    (any source), or a gaps run's evidence names the case or a hunt whose run is on it
+    (the hunt's distil marker, then the run's ``trigger_context.case_id``). Case merges
+    are not followed. A case the caller can't read is not found (#4359)."""
+    with unit_of_work() as session:
+        if (
+            session.scalar(
+                select(Case.case_id).where(Case.case_id == case_id, case_read_clause())
+            )
+            is None
+        ):
+            raise NotFound(f"No case {case_id}.")
+        hunt_ids = session.scalars(
+            select(EpisodicDistilMarker.investigation_id)
+            .join(
+                WorkflowRun,
+                cast(EpisodicDistilMarker.origin_run_id, String) == WorkflowRun.run_id,
+            )
+            .where(
+                EpisodicDistilMarker.investigation_kind == "hunt",
+                WorkflowRun.trigger_context["case_id"].astext == case_id,
+            )
+        ).all()
+        keys = [f"case:{case_id}", *(f"hunt:{h}" for h in sorted(set(hunt_ids)))]
+        found = session.scalars(
+            select(DetectionProposal)
+            .where(
+                or_(
+                    DetectionProposal.case_id == case_id,
+                    and_(
+                        DetectionProposal.origin["source"].astext == GAPS_RUN,
+                        or_(
+                            *(
+                                DetectionProposal.origin.contains(
+                                    {"gap": {"runs": [k]}}
+                                )
+                                for k in keys
+                            )
+                        ),
+                    ),
+                ),
                 ~_hidden(),
             )
             .order_by(DetectionProposal.created_at)

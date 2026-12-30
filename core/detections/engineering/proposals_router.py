@@ -165,6 +165,16 @@ def rule_proposals(rule_id: int, current_user: User = Depends(get_current_user))
     return {"proposals": proposals.for_rule(rule_id)}
 
 
+@router.get("/cases/{case_id}/proposals")
+def case_proposals(case_id: str, current_user: User = Depends(get_current_user)):
+    """The proposals on a case, oldest first, each with its rule copies, their stage
+    and proof. Not found on a Case the caller can't read."""
+    if not _reads(current_user, _READ_CASES):
+        raise HTTPException(status_code=404, detail=f"No case {case_id}.")
+    with _answers():
+        return {"proposals": _all_shown(current_user, proposals.for_case(case_id))}
+
+
 @router.post("/proposals", dependencies=_WRITE)
 def paste_proposal(body: PasteRequest, current_user: User = Depends(get_current_user)):
     origin = {
