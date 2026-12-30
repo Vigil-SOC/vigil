@@ -2591,11 +2591,15 @@ export interface KeptEvent {
   form_matches?: boolean
 }
 
-/** Where a Tetragon policy was enforced, and how often a person released it (#7573). */
+/** Where a Tetragon policy or SecLang rule was enforced, for how long, and how often a person undid it (#7573, #7680). */
 export interface RuleEnforcement {
+  /** contain_workload (on workloads) or block_request (on hosts). */
+  kind: 'contain_workload' | 'block_request'
   enforced: number
   released: number
-  latest_release: { workload: string; by: string; at: string | null; reason: string | null } | null
+  latest_release: { on: string; by: string; at: string | null; reason: string | null } | null
+  /** Each carried-out act: the workload or host, and how long it lasted (seconds null while in force or untimed). */
+  enforcements: { on: string; carried_out_at: string | null; undone_at: string | null; in_force: boolean; seconds: number | null }[]
 }
 
 /** GET /detection-rules/rules/{id}: one listed rule copy with its query and stored checks. */
@@ -2866,7 +2870,7 @@ export const detectionRulesApi = {
   /** The findings a rule copy raised in the fires window, newest first, as the rules list counts them. */
   ruleFindings: (ruleId: number) => api.get(`/detection-rules/rules/${ruleId}/findings`),
 
-  /** Per Tetragon rule id: the workloads a contain_workload under its policy was carried out on, and a person's Releases (#7573). */
+  /** Per Tetragon or SecLang rule id: the workloads or hosts an act under it was carried out on, each one's duration, and a person's undos (#7573, #7680). */
   enforcements: () => api.get<{ rules: Record<string, RuleEnforcement> }>('/detection-rules/enforcements'),
 
   /** A rule's stage history, newest first. */

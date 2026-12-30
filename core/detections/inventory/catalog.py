@@ -3325,6 +3325,22 @@ def tetragon_policies(
     return {pair: _sensor_match(ks, by_key) for pair, ks in keys.items()}
 
 
+def seclang_rules(session: Any, ids: Iterable[str]) -> Dict[str, Any]:
+    """Per SecLang rule id a rule-shaped block_request names (#7680): Vigil's copy,
+    else its one library rule, as ``_sensor_match`` picks one; or why none."""
+    wanted = {i for i in ids if i}
+    by_key: Dict[str, List[DetectionRule]] = {}
+    if wanted:
+        for r in session.scalars(
+            select(DetectionRule).where(
+                DetectionRule.language == "seclang",
+                DetectionRule.native_key.in_(wanted),
+            )
+        ):
+            by_key.setdefault(r.native_key, []).append(r)
+    return {i: _sensor_match((i,), by_key) for i in wanted}
+
+
 def _tool_name(rule: DetectionRule) -> str:
     return (
         SIEM_NAMES.get(rule.source) or RUNTIME_NAMES.get(rule.language) or rule.source

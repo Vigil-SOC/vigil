@@ -2025,7 +2025,10 @@ async def create_approval_action(
     Cloudflare Rules language, which must hold ``http.host eq "<host>"`` for a
     host listed as a test target, joined by ``and`` with no ``or``, ``xor``,
     ``||`` or ``^^`` outside brackets, e.g. ``http.host eq "shop.example.com"
-    and http.request.uri.path eq "/api/export"``), contain_workload (switch
+    and http.request.uri.path eq "/api/export"``; or, for a SecLang rule the
+    site's web edge runs in observe, ``<host>@<rule id>`` to switch that one
+    rule to block for that listed host alone, e.g. ``shop.example.com@90001``),
+    contain_workload (switch
     one Kubernetes workload from observe to enforce under one named runtime
     sensor policy, ``<namespace>/<name>@<policy>``: the namespace a DNS-1123
     label, the name and the policy DNS-1123 subdomains, lower case, no ``*``,

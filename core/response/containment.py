@@ -57,6 +57,7 @@ from core.response.proposal_targets import (
     UNDONE_STATE,
     _is_ip,
     reason_sentence,
+    request_target,
     rule_hosts,
     tool_target,
     unlisted_rule_hosts,
@@ -377,8 +378,10 @@ def agent_identities(
 
 def _rule_refusal(target: str) -> Optional[str]:
     """Why a ``block_request`` rule may not be carried now, or None: the test
-    targets are read again, so a host taken off them since the ask stops it."""
-    hosts, code = rule_hosts(target)
+    targets are read again, so a host taken off them since the ask stops it;
+    for ``<host>@<rule id>`` too (#7680)."""
+    found = request_target(target)
+    hosts, code = ([found[0]], None) if found else rule_hosts(target)
     if not code and unlisted_rule_hosts(hosts)[0]:
         code = "rule_host_not_listed"
     why = reason_sentence(code) if code else None
@@ -470,6 +473,13 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                 why := await asyncio.to_thread(_rule_refusal, action.target)
             ):
                 refusals.append(why)
+            elif action.action_type == "block_request" and (
+                parts := request_target(action.target)
+            ):
+                # One rule on one host (#7680): the host is the key, the id the scope.
+                candidates.append(
+                    _candidate(entry, action, parts[0], action.target, None, parts[1])
+                )
             else:
                 candidates.append(
                     _candidate(entry, action, action.target, action.target, None)

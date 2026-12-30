@@ -33,10 +33,13 @@ from core.response.proposal_targets import (
     _host,
     _ip,
     _is_ip,
+    _request,
     _tool,
     _user,
     _workload,
     grant_identity,
+    request_key,
+    request_target,
     tool_scope,
     workload_key,
     workload_target,
@@ -92,6 +95,11 @@ def note_key(kind: str, target: Optional[str]) -> Optional[str]:
     elif shape is _workload:
         # The workload's own key, under any policy (#7554).
         key = workload_key(t)
+        if key is None:
+            return None
+    elif shape is _request:
+        # A rule on a host: the host's own key (#7680); an expression has none.
+        key = request_key(t)
         if key is None:
             return None
     elif _is_ip(t) and shape in (_host, _ip):
@@ -309,6 +317,8 @@ def _tool_vendor_id(tool: str, args: Optional[Mapping[str, Any]]) -> Optional[st
     if not entry or not args or not isinstance(args.get(entry["id_arg"]), str):
         return None
     scope = args.get(entry["scope_arg"]) if entry.get("scope_arg") else None
+    if isinstance(scope, int) and not isinstance(scope, bool):
+        scope = str(scope)  # a rule id sent as a number (#7680)
     key = args[entry["id_arg"]]
     return f"{key}@{scope}" if isinstance(scope, str) and scope else key or None
 
@@ -345,6 +355,11 @@ def reversal_held(
 
     if workload:
         targets = sorted({f[0] for t in targets if (f := workload_target(t))})
+    elif kind == "block_request" and request_target(
+        carried := _tool_vendor_id(tool, args)
+    ):
+        # A direct call names its rule's <host>@<id> only through its arguments.
+        targets = sorted({*targets, carried})
     if not targets:
         return None
     from core.storage.unit_of_work import unit_of_work

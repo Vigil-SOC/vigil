@@ -793,10 +793,12 @@ def get_rule(rule_id: int):
 
 @router.get("/enforcements")
 def get_enforcements():
-    """Per Tetragon rule id: how many workloads a ``contain_workload`` under its
-    policy was carried out on, how many of those a person released, and the
-    latest Release (who, when, on which workload, its reason). Read from the
-    approval rows; read-only (#7573)."""
+    """Per Tetragon or SecLang rule id: the act's ``kind``, how many workloads
+    (``contain_workload``) or hosts (a rule-shaped ``block_request``) an act
+    under it was carried out on, each one's span (carried out, undone or in
+    force, seconds), how many of those a person undid, and the latest undo
+    (who, when, on which, its reason). Read from the approval rows; read-only
+    (#7573, #7680)."""
     from core.response.enforce_record import enforcements
 
     try:

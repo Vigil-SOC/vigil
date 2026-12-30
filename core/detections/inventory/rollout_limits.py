@@ -15,9 +15,11 @@ integration search settings that the integration's own form validates.
 
 The row also holds ``caught_max_days``: how long a Caught pass counts as fresh
 proof (``caught.stale``). Past it a pass reads stale; nothing is disabled.
-And ``enforce_live_days``: how long a Tetragon policy must have been live, with
-no finding a person judged false in that time, before a run no person started
-may enforce it on a workload (``core.response.enforce_record``, #7573).
+And ``enforce_live_days``: how long a Tetragon policy or a SecLang rule must
+have been live, with no finding a person judged false in that time, before a run
+no person started may enforce it: the policy on a workload (contain_workload),
+the rule on a host (block_request) (``core.response.enforce_record``, #7573,
+#7680).
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ class RolloutLimits:
     shadow_days: int = 7  # days a copy stays in shadow before it may go live
     max_hits_per_day: int = 20  # no shadow or live day may carry more hits
     caught_max_days: int = 90  # days a Caught pass counts as fresh proof
-    enforce_live_days: int = 14  # days live before a policy enforces unattended
+    enforce_live_days: int = 14  # days live before a policy or rule enforces unattended
 
 
 DEFAULTS = RolloutLimits()
