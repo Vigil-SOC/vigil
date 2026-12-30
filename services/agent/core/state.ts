@@ -19,6 +19,11 @@ export class InProcessState<Kinds extends Record<string, unknown> = Record<never
     return created;
   }
 
+  // Every run this store holds a ledger for: an in-memory run and all its children.
+  runIds(): string[] {
+    return [...this.runs.keys()];
+  }
+
   async latestSeq(runId: string): Promise<number | null> {
     const log = this.log(runId);
     return log.length === 0 ? null : Math.max(...log.map((event) => event.seq));
