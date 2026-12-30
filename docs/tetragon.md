@@ -16,6 +16,20 @@ approved, or released by the ceiling, Vigil writes the copy; the case reads
 *contained*, and Release deletes it. Its tools are also callable from chat
 like any other MCP tool, gated by their classes.
 
+Once carried out, the act is tested with one emulated step in its workload
+([emulators.md](emulators.md#testing-a-containment-after-it-is-carried-out)).
+The act's row on the case reads the result with its run and time: **held**
+(the policy stopped the step), **failed** (the step ran to its end while the
+act was in force) or **unknown**, with why; before a result, *test due*, *not
+tested*, *testing* or *awaiting result*, with the reason. A failed test holds
+the rule's next unattended `contain_workload` until a later test holds or a
+person approves one, and it comes to Needs you, naming the workload, the
+policy and the run, until someone answers it: **Test again**, **Release**, or
+**Keep** with a reason (written into the result as `answered`; Keep does not
+lift the hold). A later held test clears it on its own. Test again is offered
+while the act is in force, and a refusal shows why. The rule's enforcement
+line on Detections counts its acts' held and failed tests and names the latest.
+
 **Pinned version: Tetragon v1.8.0** (Helm chart `cilium/tetragon` 1.8.0). The
 facts below were measured on that release.
 

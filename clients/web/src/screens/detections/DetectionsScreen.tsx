@@ -1069,6 +1069,7 @@ function EnforcedLine({ e }: { e: RuleEnforcement }) {
   const last = e.latest_release
   const host = e.kind === 'block_request'
   const [undid, verb] = host ? ['unblocked', 'Unblock'] : ['released', 'Release']
+  const test = e.latest_test
   const spans = e.enforcements.map((x) => `${x.on} ${x.in_force ? 'in force' : x.seconds != null ? spanText(x.seconds) : 'undone'}`)
   return (
     <div className="de-overlaps">
@@ -1076,6 +1077,10 @@ function EnforcedLine({ e }: { e: RuleEnforcement }) {
       {' · '}{e.released ? `${n(e.released)} ${undid} by a person` : `none ${undid}`}
       {last && (
         <> · latest {verb} by {last.by} on {last.on}{last.at ? `, ${last.at.slice(0, 10)}` : ''} ({last.reason ?? 'no reason given'})</>
+      )}
+      {/* A contain_workload's tests (#7677): held and failed across its acts, and the newest. */}
+      {test && (
+        <> · tests: {n(e.held ?? 0)} held, {n(e.failed ?? 0)} failed · latest on {test.workload} {test.outcome}{test.at ? `, ${test.at.slice(0, 10)}` : ''}</>
       )}
     </div>
   )

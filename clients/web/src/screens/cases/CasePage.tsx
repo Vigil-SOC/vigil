@@ -72,6 +72,7 @@ function CaseDesc({ text }: { text?: string }) {
 }
 import { ContainmentAnswer } from '../../shared/ContainmentAnswer'
 import { ContainmentReview } from '../../shared/ContainmentReview'
+import { ContainmentTestFailed } from '../../shared/ContainmentTest'
 import { FailedStepControls } from '../../shared/FailedStepControls'
 import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
@@ -306,6 +307,9 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
   )
 }
 
+/** A containment due for review, or whose test failed (#7678): answered beside its step. */
+const besideStep = (it: NeedsYouItem) => it.kind === 'containment_review' || it.kind === 'containment_test_failed'
+
 /** A paused run's question, a hunt stopped at a limit, or a blocked run: each gets the full block. */
 const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked' || it.kind === 'blocked'
 
@@ -314,11 +318,11 @@ const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'pa
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
   if (paused) return paused.title
-  const rest = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
+  const rest = items.filter((it) => it.kind !== 'open_case' && !besideStep(it))
   if (rest.length === 0) {
     const open = items.find((it) => it.kind === 'open_case')
     if (open) return open.reason || open.title
-    const reviews = items.filter((it) => it.kind === 'containment_review')
+    const reviews = items.filter(besideStep)
     return reviews.length === 1 ? reviews[0].title : `${reviews.length} containments to review`
   }
   if (rest.length === 1) return rest[0].title
@@ -428,7 +432,7 @@ function CaseNeeds({
       it.kind !== 'open_case' &&
       it.kind !== 'failed_step' &&
       it.kind !== 'released_outside' &&
-      it.kind !== 'containment_review',
+      !besideStep(it),
   )
   if (openCases.length === 0 && decisions.length === 0 && steps.length === 0) return null
   // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
@@ -441,6 +445,11 @@ function CaseNeeds({
   const stepCard = (item: NeedsYouItem) =>
     item.kind === 'failed_step' || item.kind === 'released_outside' ? (
       <FailedStepNeed key={item.source_id} item={item} onChanged={onChanged} />
+    ) : item.kind === 'containment_test_failed' ? (
+      <article key={item.source_id}>
+        <h3>{visibleText(item.title)}</h3>
+        <ContainmentTestFailed item={item} onAnswered={onChanged} buttonClass="btn neutral" onCase />
+      </article>
     ) : item.kind === 'containment_review' ? (
       // a containment held in the waiting close: answered here, with who answers for it
       <article key={item.source_id}>
@@ -2613,9 +2622,9 @@ export function CasePage({
   const decisions = served.filter((it) => !isCaseAskItem(it))
   const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
   // A closed case's containment review is listed, but does not make the case wait on a person.
-  const needsShown = shownNeeds.filter((it) => !(closed && it.kind === 'containment_review')).length + proposedAsks.length
+  const needsShown = shownNeeds.filter((it) => !(closed && besideStep(it))).length + proposedAsks.length
   // An open case keeps the Needs you pill on. It is not a decision, so it does not offer Decide on Summary.
-  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
+  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case' && !besideStep(it))
   const decideCount = toDecide.length + proposedAsks.length
   const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []

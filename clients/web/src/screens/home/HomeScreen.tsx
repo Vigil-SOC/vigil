@@ -6,6 +6,7 @@ import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { SETUP_GUIDE } from '../../shared/setupGuide'
 import { ContainmentReview } from '../../shared/ContainmentReview'
+import { ContainmentTestFailed } from '../../shared/ContainmentTest'
 import { approvalsApi, casesApi, configApi, day1Api, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { CallArgs } from '../../shared/CallArgs'
@@ -318,6 +319,7 @@ const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
   blocked: 'Blocked',
   open_case: 'Case',
   containment_review: 'Containment to review',
+  containment_test_failed: 'Containment test failed',
   failed_step: 'Failed step',
   released_outside: 'Released outside Vigil',
 }
@@ -587,7 +589,11 @@ function ReviewCard({ item, onOpenCase, onAnswered }: { item: NeedsYouItem; onOp
           {visibleText(caseTitle)}
         </p>
       )}
-      <ContainmentReview item={item} onAnswered={onAnswered} buttonClass="home-btn secondary" />
+      {item.kind === 'containment_test_failed' ? (
+        <ContainmentTestFailed item={item} onAnswered={onAnswered} buttonClass="home-btn secondary" />
+      ) : (
+        <ContainmentReview item={item} onAnswered={onAnswered} buttonClass="home-btn secondary" />
+      )}
       {caseId && (
         <div className="home-actions">
           <Link
@@ -1282,7 +1288,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           {visible.length > 0 && (
             <div className="home-cards">
               {visible.map((item) =>
-                item.kind === 'containment_review' && !item.restricted ? (
+                (item.kind === 'containment_review' || item.kind === 'containment_test_failed') && !item.restricted ? (
                   <ReviewCard key={item.source_id} item={item} onOpenCase={openCase} onAnswered={() => void load()} />
                 ) : (
                   <DecisionCard
