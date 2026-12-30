@@ -1,4 +1,4 @@
-import type { DroppedSuggestion, ProposedAction, ResolutionPayload, RunOutcome, StopCause, TerminalHandoff } from "../../contracts/events.js";
+import type { DroppedSuggestion, OutsideInfluence, ProposedAction, ResolutionPayload, RunOutcome, StopCause, TerminalHandoff } from "../../contracts/events.js";
 import { httpAnswers } from "../../core/answers.js";
 import { errorFields, logger } from "../../core/log.js";
 import { bridgeHeaders, RunRefused } from "../../core/principal.js";
@@ -49,6 +49,7 @@ export interface TerminalResult {
   unserved_tools?: string[];
   guide_questions?: number;
   guide_answered?: number;
+  outside_influence?: OutsideInfluence;
   asked?: string;
   held_because?: string;
   review?: string;

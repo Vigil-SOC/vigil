@@ -1,5 +1,5 @@
 import type { CallPayload, NewEvent, TerminalHandoff } from "../../contracts/events.js";
-import { forPeople, guardedReads, guardedRef, readOf, runValues, typeSafe, valuesBehind, type RunValues } from "../../core/guards.js";
+import { forPeople, guardedReads, guardedRef, fieldLabel, fieldLabels, readOf, runValues, valuesBehind, type RunValues } from "../../core/guards.js";
 import { recalledPayloadOf } from "../../contracts/memory.js";
 import { isStructured } from "../../contracts/plugin.js";
 import { defineTool, readByGuards, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
@@ -890,17 +890,13 @@ async function fromRefs(ctx: PluginContext, given: readonly Record<string, unkno
     // Sensor-attested only when the reader said observed AND the value has a shape no
     // free text has (core/guards.ts typeSafe): code, not a model, decides what can
     // let a lead be dropped or a claim be proven.
-    const AS = { observed: "sensor", subject: "adversary", outside: "third_party" } as const;
-    const labels = new Map(
-      (read?.findings ?? [])
-        .flatMap((finding) => finding.values)
-        .map((value) => [value.field.toLowerCase(), value.authored === "observed" && !typeSafe(value.value) ? "adversary" : AS[value.authored]] as const),
-    );
+    // The shared lookup takes each field's worst label; a field the reader did not report is adversary.
+    const AS = { observed: "sensor", subject: "adversary", outside: "third_party", unreported: "adversary" } as const;
     const asked = Array.isArray(rest["rests_on"]) ? (rest["rests_on"] as { field?: unknown; authored?: unknown }[]) : [];
     const rests_on =
       asked.length > 0
-        ? asked.map((basis) => ({ field: String(basis.field ?? ""), authored: labels.get(String(basis.field ?? "").toLowerCase()) ?? "adversary" }))
-        : [...labels].map(([field, authored]) => ({ field, authored }));
+        ? asked.map((basis) => ({ field: String(basis.field ?? ""), authored: AS[fieldLabel(read, String(basis.field ?? ""))] }))
+        : [...fieldLabels(read).values()].map(({ field, label }) => ({ field, authored: AS[label] }));
     return {
       ...rest,
       // What the critic argues against: the decider's own typed view of the rows --

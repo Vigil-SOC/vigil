@@ -159,6 +159,12 @@ system: |
   cited result must also be linked on the record, with link_evidence, to the
   explanation it supports or weakens; link each result the answer rests on.
 
+  In deciding_fields, name for each cited result the fields your answer rests
+  on, by the field names the guarded reader reported for it (the name before
+  the =, as shown). Name only the fields the answer actually turns on. A field
+  the subject could have written supports a dismissal less than one the sensor
+  observed. Send an empty list when no result's fields decide it.
+
   OpenCTI also offers opencti_share_case, which sends a case already closed as
   resolved to OpenCTI as one report holding the indicators it names. It is
   irreversible, so it may wait for a person's approval, and a run that was on
@@ -193,12 +199,16 @@ conclusion:
   # Pending steps agents proposed that a closing answer drops, each with why: the
   # backend marks them Not taken, so they do not hold the case's close (#7149).
   dropped_field: dropped_suggestions
+  # For each cited result, the fields the answer rests on: the reviewer checks them, and the
+  # kernel counts who wrote them onto the terminal's outside_influence (core/agent.ts).
+  deciding_fields_field: deciding_fields
   schema:
     type: object
     additionalProperties: false
     # proposed_actions is required, empty when there is nothing to propose: left
     # optional, a model following the prompt still omitted it from most conclusions.
-    required: [summary, disposition, confidence, citations, gaps, guide, next_steps, proposed_actions]
+    # deciding_fields is required for the same reason, and may be empty.
+    required: [summary, disposition, confidence, citations, deciding_fields, gaps, guide, next_steps, proposed_actions]
     properties:
       summary:
         type: string
@@ -220,6 +230,20 @@ conclusion:
         type: array
         description: Refs of the tool results the answer rests on, such as r3.
         items: { type: string }
+      deciding_fields:
+        type: array
+        description: >-
+          For each cited result the answer rests on, its ref and the fields of it the answer turns on, named as the
+          guarded reader reported them (such as process_name or logon_type). Empty when no result's fields decide it.
+        items:
+          type: object
+          additionalProperties: false
+          required: [ref, fields]
+          properties:
+            ref: { type: string, description: A cited result's ref, such as r3. }
+            fields:
+              type: array
+              items: { type: string }
       gaps:
         type: array
         description: >-

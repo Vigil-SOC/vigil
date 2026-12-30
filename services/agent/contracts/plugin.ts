@@ -33,6 +33,11 @@ export interface StructuredConclusion {
   // as a served estate call); the rest join the declared gaps, and both counts go
   // onto the terminal.
   guide_field?: string;
+  // Which field names, for each cited result, the fields the answer rests on, each
+  // {ref, fields}, in the names the guarded reader reported. The reviewer is shown it
+  // whole and told to check it; the kernel counts who wrote those fields onto the
+  // terminal's outside_influence. Without it a guarded dismissal's factor reads unknown.
+  deciding_fields_field?: string;
   // Which field states how sure the run is, in CONFIDENCES. Carried onto the
   // terminal, where the backend scores the verdict against the case's closure.
   confidence_field?: string;

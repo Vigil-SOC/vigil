@@ -197,6 +197,29 @@ export interface ResumedPayload {
   enqueued_by: string;
 }
 
+// One entry per cited result the disposition guard could count (sourceReasons), with
+// its named fields by label; a result whose citation names no field is all zeros.
+export interface OutsideInfluenceResult {
+  capability: string;
+  observed: number;
+  subject: number;
+  outside: number;
+  unreported: number;
+}
+
+export interface OutsideInfluence {
+  // The plugin has a disposition guard, and the count it requires.
+  guarded: boolean;
+  min_sources: number | null;
+  // Its conclusion declares deciding_fields_field.
+  declares_fields: boolean;
+  // The run's journaled guarded-reader switch; null on a ledger with none.
+  reader: boolean | null;
+  // Whose reader prompt: the plugin's quarantine override or the default.
+  reader_prompt: "default" | "plugin";
+  results: OutsideInfluenceResult[];
+}
+
 export interface TerminalPayload {
   outcome: RunOutcome;
   reason: string;
@@ -237,6 +260,10 @@ export interface TerminalPayload {
   // them, on a run with a conclusion. Older ledgers carry neither.
   guide_questions?: number;
   guide_answered?: number;
+  // Who wrote the fields a guarded answer rests on (#7707), for step confidence's
+  // outside_influence factor: counts only, never a ref, value, field name or model text.
+  // Set on every run with a conclusion. Older ledgers do not carry it.
+  outside_influence?: OutsideInfluence;
   // For the row's ending (#6503). asked and held_because: only on a held call, the word
   // asked for and why the guard moved it. review: "upheld" when a completed run's guard
   // checked the call and left it standing. stopped_by: the actor of the abort that ended it.
