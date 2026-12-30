@@ -9,7 +9,7 @@ to the external system.
 
 Each source that federation pulls alerts from has a direct check, built on the
 client and credentials its adapter uses, and so do Palo Alto, agentgateway
-and Tetragon, whose Tests read the setup a block needs, and GitHub, read with the token
+Tetragon and Coraza, whose Tests read the setup a block needs, and GitHub, read with the token
 ``github_auth`` hands every GitHub caller. Anything else with a read-only call
 is one row in ``_READ_ONLY``: a fixed tool and fixed arguments, called through
 ``execute_mcp_tool``. An integration with a federation adapter and neither
@@ -45,6 +45,7 @@ from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
 from core.integrations.caldera.descriptor import CALDERA
 from core.integrations.cloudforce_one.descriptor import CLOUDFORCE_ONE
+from core.integrations.coraza.descriptor import CORAZA
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC
 from core.integrations.http_feed.descriptor import HTTP_FEED
@@ -1044,6 +1045,39 @@ async def _tetragon(iid: Optional[str] = None) -> Outcome:
     )
 
 
+async def _coraza(iid: Optional[str] = None) -> Outcome:
+    """Reads Caddy's running config through its admin API: Vigil can block on
+    each route serving one host alone that holds a waf handler."""
+    from core.integrations.coraza import tool as cz
+
+    config = resolve(CORAZA, iid)
+    absent = missing(config, *cz.REQUIRED)
+    if absent:
+        return _absent(absent)
+    try:
+        with cz.Admin(config, timeout=_REQUEST_TIMEOUT) as admin:
+            running, etag, why = await asyncio.to_thread(admin.config)
+    except httpx.HTTPError as exc:
+        return failed(
+            f"Coraza: Caddy's admin API could not be reached ({type(exc).__name__})",
+            exc=exc,
+        )
+    except (ValueError, OSError) as exc:
+        return failed(f"Coraza: {exc}", exc=exc)
+    if running is None:
+        return False, f"Coraza: Caddy's config could not be read ({why})"
+    if not etag:
+        return False, "Coraza: Caddy sent no Etag, so Vigil cannot write safely"
+    hosts = sorted(
+        h
+        for h in cz.host_sites(running)
+        if any(waf for _, hs, waf in cz.sites(running, h) if hs == {h})
+    )
+    if not hosts:
+        return False, "Coraza: no route serving one host alone holds a waf handler"
+    return True, f"Coraza can block on {len(hosts)} host(s): {', '.join(hosts[:10])}"
+
+
 async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
     from core.integrations.metrics_endpoint import client
 
@@ -1159,6 +1193,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Check]]] = {
     PALO_ALTO.id: _palo_alto,
     AGENTGATEWAY.id: _agentgateway,
     TETRAGON.id: _tetragon,
+    CORAZA.id: _coraza,
     CALDERA.id: _caldera,
     STRIX.id: _strix,
     "github": _github,

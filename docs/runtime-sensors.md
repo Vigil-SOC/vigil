@@ -277,7 +277,8 @@ SecLang rule repo (the git source marked as the deploy target, format
 It is proven only by an emulated or weakness-test step on a listed target that
 the rule matched; a real request it matched proves nothing, because an
 attacker shapes what a rule matches. Switching a rule to block for one host is
-a separate act, `block_request` on `<host>@<id>`.
+a separate act, `block_request` on `<host>@<id>`, which Coraza carries on a
+Caddy edge ([coraza.md](coraza.md)).
 
 **Naming the rule.** The edge must post each match to an
 [HTTP push source](http-push.md) with the matched rule's id mapped as
@@ -286,6 +287,9 @@ finding whose `rule_path` is the copy's id resolves to it: in shadow it is
 stored as *Not triaged: in shadow* and counted on Detections; live, it is
 triaged. An id resolves to Vigil's copy first, else to the one library rule
 with that id.
+On Caddy with coraza-caddy, the engine's own HTTPS audit writer posts each
+match ([coraza.md](coraza.md#matches-to-vigil-an-http-push-coraza-source),
+[`http-push-coraza`](examples/http-push/http-push-coraza.md)).
 
 ## Vigil's copies: shadow and live
 
