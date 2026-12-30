@@ -318,7 +318,7 @@ type Skipped = Extract<TriageVerdict, { state: 'skipped' }>
 /** Why a skipped alert was not triaged: a storm member, or its rule's copy in shadow (#7568). */
 const skippedWord = (v: Skipped) => (v.reason === 'shadow' ? IN_SHADOW : 'storm member')
 const skippedWhy = (v: Skipped) =>
-  v.reason === 'shadow' ? `Its rule is a Falco or Tetragon copy in shadow: ${v.why}. Vigil counts its alerts toward rollout and opens no case for them.` : STORM_MEMBER_WHY
+  v.reason === 'shadow' ? `Its rule is a runtime copy (Falco, Tetragon or SecLang) in shadow: ${v.why}. Vigil counts its alerts toward rollout and opens no case for them.` : STORM_MEMBER_WHY
 
 // category and confidence as saved; a part triage did not give is left out, not filled in
 function verdictParts(verdict: Extract<TriageVerdict, { state: 'done' }>): string[] {

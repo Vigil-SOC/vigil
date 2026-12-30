@@ -67,6 +67,7 @@ SAVE_ARG = {
     "sentinel": "sentinel_yaml",  # saved only where azure-sentinel is configured
     "falco": "falco_yaml",  # runtime copies: the sensor runs them
     "tetragon": "tetragon_yaml",
+    "seclang": "seclang_conf",  # run by the site's web edge
 }
 # What an import reads, at most: the zip, its entries, and any one entry.
 MAX_ZIP_BYTES = 5 * 1024 * 1024

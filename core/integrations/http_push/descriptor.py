@@ -86,8 +86,9 @@ _PATH_FORM = {
     "container_path": ("Container Path", f"{_AS_ID} Container names. {_ONE_ITEM}"),
     "rule_path": (
         "Rule Path",
-        f"{_AS_ID} The Falco rule (Falco's rule) or Tetragon policy "
-        "(process_kprobe.policy_name) that fired. Vigil resolves it to that rule's "
+        f"{_AS_ID} The runtime rule that fired: a Falco rule (Falco's "
+        "rule), a Tetragon policy (process_kprobe.policy_name) or a SecLang rule's "
+        "id (the edge's matched rule id). Vigil resolves it to that rule's "
         "version in the inventory, its Vigil copy first, so Caught and Accurate "
         "grade it; with Namespace Path, a namespaced policy is tried as "
         "<namespace>/<name> first.",

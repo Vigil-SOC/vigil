@@ -29,17 +29,17 @@ const EMPTY_SOURCE: AddSourcePayload = {
 const fmtNum = (n: number) => n.toLocaleString()
 
 // Formats whose overlay rules Vigil offers to a customer git repo by pull request: a
-// Falco or Tetragon copy from shadow, as its sensor must run it to observe.
-const DEPLOY_FORMATS = ['splunk', 'elastic', 'falco', 'tetragon']
-// A runtime sensor's rule must be on the sensor to observe: its PR opens in shadow.
-const RUNTIME_FORMATS = ['falco', 'tetragon']
+// Falco, Tetragon or SecLang copy from shadow, as its sensor or web edge must run it to observe.
+const DEPLOY_FORMATS = ['splunk', 'elastic', 'falco', 'tetragon', 'seclang']
+// A runtime rule must be on its sensor or edge to observe: its PR opens in shadow.
+const RUNTIME_FORMATS = ['falco', 'tetragon', 'seclang']
 const whenDeployed = (fmt: string) => (RUNTIME_FORMATS.includes(fmt) ? 'enters shadow' : 'goes live')
 const deployable = (s: DetectionSource) => s.type === 'git' && DEPLOY_FORMATS.includes(s.format)
 
 // Why a row can't be a deploy target at all; '' when it can.
 const notDeployable = (s: DetectionSource) =>
   !DEPLOY_FORMATS.includes(s.format)
-    ? `${formatName(s.format)} rules can't be a deploy target; only Splunk, Elastic, Falco and Tetragon rules are deployed.`
+    ? `${formatName(s.format)} rules can't be a deploy target; only Splunk, Elastic, Falco, Tetragon and SecLang rules are deployed.`
     : s.type !== 'git'
       ? "A local folder can't be a deploy target; Vigil opens pull requests, so it needs a git repo."
       : ''

@@ -1839,7 +1839,7 @@ export interface CoverageSiem {
 }
 
 export type CoverageState = 'proven' | 'unproven' | 'no_rule'
-export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender' | 'falco' | 'tetragon'
+export type CoverageSiemName = 'elastic' | 'splunk' | 'wazuh' | 'azure_sentinel' | 'microsoft_defender' | 'falco' | 'tetragon' | 'seclang'
 
 /** One ATT&CK technique on the coverage heat map. */
 export interface CoverageCell {
@@ -2575,7 +2575,7 @@ export interface RuleEnforcement {
 export interface RuleDetail {
   rule_id: number
   title: string
-  /** The copy's language: splunk, elastic, wazuh, kql, falco, tetragon or sigma. */
+  /** The copy's language: splunk, elastic, wazuh, kql, falco, tetragon, seclang or sigma. */
   source: string
   /** 'overlay' for Vigil's own rules. */
   tool: string
@@ -2916,7 +2916,7 @@ export const detectionRulesApi = {
   addSource: (data: {
     name: string
     source_type: 'git' | 'local'
-    format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'falco' | 'tetragon' | 'auto'
+    format: 'sigma' | 'splunk' | 'elastic' | 'kql' | 'falco' | 'tetragon' | 'seclang' | 'auto'
     url?: string
     path?: string
     subdirectory?: string

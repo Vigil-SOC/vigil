@@ -20,7 +20,7 @@ from typing import Any, Iterable, Optional
 
 import yaml
 
-from core.detections import wazuh_xml
+from core.detections import seclang, wazuh_xml
 from core.detections.engineering import sigma_text
 from core.detections.inventory.record import normalize_query
 
@@ -727,13 +727,95 @@ def lint_tetragon(doc: Any) -> dict[str, Any]:
     return _structural_report(findings, guidance, title=title)
 
 
-def lint_record(record: Any) -> Optional[dict[str, Any]]:
+# Actions a Vigil copy may not carry: it observes only, and blocking is a later act (#7680).
+_SECLANG_REFUSED_ACTIONS = (
+    "ctl",
+    "allow",
+    "exec",
+    "deny",
+    "drop",
+    "block",
+    "redirect",
+    "proxy",
+)
+
+
+def lint_seclang(
+    text: str,
+    copy: bool = False,
+    file_rules: int = 0,
+    file_others: Optional[list] = None,
+) -> dict[str, Any]:
+    """Check a SecLang file's rules: each needs an ``id`` and a ``phase``. A Vigil
+    ``copy`` must also hold exactly one rule and nothing else, act only with
+    ``pass``, and carry no ``ctl``, ``allow``, ``exec`` or other disruptive action."""
+    findings: list[dict[str, str]] = []
+    rules, others = seclang.parse(text or "")
+    # One rule read out of a larger file: the file's own counts, for a copy's checks.
+    count = max(file_rules, len(rules))
+    others = list(dict.fromkeys([*others, *(file_others or [])]))
+    if not rules:
+        findings.append(_finding("structure", "no SecRule or SecAction", "rule"))
+    for n, rule in enumerate(rules, start=1):
+        where = f"rule {rule.value('id') or n}"
+        for key in ("id", "phase"):
+            if not (rule.value(key) or "").strip():
+                findings.append(_finding("missing_field", key, where))
+    if copy:
+        if count > 1:
+            findings.append(
+                _finding("structure", f"{count} rules: save exactly one", "rule")
+            )
+        for name in others:
+            # SecRuleEngine, SecRuleRemove*, SecRuleUpdate*, Include, SecAuditLog*
+            # and the like change the whole engine, not one rule.
+            findings.append(_finding("engine_directive", name, "file"))
+        for rule in rules:
+            # Unread action text could hide a disruptive action: refused, not skipped.
+            for name, rest in rule.actions:
+                if name == seclang.UNPARSED:
+                    findings.append(_finding("unparsed_actions", rest or "", "actions"))
+            for name in dict.fromkeys(n for n, _ in rule.actions):
+                if name in _SECLANG_REFUSED_ACTIONS:
+                    findings.append(_finding("refused_action", name, "actions"))
+            if rule.disruptive not in ("pass", *_SECLANG_REFUSED_ACTIONS):
+                findings.append(
+                    _finding("not_pass", rule.disruptive or "none given", "actions")
+                )
+    # What failed first, so a refusal names its reason (a deny, a ctl:) before the rules.
+    found = "; ".join(f"{f['kind']} {f['value']}" for f in findings)
+    guidance = (
+        f"Refused for {found}. "
+        "Fix the SecLang rule: each SecRule or SecAction needs id:<number> and "
+        "phase:<1-5> in its actions."
+        + (
+            " A Vigil copy holds exactly one rule (its chain included) and no other "
+            "directive, its disruptive action is pass (it observes only: log it), "
+            "and it carries no ctl, allow, exec, deny, drop, block, redirect or proxy."
+            if copy
+            else ""
+        )
+    )
+    title = rules[0].value("msg") if len(rules) == 1 else None
+    return _structural_report(findings, guidance, title=title)
+
+
+def lint_record(record: Any, copy: bool = False) -> Optional[dict[str, Any]]:
     """A repo or overlay RuleRecord linted: Sigma as ``lint_sigma`` lints its
     YAML, SPL/EQL/ES|QL/Lucene through ``lint_query``, Elastic's kuery as
     Lucene (its ``field : value`` pairs read the same), a Wazuh rule's XML
     through ``lint_wazuh``, a Wazuh 5 rule (Sigma, in YAML) as Sigma, and Falco
     and Tetragon rules structurally; None for any other language (Sentinel's
-    KQL), which gets no lint check."""
+    KQL), which gets no lint check. A SecLang rule is linted as a Vigil ``copy``
+    when it is one (``lint_seclang``)."""
+    if record.language == "seclang":
+        content = record.content if isinstance(record.content, dict) else {}
+        return lint_seclang(
+            str(content.get("_content") or ""),
+            copy=copy,
+            file_rules=int(content.get("file_rules") or 0),
+            file_others=content.get("file_others") or [],
+        )
     if record.language == "falco":
         return lint_falco(record.content)
     if record.language == "tetragon":

@@ -13,7 +13,8 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
   the SIEM reads run outside the proposal's row lock, and the result is kept only when the
   rule's text is still the one replayed;
 - convert attaches the native copies a person pastes (Splunk YAML, Elastic TOML, Wazuh XML,
-  Defender or Sentinel KQL, and the runtime copies: a Falco rule or a Tetragon policy, which
+  Defender or Sentinel KQL, and the runtime copies: a Falco rule, a Tetragon policy or a
+  SecLang request rule, which
   no replay judges and which a linted proposal may take with no replay at all),
   parsed and linted as the overlay will save them, in place of pySigma conversion; against a
   Wazuh 5 manager a Wazuh XML copy is refused (``wazuh.V5_XML``) and the Sigma form stays,
@@ -54,6 +55,7 @@ from core.detections.engineering import lint as lint_mod
 from core.detections.engineering import siem_replay, sigma_text
 from core.detections.inventory import wazuh
 from core.detections.inventory.readers import OVERLAY_SOURCE
+from core.detections.inventory.record import RUNTIME_LANGUAGES
 from core.detections.overlay import Refused
 from core.storage.models import (
     Case,
@@ -98,11 +100,12 @@ OVERLAY_SLOT = {
     # Runtime copies (#7551): the sensor runs them, so no replay judges them.
     "falco": "falco",
     "tetragon": "tetragon",
+    "seclang": "seclang",
 }
 COPY_LANGUAGES = tuple(OVERLAY_SLOT)
-RUNTIME_COPIES = ("falco", "tetragon")
+RUNTIME_COPIES = RUNTIME_LANGUAGES
 # What a runtime copy's convert row says in place of a replay's proof.
-RUNTIME_PROOF = "proven by emulation once on the sensor"
+RUNTIME_PROOF = "proven by emulation once its sensor or edge runs it"
 # A saved copy's overlay slot back to its paste key.
 COPY_KEY = {v: k for k, v in OVERLAY_SLOT.items()}
 # The KQL paste keys, wrapped as KQL YAML (_defender_yaml), and each one's id seed.
@@ -932,7 +935,7 @@ def convert(
 ) -> Dict[str, Any]:
     """One row per pasted copy, refusals included. Moves when at least one copy reads.
 
-    A runtime copy (Falco, Tetragon) is attached without a replay's judgement: it is
+    A runtime copy (Falco, Tetragon, SecLang) is attached without a replay's judgement: it is
     proven by emulation once its sensor runs it. A linted proposal whose pasted copies
     are all runtime copies converts with no replay; any SIEM copy needs one.
 
@@ -976,7 +979,7 @@ def convert(
         if not rows:
             raise Refused(
                 "Paste a Splunk, Elastic, Wazuh, Microsoft Defender, Microsoft "
-                "Sentinel, Falco or Tetragon copy of the rule."
+                "Sentinel, Falco, Tetragon or SecLang copy of the rule."
             )
         # Each copy stands on its own SIEM's replay: one SIEM's proof never
         # qualifies another's copy.
@@ -1055,7 +1058,7 @@ def accept_unproven(proposal_id: str, actor: str, reason: str) -> Dict[str, Any]
         targets = [t for t in targets if (t["rule_id"], t["version"]) not in done]
         if not targets:
             raise Refused(
-                "It has no Falco or Tetragon copy in shadow left to accept: each "
+                "It has no runtime copy in shadow left to accept: each "
                 "is proven by emulation or accepted already."
             )
         _note(
@@ -1209,6 +1212,7 @@ def shadow(proposal_id: str, actor: str, kind: str = PERSON) -> Dict[str, Any]:
             sentinel_yaml=copies.get("azure_sentinel"),
             falco_yaml=copies.get("falco"),
             tetragon_yaml=copies.get("tetragon"),
+            seclang_conf=copies.get("seclang"),
             sigma_yaml=sigma,
             all_or_nothing=True,
         )

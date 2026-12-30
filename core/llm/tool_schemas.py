@@ -408,7 +408,8 @@ SECURITY_DETECTION_TOOLS = [
         "name": "save_detection_rule",
         "description": (
             "Save a new or changed rule into Vigil's overlay: splunk_yaml,"
-            " elastic_toml, wazuh_xml, falco_yaml or tetragon_yaml, optional"
+            " elastic_toml, wazuh_xml, falco_yaml, tetragon_yaml or seclang_conf,"
+            " optional"
             " sigma_yaml. Mark the technique on each copy. Lint refuses the save for a "
             "literal IP, environment host, single host or named account: write "
             "it on behaviour; an expected host only left out goes in "
@@ -444,6 +445,10 @@ SECURITY_DETECTION_TOOLS = [
                 "tetragon_yaml": {
                     "type": "string",
                     "description": "Tetragon copy: one TracingPolicy (or TracingPolicyNamespaced) with apiVersion cilium.io/v1alpha1, metadata.name (its id; a namespaced one's is namespace/name), the ATT&CK id in a metadata annotation, and a spec with kprobes, tracepoints, uprobes or lsmhooks. Observe-mode only: no Sigkill or Override actions. A runtime copy: linted, never replayed, proven only by emulation once the sensor runs it; in shadow Vigil opens a PR adding it to the site's Tetragon policy repo.",
+                },
+                "seclang_conf": {
+                    "type": "string",
+                    "description": "SecLang copy: one request rule (a SecRule, its chain included, or a SecAction) with id:<number> (its id: keep it to change that rule; an id another rule source holds is refused), phase:<1-5>, msg, tag:'attack/T1190' for the ATT&CK id, and pass as its only disruptive action (log it): no deny, drop, block, redirect, proxy, allow, ctl or exec, and no other directive (SecRuleEngine, SecRuleRemove*, Include...). It runs in observe at the site's web edge once its deploy PR merges. It is proven only by an emulated or weakness-test step on a listed target that it matched. Blocking is a separate act, block_request on <host>@<id>, not this save.",
                 },
                 "proven_events": {
                     "type": "array",

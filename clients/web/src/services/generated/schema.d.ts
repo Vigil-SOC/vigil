@@ -5786,7 +5786,7 @@ export interface paths {
         put?: never;
         /**
          * Accept Unproven Proposal
-         * @description A person accepts its Falco or Tetragon copy in shadow unproven by emulation,
+         * @description A person accepts its runtime copy in shadow unproven by emulation,
          *     with a reason; the rollout sweep may then move it live. Never moves it itself.
          */
         post: operations["post_api_detection-engineering_proposals_proposal_id_accept-unproven"];
