@@ -30,7 +30,7 @@ export const quote = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '
 // Which sourcetypes hold events mentioning a value over the whole data range: one search per value per run (the
 // tool registry is the run's), shared by the sweep and the coverage check (coverage.ts). The value is matched in an
 // event's text or as its host, which a source may keep only in the index's metadata and never in the text.
-// complete: false when the search failed or timed out, so the rows may leave out a source that holds the value.
+// complete: false when the search failed (a timeout included), so the rows may leave out a source that holds the value.
 export interface PresenceRow { sourcetype: string; count: string; first: string; last: string }
 export interface Presence { toolCallId: string; rows: PresenceRow[]; complete: boolean }
 const looked = new WeakMap<object, Map<string, Presence>>();
@@ -48,7 +48,7 @@ export async function presence(v: string, ctx: LoopContext, purpose: string, tag
   const data = rec.result.ok ? rec.result.data ?? "" : "";
   const rows = data.split("\n").filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) as PresenceRow[];
   const counts = COUNTS.exec(data)?.[0];
-  const p = { toolCallId: rec.toolCallId, rows, complete: !!counts && !/timed out/.test(counts) };
+  const p = { toolCallId: rec.toolCallId, rows, complete: rec.result.ok && !!counts };
   if (rec.result.ok) seen.set(v.toLowerCase(), p); // a failed search is tried again when next asked
   return p;
 }
