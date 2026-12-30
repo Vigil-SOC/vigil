@@ -325,18 +325,28 @@ An `isolate_host` carrier may also capture the host it isolated (#7656). Its
 ```json
 "capture": {
   "ask": "mde_collect_package",
-  "handle": "id",
+  "handle": "action_id",
   "read": {
-    "tool": "mde_get_action",
+    "tool": "mde_get_machine_action",
     "arg": "action_id",
     "state": {
-      "read": [{"field": "status", "map": {"Pending": "requested", "InProgress": "requested", "Succeeded": "ready", "Failed": "failed"}}],
+      "read": [{"field": "status", "map": {"Pending": "requested", "InProgress": "requested", "Succeeded": "ready", "Failed": "failed", "Cancelled": "failed", "TimeOut": "failed"}}],
       "default": "requested"
     }
   },
   "fetch": {"tool": "mde_get_package", "arg": "action_id"}
 }
 ```
+
+This is the part Microsoft Defender's `mde_isolate` ships with (#7657): it
+asks for an investigation package, which needs the app's
+`Machine.CollectForensics` permission; without it the ask is refused and the
+isolation's capture is `not_available` in Defender's words. `mde_get_package`
+downloads the package in the tool server; over `max_bytes` it answers the
+machine action and its device page in the portal, never the download link.
+A read Defender refuses for a moment (a 429) is a failed call, read again on
+the next pass; keep `default: requested` so a status the map does not name is
+read again too, rather than failing the capture.
 
 A part missing a tool, an `arg` or `handle` is refused with a 422 naming it.
 The contract:

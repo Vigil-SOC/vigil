@@ -9,6 +9,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import asyncio
+import base64
 import ipaddress
 import json
 import logging
@@ -19,6 +20,7 @@ from urllib.parse import quote
 import httpx
 import mcp.types as types
 
+from core.config import get_settings
 from core.integrations._base.aad_token import TokenError, fetch_client_credentials_token
 from core.integrations._base.config import resolve
 from core.integrations._base.stdio import serve_stdio, tool_server
@@ -82,6 +84,39 @@ def isolation_state(actions: list[dict]) -> dict:
         "pending": action_summary(pending) if pending else None,
         "latest_action": action_summary(latest) if latest else None,
     }
+
+
+def package_location(action: dict, tenant=None) -> str:
+    """Where a package left in Defender is: its machine action and the device
+    page it is downloaded from. Never the short-lived SAS download link."""
+    mid = action.get("machineId") or ""
+    tid = f"?tid={quote(tenant, safe='')}" if tenant else ""
+    return (
+        f"Defender machine action {action.get('id')} (investigation package), "
+        f"https://security.microsoft.com/machines/{quote(mid, safe='')}/overview{tid}"
+    )
+
+
+# Under Vigil's 60 s fetch, after the action read and GetPackageUri.
+DOWNLOAD_SECONDS = 25
+
+
+def download_package(url: str, max_bytes: int) -> bytearray | None:
+    """The package's bytes, or None when it is over ``max_bytes`` (refused by
+    its Content-Length, or cut off while streaming, never buffered whole) or
+    not downloaded within DOWNLOAD_SECONDS: either way it stays in Defender."""
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
+    with httpx.stream("GET", url, timeout=20, follow_redirects=True) as resp:
+        resp.raise_for_status()
+        length = resp.headers.get("content-length")
+        if length and length.isdigit() and int(length) > max_bytes:
+            return None
+        data = bytearray()
+        for chunk in resp.iter_bytes():
+            data += chunk
+            if len(data) > max_bytes or time.monotonic() > deadline:
+                return None
+        return data
 
 
 # Alerts come from Graph alerts_v2; machines and isolation stay on the Defender
@@ -203,6 +238,33 @@ async def handle_list_tools():
                     "comment": {"type": "string"},
                 },
                 "required": ["machine_id", "comment"],
+            },
+        ),
+        types.Tool(
+            name="mde_collect_package",
+            description="Collect an investigation package from a machine; answers "
+            "the machine action Defender created, whose status says when the "
+            "package is ready. Needs Machine.CollectForensics",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "machine_id": {"type": "string"},
+                    "comment": {"type": "string"},
+                },
+                "required": ["machine_id", "comment"],
+            },
+        ),
+        types.Tool(
+            name="mde_get_package",
+            description="Download the investigation package a finished collection "
+            "made, as a zip; over max_bytes, where it stays in Defender instead",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "action_id": {"type": "string"},
+                    "max_bytes": {"type": "integer"},
+                },
+                "required": ["action_id", "max_bytes"],
             },
         ),
         types.Tool(
@@ -533,6 +595,74 @@ async def handle_call_tool(name: str, arguments: dict | None):
                 return result(refusal(resp))
             # Defender accepted a request; the action's status says when it is done.
             return result(action_summary(resp.json()))
+
+        elif name == "mde_collect_package":
+            mid = args.get("machine_id")
+            comment = args.get("comment")
+            if not mid or not comment:
+                return result({"error": "machine_id and comment required"})
+            resp = httpx.post(
+                f"{base}/machines/{quote(mid, safe='')}/collectInvestigationPackage",
+                headers=headers,
+                json={"Comment": comment},
+                timeout=30,
+            )
+            if resp.status_code == 404:
+                return result({"error": "machine not found", "status": 404})
+            if resp.is_error:
+                # e.g. a collection already running, or no CollectForensics.
+                return result(refusal(resp))
+            return result(action_summary(resp.json()))
+
+        elif name == "mde_get_package":
+            aid = args.get("action_id")
+            limit = args.get("max_bytes")
+            if not aid or isinstance(limit, bool) or not isinstance(limit, int):
+                return result({"error": "action_id and max_bytes required"})
+            # An agent's own call is held to the upload limit too.
+            limit = min(limit, get_settings().max_upload_size_mb * 1024 * 1024)
+            action_url = f"{base}/machineactions/{quote(aid, safe='')}"
+            resp = httpx.get(action_url, headers=headers, timeout=30)
+            if resp.status_code == 404:
+                return result({"error": "machine action not found", "status": 404})
+            if resp.is_error:
+                return result(refusal(resp))
+            action = resp.json()
+            resp = httpx.get(f"{action_url}/GetPackageUri", headers=headers, timeout=30)
+            if resp.is_error:
+                return result(refusal(resp))
+            # A SAS link valid for minutes: fetched here, never handed on, and
+            # kept out of the error too (httpx's message quotes the URL).
+            try:
+                data = await asyncio.to_thread(
+                    download_package, resp.json().get("value") or "", limit
+                )
+            except httpx.HTTPStatusError as exc:
+                return result(
+                    {
+                        "error": "package download refused",
+                        "status": exc.response.status_code,
+                    }
+                )
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                return result(
+                    {"error": f"package download failed ({type(exc).__name__})"}
+                )
+            tenant = resolve(MICROSOFT_DEFENDER).get("tenant_id")
+            if data is None:
+                return result({"location": package_location(action, tenant)})
+            file = f"{action.get('machineId') or 'machine'}-{action.get('id')}.zip"
+            return [
+                types.EmbeddedResource(
+                    type="resource",
+                    resource=types.BlobResourceContents(
+                        uri=f"mde://machineactions/{quote(aid, safe='')}/{file}",
+                        mimeType="application/zip",
+                        blob=base64.b64encode(data).decode("ascii"),
+                    ),
+                ),
+                *result({"name": file, "size": len(data)}),
+            ]
 
         return result({"error": f"Unknown tool: {name}"})
     except Exception as e:
