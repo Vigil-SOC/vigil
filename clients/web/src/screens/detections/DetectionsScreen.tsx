@@ -1067,6 +1067,7 @@ function RulesTab({ goSettings, openChat, onImport, importRefused }: Pick<Consol
 /** A Tetragon or SecLang rule's record as an act: where it was enforced, for how long, and a person's undos. */
 function EnforcedLine({ e }: { e: RuleEnforcement }) {
   const last = e.latest_release
+  const test = e.latest_test
   const host = e.kind === 'block_request'
   const [undid, verb] = host ? ['unblocked', 'Unblock'] : ['released', 'Release']
   const spans = e.enforcements.map((x) => `${x.on} ${x.in_force ? 'in force' : x.seconds != null ? spanText(x.seconds) : 'undone'}`)
@@ -1076,6 +1077,10 @@ function EnforcedLine({ e }: { e: RuleEnforcement }) {
       {' · '}{e.released ? `${n(e.released)} ${undid} by a person` : `none ${undid}`}
       {last && (
         <> · latest {verb} by {last.by} on {last.on}{last.at ? `, ${last.at.slice(0, 10)}` : ''} ({last.reason ?? 'no reason given'})</>
+      )}
+      {/* A contain_workload's tests after it was carried out (#7678). */}
+      {test && (
+        <> · {n(e.held ?? 0)} held, {n(e.failed ?? 0)} failed · latest test on {test.workload ?? 'a workload'}: {test.outcome}{test.at ? `, ${test.at.slice(0, 10)}` : ''}</>
       )}
     </div>
   )

@@ -691,3 +691,26 @@ tetragon:
       read: [{field: state, map: {contained: contained, failed: failed, requested: requested, gone: gone}}]
       default: failed
     undo: tg_release_workload
+# One SecLang rule switched to block for one host on a Caddy + coraza-caddy
+# edge (docs/coraza.md): the block appends one marked SecRuleUpdateActionById
+# to that host's own waf handler and answers blocked once the running config
+# holds it, with directive, the key the read takes; requested when Caddy took
+# the write but did not answer the read-back. The read says gone once a
+# Caddyfile reload drops it. Unblock takes the host and rule id back (no
+# undo_from) and removes only that directive.
+coraza:
+  coraza_block_request:
+    act: block_request
+    carrier: Coraza
+    takes: [request_rule]
+    id_arg: host
+    scope_arg: rule_id
+    note_arg: note
+    act_state:
+      read: [{field: state, map: {blocked: blocked, requested: requested, unblocked: unblocked}}]
+      default: failed
+    state_read: {tool: coraza_read_block, arg: directive}
+    read_state:
+      read: [{field: state, map: {blocked: blocked, failed: failed, gone: gone}}]
+      default: failed
+    undo: coraza_unblock_request

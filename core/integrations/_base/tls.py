@@ -40,3 +40,38 @@ def tls_verify(
     except OSError as exc:  # ssl.SSLError is an OSError too
         # ssl reports "No such file or directory" without the path.
         raise OSError(f"CA certificate {ca_cert_path!r} not usable: {exc}") from exc
+
+
+def tls_client(
+    verify_ssl: bool,
+    ca_cert_path: Optional[str] = None,
+    client_cert_path: Optional[str] = None,
+    client_key_path: Optional[str] = None,
+) -> Union[bool, ssl.SSLContext]:
+    """``tls_verify`` that also presents a client certificate (mTLS), for an
+    endpoint that authenticates Vigil by its certificate rather than a token.
+    No certificate path: exactly ``tls_verify``. The key may sit in the
+    certificate's PEM, so its path is optional."""
+    if not client_cert_path:
+        return tls_verify(verify_ssl, ca_cert_path)
+    verify = tls_verify(verify_ssl, ca_cert_path)
+    if isinstance(verify, ssl.SSLContext):
+        ctx = verify
+    else:
+        # httpx's own default store when verifying, so a certificate changes no trust.
+        try:
+            import certifi
+
+            ctx = ssl.create_default_context(cafile=certifi.where() if verify else None)
+        except ImportError:
+            ctx = ssl.create_default_context()
+        if not verify:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+    try:
+        ctx.load_cert_chain(client_cert_path, client_key_path or None)
+    except OSError as exc:
+        raise OSError(
+            f"client certificate {client_cert_path!r} not usable: {exc}"
+        ) from exc
+    return ctx

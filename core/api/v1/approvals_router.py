@@ -54,10 +54,12 @@ from core.response.approval_service import (
     NotUndoable,
     ReviewNotDue,
     StepAnswered,
+    TestNotFailed,
     add_decision_answers,
     answer_outside,
     answer_review,
     deal_with_step,
+    keep_failed_test,
     name_responsible,
     needs_you,
     proposal_case_ids,
@@ -552,6 +554,34 @@ class ReviewAnswerResult(BaseModel):
     )
 
 
+class TestKeepRequest(BaseModel):
+    run_id: str = Field(
+        description="The failed test being answered: the item's `run_id`, as shown."
+    )
+    reason: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Why it stays in force. Required; on a closed case it is also the reopen's reason.",
+    )
+    reopen_case_id: Optional[str] = Field(
+        default=None,
+        description="On an action whose every case is closed: which one to reopen, when it is on several.",
+    )
+
+
+class TestKeepAnswer(BaseModel):
+    who: Optional[str] = None
+    at: str
+    reason: str
+
+
+class TestKeepResult(BaseModel):
+    answered: bool = Field(
+        description="False when the failed test was already answered: `answer` is the first one, and nothing changed."
+    )
+    answer: TestKeepAnswer
+
+
 class ResponsiblePerson(BaseModel):
     username: str
     display_name: Optional[str] = None
@@ -770,6 +800,28 @@ class NeedsYouContainmentReview(BaseModel):
     )
 
 
+class NeedsYouContainmentTest(BaseModel):
+    target: Optional[str] = None
+    workload: Optional[str] = None
+    policy: Optional[str] = None
+    run_id: Optional[str] = Field(
+        default=None, description="The failed test's run; sent back to Keep it."
+    )
+    at: Optional[str] = Field(default=None, description="When the result was written.")
+    reason: Optional[str] = None
+    undo_verb: str = Field(description="Release.")
+    in_force: str = Field(
+        description="Whether it holds now, as the case page words it."
+    )
+    case_closed: bool = Field(
+        description="Every case it is on is closed: Keep reopens one first, with its reason."
+    )
+    can_answer: bool = Field(
+        default=False,
+        description="The caller may Keep or Release it: the approve permission, demo mode off. Test again takes ai_chat.use.",
+    )
+
+
 class NeedsYouItem(BaseModel):
     kind: Literal[
         "approval",
@@ -779,6 +831,7 @@ class NeedsYouItem(BaseModel):
         "blocked",
         "open_case",
         "containment_review",
+        "containment_test_failed",
         "failed_step",
         "released_outside",
     ] = Field(
@@ -796,7 +849,13 @@ class NeedsYouItem(BaseModel):
             "It offers no approve or reject. "
             "containment_review: a containment carried out with no end time, due for "
             "review; its source_id is the action id. Answered with "
-            "POST /approvals/{action_id}/review: can_approve says whether the caller may."
+            "POST /approvals/{action_id}/review: can_approve says whether the caller may. "
+            "containment_test_failed: a carried-out contain_workload whose test failed, "
+            "until a person answers it or a later test holds; its source_id is the "
+            "action. Answered with Test again "
+            "(POST /api/autonomy/emulation/test-containment/{source_id}), Release "
+            "(POST /approvals/{source_id}/undo) or Keep "
+            "(POST /approvals/{source_id}/test-keep). "
             "failed_step: a containment or drafted fix that failed, a release owed for "
             "an hour, or an act the tool never confirmed for a day; its source_id is "
             "the action. Answered with Run again (run_again_id) or Mark dealt with "
@@ -869,6 +928,14 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
+    target_named: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "A containment: whether Vigil found its target named in its case's "
+            "telemetry findings (result: named, not_named, unknown or "
+            "not_applicable, with a reason), and the counts read. Holds nothing."
+        ),
+    )
     group: Optional[
         Literal[
             "alarm",
@@ -906,6 +973,10 @@ class NeedsYouItem(BaseModel):
     containment_review: Optional[NeedsYouContainmentReview] = Field(
         default=None,
         description="A containment_review: what is in force, who permitted it, and who owns the case.",
+    )
+    containment_test: Optional[NeedsYouContainmentTest] = Field(
+        default=None,
+        description="A containment_test_failed: the workload, policy and failed run.",
     )
     restricted: bool = Field(
         default=False,
@@ -1758,6 +1829,56 @@ async def answer_containment_review(
         result["action"] = asdict(undone)
     await _settle(await asyncio.to_thread(service.get_action, action_id))
     return result
+
+
+@router.post(
+    "/approvals/{action_id}/test-keep",
+    dependencies=_DECIDE,
+    response_model=TestKeepResult,
+)
+async def keep_failed_containment_test(
+    action_id: str,
+    request: TestKeepRequest,
+    service: ApprovalService = Depends(provide_approvals),
+    current_user: User = Depends(get_current_user),
+):
+    """Keep a contain_workload whose test failed in force (#7678): the reason, who
+    and when are written as ``answered`` inside its ``parameters.outcome``, and it
+    leaves Needs you. The policy's hold on unattended enforcement stays until a
+    later test holds or a person approves one. The first answer stands. 409 when
+    the act is not waiting on that failed test. On a closed case it reopens a case
+    first with the same reason."""
+    from core.cases.agent_closure import closer_is_person
+
+    action = service.get_action(action_id)
+    if action is None or screen_action(action).restricted:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    reason = request.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="A reason is required")
+    entry = {
+        "who": current_user.username,
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "reason": reason,
+    }
+    try:
+        first = await asyncio.to_thread(
+            keep_failed_test,
+            action_id,
+            request.run_id,
+            entry,
+            request.reopen_case_id,
+            closer_is_person(),
+        )
+    except ActionNotFound:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    except TestNotFailed as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ClosedAnswerRefused as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if first is not None:
+        return {"answered": False, "answer": first}
+    return {"answered": True, "answer": entry}
 
 
 @router.get(

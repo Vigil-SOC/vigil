@@ -214,6 +214,9 @@ export const approvalsApi = {
    *  A second answer to the same review changes nothing and comes back with the first. */
   review: (actionId: string, body: Schema<'ReviewAnswerRequest'>) =>
     afterWrite('needs-you', api.post<Schema<'ReviewAnswerResult'>>(`/approvals/${actionId}/review`, body)),
+  /** Keep a contain_workload whose test failed in force, with a reason (#7678). The first answer stands. */
+  testKeep: (actionId: string, body: Schema<'TestKeepRequest'>) =>
+    afterWrite('needs-you', api.post<Schema<'TestKeepResult'>>(`/approvals/${actionId}/test-keep`, body)),
   /** Who may answer for a containment with no end time: the caller first (#7462). */
   responsibleChoices: (actionId: string) =>
     api.get<Schema<'ResponsibleChoices'>>(`/approvals/${actionId}/responsible`),
@@ -1632,6 +1635,13 @@ export interface AgentAgreement {
   by_workflow: WorkflowAgreement[]
   /** By workflow, then by stored step: dismissal (also every row without one), blocked_attempt, or any other. */
   step_scores: Record<string, Record<string, StepScoreTally>>
+  /** By workflow: its containments a hold on unnamed targets would have held (not named, unknown) of those checked (#7711). */
+  target_holds: Record<string, TargetHoldTally>
+}
+
+export interface TargetHoldTally {
+  held: number
+  of: number
 }
 
 export type AnalyticsRange = '24h' | '7d' | '30d' | 'all'
@@ -1692,6 +1702,7 @@ export const analyticsApi = {
         overall: res.data.overall,
         by_workflow: res.data.by_workflow ?? [],
         step_scores: res.data.step_scores ?? {},
+        target_holds: res.data.target_holds ?? {},
       })),
 }
 
@@ -2600,6 +2611,10 @@ export interface RuleEnforcement {
   latest_release: { on: string; by: string; at: string | null; reason: string | null } | null
   /** Each carried-out act: the workload or host, and how long it lasted (seconds null while in force or untimed). */
   enforcements: { on: string; carried_out_at: string | null; undone_at: string | null; in_force: boolean; seconds: number | null }[]
+  /** A contain_workload's tests after it was carried out (#7677): how many held and failed, and the newest. */
+  held?: number
+  failed?: number
+  latest_test?: { workload: string | null; outcome: string; run_id: string | null; at: string | null } | null
 }
 
 /** GET /detection-rules/rules/{id}: one listed rule copy with its query and stored checks. */
@@ -3551,6 +3566,9 @@ export const autonomyApi = {
   // A person's Test on a listed target (#7382): queues the threat hunt that tests it
   testTarget: (body: Schema<'WeaknessTestBody'>) =>
     api.post<{ trigger_id: number | null; target: string; tool: string }>('/autonomy/emulation/test', body),
+  // Test again on a carried-out contain_workload (#7677): one emulated step in its workload; a refusal's detail says why
+  testContainment: (actionId: string) =>
+    afterWrite('needs-you', api.post<{ trigger_id: number | null; action_id: string; workload: string }>(`/autonomy/emulation/test-containment/${encodeURIComponent(actionId)}`)),
   rolloutLimits: () => api.get<RolloutLimits>('/autonomy/rollout-limits'),
   updateRolloutLimits: (body: Schema<'RolloutLimitsBody'>) =>
     api.put<RolloutLimits>('/autonomy/rollout-limits', body),
