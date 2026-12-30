@@ -1,11 +1,11 @@
-"""A weakness retest's result moves to ``parameters.outcome`` (#7677).
+"""The agent layer reads the guarded reader switch through a view (#7700).
 
 Chains after ``0229_mde_capture_classes``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0230_act_outcome_key"
+revision = "0230_agent_guarded_reader"
 down_revision = "0229_mde_capture_classes"
 
 

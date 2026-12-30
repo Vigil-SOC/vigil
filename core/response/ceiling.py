@@ -106,6 +106,9 @@ class Ceiling:
     # Vigil applies a model card itself, and undoes it when the follow-up reads
     # worse (#6062). Off unless stored on; on is the loosening.
     auto_model_changes: bool = False
+    # Agent runs read tool output through the guarded reader (#7700). Off unless
+    # stored on for now; off is a loosening, governed as a factor's off is.
+    guarded_reader: bool = False
 
 
 # Ceiling attribute -> INTENT.md key for each step-score factor switch (#5277).
@@ -121,6 +124,13 @@ CONFIDENCE_SWITCHES = {
 
 # INTENT.md key of the ceiling's automatic model changes switch (#6062).
 AUTO_MODEL_CHANGES = "act.auto_model_changes"
+
+# INTENT.md key of the guarded reader switch (#7700). Not a step-score factor.
+GUARDED_READER = "agent.guarded_reader"
+
+# Ceiling attribute -> INTENT.md key for each switch governed as a factor is:
+# on is the tighter value, off a person's loosening.
+ON_TIGHTER_SWITCHES = {**CONFIDENCE_SWITCHES, "guarded_reader": GUARDED_READER}
 
 # Switches a stored row without the key reads as on; the rest read off.
 _ON_UNLESS_STORED = frozenset(
@@ -235,7 +245,7 @@ def _parse(value: Any) -> Ceiling:
         hold_crown_jewels=_on(value.get("hold_crown_jewels")),
         **{
             attr: (_on if attr in _ON_UNLESS_STORED else _flag)(value.get(attr))
-            for attr in CONFIDENCE_SWITCHES
+            for attr in ON_TIGHTER_SWITCHES
         },
         released_per_hour=_cap(value.get("released_per_hour")),
         auto_model_changes=_flag(value.get("auto_model_changes")),
@@ -747,7 +757,7 @@ def ceiling_read() -> dict[str, Any]:
         "hold_crown_jewels": stored.hold_crown_jewels,
         "crown_jewels": _crown_jewel_count(),
         "ot_roles": _ot_role_count(),
-        **{attr: getattr(stored, attr) for attr in CONFIDENCE_SWITCHES},
+        **{attr: getattr(stored, attr) for attr in ON_TIGHTER_SWITCHES},
         "released_per_hour": stored.released_per_hour,
         "auto_model_changes": stored.auto_model_changes,
     }
@@ -798,7 +808,7 @@ def _dump(ceiling: Ceiling) -> dict[str, Any]:
         "four_eyes": ceiling.four_eyes,
         "workflows": {wid: dict(e) for wid, e in ceiling.workflows.items()},
         "hold_crown_jewels": ceiling.hold_crown_jewels,
-        **{attr: getattr(ceiling, attr) for attr in CONFIDENCE_SWITCHES},
+        **{attr: getattr(ceiling, attr) for attr in ON_TIGHTER_SWITCHES},
         "released_per_hour": ceiling.released_per_hour,
         "auto_model_changes": ceiling.auto_model_changes,
     }
@@ -829,6 +839,7 @@ def update_ceiling(
     confidence_rule_guide: Optional[bool] = None,
     released_per_hour: Optional[int] = None,
     auto_model_changes: Optional[bool] = None,
+    guarded_reader: Optional[bool] = None,
     lowers_only: bool = False,
     locked: Optional[bool] = None,
     session: Optional[Session] = None,
@@ -839,9 +850,10 @@ def update_ceiling(
     settling INTENT.md's pending keys is left to the caller once it has.
 
     A service account may lower an act flag. It may not raise one, resume,
-    switch four-eyes, turn the crown-jewel hold or a step-score factor off,
-    turn automatic model changes on, or raise the hourly cap. An act flag is
-    not stored on while the environment has locked them off. While stopped,
+    switch four-eyes, turn the crown-jewel hold, a step-score factor or the
+    guarded reader off, turn automatic model changes on, or raise the hourly
+    cap. An act flag is not stored on while the environment has locked them
+    off. While stopped,
     raising an act flag or the hourly cap, turning automatic model changes on,
     or turning four-eyes, the crown-jewel hold or a factor off is refused; a
     lower, and turning any of them on, still store.
@@ -861,6 +873,7 @@ def update_ceiling(
             ("confidence_detector_score", confidence_detector_score),
             ("confidence_seen_before", confidence_seen_before),
             ("confidence_rule_guide", confidence_rule_guide),
+            ("guarded_reader", guarded_reader),
         )
         if value is not None
     }
@@ -872,7 +885,7 @@ def update_ceiling(
             ("act.four_eyes", four_eyes),
             ("act.hold_crown_jewels", hold_crown_jewels),
             (AUTO_MODEL_CHANGES, auto_model_changes),
-            *((CONFIDENCE_SWITCHES[a], v) for a, v in factors.items()),
+            *((ON_TIGHTER_SWITCHES[a], v) for a, v in factors.items()),
         )
         if value is not None
     }
@@ -890,7 +903,7 @@ def update_ceiling(
         wants_act_on = act_reversible is True or act_irreversible is True
         if locked and wants_act_on:
             raise CeilingRefusal(409, "The environment wins; Act was not saved.")
-        # A declared directory's act.* and confidence.* keys may be narrowed here, never widened.
+        # A declared directory's act.*, confidence.* and agent.* keys may be narrowed here, never widened.
         for key, value in asked.items():
             refused = managed_widening(key, value, applied)
             if refused:
@@ -904,7 +917,12 @@ def update_ceiling(
                 )
             if factor_off:
                 raise CeilingRefusal(
-                    403, "A service account cannot switch a step-score factor off"
+                    403,
+                    (
+                        "A service account cannot switch the guarded reader off"
+                        if guarded_reader is False and current.guarded_reader
+                        else "A service account cannot switch a step-score factor off"
+                    ),
                 )
             if (
                 _raises(current.act_reversible, act_reversible)

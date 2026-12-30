@@ -88,6 +88,13 @@ confidence:
   # questions the run answered with a result it holds.
   rule_guide: false
 
+# What the agent reads (#7700). guarded_reader on: every run reads tool output
+# through the guarded reader, so the deciding model and its judges do not read
+# text the subject wrote. On is tighter; a declared false waits for a person's
+# accept. No env setting moves it. Ships off for now. (autonomy.ceiling)
+agent:
+  guarded_reader: false
+
 # Each investigate workflow's own tier, keyed by workflow id. Applied only from
 # a declared directory (VIGIL_INTENT_DIR); observe mode ignores this section.
 # tier is act or assist; floor is a whole number 1..100, required with act and
@@ -356,6 +363,17 @@ loosening, with the same rule as the hold: `ai_autonomy.write` and a person, not
 while stopped or while the declared directory declares it on; switching it on
 needs only `ai_autonomy.stop`. The switches sit beside the hold on Settings ›
 Limits & autonomy.
+
+`agent.guarded_reader` is the switch for the guarded reader: on, agent runs read
+tool output through it, so the deciding model does not read text the subject
+wrote (a command line, an email subject, a file name). It is not a step-score
+factor, but it is governed as one: it ships off for now, a stored ceiling
+without the key reads it off, switching it off is a loosening (`ai_autonomy.write`
+and a person, not while stopped or while the declared directory declares it
+on), and switching it on needs only `ai_autonomy.stop`. Its switch, "Read tool
+output through a guarded reader", sits beside the factors on Settings › Limits &
+autonomy. The agent reads the stored value through the `agent_guarded_reader`
+view, which shows `vigil_agent` that value and no other setting.
 
 ### Remote MCP sources: `sources/*.md`
 

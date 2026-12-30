@@ -5747,6 +5747,17 @@
             ],
             "title": "Four Eyes"
           },
+          "guarded_reader": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guarded Reader"
+          },
           "hold_crown_jewels": {
             "anyOf": [
               {
@@ -5827,6 +5838,10 @@
           },
           "four_eyes": {
             "title": "Four Eyes",
+            "type": "boolean"
+          },
+          "guarded_reader": {
+            "title": "Guarded Reader",
             "type": "boolean"
           },
           "held": {
@@ -5928,7 +5943,8 @@
           "confidence_seen_before",
           "confidence_rule_guide",
           "released_per_hour",
-          "auto_model_changes"
+          "auto_model_changes",
+          "guarded_reader"
         ],
         "title": "CeilingResponse",
         "type": "object"
@@ -6611,7 +6627,7 @@
             "type": "string"
           },
           "state": {
-            "description": "due: Vigil offers it on its hourly pass, or a person's Test again starts it when `held`; not_tested: no test can run (released, not in force, workload not listed, no emulator, no declared technique); testing: a test is queued or working; awaiting_result: its run finished and Vigil settles the result once Findings have had 30 minutes to arrive.",
+            "description": "due: Vigil offers it on its hourly pass, or a person's Test again starts it when `held`; not_tested: no test can run (released, not in force, workload not listed, no emulator, no declared technique, the gaps workflow off); testing: a test is queued or working; awaiting_result: its run finished and Vigil settles the result once Findings have had 30 minutes to arrive.",
             "enum": [
               "due",
               "not_tested",
@@ -10338,6 +10354,10 @@
             "title": "Four Eyes",
             "type": "boolean"
           },
+          "guarded_reader": {
+            "title": "Guarded Reader",
+            "type": "boolean"
+          },
           "held": {
             "default": [],
             "items": {
@@ -10445,7 +10465,8 @@
           "confidence_seen_before",
           "confidence_rule_guide",
           "released_per_hour",
-          "auto_model_changes"
+          "auto_model_changes",
+          "guarded_reader"
         ],
         "title": "ReleaseResponse",
         "type": "object"
@@ -10730,6 +10751,10 @@
             "title": "Four Eyes",
             "type": "boolean"
           },
+          "guarded_reader": {
+            "title": "Guarded Reader",
+            "type": "boolean"
+          },
           "held": {
             "default": [],
             "items": {
@@ -10845,7 +10870,8 @@
           "confidence_seen_before",
           "confidence_rule_guide",
           "released_per_hour",
-          "auto_model_changes"
+          "auto_model_changes",
+          "guarded_reader"
         ],
         "title": "ResumeResponse",
         "type": "object"

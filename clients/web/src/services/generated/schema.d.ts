@@ -2303,10 +2303,10 @@ export interface paths {
          * @description Edit the ceiling. The permission depends on the direction.
          *
          *     Only lowering act flags or the hourly cap, turning automatic model changes
-         *     off, or turning the crown-jewel hold or a step-score factor on, is
-         *     ``ai_autonomy.stop``. Raising a flag or the cap, turning automatic model
-         *     changes on, changing four-eyes, or turning the hold or a factor off is
-         *     ``ai_autonomy.write``.
+         *     off, or turning the crown-jewel hold, a step-score factor or the guarded
+         *     reader on, is ``ai_autonomy.stop``. Raising a flag or the cap, turning
+         *     automatic model changes on, changing four-eyes, or turning the hold, a
+         *     factor or the guarded reader off is ``ai_autonomy.write``.
          */
         put: operations["put_api_autonomy"];
         post?: never;
@@ -12341,10 +12341,10 @@ export interface paths {
          * @description Edit the ceiling. The permission depends on the direction.
          *
          *     Only lowering act flags or the hourly cap, turning automatic model changes
-         *     off, or turning the crown-jewel hold or a step-score factor on, is
-         *     ``ai_autonomy.stop``. Raising a flag or the cap, turning automatic model
-         *     changes on, changing four-eyes, or turning the hold or a factor off is
-         *     ``ai_autonomy.write``.
+         *     off, or turning the crown-jewel hold, a step-score factor or the guarded
+         *     reader on, is ``ai_autonomy.stop``. Raising a flag or the cap, turning
+         *     automatic model changes on, changing four-eyes, or turning the hold, a
+         *     factor or the guarded reader off is ``ai_autonomy.write``.
          */
         put: operations["put_api_v1_autonomy"];
         post?: never;
@@ -17981,6 +17981,8 @@ export interface components {
             confidence_seen_before?: boolean | null;
             /** Four Eyes */
             four_eyes?: boolean | null;
+            /** Guarded Reader */
+            guarded_reader?: boolean | null;
             /** Hold Crown Jewels */
             hold_crown_jewels?: boolean | null;
             /** Released Per Hour */
@@ -18014,6 +18016,8 @@ export interface components {
             environment_locked: boolean;
             /** Four Eyes */
             four_eyes: boolean;
+            /** Guarded Reader */
+            guarded_reader: boolean;
             /**
              * Held
              * @default []
@@ -24946,6 +24950,8 @@ export interface components {
             environment_locked: boolean;
             /** Four Eyes */
             four_eyes: boolean;
+            /** Guarded Reader */
+            guarded_reader: boolean;
             /**
              * Held
              * @default []
@@ -25339,6 +25345,8 @@ export interface components {
             environment_locked: boolean;
             /** Four Eyes */
             four_eyes: boolean;
+            /** Guarded Reader */
+            guarded_reader: boolean;
             /**
              * Held
              * @default []

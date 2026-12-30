@@ -36,7 +36,7 @@ from core.response.approval_service import (
     stop_interrupted,
 )
 from core.response.ceiling import (
-    CONFIDENCE_SWITCHES,
+    ON_TIGHTER_SWITCHES,
     RELEASED_PER_HOUR_MAX,
     CeilingRefusal,
     CeilingWriteError,
@@ -97,6 +97,8 @@ class CeilingBody(BaseModel):
     )
     # Vigil applies model cards itself (#6062). On is a loosening.
     auto_model_changes: Optional[bool] = None
+    # Agent runs read tool output through the guarded reader (#7700). Off is a loosening.
+    guarded_reader: Optional[bool] = None
 
 
 class HeldAction(BaseModel):
@@ -152,10 +154,13 @@ class CeilingResponse(BaseModel):
     # On, the supervisory tick applies a qualifying model card itself and undoes
     # it when the follow-up reads worse (#6062).
     auto_model_changes: bool
+    # On, agent runs read tool output through the guarded reader: the deciding
+    # model does not read text the subject wrote (#7700).
+    guarded_reader: bool
 
 
 # On is the tighter value for these; off is a person's loosening.
-_ON_TIGHTER = ("hold_crown_jewels", *CONFIDENCE_SWITCHES)
+_ON_TIGHTER = ("hold_crown_jewels", *ON_TIGHTER_SWITCHES)
 
 
 def _view() -> CeilingResponse:
@@ -185,10 +190,10 @@ def put_ceiling(
     """Edit the ceiling. The permission depends on the direction.
 
     Only lowering act flags or the hourly cap, turning automatic model changes
-    off, or turning the crown-jewel hold or a step-score factor on, is
-    ``ai_autonomy.stop``. Raising a flag or the cap, turning automatic model
-    changes on, changing four-eyes, or turning the hold or a factor off is
-    ``ai_autonomy.write``.
+    off, or turning the crown-jewel hold, a step-score factor or the guarded
+    reader on, is ``ai_autonomy.stop``. Raising a flag or the cap, turning
+    automatic model changes on, changing four-eyes, or turning the hold, a
+    factor or the guarded reader off is ``ai_autonomy.write``.
     """
     return write_ceiling(body, session, current_user)
 
