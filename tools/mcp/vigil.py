@@ -30,6 +30,7 @@ from core.cases.case_handoff import ESCALATE_REPLACED
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
 from core.cases.closure import FalsePositiveCause, false_positive_cause_value
+from core.cases.run_reports import case_for_caller
 from core.response.approval_service import ActionStatus, ActionType, ApprovalService
 from core.response.ceiling import CeilingRefusal, CeilingWriteError, ceiling_read
 from core.storage.connection import get_db_session
@@ -1421,7 +1422,7 @@ def move_case(
                 user_id=None,
                 http=False,
             )
-            payload = CaseSchema.dump(moved)
+            payload = case_for_caller(CaseSchema.dump(moved))
         return jdump({"success": True, "case": payload})
     except SOCError as exc:
         return jdump({"error": exc.message, "code": exc.code})

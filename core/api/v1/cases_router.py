@@ -66,6 +66,7 @@ from core.cases.case_status import (
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, FalsePositiveCause
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
+from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
 from core.detections.inventory import catalog
 from core.findings.arrival_counts import range_window
@@ -727,8 +728,17 @@ def _load_case(case_id: str) -> Optional[dict]:
     return data_service.get_case(case_id)
 
 
+def _for(user: User, case: Optional[dict], session=None) -> Optional[dict]:
+    """``case`` as ``user`` may read it: a run's report is run content."""
+    return case_for_reader(case, reads_run_content(user.user_id, session))
+
+
 @router.get("/{case_id}", response_model=CaseDetailResponse)
-def get_case(case_id: str, session: OptionalUnitOfWorkSession):
+def get_case(
+    case_id: str,
+    session: OptionalUnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
     """
     Get a specific case by ID.
 
@@ -786,7 +796,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     else:
         case["recheck"] = None
         case["reviewers_differ"] = False
-    return case
+    return _for(current_user, case, session)
 
 
 @router.post("", dependencies=_CASES_WRITE, response_model=CaseSchema)
@@ -891,7 +901,7 @@ def restrict_case(
         case_readers.http_restricter(session, current_user),
         body.reader_teams,
     )
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.patch(
@@ -921,7 +931,7 @@ def change_case_readers(
         add_teams=body.add_teams,
         remove_teams=body.remove_teams,
     )
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.delete(
@@ -940,7 +950,7 @@ def lift_case_restriction(
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
     )
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 def _stale_fields(case: dict, expected: CaseExpected) -> List[CaseFieldConflict]:
@@ -1113,7 +1123,7 @@ def move_case(
         user_id=current_user.user_id,
         http=True,
     )
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.post(
@@ -1133,7 +1143,7 @@ def claim_case_route(
     stored owner is not a current account.
     """
     case = claim_case(session, case_id, current_user)
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.post(
@@ -1141,7 +1151,9 @@ def claim_case_route(
     dependencies=[*_CASES_WRITE, permission_gate("findings.read")],
     response_model=CaseSchema,
 )
-def add_finding_to_case(case_id: str, finding_id: str):
+def add_finding_to_case(
+    case_id: str, finding_id: str, current_user: User = Depends(get_current_user)
+):
     """
     Add a finding to a case.
 
@@ -1158,7 +1170,7 @@ def add_finding_to_case(case_id: str, finding_id: str):
             raise HTTPException(status_code=404, detail="Case not found")
         raise HTTPException(status_code=500, detail="Failed to add finding")
 
-    return data_service.get_case(case_id)
+    return _for(current_user, data_service.get_case(case_id))
 
 
 @router.delete(
@@ -1166,7 +1178,9 @@ def add_finding_to_case(case_id: str, finding_id: str):
     dependencies=_CASES_WRITE,
     response_model=CaseSchema,
 )
-def remove_finding_from_case(case_id: str, finding_id: str):
+def remove_finding_from_case(
+    case_id: str, finding_id: str, current_user: User = Depends(get_current_user)
+):
     """
     Remove a finding from a case.
 
@@ -1185,7 +1199,7 @@ def remove_finding_from_case(case_id: str, finding_id: str):
             raise HTTPException(status_code=404, detail="Case not found")
         raise HTTPException(status_code=500, detail="Failed to remove finding")
 
-    return data_service.get_case(case_id)
+    return _for(current_user, data_service.get_case(case_id))
 
 
 @router.get("/stats/summary", response_model=CaseSummaryResponse)
@@ -1468,7 +1482,7 @@ def merge_cases(
         case_id, data.source_case_id, current_user.username, current_user
     )
 
-    result_case = data_service.get_case(case_id)
+    result_case = _for(current_user, data_service.get_case(case_id))
     return {
         "success": True,
         "target_case": result_case,
@@ -1479,7 +1493,7 @@ def merge_cases(
 
 
 @router.post("/search", response_model=CaseSearchResponse)
-def search_cases(data: SearchRequest):
+def search_cases(data: SearchRequest, current_user: User = Depends(get_current_user)):
     """Advanced case search."""
     from core.cases.case_search_service import CaseSearchService
 
@@ -1498,4 +1512,8 @@ def search_cases(data: SearchRequest):
         limit=data.limit,
         offset=data.offset,
     )
+    reads = reads_run_content(current_user.user_id)
+    results["results"] = [
+        case_for_reader(c, reads) for c in results.get("results") or []
+    ]
     return results
