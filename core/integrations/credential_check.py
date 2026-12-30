@@ -23,6 +23,8 @@ probe said.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
 import os
 import re
@@ -574,8 +576,10 @@ async def _defender(iid: Optional[str] = None) -> Outcome:
     if absent:
         return _absent(absent)
 
+    tokens: dict = {}
+
     def probe(audience: str, path: str) -> httpx.Response:
-        token = fetch_client_credentials_token(
+        token = tokens[audience] = fetch_client_credentials_token(
             "Microsoft Defender",
             config["tenant_id"],
             config["client_id"],
@@ -651,8 +655,29 @@ async def _defender(iid: Optional[str] = None) -> Outcome:
         line = f"vulnerability read not checked: {type(exc).__name__}"
     return (
         True,
-        f"Read Microsoft Defender alerts (Graph) and machines (Defender API); {line}",
+        f"Read Microsoft Defender alerts (Graph) and machines (Defender API); {line}; "
+        f"{_defender_acts(tokens.get(_DEFENDER_API))}",
     )
+
+
+def _defender_acts(token: Optional[str]) -> str:
+    """Whether the Defender-audience token's ``roles`` grant the act
+    permissions: read from its payload, unverified, with no call. Never a
+    failure: an install that only reads stays Good."""
+    try:
+        payload = token.split(".")[1]
+        padded = payload + "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded))
+        roles = set(claims.get("roles") or [])
+    except Exception:  # noqa: BLE001 - an opaque token just isn't read
+        return "act permissions not read from the token"
+    said = []
+    for role, off in (
+        ("Machine.Isolate", "no isolation"),
+        ("Machine.CollectForensics", "no capture"),
+    ):
+        said.append(f"{role} present" if role in roles else f"{role} missing ({off})")
+    return ", ".join(said)
 
 
 async def _crowdstrike(iid: Optional[str] = None) -> Outcome:

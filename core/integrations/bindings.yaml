@@ -481,6 +481,22 @@ microsoft-defender:
     state_read: {tool: mde_get_machine_action, arg: action_id}
     read_state: *mde_action
     undo: mde_release
+    # An investigation package of the isolated machine (#7657), on when the app
+    # holds Machine.CollectForensics; a refusal is the capture's not_available.
+    # Unverified: not yet run against a real Microsoft Defender tenant. A
+    # refused read (a 429) is a failed call and is read again; any status not
+    # mapped stays requested.
+    capture:
+      ask: mde_collect_package
+      handle: action_id
+      read:
+        tool: mde_get_machine_action
+        arg: action_id
+        state:
+          read:
+            - {field: status, map: {Pending: requested, InProgress: requested, Succeeded: ready, Failed: failed, Cancelled: failed, TimeOut: failed}}
+          default: requested
+      fetch: {tool: mde_get_package, arg: action_id}
   # Which devices held an address near a time (#6474), from DeviceNetworkInfo
   # over Graph advanced hunting (ThreatHunting.Read.All); never stored. Not
   # telemetry_search: no general hunting tool is bound.

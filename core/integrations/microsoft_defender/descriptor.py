@@ -54,7 +54,10 @@ MICROSOFT_DEFENDER = register_descriptor(
             "id; and, for its Known-exploited vulnerabilities module, the Microsoft "
             "Graph permission ThreatHunting.Read.All (application, admin-consented) "
             "with MDE P2 or Defender Vulnerability Management; an install that "
-            "granted AdvancedQuery.Read.All must add it. Public cloud only."
+            "granted AdvancedQuery.Read.All must add it. To carry an approved "
+            "isolation: Machine.Isolate. Granting Machine.CollectForensics as well "
+            "turns on capture: each isolation also collects the machine's "
+            "investigation package onto the case. Public cloud only."
         ),
         functionality_type="Detection & Response",
         docs_url=(
