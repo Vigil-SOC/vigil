@@ -85,15 +85,19 @@ Create the rule in **Project settings → Automation** (or the global one):
    ```json
    {
      "key": "{{issue.key}}",
-     "title": "Jira issue {{issue.key}} reopened: {{fieldChange.fromString}} to {{fieldChange.toString}}",
+     "title": "Jira issue {{issue.key}} reopened: {{#changelog.status}}{{fromString}}{{/}} to {{issue.status.name}}",
      "id": "{{issue.key}}-{{now.format(\"yyyyMMddHHmmssSSS\")}}"
    }
    ```
 
    The rule runs at the moment of the move, so `now` to the millisecond is the
-   change time. Check the rendered body once with a **Log action** after the
-   request, because a smart value that renders nothing makes an id that is the
-   key alone, and a second reopen would then be counted as a repeat.
+   change time (Atlassian gives `now` in UTC). The old status comes from
+   `{{changelog.status}}`, which Atlassian documents for a transitioned issue;
+   `{{fieldChange}}` is documented only for the *Field value changed* trigger.
+   The new status is the issue's status once the move is made. Check the
+   rendered body once with a **Log action** after the request, because a smart
+   value that renders nothing makes an id that is the key alone, and a second
+   reopen would then be counted as a repeat.
 
 Send only that move. A rule that fires on every edit queues every edit of an
 exported issue for investigation.
@@ -141,9 +145,14 @@ or the daemon accepts the webhook from pods in the release namespace only.
   arrived (`unmapped` is the reason to look for first).
 - **Jira's plan limits how often rules run.** A reopen over the limit sends
   nothing.
-- **Data Center gives up on a request after 3 seconds by default**, and Vigil
-  answers a post within 4 seconds, so a slow answer reads as a failure. Raise
-  Data Center's web request timeout above 4 seconds.
+- **Data Center's web request timeout must be over 4 seconds.** Vigil
+  answers a post within 4 seconds ([Answers](http-push.md#answers)), so a
+  shorter timeout reads a slow answer as a failure. The timeout is the
+  automation property `outgoing.webhook.timeout.ms`; Atlassian's
+  [configuration properties](https://confluence.atlassian.com/automation/setting-configuration-properties-1026539532.html)
+  page for Data Center 11.3 gives its default as 30000 (30 seconds). Older
+  versions may differ, so a Jira administrator should read the site's value
+  and leave room for your proxy.
 - **Some tickets are not recognised.** Vigil keeps only the key of the main
   issue it exported. A ticket filed for a drafted fix, a sub-task, or an issue
   whose key changed when it moved to another project makes an ordinary alert,
@@ -169,8 +178,9 @@ reproduced when this page was written:
 
 **Not tried:** Data Center (its timeout and rule behaviour here come from
 Atlassian's documentation), a body of our own sent by Jira, and a failed
-request. The smart values above are written from Atlassian's documentation
-and are the part to check first on your site.
+request. The smart values above are written from Atlassian's Cloud
+documentation and were not run in a rule; they are the part to check first on
+your site.
 
 The Vigil side of the page was exercised by posting the example body with
 `curl` to the push endpoint on a local stack with automatic investigation on,
