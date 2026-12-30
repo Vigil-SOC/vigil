@@ -797,8 +797,9 @@ def get_enforcements():
     (``contain_workload``) or hosts (a rule-shaped ``block_request``) an act
     under it was carried out on, each one's span (carried out, undone or in
     force, seconds), how many of those a person undid, and the latest undo
-    (who, when, on which, its reason). Read from the approval rows; read-only
-    (#7573, #7680)."""
+    (who, when, on which, its reason), and how its contain_workload tests went:
+    ``held``, ``failed`` and ``latest_test`` (workload, outcome, run_id, at).
+    Read from the approval rows; read-only (#7573, #7680, #7677)."""
     from core.response.enforce_record import enforcements
 
     try:

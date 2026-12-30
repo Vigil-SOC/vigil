@@ -2071,7 +2071,7 @@ async def create_approval_action(
     or ``agent:<name>``), and ``fix`` needs only files or text, depends_on and
     not_read (no control_id, tool or resource_type). Once it merges, Vigil
     tests the weakness again. Before proposing, list_approval_actions shows
-    how earlier blocks and fixes held in each row's ``weakness_outcome``.
+    how earlier blocks and fixes held in each row's ``outcome``.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -2302,9 +2302,19 @@ def list_approval_actions(
     holds it) keeps the blocks and fixes
     proposed for it; a weakness's fix has no control and reads ``fixed`` once
     merged or resolved. A row on a weakness carries ``weakness`` and, once
-    Vigil tested it again, ``weakness_outcome``: ``held`` (not proven again)
+    Vigil tested it again, ``outcome``: ``held`` (not proven again)
     or ``failed`` (proven again), with the retest's ``run_id`` and ``at``.
     Read them before proposing a block or fix like one that failed.
+
+    A carried-out contain_workload carries ``outcome`` once Vigil tested it with
+    one emulated step in its workload: ``held`` (the policy stopped the step),
+    ``failed`` (the step ran to its end while the act was in force) or
+    ``unknown``, with ``run_id``, ``at``, ``reason`` and ``kind``
+    ``containment_test``. Until then it carries
+    ``test``: ``state`` (``due``, ``not_tested``, ``testing`` or
+    ``awaiting_result``) and ``reason``. Read ``outcome`` before proposing a
+    contain_workload again: a failed test holds the next one a run no person
+    started would carry under that policy.
     """
     try:
         from core.detections.weaknesses import resolve as resolve_weakness
@@ -2353,6 +2363,10 @@ def list_approval_actions(
                     ),
                 )
             )
+        # Each carried-out contain_workload's test state, worked out now (#7677).
+        from core.response import containment_tests
+
+        containment_tests.attach(actions)
         return jdump(
             {
                 "success": True,
@@ -2383,9 +2397,10 @@ def list_approval_actions(
                         ),
                         **{
                             k: (a.parameters or {})[k]
-                            for k in ("weakness", "weakness_outcome")
+                            for k in ("weakness", "outcome")
                             if (a.parameters or {}).get(k)
                         },
+                        **({"test": a.test} if a.test else {}),
                     }
                     for a in actions
                 ],
@@ -2899,7 +2914,8 @@ def get_autonomy_ceiling() -> str:
     OT role), the declared crown_jewels and ot_roles counts, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
-    confidence_seen_before, confidence_rule_guide: on counts the factor),
+    confidence_seen_before, confidence_rule_guide,
+    confidence_outside_influence: on counts the factor),
     released_per_hour, auto_model_changes (on: Vigil applies qualifying model
     cards itself), guarded_reader (on: agent runs read tool output through the
     guarded reader) and each workflow's own tier. Read only.

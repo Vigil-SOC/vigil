@@ -1078,6 +1078,12 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
         else ""
     )
     + (f" (run {p['run_id']})" if p.get("run_id") else ""),
+    # A carried-out contain_workload tested with one emulated step (#7677).
+    "containment.tested": lambda p: f"Tested the containment of "
+    f"{p.get('workload') or 'a workload'} under {p.get('policy') or 'its policy'}: "
+    f"{p.get('outcome') or 'unknown'}"
+    + (f" ({p['reason']})" if p.get("reason") else "")
+    + (f" (run {p['run_id']})" if p.get("run_id") else ""),
     "weakness.fixed": lambda p: f"Weakness {p.get('weakness_id') or ''} of "
     f"{p.get('target') or 'a target'} reads fixed: its fix "
     f"{p.get('where') or p.get('action_id') or ''} merged or resolved",

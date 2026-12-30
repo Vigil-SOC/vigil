@@ -5681,6 +5681,17 @@
             ],
             "title": "Confidence Detector Score"
           },
+          "confidence_outside_influence": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Outside Influence"
+          },
           "confidence_precedent": {
             "anyOf": [
               {
@@ -5806,6 +5817,10 @@
           },
           "confidence_detector_score": {
             "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
+          "confidence_outside_influence": {
+            "title": "Confidence Outside Influence",
             "type": "boolean"
           },
           "confidence_precedent": {
@@ -5942,6 +5957,7 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
+          "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
           "guarded_reader"
@@ -6604,6 +6620,45 @@
           "conclusions"
         ],
         "title": "ConclusionChoiceResponse",
+        "type": "object"
+      },
+      "ContainmentTest": {
+        "description": "A carried-out contain_workload's test state while it has no result (#7677).",
+        "properties": {
+          "held": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On due: an unattended run would not make the emulator call (the reason says why), so it waits for a person's Test again.",
+            "title": "Held"
+          },
+          "reason": {
+            "description": "Why, in words.",
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "description": "due: Vigil offers it on its hourly pass, or a person's Test again starts it when `held`; not_tested: no test can run (released, not in force, workload not listed, no emulator, no declared technique, the gaps workflow off); testing: a test is queued or working; awaiting_result: its run finished and Vigil settles the result once Findings have had 30 minutes to arrive.",
+            "enum": [
+              "due",
+              "not_tested",
+              "testing",
+              "awaiting_result"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "reason"
+        ],
+        "title": "ContainmentTest",
         "type": "object"
       },
       "DealtWithRequest": {
@@ -10141,6 +10196,17 @@
             ],
             "title": "Target"
           },
+          "test": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainmentTest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a case's read (`case_id`), for a carried-out contain_workload with no test result yet (`parameters.outcome`): its test state, worked out now. Null on other rows and reads."
+          },
           "title": {
             "anyOf": [
               {
@@ -10285,6 +10351,10 @@
             "title": "Confidence Detector Score",
             "type": "boolean"
           },
+          "confidence_outside_influence": {
+            "title": "Confidence Outside Influence",
+            "type": "boolean"
+          },
           "confidence_precedent": {
             "title": "Confidence Precedent",
             "type": "boolean"
@@ -10427,6 +10497,7 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
+          "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
           "guarded_reader"
@@ -10682,6 +10753,10 @@
             "title": "Confidence Detector Score",
             "type": "boolean"
           },
+          "confidence_outside_influence": {
+            "title": "Confidence Outside Influence",
+            "type": "boolean"
+          },
           "confidence_precedent": {
             "title": "Confidence Precedent",
             "type": "boolean"
@@ -10832,6 +10907,7 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
+          "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
           "guarded_reader"

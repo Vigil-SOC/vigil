@@ -46,7 +46,7 @@ from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.mcp.surface import acting_as
 from core.llm.tool_schemas import CALL_INTEGRATION_TOOL
-from core.response import capture, containment, emulation
+from core.response import capture, containment, containment_tests, emulation
 from core.response.approval_service import (
     ActionStatus,
     ApprovalService,
@@ -997,6 +997,15 @@ async def _run(
             if targets is not None and run_id
             else None
         )
+        # A contain_workload's test step (#7677): the act its intake row names.
+        contained = (
+            await asyncio.to_thread(containment_tests.test_of, run_id, tool, raw)
+            if limits is not None and run_id
+            else None
+        )
+        if contained is not None and contained.get("refusal"):
+            outcome = "refused"
+            raise MCPFailure("refused", contained["refusal"], owner="operator")
         try:
             result, handled = await asyncio.wait_for(
                 execute_mcp_tool(tool, args, seconds, registry), timeout=seconds
@@ -1006,6 +1015,13 @@ async def _run(
                 await asyncio.to_thread(
                     weakness_retests.record,
                     retest,
+                    run_id,
+                    error=str(exc) or type(exc).__name__,
+                )
+            if contained is not None:
+                await asyncio.to_thread(
+                    containment_tests.record_answer,
+                    contained,
                     run_id,
                     error=str(exc) or type(exc).__name__,
                 )
@@ -1059,6 +1075,15 @@ async def _run(
             await asyncio.to_thread(
                 weakness_retests.record,
                 retest,
+                run_id,
+                None if failed else result,
+                failed,
+            )
+        if contained is not None:
+            failed = _errored(result) if handled else f"{tool} was not reached"
+            await asyncio.to_thread(
+                containment_tests.record_answer,
+                contained,
                 run_id,
                 None if failed else result,
                 failed,

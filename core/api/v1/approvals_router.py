@@ -33,7 +33,7 @@ from core.deps import provide_approvals, provide_mcp_registry
 from core.exceptions import NotFoundError
 from core.findings.overview import alert_values
 from core.integrations.mcp.registry import MCPRegistry
-from core.response import capture, containment
+from core.response import capture, containment, containment_tests
 from core.response.approval_decisions import (
     ActionNotFound,
     decide_reject,
@@ -345,6 +345,25 @@ class FindingsAfter(BaseModel):
     )
 
 
+class ContainmentTest(BaseModel):
+    """A carried-out contain_workload's test state while it has no result (#7677)."""
+
+    state: Literal["due", "not_tested", "testing", "awaiting_result"] = Field(
+        description="due: Vigil offers it on its hourly pass, or a person's Test "
+        "again starts it when `held`; not_tested: no test can run (released, not in "
+        "force, workload not listed, no emulator, no declared technique, the gaps "
+        "workflow off); testing: a "
+        "test is queued or working; awaiting_result: its run finished and Vigil "
+        "settles the result once Findings have had 30 minutes to arrive."
+    )
+    reason: str = Field(description="Why, in words.")
+    held: Optional[bool] = Field(
+        default=None,
+        description="On due: an unattended run would not make the emulator call "
+        "(the reason says why), so it waits for a person's Test again.",
+    )
+
+
 class PendingActionResponse(BaseModel):
     """Frozen shape of an approval action.
 
@@ -464,6 +483,14 @@ class PendingActionResponse(BaseModel):
         description=(
             "On a case's read (`case_id`), for an isolate_host with a capture key: "
             "its host capture's state and what it says. Null on other rows and reads."
+        ),
+    )
+    test: Optional[ContainmentTest] = Field(
+        default=None,
+        description=(
+            "On a case's read (`case_id`), for a carried-out contain_workload with no "
+            "test result yet (`parameters.outcome`): its test state, worked out now. "
+            "Null on other rows and reads."
         ),
     )
 
@@ -1173,6 +1200,7 @@ async def list_approvals(
         # The findings naming each carried-out address act's address since.
         await asyncio.to_thread(service.attach_after, actions)
         await asyncio.to_thread(capture.attach, actions)
+        await asyncio.to_thread(containment_tests.attach, actions, registry)
     else:
         listed = service.list_actions(
             status=status_enum,

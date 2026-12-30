@@ -569,6 +569,9 @@ class PendingAction:
     # Set on a case's read only (#7658), never stored: an isolation's host capture as
     # ``capture.reading`` words it. None when the act has no capture key.
     capture: Optional[Dict[str, Any]] = None
+    # Set at read (#7677), never stored: a carried-out contain_workload's test
+    # state while it has no result (``containment_tests.attach``): state, reason.
+    test: Optional[Dict[str, Any]] = None
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:

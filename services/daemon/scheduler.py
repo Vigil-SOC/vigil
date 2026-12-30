@@ -839,9 +839,35 @@ class TaskScheduler:
         """Offer a retest of each weakness whose block or fix changed (#7383)."""
         from core.detections.weakness_retests import queue_due
 
-        queued = await asyncio.to_thread(queue_due)
+        try:
+            queued = await asyncio.to_thread(queue_due)
+            if queued:
+                logger.info("Offered %d weakness retest(s) to intake", queued)
+        finally:
+            # Its own pass (#7677): a weakness pass that fails does not skip it.
+            await self._run_containment_test()
+
+    async def _run_containment_test(self):
+        """Settle each finished containment test, then offer a test of each
+        carried-out contain_workload still due (#7677)."""
+        from core.integrations.mcp.client import process_mcp_client
+        from core.integrations.mcp.registry import learn_undialled
+        from core.response import containment_tests, emulation
+        from services.daemon.scheduled_emulation import _registry
+
+        settled = await containment_tests.settle_due()
+        if settled:
+            logger.info("Settled %d containment test(s)", settled)
+        client = process_mcp_client()
+        # As the scheduled emulation: learn what each enabled server holds, so
+        # the emulators a gaps run is given are known here; with no workload
+        # listed no act can be tested, so nothing is dialled.
+        listed = (await asyncio.to_thread(emulation.read_emulation)).workloads
+        if client is not None and listed:
+            await learn_undialled(client)
+        queued = await asyncio.to_thread(containment_tests.queue_due, _registry(client))
         if queued:
-            logger.info("Offered %d weakness retest(s) to intake", queued)
+            logger.info("Offered %d containment test(s) to intake", queued)
 
     async def _run_opencti_sightings(self):
         """Keep each confirmed indicator's OpenCTI sighting on Vigil's totals (#7247)."""
