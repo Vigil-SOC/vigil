@@ -298,16 +298,28 @@ def lead_needs(definition: Any) -> List[str]:
 def _profile_for(agent_id: str) -> Any:
     from core.agents.manager import (
         CUSTOM_AGENT_ID_PREFIX,
-        AgentManager,
         SOCAgentLibrary,
+        profile_from_manifest,
     )
 
-    # Built-in hit: catalog, no I/O. custom- miss: AgentManager refreshes from
-    # the DB in __init__ — the same seam as routers.agents._resolve_agent.
-    # SOCAgentLibrary stays the builtins catalog.
+    # Built-in hit: catalog, no I/O. custom- miss: load just that row instead of
+    # building every agent and checking every skill folder twice via AgentManager().
     profile = SOCAgentLibrary.get_agent(agent_id)
     if profile is None and agent_id and agent_id.startswith(CUSTOM_AGENT_ID_PREFIX):
-        profile = AgentManager().agents.get(agent_id)
+        try:
+            from core.storage.connection import get_db_manager
+            from core.storage.models import CustomAgent
+            from core.storage.schemas import CustomAgentSchema
+
+            with get_db_manager().session_scope() as session:
+                row = session.get(CustomAgent, agent_id)
+                dumped = CustomAgentSchema.dump(row) if row is not None else None
+            if dumped is not None:
+                profile = profile_from_manifest(dumped)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — match AgentManager.refresh_custom_agents
+            logger.warning("Failed to load custom agent %s: %s", agent_id, exc)
     if profile is None:
         raise UnknownPlaybook(f"phase names agent {agent_id}, which does not exist")
     if agent_id in disabled_agent_ids():
