@@ -143,9 +143,7 @@ async def trail_paused_handler(request: Request, exc: Paused) -> JSONResponse:
     )
 
 
-async def pool_timeout_handler(
-    request: Request, exc: PoolTimeoutError
-) -> JSONResponse:
+async def pool_timeout_handler(request: Request, exc: PoolTimeoutError) -> JSONResponse:
     # Every connection is checked out; a retry shortly is likely to get one.
     logger.warning(
         "%s %s -> 503 database pool exhausted", request.method, request.url.path
