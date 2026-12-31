@@ -10,9 +10,10 @@ from collections import defaultdict
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 
 from core.agents.enablement import disabled_agent_ids
+from core.auth.permissions import case_read_clause, missing_permission
 from core.storage.connection import get_db_manager
 from core.time import utcnow
 from core.workflows import agent_routes
@@ -79,18 +80,28 @@ def _candidates(
 
 
 def _destinations(session, finding_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Where each finding went: its case, and the run or queued review on it."""
-    from core.storage.models import IntakeTrigger, Investigation, case_findings
+    """Where each finding went: its readable case, and the run or queued review on it."""
+    from core.storage.models import Case, IntakeTrigger, Investigation, case_findings
 
     if not finding_ids:
         return {}
+    readable = case_read_clause()
     cases_of: Dict[str, List[str]] = defaultdict(list)
-    for fid, case_id in session.execute(
-        select(case_findings.c.finding_id, case_findings.c.case_id)
+    hidden_findings: set[str] = set()
+    for fid, case_id, can_read in session.execute(
+        select(
+            case_findings.c.finding_id,
+            case_findings.c.case_id,
+            readable.label("can_read"),
+        )
+        .join(Case, Case.case_id == case_findings.c.case_id)
         .where(case_findings.c.finding_id.in_(finding_ids))
         .order_by(case_findings.c.added_at)
     ):
-        cases_of[fid].append(case_id)
+        if can_read:
+            cases_of[fid].append(case_id)
+        else:
+            hidden_findings.add(fid)
     cases = {c for ids in cases_of.values() for c in ids}
     runs: Dict[tuple, Dict[str, Any]] = {}
     if cases:
@@ -126,16 +137,35 @@ def _destinations(session, finding_ids: List[str]) -> Dict[str, Dict[str, Any]]:
                         "review_state": state,
                     },
                 )
-    # A finding in no case: its latest intake row says whether it is still waiting.
-    caseless = [f for f in finding_ids if f not in cases_of]
+    # A finding in no readable case: its latest intake row says whether it is still waiting,
+    # unless it belongs to a hidden restricted case or its trigger references one.
+    caseless = [
+        f for f in finding_ids if f not in cases_of and f not in hidden_findings
+    ]
     intake: Dict[str, str] = {}
     if caseless:
-        for fid, state in session.execute(
-            select(IntakeTrigger.finding_id, IntakeTrigger.state)
+        unreadable_trigger = exists().where(
+            or_(
+                Case.case_id == IntakeTrigger.case_id,
+                Case.case_id == IntakeTrigger.merged_into,
+            ),
+            ~readable,
+        )
+        blocked: set[str] = set()
+        for fid, state, is_unreadable in session.execute(
+            select(
+                IntakeTrigger.finding_id,
+                IntakeTrigger.state,
+                unreadable_trigger.label("unreadable"),
+            )
             .where(IntakeTrigger.finding_id.in_(caseless))
             .order_by(IntakeTrigger.id)
         ):
-            intake[fid] = state
+            if is_unreadable:
+                blocked.add(fid)
+                intake.pop(fid, None)
+            elif fid not in blocked:
+                intake[fid] = state
     out = {}
     for fid in finding_ids:
         ids = cases_of.get(fid)
@@ -185,6 +215,8 @@ def preview_route(
     days: int = DEFAULT_DAYS,
     registry: Any = None,
     user_id: Optional[str] = None,
+    *,
+    include_cases: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """What ``rules`` (or the saved route) would have taken over ``days``, tried
     as on at the route's saved place in the order, or last when it has none.
@@ -201,6 +233,18 @@ def preview_route(
     routes = agent_routes.read_routes()
     saved = agent_routes.route_of(routes, agent_id)
     with get_db_manager().session_scope() as session:
+        if (
+            user_id is not None
+            and missing_permission(user_id, "findings.read", session) is not None
+        ):
+            raise PreviewRefused(403, "Permission denied: findings.read required")
+        if (
+            user_id is not None
+            and missing_permission(user_id, "cases.read", session) is not None
+        ):
+            include_cases = False
+        elif include_cases is None:
+            include_cases = user_id is not None
         # An unsaved custom agent with rules sent is tried as if saved (#5927).
         unsaved = (
             rules is not None
@@ -258,7 +302,11 @@ def preview_route(
             )
             if agent_routes._rules_match(candidate, f)
         ]
-        where = _destinations(session, [f["finding_id"] for f in found])
+        where = (
+            _destinations(session, [f["finding_id"] for f in found])
+            if include_cases
+            else {}
+        )
 
     critical = no_severity = taken = 0
     others: Dict[str, Dict[str, int]] = defaultdict(lambda: {"matches": 0, "wins": 0})
@@ -323,6 +371,7 @@ def preview_route(
         "other_routes": [{"agent_id": a, **c} for a, c in others.items()],
         "findings": rows[:SHOWN],
         "findings_shown": min(len(rows), SHOWN),
+        "destinations_hidden": not include_cases,
         **(
             {"check_notes": None, "check_unavailable": "agent is not saved"}
             if unsaved
