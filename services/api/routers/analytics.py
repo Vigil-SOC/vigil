@@ -35,6 +35,7 @@ from core.reporting.analytics_service import (
     get_top_alert_sources,
 )
 from core.reporting.demo_analytics import demo_analytics
+from core.reporting.role_figures import get_role_figures
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.threat_intel.mitre_lookup import get_time_range
@@ -201,6 +202,23 @@ def get_cost_analytics(
     ``start``/``end`` override ``time_range``.
     """
     return get_cost_breakdown(db, time_range, start, end)
+
+
+@router.get("/analytics/cost/roles", dependencies=PLATFORM_READ)
+def get_cost_roles(
+    time_range: str = Query("30d", pattern="^(24h|7d|30d|all)$"),
+    start: Optional[datetime] = Query(None),
+    end: Optional[datetime] = Query(None),
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """Per workflow, version, role and model, over finished runs (#7739).
+
+    How often the role's tool sequence repeats, its share of the workflow's model
+    calls, tokens, dollars and model time, and three counts of a person's
+    reversals, never summed. Counts only. ``start``/``end`` override ``time_range``.
+    """
+    return get_role_figures(db, time_range, start, end)
 
 
 @router.get("/analytics/cost/calls", dependencies=PLATFORM_READ)
