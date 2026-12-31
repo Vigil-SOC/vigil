@@ -87,12 +87,14 @@ def cover(
     counted: int,
     floor: int,
     left_out: int,
-    subjects: dict[str, dict[str, int]] | None = None,
+    subjects: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """What the running check counted under ``model``, the model in force for
     ``fn`` (None: it resolves to none, so nothing counts), against ``floor``;
     ``left_out`` is the evidence under another model or none. ``subjects``: per
-    workflow or agent, where the floor is per subject. Outside a tick, nothing."""
+    workflow or agent, where the floor is per subject: its ``counted`` beside
+    anything else the check says of it (a not-judged reason). Outside a tick, nothing.
+    """
     if _running is None:
         return
     _covered[_running] = {

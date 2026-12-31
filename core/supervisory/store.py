@@ -76,7 +76,11 @@ AGENT_NEED = "agent_need."
 # A tool's fact read (#6227): ``facts.<tool>``, written through the class-row
 # binding save. Its values are the stored binding as JSON (core.supervisory.fact_binding).
 FACTS = "facts."
-APPLICABLE_PREFIXES = (AGENT_NEED, FACTS)
+# A Compose Phase's procedure (#7754): ``procedure.<workflow_id>.<phase_id>``, an
+# entry in the ``workflow.procedures`` row. Its values are the Phase's calls as
+# JSON (core.supervisory.procedure).
+PROCEDURE = "procedure."
+APPLICABLE_PREFIXES = (AGENT_NEED, FACTS, PROCEDURE)
 # The keys set_orchestrator_config checks against INTENT.md on every write.
 _MANAGED_ORCHESTRATOR_KEYS = frozenset(
     {
@@ -109,6 +113,7 @@ COVERED = (
     ("investigate.max_", "investigation_limits"),
     (AGENT_NEED, "agent_needs"),
     (FACTS, "run_start"),
+    (PROCEDURE, "procedures"),
 )
 
 
@@ -243,7 +248,10 @@ def propose(
             return None
         holding = _holding_attempt(session, fn, key, from_value, to_value)
         # The comparison results the card rests on stay with it, not on the page.
-        card = {k: card.get(k) for k in (*_CARD_FIELDS, "evidence_results")}
+        card = {
+            k: card.get(k)
+            for k in (*_CARD_FIELDS, "evidence_results", "workflow_version")
+        }
         if card.get("check") is None:
             card["check"] = _kept_check(session, key, from_value, to_value)
         if holding is not None:
@@ -772,10 +780,12 @@ def _calibration(
 
 
 def _subject(key: str) -> str | None:
-    """The agent a per-agent floor is counted for, for an ``agent_need.`` key."""
-    if not key.startswith(AGENT_NEED):
-        return None
-    return key.removeprefix(AGENT_NEED).partition(".")[0]
+    """The agent or workflow a per-subject floor is counted for, for an
+    ``agent_need.`` or ``procedure.`` key."""
+    for prefix in (AGENT_NEED, PROCEDURE):
+        if key.startswith(prefix):
+            return key.removeprefix(prefix).partition(".")[0]
+    return None
 
 
 def _attempts(session: Session, keys: set[str]) -> dict[str, list[dict[str, Any]]]:
@@ -852,6 +862,8 @@ def can_undo(
         return (
             binding is not None and binding(_tool(key), applied_value, before) is None
         )
+    if key.startswith(PROCEDURE):
+        return _procedure_refusal(key, applied_value) is None
     now = now_as(current, key, applied_value)
     if now is None or not same_value(now, applied_value):
         return False
@@ -903,10 +915,12 @@ def record(
     actor: str,
     principal_id: str | None,
     note: str = "",
+    replaced: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write one history row and move the suggestion to the matching state. An
     apply records the context it was made under: the Vigil version and the
-    function's model."""
+    function's model; for a procedure, the workflow version and the entry it
+    ``replaced``, which its undo puts back."""
     row.state = outcome
     context = None
     if outcome == "applied":
@@ -917,6 +931,10 @@ def record(
             context = {"version": __version__, "model": None, "model_unread": True}
         else:
             context = {"version": __version__, "model": model}
+        if row.setting_key.startswith(PROCEDURE):
+            # What releases a hold on a procedure: the workflow's version moving.
+            context["workflow_version"] = (row.card or {}).get("workflow_version")
+            context["replaced"] = replaced
     entry = SupervisoryHistory(
         suggestion_id=row.suggestion_id,
         at=datetime.now(UTC),
@@ -979,6 +997,8 @@ def _undoable(
         return ctx.binding is not None and (
             ctx.binding(_tool(h.setting_key), h.to_value, h.from_value) is None
         )
+    if h.setting_key.startswith(PROCEDURE):
+        return _procedure_refusal(h.setting_key, h.to_value) is None
     now = now_as(ctx.current, h.setting_key, h.to_value)
     if now is None or not same_value(now, h.to_value):
         return False
@@ -1030,6 +1050,10 @@ def _apply_state(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
             return {"possible": False, "reason": _NOT_APPLICABLE}
         refused = ctx.binding(_tool(s.setting_key), s.from_value, s.to_value)
         return {"possible": False, "reason": refused} if refused else {"possible": True}
+    if s.setting_key.startswith(PROCEDURE):
+        # Not a setting either: the Phase's entry in workflow.procedures.
+        refused = _write_refusal(s.setting_key, s.from_value, s.to_value, ctx)
+        return {"possible": False, "reason": refused} if refused else {"possible": True}
     setting = ctx.current.get(s.setting_key)
     if not applicable(s.setting_key) or setting is None:
         return {"possible": False, "reason": _NOT_APPLICABLE}
@@ -1055,6 +1079,8 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
     orchestrator write sends every managed investigate.* key, another of those
     keys already wider than declared.
     """
+    if key.startswith(PROCEDURE):
+        return _procedure_refusal(key, from_value)
     row = ctx.current.get(key) or {}
     change = row.get("change") or {}
     # A model write needs platform.write, and an agent's save automation.write
@@ -1092,6 +1118,19 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
 
 def _tool(key: str) -> str:
     return key.removeprefix(FACTS)
+
+
+def _procedure_refusal(key: str, expected: str) -> str | None:
+    """Why a write over a Phase's procedure would be refused: its entry in
+    force is no longer ``expected``, or the row can't be read."""
+    from core.supervisory import procedure
+
+    try:
+        with unit_of_work() as session:
+            return procedure.refusal(session, key, expected)
+    except Exception:  # noqa: BLE001 - the page says why rather than failing
+        logger.warning("workflow procedures not read for %s", key)
+        return "Could not read the workflow's procedures"
 
 
 def _loosens(key: str, from_value: str, to_value: str) -> bool:
