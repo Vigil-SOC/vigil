@@ -26,8 +26,10 @@ from core.intent import (
     effective_values,
     format_rows,
     intent_file,
+    is_procedure_key,
     is_tool_key,
     is_workflow_key,
+    procedure_of_key,
     read_intent,
     tool_of_key,
     workflow_label,
@@ -300,6 +302,127 @@ def _tool_row(
     }
 
 
+# The words for a Phase's entry changed by neither INTENT.md nor a suggestion.
+OUTSIDE = "changed outside INTENT.md"
+
+
+def _procedure_state(keys: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Per managed procedure key (with its applied meta): its entry in force in
+    ``workflow.procedures`` (None when it has none, or one kept for another
+    version of its workflow, which is not run) and the newest supervisory
+    attempt since INTENT.md wrote the key whose result is the entry as it is
+    now. None when the stores could not be read."""
+    if not keys:
+        return {}
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from core.storage.models.supervisory import SupervisoryHistory
+    from core.storage.unit_of_work import unit_of_work
+    from core.supervisory import procedure
+    from core.workflows.workflows_service import WorkflowsService
+
+    cards = {
+        f"{procedure.PROCEDURE}{wid}.{phase}": k
+        for k in keys
+        for wid, phase in [procedure_of_key(k)]
+    }
+    try:
+        with unit_of_work() as session:
+            row = procedure.stored(session)
+            value = row.value if row is not None else None
+            history = session.scalars(
+                select(SupervisoryHistory)
+                .where(
+                    SupervisoryHistory.setting_key.in_(cards),
+                    SupervisoryHistory.outcome.in_(("applied", "undone")),
+                )
+                .order_by(SupervisoryHistory.at.desc(), SupervisoryHistory.id.desc())
+            ).all()
+            attempts = [
+                (
+                    h.setting_key,
+                    h.outcome,
+                    h.actor,
+                    h.at,
+                    h.note,
+                    h.from_value,
+                    h.to_value,
+                )
+                for h in history
+            ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Workflow procedures not read for the intent report: %s", exc)
+        return None
+    out: Dict[str, Any] = {}
+    versions: Dict[str, Any] = {}
+    for card, key in cards.items():
+        entry = procedure.entry(value, card)
+        if entry and entry.get("version") is not None:
+            wid = procedure_of_key(key)[0]
+            if wid not in versions:
+                found = WorkflowsService().get_workflow(wid)
+                versions[wid] = found.version if found else None
+            if entry["version"] != versions[wid]:
+                entry = None  # the resolver does not run it
+        now = procedure.canonical(entry.get("calls") if entry else None)
+        written = keys[key].get("at")
+        since = datetime.fromisoformat(written) if written else None
+        if since is not None and since.tzinfo is None:  # utcnow() is naive UTC
+            since = since.replace(tzinfo=timezone.utc)
+        # An apply leaves its to-value in force, an undo its from-value.
+        why = next(
+            (
+                f"{outcome} by {actor} on {at.date().isoformat()}"
+                + (f": {note}" if note else "")
+                for k, outcome, actor, at, note, f, t in attempts
+                if k == card
+                and (since is None or at >= since)
+                and procedure._respelled(t if outcome == "applied" else f) == now
+            ),
+            None,
+        )
+        out[key] = {"entry": entry, "why": why}
+    return out
+
+
+def _procedure_row(
+    key: str, meta: Dict[str, Any], states: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """One managed ``procedures.<wid>.<phase_id>``: the declared calls beside the
+    Phase's entry in force. Missing or other calls are drift, never pending."""
+    from core.supervisory.procedure import canonical
+
+    declared = meta.get("declared") or []
+    state = states.get(key) if states is not None else None
+    if state is None:  # store unread: say nothing about it
+        effective: Any = None
+        verdict = "unknown"
+    else:
+        entry = state["entry"]
+        effective = entry.get("calls") if entry else None
+        same = canonical(effective) == canonical(declared)
+        verdict = "same" if same else "differs"
+    drift = verdict == "differs"
+    return {
+        "key": key,
+        "declared": declared,
+        "effective": effective,
+        "source": "db" if effective else "default",
+        "label": verdict,
+        "managed": True,
+        "file": meta.get("file"),
+        "line": meta.get("line"),
+        "revision": meta.get("revision"),
+        "drift": drift,
+        "drift_reason": ((state or {}).get("why") or OUTSIDE) if drift else None,
+        "pending": False,
+        "env_ignored": False,
+        "env_value": None,
+    }
+
+
 def intent_body() -> Dict[str, Any]:
     """The report body. Observe mode (no directory) leaves the managed fields empty."""
     applied = applied_intent(fresh=True)
@@ -333,6 +456,12 @@ def intent_body() -> Dict[str, Any]:
     )
     states = _tool_states(tools)
     tool_rows = [_tool_row(k, keys[k], states, listed) for k in tools]
+    procs = sorted(
+        (k for k in keys if is_procedure_key(k)),
+        key=lambda k: keys[k].get("line") or 0,
+    )
+    proc_states = _procedure_state({k: keys[k] for k in procs})
+    tool_rows += [_procedure_row(k, keys[k], proc_states) for k in procs]
     pending = [r.key for r in rows or [] if still_pending(r)] + [
         r["key"] for r in flow_rows + tool_rows if r["pending"]
     ]

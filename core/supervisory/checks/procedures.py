@@ -50,7 +50,6 @@ from core.supervisory.checks.run_judge import (
     _OWN_TOOLS,
     FLOOR,
     WINDOW_DAYS,
-    _vigil_writes,
     models_call,
     run_kind,
     selection,
@@ -112,7 +111,7 @@ def check(now: datetime | None = None) -> list[dict[str, Any]]:
         return []
     ledgers = _ledgers([r["ledger"] for w in judged.values() for r in w["runs"]])
     tools = {c["tool"] for led in ledgers.values() for c in led["calls"]}
-    reads = _reads(tools)
+    reads = procedure.reads(tools)
     need = _needs()
     with unit_of_work() as session:
         stored = procedure.stored(session)
@@ -254,17 +253,6 @@ def _ledgers(ids: list[str]) -> dict[str, dict[str, Any]]:
     for r, role, n in spend:
         out[r]["spend"][role] += n
     return out
-
-
-def _reads(tools: set[str]) -> dict[str, bool]:
-    """Whether each tool is positively a read."""
-    from core.response.ceiling import is_read, own_tool_names, tool_classes
-
-    own, writes = own_tool_names(), set(_vigil_writes())
-    classes = tool_classes(tools)
-    return {
-        t: (t not in writes) if t in own else is_read(classes.get(t)) for t in tools
-    }
 
 
 def _needs() -> dict[str, str]:

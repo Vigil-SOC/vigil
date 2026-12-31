@@ -1,6 +1,6 @@
 // INTENT.md is edited where it lives; this card shows the report and, for a
 // person with ai_autonomy.write, accepts a declared directory's pending loosenings.
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
@@ -49,6 +49,22 @@ function showTool(value: unknown): string {
   return parts.join(' · ')
 }
 
+const isProcedure = (row: IntentRow) => row.key.startsWith('procedures.')
+
+/** A Phase procedure as its calls, one per line: "get_host {"host":"{value}"} · host"; "none" when the Phase has none. */
+function showProcedure(value: unknown): ReactNode {
+  if (!Array.isArray(value)) return 'none'
+  return value.map((call, i) => {
+    const c = call as { tool?: string; kind?: string | null; args?: unknown }
+    return (
+      <span key={i} className="block">
+        {c.tool ?? '?'} {JSON.stringify(c.args ?? {})}
+        {c.kind ? ` · ${c.kind}` : ''}
+      </span>
+    )
+  })
+}
+
 function show(value: unknown): string {
   if (typeof value === 'boolean' || typeof value === 'number') return String(value)
   if (typeof value === 'string') return value
@@ -61,21 +77,29 @@ function Status({ row }: { row: IntentRow }) {
   if (row.pending) chips.push(['Pending', 'var(--fair)', 'A loosening waits for a person to accept it'])
   if (row.drift)
     chips.push(
-      row.drift_reason
-        ? [`Drift · ${row.drift_reason}`, 'var(--fair)', 'Narrower than declared; a raise to the declared value resets it']
-        : ['Drift', 'var(--fair)', 'Narrower than declared, here or by an env lock'],
+      isProcedure(row)
+        ? ['Drift', 'var(--fair)', "The Phase's procedure is not the declared one; a commit that changes this key writes it again"]
+        : row.drift_reason
+          ? [`Drift · ${row.drift_reason}`, 'var(--fair)', 'Narrower than declared; a raise to the declared value resets it']
+          : ['Drift', 'var(--fair)', 'Narrower than declared, here or by an env lock'],
     )
   if (row.env_ignored)
     chips.push([`Env ${show(row.env_value)} ignored`, 'var(--tx2)', 'The declared value outranks the environment'])
   if (!chips.length) return <span className="text-tx-3">{row.managed ? 'Managed' : '—'}</span>
   return (
-    <span className="flex flex-wrap gap-1">
-      {chips.map(([text, color, title]) => (
-        <span key={text} className="chip" style={{ color }} title={title}>
-          {text}
-        </span>
-      ))}
-    </span>
+    <>
+      <span className="flex flex-wrap gap-1">
+        {chips.map(([text, color, title]) => (
+          <span key={text} className="chip" style={{ color }} title={title}>
+            {text}
+          </span>
+        ))}
+      </span>
+      {/* A procedure's reason can be a sentence: it wraps under the chip. */}
+      {isProcedure(row) && row.drift && row.drift_reason && (
+        <span className="block mt-1 text-xs text-tx-2 whitespace-normal">{row.drift_reason}</span>
+      )}
+    </>
   )
 }
 
@@ -185,7 +209,12 @@ export default function IntentReportCard({
   const pending = report.pending ?? []
   const pendingRows = report.rows?.filter((r) => r.pending) ?? []
   const skipped = report.skipped ?? []
-  const value = (row: IntentRow, v: unknown) => (isFlow(row) ? showFlow(v) : isTool(row) ? showTool(v) : show(v))
+  const value = (row: IntentRow, v: unknown) =>
+    isFlow(row) ? showFlow(v) : isTool(row) ? showTool(v) : isProcedure(row) ? showProcedure(v) : show(v)
+  // A tool entry's parts and a procedure's calls wrap, so the row's status stays in view.
+  const wraps = (row: IntentRow) =>
+    isTool(row) ? 'mono whitespace-normal' : isProcedure(row) ? 'mono whitespace-normal [overflow-wrap:anywhere] min-w-[26ch]' : 'mono'
+
   const onDisk = report.revision_on_disk
   const accept = () => {
     if (!report.revision) return
@@ -272,16 +301,15 @@ export default function IntentReportCard({
                   {isFlow(row) && workflowNames[row.key.slice('workflows.'.length)] && (
                     <span className="block">{workflowNames[row.key.slice('workflows.'.length)]}</span>
                   )}
-                  <span className="mono">{row.key}</span>
+                  <span className={isProcedure(row) ? 'mono [overflow-wrap:anywhere]' : 'mono'}>{row.key}</span>
                   {row.managed && (
                     <span className="block text-xs text-tx-3 mono">
                       {row.file}:{row.line} @ {row.revision ?? 'unknown'}
                     </span>
                   )}
                 </td>
-                {/* A tool entry's parts wrap, so the row's status stays in view. */}
-                <td className={isTool(row) ? 'mono whitespace-normal' : 'mono'}>{value(row, row.declared)}</td>
-                <td className={isTool(row) ? 'mono whitespace-normal' : 'mono'}>{value(row, row.effective)}</td>
+                <td className={wraps(row)}>{value(row, row.declared)}</td>
+                <td className={wraps(row)}>{value(row, row.effective)}</td>
                 <td>{row.source}</td>
                 <td>{row.label}</td>
                 {managed && (

@@ -14,7 +14,11 @@ their content hash changes it applies the revision:
 - a ``workflows.<id>`` this install lacks, or that is not investigate-kind,
   is listed in ``skipped`` and kept out of ``keys``; the rest applies;
 - ``tools.<server>.<tool>`` goes to the tool's class row (#5811); one of a
-  source not yet accepted is listed in ``skipped``.
+  source not yet accepted is listed in ``skipped``;
+- ``procedures.<wid>.<phase_id>`` goes to that Phase's entry in
+  ``workflow.procedures`` (#7756), ``by`` naming the revision and ``version``
+  null; one that cannot be in force here is listed in ``skipped``. A procedure
+  lowers no protection, so it is never pending.
 
 A poll with an unchanged hash writes nothing, so a local narrowing survives
 until a commit changes that key. Its one exception: a skipped tool entry whose
@@ -62,10 +66,12 @@ from core.intent import (
     IntentRejected,
     declared_dir,
     effective_values,
+    is_procedure_key,
     is_tool_key,
     is_workflow_key,
     label,
     parse_intent_strict,
+    procedure_of_key,
     read_revision,
     tool_of_key,
     workflow_label,
@@ -115,7 +121,11 @@ from core.storage.models import ToolEffectClass
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.custom_workflow_service import CustomWorkflowService
-from core.workflows.workflows_service import INVESTIGATE_RUN_KIND, WorkflowsService
+from core.workflows.workflows_service import (
+    COMPOSE_RUN_KIND,
+    INVESTIGATE_RUN_KIND,
+    WorkflowsService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +218,107 @@ def _skip_reason(
     if workflow.run_kind != INVESTIGATE_RUN_KIND:
         return f"not an investigate workflow (run kind {workflow.run_kind})"
     return None
+
+
+# A custom workflow's id (``wf-…``) is minted per install.
+MINTED = (
+    "no workflow by that id on this install: a custom workflow's id is minted "
+    "per install and its definition does not travel yet"
+)
+
+
+def _procedure_skips(keys: List[str], wants: Dict[str, Any]) -> Dict[str, str]:
+    """Why each ``procedures.<wid>.<phase_id>`` in ``keys`` cannot be in force
+    here, by key; one that can is absent. A store error raises."""
+    from core.integrations.mcp.registry import MCPRegistry, populate_from_cache
+    from core.supervisory.procedure import reads
+    from core.workflows.playbook_resolver import (
+        UnknownPlaybook,
+        _phases_of,
+        _tool_catalogue,
+    )
+
+    custom = CustomWorkflowService()
+    service = WorkflowsService(custom_workflows=custom)
+    # The resolver's catalogue, but an unreadable registry fails the poll rather
+    # than reading as no outside tool, which would skip what a run would hold.
+    registry = MCPRegistry()
+    outside = registry.get_all_tools()
+    if not outside and populate_from_cache(registry):
+        outside = registry.get_all_tools()
+    catalogue = _tool_catalogue(None)
+    for tool in outside:
+        catalogue.setdefault(tool["name"], tool)
+    phases: Dict[str, Any] = {}
+    out: Dict[str, str] = {}
+    for key in keys:
+        wid, phase_id = procedure_of_key(key)
+        if wid not in phases:
+            workflow = service.get_workflow(wid)
+            if workflow is None:
+                custom.get(
+                    wid
+                )  # get_workflow swallows a database error; this raises it
+                phases[wid] = (
+                    MINTED
+                    if wid.startswith("wf-")
+                    else ("no workflow by that id on this install")
+                )
+            elif workflow.run_kind != COMPOSE_RUN_KIND:
+                phases[wid] = f"not a Compose workflow (run kind {workflow.run_kind})"
+            else:
+                try:
+                    phases[wid] = {p["id"]: p for p in _phases_of(workflow, catalogue)}
+                except UnknownPlaybook as exc:
+                    phases[wid] = f"its Phases do not resolve: {exc}"
+        found = phases[wid]
+        if isinstance(found, str):
+            out[key] = found
+            continue
+        phase = found.get(phase_id)
+        if phase is None:
+            out[key] = f"no Phase {phase_id} in {wid}"
+            continue
+        tools = [c["tool"] for c in wants[key]]
+        held = [t for t in tools if t not in phase["tools"]]
+        if held:
+            out[key] = f"the Phase does not hold {', '.join(dict.fromkeys(held))}"
+            continue
+        acts = [t for t, read in reads(set(tools)).items() if not read]
+        if acts:
+            out[key] = f"not a read: {', '.join(sorted(acts))} (a tool that acts)"
+    return out
+
+
+def _apply_procedures(wants: Dict[str, Any], revision: str) -> None:
+    """Write each Phase's declared calls to its entry, in one transaction, through
+    the procedure write and its lock. One already in force as declared stays."""
+    from core.supervisory import procedure
+
+    with unit_of_work() as session:
+        for key, calls in wants.items():
+            wid, phase_id = procedure_of_key(key)
+            card = f"{procedure.PROCEDURE}{wid}.{phase_id}"
+            have = procedure.entry_now(session, card)
+            want = procedure.canonical(calls)
+            if (
+                have
+                and have.get("version") is None
+                and procedure.canonical(have.get("calls")) == want
+            ):
+                continue
+            try:
+                procedure.write(
+                    session,
+                    card,
+                    procedure.in_force(session, card),
+                    want,
+                    by=f"INTENT.md {revision}",
+                    version=None,
+                    actor_id=ACTOR,
+                )
+            except procedure.Refused as exc:  # moved under us: the next poll retries
+                raise StoreWriteFailed(f"{procedure.KEY} ({key}): {exc}") from exc
 
 
 def _apply_workflows(wants: Dict[str, Any], revision: str, pending: Set[str]) -> None:
@@ -501,6 +612,9 @@ def apply_once(directory: Path) -> None:
     for key in changed:
         if is_tool_key(key) and (why := _tool_skip(key, sources, sources_row)):
             skipped.append({"id": key, "key": key, "line": lines[key], "reason": why})
+    procs = [k for k in changed if is_procedure_key(k)]
+    for key, why in (_procedure_skips(procs, changed) if procs else {}).items():
+        skipped.append({"id": key, "key": key, "line": lines[key], "reason": why})
     gone = {s.get("key") or f"workflows.{s['id']}" for s in skipped}
     pending -= gone
 
@@ -511,9 +625,13 @@ def apply_once(directory: Path) -> None:
     compare: Dict[str, Any] = {}
     flow_wants: Dict[str, Any] = {}
     tool_wants: Dict[str, Any] = {}
+    proc_wants: Dict[str, Any] = {}
     for key, want in changed.items():
         group = key.split(".", 1)[0]
         if key in gone:
+            continue
+        if is_procedure_key(key):
+            proc_wants[key] = want  # never a loosening: written as declared
             continue
         if is_tool_key(key):
             tool_wants[key] = want  # decided under the class row's lock
@@ -545,7 +663,10 @@ def apply_once(directory: Path) -> None:
         _apply_workflows(flow_wants, revision, pending)
     if tool_wants:
         _apply_tools(tool_wants, pending)
+    if proc_wants:
+        _apply_procedures(proc_wants, revision)
 
+    now = utcnow().isoformat()
     keys = {
         key: {
             "declared": value,
@@ -553,6 +674,12 @@ def apply_once(directory: Path) -> None:
             "line": lines[key],
             # The revision that last changed this key's declared value.
             "revision": revision if key in changed else previous[key].get("revision"),
+            # A procedure's write time: the report reads no suggestion before it.
+            **(
+                {"at": now if key in changed else previous[key].get("at")}
+                if is_procedure_key(key)
+                else {}
+            ),
         }
         for key, value in declared.items()
         if key not in gone
@@ -720,7 +847,8 @@ def accept_pending(
         k: v
         for k, v in declared.items()
         if k not in _CEILING_ATTR
-        and k.split(".", 1)[0] not in ("investigate", "workflows", "tools")
+        and k.split(".", 1)[0]
+        not in ("investigate", "workflows", "tools", "procedures")
     }
     # Re-read just before writing, so a poll since the first read is kept.
     row = get_config_service(ACTOR).read_system_config(INTENT_APPLIED_KEY) or row
