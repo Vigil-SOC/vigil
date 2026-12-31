@@ -69,6 +69,7 @@ export const PART_WORD: Record<string, string> = {
   medic_hold: 'Medic read',
   follow_up: 'follow-up',
   auto_model: 'automatic model changes',
+  auto_procedure: 'automatic procedures',
 }
 
 export const partWord = (name: string): string => PART_WORD[name] ?? name

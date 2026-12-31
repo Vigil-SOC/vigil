@@ -2355,9 +2355,9 @@ export interface paths {
          * @description Edit the ceiling. The permission depends on the direction.
          *
          *     Only lowering act flags or the hourly cap, turning automatic model changes
-         *     off, or turning the crown-jewel hold, a step-score factor or the guarded
+         *     or procedures off, or turning the crown-jewel hold, a step-score factor or the guarded
          *     reader on, is ``ai_autonomy.stop``. Raising a flag or the cap, turning
-         *     automatic model changes on, changing four-eyes, or turning the hold, a
+         *     automatic model changes or procedures on, changing four-eyes, or turning the hold, a
          *     factor or the guarded reader off is ``ai_autonomy.write``.
          */
         put: operations["put_api_autonomy"];
@@ -12419,9 +12419,9 @@ export interface paths {
          * @description Edit the ceiling. The permission depends on the direction.
          *
          *     Only lowering act flags or the hourly cap, turning automatic model changes
-         *     off, or turning the crown-jewel hold, a step-score factor or the guarded
+         *     or procedures off, or turning the crown-jewel hold, a step-score factor or the guarded
          *     reader on, is ``ai_autonomy.stop``. Raising a flag or the cap, turning
-         *     automatic model changes on, changing four-eyes, or turning the hold, a
+         *     automatic model changes or procedures on, changing four-eyes, or turning the hold, a
          *     factor or the guarded reader off is ``ai_autonomy.write``.
          */
         put: operations["put_api_v1_autonomy"];
@@ -18043,6 +18043,8 @@ export interface components {
             act_reversible?: boolean | null;
             /** Auto Model Changes */
             auto_model_changes?: boolean | null;
+            /** Auto Procedures */
+            auto_procedures?: boolean | null;
             /** Confidence Blind Spots */
             confidence_blind_spots?: boolean | null;
             /** Confidence Detector Score */
@@ -18076,6 +18078,8 @@ export interface components {
             act_reversible: boolean;
             /** Auto Model Changes */
             auto_model_changes: boolean;
+            /** Auto Procedures */
+            auto_procedures: boolean;
             /** Confidence Blind Spots */
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */
@@ -25063,6 +25067,8 @@ export interface components {
             act_reversible: boolean;
             /** Auto Model Changes */
             auto_model_changes: boolean;
+            /** Auto Procedures */
+            auto_procedures: boolean;
             /** Confidence Blind Spots */
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */
@@ -25460,6 +25466,8 @@ export interface components {
             act_reversible: boolean;
             /** Auto Model Changes */
             auto_model_changes: boolean;
+            /** Auto Procedures */
+            auto_procedures: boolean;
             /** Confidence Blind Spots */
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */

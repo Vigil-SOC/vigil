@@ -163,6 +163,10 @@
 
 /* tool record: one block per workflow inside the section card */
 .spv-tool-wf { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ln0); min-width: 0; }
+/* A Phase's procedure standing wraps within its cell rather than widening the table. */
+.spv-tbl td.spv-standing-cell { white-space: normal; min-width: 180px; max-width: 260px; }
+.spv-standing { display: flex; flex-direction: column; gap: 2px; }
+.spv-standing .spv-nw { white-space: nowrap; }
 
 /* an "Answer at run start" card's draft fact read, in full: it wraps rather than scrolling sideways */
 .spv-ev-draft { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }

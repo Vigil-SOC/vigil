@@ -98,6 +98,8 @@ class CeilingBody(BaseModel):
     )
     # Vigil applies model cards itself (#6062). On is a loosening.
     auto_model_changes: Optional[bool] = None
+    # Vigil applies procedure cards itself (#7755). Off is a lowering.
+    auto_procedures: Optional[bool] = None
     # Agent runs read tool output through the guarded reader (#7700). Off is a loosening.
     guarded_reader: Optional[bool] = None
 
@@ -156,6 +158,8 @@ class CeilingResponse(BaseModel):
     # On, the supervisory tick applies a qualifying model card itself and undoes
     # it when the follow-up reads worse (#6062).
     auto_model_changes: bool
+    # On, the supervisory tick applies open procedure cards itself (#7755).
+    auto_procedures: bool
     # On, agent runs read tool output through the guarded reader: the deciding
     # model does not read text the subject wrote (#7700).
     guarded_reader: bool
@@ -192,9 +196,9 @@ def put_ceiling(
     """Edit the ceiling. The permission depends on the direction.
 
     Only lowering act flags or the hourly cap, turning automatic model changes
-    off, or turning the crown-jewel hold, a step-score factor or the guarded
+    or procedures off, or turning the crown-jewel hold, a step-score factor or the guarded
     reader on, is ``ai_autonomy.stop``. Raising a flag or the cap, turning
-    automatic model changes on, changing four-eyes, or turning the hold, a
+    automatic model changes or procedures on, changing four-eyes, or turning the hold, a
     factor or the guarded reader off is ``ai_autonomy.write``.
     """
     return write_ceiling(body, session, current_user)
@@ -215,6 +219,7 @@ def write_ceiling(
         not _raises(current.act_reversible, body.act_reversible)
         and not _raises(current.act_irreversible, body.act_irreversible)
         and not _raises(current.auto_model_changes, body.auto_model_changes)
+        and not _raises(current.auto_procedures, body.auto_procedures)
         and body.four_eyes in (None, current.four_eyes)
         and all(
             getattr(body, k) in (None, True, getattr(current, k)) for k in _ON_TIGHTER

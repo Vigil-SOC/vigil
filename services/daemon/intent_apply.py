@@ -128,6 +128,7 @@ _CEILING_ATTR = {
     "act.four_eyes": "four_eyes",
     "act.hold_crown_jewels": "hold_crown_jewels",
     "act.auto_model_changes": "auto_model_changes",
+    "act.auto_procedures": "auto_procedures",
     **{key: attr for attr, key in ON_TIGHTER_SWITCHES.items()},
 }
 # The environment lock does not force these off: it is about outside actions.
@@ -135,6 +136,7 @@ _UNLOCKED = (
     "four_eyes",
     "hold_crown_jewels",
     "auto_model_changes",
+    "auto_procedures",
     *ON_TIGHTER_SWITCHES,
 )
 

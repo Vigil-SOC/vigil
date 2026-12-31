@@ -128,6 +128,14 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         None,
         LOWER_TIGHTER,
     ),
+    # Vigil applies a procedure card itself (#7755): off is tighter, no env
+    # setting, exempt from the environment locks. Ships on.
+    IntentField(
+        "act.auto_procedures",
+        "ceiling.auto_procedures",
+        None,
+        LOWER_TIGHTER,
+    ),
     # Step-score factors in force (#5277): on is tighter, no env setting, and
     # exempt from the environment locks, as the crown-jewel hold is.
     *(

@@ -93,6 +93,7 @@ class CeilingConfig:
     confidence_rule_guide: bool = False
     confidence_outside_influence: bool = False
     auto_model_changes: bool = False
+    auto_procedures: bool = True
     guarded_reader: bool = False
 
 
