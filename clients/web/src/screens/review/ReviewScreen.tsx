@@ -165,7 +165,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
                     {alert.description && <p className="rev-prose">{alert.description}</p>}
                   </article>
                 ))}
-                {ticket.evidence_hidden && <p className="rev-note">Hidden without cases.read.</p>}
+                {ticket.evidence_hidden && <p className="rev-note">Vigil's run is hidden without findings.read.</p>}
                 {ticket.evidence && (
                   <>
                     <p className="rev-note">This evidence came from Vigil's run.</p>
@@ -182,7 +182,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
                   <div className="rev-found">
                     <div>Recorded call: {verdict(ticket.call)}</div>
                     <div>Closure: {verdict(ticket.closure_verdict)}</div>
-                    <div>Vigil: <span className="vigil">{verdict(ticket.vigil_verdict)}</span></div>
+                    {!ticket.evidence_hidden && <div>Vigil: <span className="vigil">{verdict(ticket.vigil_verdict)}</span></div>}
                     {ticket.reviewers_differ && <div className="differ">Reviewers differ.</div>}
                     {ticket.summary && (
                       <article className="rev-alert" tabIndex={0}>

@@ -351,6 +351,9 @@ export interface paths {
          *     containment alerts, findings with no severity, the other routes that match,
          *     and the agent's check notes. Stores nothing; never required before a save.
          *
+         *     Reading matching findings requires ``findings.read``. Case destinations
+         *     require ``cases.read`` and obey restricted-case reader ACLs.
+         *
          *     A ``custom-`` agent not saved yet is previewed when ``rules`` are sent, as
          *     if saved (``as_if_saved``): last, able to run, with no check notes. Sent
          *     rules (and ``command``) a save would refuse are a 422 with the save's
