@@ -153,7 +153,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
               <>
                 <h2>{ticket.title || ticket.ticket_id}</h2>
                 <p className="rev-meta">{ticket.source}{ticket.closed_at ? ` · closed ${utcDayClock(ticket.closed_at) || ticket.closed_at}` : ''}</p>
-                {ticket.alerts_hidden && <p className="rev-note">Hidden without automation.read.</p>}
+                {ticket.alerts_hidden && <p className="rev-note">Alert details are hidden without findings.read and automation.read.</p>}
                 {ticket.alerts?.map((alert, i) => (
                   <article key={i} className="rev-alert" tabIndex={0}>
                     <b>{alert.title || 'Alert'}</b>
@@ -165,7 +165,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
                     {alert.description && <p className="rev-prose">{alert.description}</p>}
                   </article>
                 ))}
-                {ticket.evidence_hidden && <p className="rev-note">Hidden without cases.read.</p>}
+                {ticket.evidence_hidden && <p className="rev-note">Run evidence and verdicts are hidden without findings.read and cases.read.</p>}
                 {ticket.evidence && (
                   <>
                     <p className="rev-note">This evidence came from Vigil's run.</p>
@@ -181,8 +181,8 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
                 {ticket.recorded && (
                   <div className="rev-found">
                     <div>Recorded call: {verdict(ticket.call)}</div>
-                    <div>Closure: {verdict(ticket.closure_verdict)}</div>
-                    <div>Vigil: <span className="vigil">{verdict(ticket.vigil_verdict)}</span></div>
+                    {ticket.closure_verdict && <div>Closure: {verdict(ticket.closure_verdict)}</div>}
+                    {ticket.vigil_verdict && <div>Vigil: <span className="vigil">{verdict(ticket.vigil_verdict)}</span></div>}
                     {ticket.reviewers_differ && <div className="differ">Reviewers differ.</div>}
                     {ticket.summary && (
                       <article className="rev-alert" tabIndex={0}>

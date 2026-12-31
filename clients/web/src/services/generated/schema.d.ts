@@ -9762,7 +9762,8 @@ export interface paths {
          * Get Queue
          * @description Unconfirmed tickets, then confirmed ones. The two are not one list.
          *
-         *     ``cases.read`` is the screen. Titles still drop without ``automation.read``.
+         *     ``cases.read`` is the screen. Titles drop without ``findings.read`` and
+         *     ``automation.read``.
          */
         get: operations["get_api_recheck-review"];
         put?: never;

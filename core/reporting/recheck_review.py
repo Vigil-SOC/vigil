@@ -299,7 +299,13 @@ def _differ(reviews: Sequence[Any]) -> bool:
 
 
 def _summary(
-    row: Any, reviews: Sequence[Any], actor: Optional[str], case_id: Optional[str]
+    row: Any,
+    reviews: Sequence[Any],
+    actor: Optional[str],
+    case_id: Optional[str],
+    *,
+    see_text: bool = True,
+    allow_open: bool = True,
 ) -> Dict[str, Any]:
     recorded = bool(reviews)
     return {
@@ -308,16 +314,18 @@ def _summary(
         "source": row.source,
         "closed_at": _iso(row.closed_at),
         "ticket_id": row.ticket_id,
-        "title": row.title or "",
+        "title": (row.title or "") if see_text else None,
         "recorded": recorded,
         "call": reviews[0].call if recorded else None,
         "reviewers_differ": _differ(reviews),
-        "can_open": _may_open(row, reviews, actor, case_id),
+        "can_open": allow_open and _may_open(row, reviews, actor, case_id),
         "case_id": case_id,
     }
 
 
-def queue(session: Session, *, actor: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:
+def queue(
+    session: Session, *, actor: Optional[str], see_text: bool = True
+) -> Dict[str, List[Dict[str, Any]]]:
     """Unconfirmed and confirmed, apart. A gone import is in neither."""
     rows = _members(session)
     reviews = _review_rows(session, [int(row.id) for row in rows])
@@ -326,7 +334,14 @@ def queue(session: Session, *, actor: Optional[str]) -> Dict[str, List[Dict[str,
     reviewed: List[Dict[str, Any]] = []
     for row in rows:
         calls = reviews.get(int(row.id), [])
-        item = _summary(row, calls, actor, cases.get(row.run_id))
+        item = _summary(
+            row,
+            calls,
+            actor,
+            cases.get(row.run_id),
+            see_text=see_text,
+            allow_open=see_text,
+        )
         (reviewed if calls else pending).append(item)
     return {"pending": pending, "reviewed": reviewed}
 
@@ -501,14 +516,21 @@ def ticket_view(
     row = _row(session, ticket_id)
     reviews = _review_rows(session, [ticket_id]).get(ticket_id, [])
     case_id = _case_by_run(session, [row.run_id]).get(row.run_id)
-    body = _summary(row, reviews, actor, case_id)
+    body = _summary(
+        row,
+        reviews,
+        actor,
+        case_id,
+        see_text=see_text,
+        allow_open=see_text and see_ledger,
+    )
     body["removed"] = False
     body["notice"] = None
     body["alerts"] = _alerts(session, row) if see_text else None
     body["alerts_hidden"] = not see_text
     body["evidence"] = _evidence(session, row.run_id) if see_ledger else None
     body["evidence_hidden"] = not see_ledger
-    if reviews:
+    if reviews and see_ledger:
         body["closure_verdict"] = row.closure
         body["vigil_verdict"] = row.vigil["verdict"]
         body["summary"] = row.vigil["summary"]
@@ -520,8 +542,6 @@ def ticket_view(
         body["summary"] = None
         body["proposed_actions"] = None
         body["run_id"] = None
-    if not see_text:
-        body["title"] = None
     return body
 
 
