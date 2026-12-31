@@ -510,9 +510,12 @@ def ticket_view(
     body["evidence_hidden"] = not see_ledger
     if reviews:
         body["closure_verdict"] = row.closure
-        body["vigil_verdict"] = row.vigil["verdict"]
-        body["summary"] = row.vigil["summary"]
-        body["proposed_actions"] = _actions(row.vigil["proposed_actions"])
+        # What the run concluded is run content, gated like its evidence.
+        body["vigil_verdict"] = row.vigil["verdict"] if see_ledger else None
+        body["summary"] = row.vigil["summary"] if see_ledger else None
+        body["proposed_actions"] = (
+            _actions(row.vigil["proposed_actions"]) if see_ledger else None
+        )
         body["run_id"] = row.run_id
     else:
         body["closure_verdict"] = None

@@ -2,7 +2,8 @@
 
 Confirm and Case open take a signed-in person with ``cases.write``. A token
 or a service account is refused. Ticket text stays on ``automation.read``.
-Ledger evidence stays on ``cases.read``. There is no review permission.
+Ledger evidence and Vigil's verdict, write-up and actions are run content, on
+``RUN_CONTENT_READ``. There is no review permission.
 """
 
 from __future__ import annotations
@@ -12,7 +13,11 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from core.auth.permissions import missing_permission, require_person_permission
+from core.auth.permissions import (
+    RUN_CONTENT_READ,
+    missing_permission,
+    require_person_permission,
+)
 from core.reporting.recheck_review import (
     CALLS,
     CannotOpen,
@@ -101,10 +106,10 @@ class OpenedOut(BaseModel):
 
 
 def _sees(user: User) -> tuple[bool, bool]:
-    """Ticket text is automation.read. Ledger evidence is cases.read."""
+    """Ticket text is automation.read. What the run read and left is run content."""
     return (
         missing_permission(user.user_id, "automation.read") is None,
-        missing_permission(user.user_id, "cases.read") is None,
+        all(missing_permission(user.user_id, p) is None for p in RUN_CONTENT_READ),
     )
 
 
