@@ -238,6 +238,8 @@ class WorkerSettings:
     job_timeout = LLM_JOB_TIMEOUT
     retry_jobs = True
     max_tries = 3
+    # Keep model answers out of ARQ's job-completion log lines.
+    log_results = False
     on_startup = on_startup
     on_shutdown = on_shutdown
     # services.worker.health, the Helm probes' and Compose's health check, reads
