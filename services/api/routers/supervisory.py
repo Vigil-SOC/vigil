@@ -27,7 +27,7 @@ from core.response.config import applied_intent, settle_pending
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import fact_binding, store, tool_record
+from core.supervisory import fact_binding, procedure, store, tool_record
 from core.supervisory.checks import agent_needs
 from core.supervisory.model_change import ModelChangeRefused, change_model
 from core.supervisory.page import (
@@ -179,6 +179,11 @@ def apply_suggestion(
         if row.setting_key.startswith("investigate."):
             store.lock_orchestrator_row(locked)
         listed = registry.tool_servers()
+        replaced = (
+            procedure.entry_now(locked, row.setting_key)
+            if row.setting_key.startswith(store.PROCEDURE)
+            else None
+        )
         written = _change(
             row.setting_key,
             row.from_value,
@@ -187,8 +192,9 @@ def apply_suggestion(
             current_user,
             listed,
             registry,
+            (row.card or {}).get("workflow_version"),
         )
-        entry = _record(locked, row, "applied", current_user)
+        entry = _record(locked, row, "applied", current_user, replaced)
     settle_pending(written, str(current_user.user_id))
     entry["undoable"] = _undo_possible(entry, current_user, listed)
     # Shaped after the commit, so nothing here can roll back a recorded change.
@@ -225,6 +231,8 @@ def undo_apply(
             current_user,
             registry.tool_servers(),
             registry,
+            (row.card or {}).get("workflow_version"),
+            (_entry.context or {}).get("replaced"),
         )
         entry = _record(locked, row, "undone", current_user)
     settle_pending(written, str(current_user.user_id))
@@ -240,6 +248,8 @@ def _undo_possible(entry: dict, user: User, listed: dict[str, str]) -> bool:
             return store.can_undo(
                 entry["key"], entry["to"], entry["from"], {}, applied, binding=check
             )
+        if entry["key"].startswith(store.PROCEDURE):
+            return store.can_undo(entry["key"], entry["to"], entry["from"], {}, applied)
         config = DaemonConfig.from_env()
         rows = settings(applied, config, _may_change_models(user))
         current = {r["key"]: r for r in rows}
@@ -266,10 +276,15 @@ def _refusing(fn, *args):
         raise HTTPException(status_code=refusal.status, detail=refusal.detail) from None
 
 
-def _record(locked, row, outcome: str, user: User) -> dict:
+def _record(locked, row, outcome: str, user: User, replaced=None) -> dict:
     principal_id = getattr(user, "principal_id", None) or getattr(user, "user_id", None)
     return store.record(
-        locked, row, outcome, user.username, principal_id and str(principal_id)
+        locked,
+        row,
+        outcome,
+        user.username,
+        principal_id and str(principal_id),
+        replaced=replaced,
     )
 
 
@@ -290,16 +305,36 @@ def _change(
     user: User,
     listed: dict[str, str],
     registry=None,
+    workflow_version: int | None = None,
+    restore: dict | None = None,
 ) -> dict:
     """Write ``value`` to ``key`` in ``session`` through Settings' own code, if
     it is ``expected`` now. Returns what to settle in INTENT.md once committed.
-    ``listed`` is the live catalogue, tool name to server."""
+    ``listed`` is the live catalogue, tool name to server; ``workflow_version``
+    the version a procedure was drafted at, ``restore`` the entry its apply
+    replaced, which an undo puts back."""
     if not store.applicable(key):
         raise HTTPException(status_code=409, detail=f"Vigil can't change {key}")
     if key.startswith(store.FACTS):
         _change_binding(
             fact_binding.tool_of(key), expected, value, session, user, listed
         )
+        return {}
+    if key.startswith(store.PROCEDURE):
+        # Only this Phase's entry in workflow.procedures, in this transaction.
+        try:
+            procedure.write(
+                session,
+                key,
+                expected,
+                value,
+                user.username,
+                workflow_version,
+                str(user.user_id),
+                restore,
+            )
+        except procedure.Refused as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from None
         return {}
     if key.startswith(store.AGENT_NEED):
         # The Agents screen's save, in its own transaction: the manifest is

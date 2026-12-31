@@ -55,6 +55,7 @@ from core.supervisory.feedback import _naive
 from core.supervisory.run_model import events as _events
 from core.supervisory.run_model import in_force as model_in_force
 from core.supervisory.run_model import ledger_of, run_model
+from core.supervisory.templates import PLACEHOLDER, match, served, set_at
 
 SHARE = Fraction(4, 5)
 CITED = Fraction(1, 2)
@@ -171,55 +172,6 @@ def _runs(workflow_id: str, tool: str, end: datetime, model: str):
     return out
 
 
-def _leaves(value: Any, path: tuple = ()):
-    """(path, value) for each scalar in a call's arguments."""
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield from _leaves(v, (*path, k))
-    elif isinstance(value, list):
-        for i, v in enumerate(value):
-            yield from _leaves(v, (*path, i))
-    elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
-        yield path, value
-
-
-def _set(args: Any, path: tuple, to: Any) -> Any:
-    if not path:
-        return to
-    if isinstance(args, dict):
-        return {
-            k: _set(v, path[1:], to) if k == path[0] else v for k, v in args.items()
-        }
-    return [_set(v, path[1:], to) if i == path[0] else v for i, v in enumerate(args)]
-
-
-def _match(run: dict[str, Any], kind: str):
-    """The run's first early call whose argument is an opening key's value of
-    ``kind``: (call, argument path, arguments), or None."""
-    values = {
-        k.split(":", 1)[1].lower()
-        for k in run["keys"]
-        if isinstance(k, str) and k.split(":", 1)[0] == kind and ":" in k
-    }
-    for call in run["calls"]:
-        try:
-            args = json.loads(call.get("arguments") or "null")
-        except ValueError:
-            continue
-        if not isinstance(args, dict):
-            continue
-        for path, v in _leaves(args):
-            if str(v).lower() in values:
-                return call, path, args
-    return None
-
-
-def _served(call: dict[str, Any]) -> bool:
-    if "class" in call:
-        return call["class"] == "served"
-    return call.get("ok") is True
-
-
 def _rows(result: str) -> list | None:
     """The rows a rendered result holds, or None when it does not parse."""
     found = _BODY.match(result or "")
@@ -296,7 +248,7 @@ def _judge(
     n = len(runs)
     if n < FLOOR:
         return None
-    matches = [(m, r) for r in runs.values() if (m := _match(r, kind))]
+    matches = [(m, r) for r in runs.values() if (m := match(r, kind))]
     if not matches:
         return None
     # The argument in one place across runs, or the form cannot say it.
@@ -306,16 +258,16 @@ def _judge(
     if Fraction(len(found)) < SHARE * n:
         return None
     templates = {
-        json.dumps(_set(a, where, "{value}"), sort_keys=True) for _, a, _ in found
+        json.dumps(set_at(a, where, PLACEHOLDER), sort_keys=True) for _, a, _ in found
     }
     if len(templates) != 1:
         return None  # another argument differed between runs
-    cited = sum(1 for c, _, r in found if _served(c) and c.get("ref") in r["cited"])
+    cited = sum(1 for c, _, r in found if served(c) and c.get("ref") in r["cited"])
     if Fraction(cited) < CITED * len(found):
         return None
     answers = []
     for c, _, _ in found:
-        if not _served(c):
+        if not served(c):
             continue
         rows = _rows(c.get("result", ""))
         if rows is None:
