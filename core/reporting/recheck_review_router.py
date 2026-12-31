@@ -1,9 +1,10 @@
 """Blind review of a finished capped re-check, and the Case opened from it (#5095).
 
 Confirm and Case open take a signed-in person with ``cases.write``. A token
-or a service account is refused. Ticket text stays on ``automation.read``.
-Ledger evidence and Vigil's verdict, write-up and actions are run content, on
-``RUN_CONTENT_READ``. There is no review permission.
+or a service account is refused. Run evidence, verdicts, summary, and proposed
+actions follow ``RUN_CONTENT_READ`` (``findings.read`` and ``cases.read``).
+Ticket text also requires ``automation.read``. Opening a Case also requires
+``RUN_CONTENT_READ`` and ``automation.read``. There is no review permission.
 """
 
 from __future__ import annotations
@@ -14,8 +15,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import (
+    RUN_CONTENT_GATES,
     RUN_CONTENT_READ,
     missing_permission,
+    permission_gate,
     require_person_permission,
 )
 from core.reporting.recheck_review import (
@@ -105,21 +108,17 @@ class OpenedOut(BaseModel):
     case_id: str = Field(min_length=1)
 
 
-def _sees(user: User) -> tuple[bool, bool]:
-    """Ticket text is automation.read. What the run read and left is run content."""
-    return (
-        missing_permission(user.user_id, "automation.read") is None,
-        all(missing_permission(user.user_id, p) is None for p in RUN_CONTENT_READ),
+def _sees(user: User, session) -> tuple[bool, bool]:
+    """Run content needs RUN_CONTENT_READ; ticket text also needs automation.read."""
+    see_ledger = all(
+        missing_permission(user.user_id, permission, session) is None
+        for permission in RUN_CONTENT_READ
     )
-
-
-def _hide_titles(body: dict, see_text: bool) -> dict:
-    if see_text:
-        return body
-    for key in ("pending", "reviewed"):
-        for item in body[key]:
-            item["title"] = None
-    return body
+    see_text = (
+        see_ledger
+        and missing_permission(user.user_id, "automation.read", session) is None
+    )
+    return see_text, see_ledger
 
 
 @router.get("", response_model=QueueOut)
@@ -129,10 +128,11 @@ def get_queue(
 ):
     """Unconfirmed tickets, then confirmed ones. The two are not one list.
 
-    ``cases.read`` is the screen. Titles still drop without ``automation.read``.
+    ``cases.read`` is the screen. Titles drop without ``findings.read`` and
+    ``automation.read``.
     """
-    see_text, _ledger = _sees(user)
-    return _hide_titles(queue(session, actor=user.principal_id), see_text)
+    see_text, _ledger = _sees(user, session)
+    return queue(session, actor=user.principal_id, see_text=see_text)
 
 
 @router.get("/{ticket_id}", response_model=TicketOut)
@@ -142,7 +142,7 @@ def get_ticket(
     user: User = Depends(require_person_permission("cases.read")),
 ):
     """Alert fields and tool results. Verdicts stay off until a call is stored."""
-    see_text, see_ledger = _sees(user)
+    see_text, see_ledger = _sees(user, session)
     try:
         return ticket_view(
             session,
@@ -179,7 +179,7 @@ def post_confirm(
     user: User = Depends(_WRITE),
 ):
     """Record the call. A token or a service account is refused."""
-    see_text, see_ledger = _sees(user)
+    see_text, see_ledger = _sees(user, session)
     if body.call not in CALLS:
         raise HTTPException(
             status_code=422, detail="The call is real, not real, or can't tell"
@@ -199,7 +199,11 @@ def post_confirm(
         raise HTTPException(status_code=404, detail="Not in the review queue")
 
 
-@router.post("/{ticket_id}/case", response_model=OpenedOut)
+@router.post(
+    "/{ticket_id}/case",
+    dependencies=[*RUN_CONTENT_GATES, permission_gate("automation.read")],
+    response_model=OpenedOut,
+)
 def post_case(
     ticket_id: int,
     session: UnitOfWorkSession,

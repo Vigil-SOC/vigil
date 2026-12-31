@@ -529,7 +529,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/parallel-run/{run_id}/tickets": [["findings.write"]],
   "post /api/production-report": [["platform.write"]],
   "post /api/proof-report": [["platform.write"]],
-  "post /api/recheck-review/{ticket_id}/case": [["cases.write"]],
+  "post /api/recheck-review/{ticket_id}/case": [["automation.read"], ["cases.read"], ["cases.write"], ["findings.read"]],
   "post /api/recheck-review/{ticket_id}/confirm": [["cases.write"]],
   "post /api/services/splunk/restart": [["platform.read"], ["platform.write"]],
   "post /api/services/splunk/start": [["platform.read"], ["platform.write"]],
