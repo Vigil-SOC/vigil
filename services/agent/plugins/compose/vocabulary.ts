@@ -39,4 +39,13 @@ export interface PhasePayload {
   answer: PhaseAnswer;
 }
 
-export type ComposeKinds = { phase: PhasePayload; unbound: UnboundPayload };
+// One promoted Phase in one run: how many declared calls it has, how many were made
+// before its agent's first model call, and why the rest were not (null: none were held back).
+export interface ProcedurePayload {
+  phase_id: string;
+  declared: number;
+  made: number;
+  handed_back: string | null;
+}
+
+export type ComposeKinds = { phase: PhasePayload; unbound: UnboundPayload; procedure: ProcedurePayload };

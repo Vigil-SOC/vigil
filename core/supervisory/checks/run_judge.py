@@ -207,14 +207,18 @@ def run_kind():
 def models_call(e, kind=None):
     """Whether call event ``e`` is one the model chose, on a run of ``kind`` (by
     default the run in :func:`selection`): the run's own agent's for investigate
-    and hunt, and not one the engine made itself for the rest."""
+    and hunt, and not one the engine made itself for the rest. Never one a
+    Phase's procedure made before its agent's first model call."""
     role = e.c.payload["role"].astext
-    return case(
-        (
-            (run_kind() if kind is None else kind).in_(_AGENT_ONLY),
-            or_(role.is_(None), role == "agent"),
+    return and_(
+        case(
+            (
+                (run_kind() if kind is None else kind).in_(_AGENT_ONLY),
+                or_(role.is_(None), role == "agent"),
+            ),
+            else_=role.is_distinct_from(_ENGINE_ROLE),
         ),
-        else_=role.is_distinct_from(_ENGINE_ROLE),
+        e.c.payload["procedure"].astext.is_distinct_from("true"),
     )
 
 

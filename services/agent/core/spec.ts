@@ -88,6 +88,17 @@ export interface PhaseSpec {
   // Resolved, not authored: an agent's own prompt is rendered at run start, so a
   // file leaves this empty and whoever resolves the reference fills it.
   prompt: string;
+  // Resolved, not authored: the read calls made before the agent's first model call,
+  // from the workflow.procedures row in force when the run started. Absent: none.
+  procedure?: { calls: ProcedureCall[] };
+}
+
+// One declared read. With a kind, one argument holds "{value}", filled from the run's
+// single opening key of that kind; every other argument is a constant.
+export interface ProcedureCall {
+  tool: string;
+  kind: string | null;
+  args: Record<string, unknown>;
 }
 
 // The uploadable layer: the scenario, and what an analyst should know. No schemas.
@@ -410,6 +421,7 @@ function parsePhases(raw: unknown): PhaseSpec[] {
     seen.add(id);
     const unavailable = parseUnavailable(phase["unavailable"], index);
     const needs = strings(phase["needs"], `phases[${index}].needs`);
+    const procedure = parseProcedure(phase["procedure"], index);
     return {
       id,
       agent,
@@ -420,7 +432,18 @@ function parsePhases(raw: unknown): PhaseSpec[] {
       tools: strings(phase["tools"], `phases[${index}].tools`),
       ...(unavailable.length === 0 ? {} : { unavailable }),
       ...(needs.length === 0 ? {} : { needs }),
+      ...(procedure.length === 0 ? {} : { procedure: { calls: procedure } }),
     };
+  });
+}
+
+function parseProcedure(raw: unknown, index: number): ProcedureCall[] {
+  if (raw === undefined || raw === null) return [];
+  const calls = asRecord(raw, `phases[${index}].procedure`)["calls"];
+  if (!Array.isArray(calls)) throw new SpecError(`phases[${index}].procedure.calls must be a list`);
+  return calls.map((entry) => {
+    const one = asRecord(entry, `phases[${index}].procedure.calls`);
+    return { tool: str(one["tool"]), kind: typeof one["kind"] === "string" ? one["kind"] : null, args: asRecord(one["args"], `phases[${index}].procedure.calls.args`) };
   });
 }
 
