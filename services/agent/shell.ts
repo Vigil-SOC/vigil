@@ -75,6 +75,9 @@ interface As {
   timeoutMs?: number;
   // The script's $0 and $1. Passed by position, never interpolated into the script.
   args?: string[];
+  // Extra environment. Unlike args, which any uid can read in /proc/<pid>/cmdline,
+  // /proc/<pid>/environ is readable only by the process's own uid.
+  env?: Record<string, string>;
 }
 
 // After the command exits, how long its pipes may stay open for the last bytes. A
@@ -93,7 +96,7 @@ function run(script: string, as: As): Promise<Ran> {
       cwd: WORK,
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: join(home, "scratch"), TMPDIR: join(home, "scratch"), LANG: "C.UTF-8" },
+      env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: join(home, "scratch"), TMPDIR: join(home, "scratch"), LANG: "C.UTF-8", ...as.env },
     },
   );
   const out: Buffer[] = [];
@@ -182,12 +185,15 @@ async function execute(view: Buffer, command: string): Promise<Record<string, un
       { ...OWNER(slot), input: view, timeoutMs: 60_000, args: [dir] },
     );
     if (unpacked.code !== 0) throw new Error(`unpack failed: ${unpacked.stderr.toString().slice(0, 500)}`);
-    // exec keeps the command in the process group a timeout kills.
-    const ran = await run(`ulimit -u ${NPROC} -f ${FILE_KB} && cd -- "$0" && exec ${BASH} -c "$1"`, {
+    // exec keeps the command in the process group a timeout kills. The command
+    // travels in the environment, not argv, so another slot's runner cannot read
+    // it from /proc while it runs; export -n keeps it from the command's children.
+    const ran = await run(`ulimit -u ${NPROC} -f ${FILE_KB} && cd -- "$0" && exec ${BASH} -c 'export -n SHELL_COMMAND; eval "$SHELL_COMMAND"'`, {
       ...RUNNER(slot),
       home: dir,
       timeoutMs: TIMEOUT_MS,
-      args: [dir, command],
+      args: [dir],
+      env: { SHELL_COMMAND: command },
     });
     return {
       exit_code: ran.code,
