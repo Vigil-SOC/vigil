@@ -766,10 +766,20 @@ def _load(
             .all()
         }
     case_ids = set(activities)
+    # The Case a queued ask or schedule names lives only in its payload.
+    asked = {
+        cid
+        for row in triggers
+        if isinstance(row.payload, dict)
+        and isinstance(cid := row.payload.get("case_id"), str)
+        and cid
+    }
     # Restricted cases the caller can't read, among every case a row names.
-    named = {
-        cid for row in triggers for cid in (row.case_id, row.merged_into) if cid
-    } | set(linked.values())
+    named = (
+        {cid for row in triggers for cid in (row.case_id, row.merged_into) if cid}
+        | set(linked.values())
+        | asked
+    )
     hidden: set[str] = set()
     if named:
         hidden = {
@@ -777,6 +787,13 @@ def _load(
             for (cid,) in session.query(Case.case_id).filter(
                 Case.case_id.in_(named), ~case_read_clause()
             )
+        }
+    # A document whose Case is gone can't be checked against it, so it is withheld.
+    gone: set[str] = set()
+    if asked:
+        gone = asked - {
+            cid
+            for (cid,) in session.query(Case.case_id).filter(Case.case_id.in_(asked))
         }
     rows = []
     for row_id, finding_id, state in keys:
@@ -834,15 +851,24 @@ def _load(
                     "decided_at": _naive(row.decided_at),
                 },
                 hidden,
+                gone,
             )
         )
     return rows, findings, workflows, case_ids
 
 
-def _hide_restricted(row: dict, hidden: set[str]) -> dict:
-    """A row on a case the caller can't read names no case, run or note."""
+def _hide_restricted(
+    row: dict, hidden: set[str], gone: frozenset | set = frozenset()
+) -> dict:
+    """A row on a case the caller can't read names no case, run or note, and
+    shows no document from it (one named only in the payload included)."""
     if hidden and any(row.get(f) in hidden for f in _CASE_FIELDS[:3]):
         row.update(dict.fromkeys(_CASE_FIELDS), restricted=True)
+    asked = row["payload"].get("case_id")
+    if row.get("restricted") or (isinstance(asked, str) and asked in hidden | gone):
+        row["payload"] = {
+            k: v for k, v in row["payload"].items() if k not in _DOCUMENT_KEYS.values()
+        }
     return row
 
 
