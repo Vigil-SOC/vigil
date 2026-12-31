@@ -16,6 +16,7 @@ by ``services/daemon/intent_apply.py``; ``VIGIL_INTENT_PATH`` stays observe-only
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -256,6 +257,12 @@ WORKFLOW_CAPS = ("low", "medium", "high", "critical")
 TOOLS = "tools"
 TOOL_ENTRY_KEYS = ("class", "binding", "definition_hash")
 
+# Compose Phase procedures (#7756): ``procedures: {<workflow_id>: {<phase_id>:
+# [{tool, kind, args}]}}``, one managed key ``procedures.<wid>.<phase_id>`` per
+# Phase whose value is its calls, written to the ``workflow.procedures`` row.
+PROCEDURES = "procedures"
+PROCEDURE_CALL_KEYS = ("tool", "kind", "args")
+
 # Enforced mode (VIGIL_INTENT_DIR): the directory holds INTENT.md and this
 # marker, whose first line names the revision.
 INTENT_FILE_NAME = "INTENT.md"
@@ -340,6 +347,7 @@ def read_intent(path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     front = dict(front)
     front.pop(WORKFLOWS, None)  # enforced mode only (VIGIL_INTENT_DIR)
     front.pop(TOOLS, None)
+    front.pop(PROCEDURES, None)
     declared = _flatten(front)
     _drop_retired(declared, path)
     for key in sorted(set(declared) - set(FIELDS_BY_KEY)):
@@ -397,6 +405,7 @@ def parse_intent_strict(
     lines = frontmatter_key_lines(content)
     front = dict(front)
     workflows = _parse_workflows(front.pop(WORKFLOWS, None), lines, name)
+    procedures = parse_procedures(front.pop(PROCEDURES, None), lines, name)
     section = front.pop(TOOLS, None)
     if parse_tools is not None:
         tools = parse_tools(section, lines, name)
@@ -433,6 +442,7 @@ def parse_intent_strict(
             )
     declared.update(workflows)
     declared.update(tools)
+    declared.update(procedures)
     return declared, {k: lines.get(k, 1) for k in declared}
 
 
@@ -523,6 +533,96 @@ def _parse_workflows(
     return out
 
 
+def parse_procedures(
+    section: Any, lines: Dict[str, int], name: str
+) -> Dict[str, List[Dict[str, Any]]]:
+    """``{"procedures.<wid>.<phase_id>": [{"tool", "kind", "args"}]}``, or
+    :class:`IntentRejected`.
+
+    A Phase's calls are a non-empty list. Each call names a ``tool`` and an
+    ``args`` object; with a ``kind`` exactly one leaf of ``args`` is
+    ``"{value}"`` (the opening key of that kind), with ``kind`` null or left
+    out none is and every argument is a constant.
+    """
+    # Only json beneath: core.intent stays clear of the supervisory store.
+    from core.supervisory.templates import PLACEHOLDER, leaves
+
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise IntentRejected(name, lines.get(PROCEDURES), "procedures: not a mapping")
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for wid, phases in section.items():
+        at = lines.get(f"{PROCEDURES}.{wid}")
+        if not isinstance(wid, str) or not wid or "." in wid:
+            raise IntentRejected(
+                name, at, f"{PROCEDURES}.{wid}: not a workflow id (no dot)"
+            )
+        if not isinstance(phases, dict):
+            raise IntentRejected(
+                name, at, f"{PROCEDURES}.{wid}: not a mapping of Phase ids"
+            )
+        for phase, calls in phases.items():
+            key = f"{PROCEDURES}.{wid}.{phase}"
+            here = lines.get(key, at)
+            if not isinstance(phase, str) or not phase:
+                raise IntentRejected(name, here, f"{key}: not a Phase id")
+            if not isinstance(calls, list) or not calls:
+                raise IntentRejected(name, here, f"{key}: not a list of calls")
+            parsed: List[Dict[str, Any]] = []
+            for n, call in enumerate(calls, start=1):
+                where = f"{key} call {n}"
+                if not isinstance(call, dict):
+                    raise IntentRejected(
+                        name, here, f"{where}: not a mapping of tool, kind and args"
+                    )
+                for inner in call:
+                    if inner not in PROCEDURE_CALL_KEYS:
+                        raise IntentRejected(
+                            name, here, f"{where}: unknown key {inner}"
+                        )
+                tool, kind, args = call.get("tool"), call.get("kind"), call.get("args")
+                if not isinstance(tool, str) or not tool:
+                    raise IntentRejected(name, here, f"{where}: tool is required")
+                if kind is not None and (not isinstance(kind, str) or not kind):
+                    raise IntentRejected(
+                        name, here, f"{where}: kind {kind!r} is not a key kind or null"
+                    )
+                if not isinstance(args, dict):
+                    raise IntentRejected(name, here, f"{where}: args is not a mapping")
+                # Stored and compared as JSON: a date or a number as a key would not
+                # come back the same, and the key would read as changed every revision.
+                try:
+                    same = json.loads(json.dumps(args)) == args
+                except (TypeError, ValueError):
+                    same = False
+                if not same:
+                    raise IntentRejected(
+                        name,
+                        here,
+                        f"{where}: args holds a value JSON cannot carry as is "
+                        "(quote dates; keys are strings)",
+                    )
+                holes = sum(1 for _, v in leaves(args) if v == PLACEHOLDER)
+                if kind is not None and holes != 1:
+                    raise IntentRejected(
+                        name,
+                        here,
+                        f"{where}: with kind {kind}, exactly one argument is "
+                        f"{PLACEHOLDER!r} (found {holes})",
+                    )
+                if kind is None and holes:
+                    raise IntentRejected(
+                        name,
+                        here,
+                        f"{where}: {PLACEHOLDER!r} needs a kind; with none every "
+                        "argument is a constant",
+                    )
+                parsed.append({"tool": tool, "kind": kind, "args": args})
+            out[key] = parsed
+    return out
+
+
 def effective_values(config: Any) -> Dict[str, Any]:
     """Walk each field's attribute path on ``config`` (a ``DaemonConfig``)."""
     values: Dict[str, Any] = {}
@@ -569,6 +669,17 @@ def is_workflow_key(key: str) -> bool:
 
 def is_tool_key(key: str) -> bool:
     return key.startswith(f"{TOOLS}.")
+
+
+def is_procedure_key(key: str) -> bool:
+    return key.startswith(f"{PROCEDURES}.")
+
+
+def procedure_of_key(key: str) -> Tuple[str, str]:
+    """``(workflow id, Phase id)`` of ``procedures.<wid>.<phase_id>``; a Phase id
+    may hold dots, a workflow id holds none."""
+    _, wid, phase = key.split(".", 2)
+    return wid, phase
 
 
 def tool_key(server: str, tool: str) -> str:

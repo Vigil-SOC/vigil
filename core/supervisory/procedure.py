@@ -36,6 +36,19 @@ def parts(key: str) -> tuple[str, str]:
     return workflow_id, phase_id
 
 
+def reads(tools: set[str]) -> dict[str, bool]:
+    """Whether each tool is positively a read: Vigil's own tool when the playbook
+    would not mark it a write, an outside tool when its stored class is a read."""
+    from core.response.ceiling import is_read, own_tool_names, tool_classes
+    from core.supervisory.checks.run_judge import _vigil_writes
+
+    own, writes = own_tool_names(), set(_vigil_writes())
+    classes = tool_classes(tools)
+    return {
+        t: (t not in writes) if t in own else is_read(classes.get(t)) for t in tools
+    }
+
+
 def canonical(calls: list | None) -> str:
     """One spelling per procedure, so ``same_value`` and the resuggest hold match."""
     return json.dumps(calls, sort_keys=True, separators=(",", ":"))

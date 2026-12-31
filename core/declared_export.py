@@ -25,12 +25,14 @@ from core.intent import (
     INTENT_FIELDS,
     INTENT_FILE_NAME,
     NUMERIC_BOUNDS,
+    PROCEDURES,
     TOOLS,
     WORKFLOWS,
     IntentRejected,
     _parse_workflows,
     effective_values,
     parse_intent_strict,
+    parse_procedures,
     tool_key,
 )
 from core.intent_report import effective_daemon_config
@@ -129,6 +131,57 @@ def _workflows(notes: List[str]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+_UNREAD = object()
+
+
+def _procedures(notes: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Each Phase procedure in force in ``workflow.procedures``, whoever wrote it,
+    in ``parse_procedures``' shape: ``{wid: {phase_id: calls}}``. An entry kept
+    for another version of its workflow is not run, so it is left out."""
+    from core.storage.config_service import get_config_service
+    from core.workflows.playbook_resolver import PROCEDURES_KEY
+    from core.workflows.workflows_service import WorkflowsService
+
+    row = get_config_service().read_system_config(PROCEDURES_KEY)
+    if not isinstance(row, dict):
+        return {}
+    service = WorkflowsService()
+    out: Dict[str, Dict[str, Any]] = {}
+    for wid, phases in sorted(row.items()):
+        if not isinstance(phases, dict):
+            continue
+        version: Any = _UNREAD
+        for phase_id, entry in sorted(phases.items()):
+            if not isinstance(entry, dict) or not entry.get("calls"):
+                continue
+            name = f"`{PROCEDURES}.{wid}.{phase_id}`"
+            if entry.get("version") is not None:
+                if version is _UNREAD:
+                    workflow = service.get_workflow(wid)
+                    version = workflow.version if workflow else None
+                if version is None:
+                    notes.append(
+                        f"{name} left out: no workflow `{wid}` read here to match "
+                        f"version {entry['version']}."
+                    )
+                    continue
+                if entry["version"] != version:
+                    notes.append(
+                        f"{name} left out: kept for version {entry['version']} of "
+                        "its workflow, so not in force."
+                    )
+                    continue
+            try:
+                parsed = parse_procedures(
+                    {wid: {phase_id: entry["calls"]}}, {}, INTENT_FILE_NAME
+                )
+            except IntentRejected as exc:
+                notes.append(f"{name} left out: {exc.reason}.")
+                continue
+            out.setdefault(wid, {})[phase_id] = parsed[f"{PROCEDURES}.{wid}.{phase_id}"]
+    return out
+
+
 def _server_of(name: str, listed: Dict[str, str], known: set) -> Optional[str]:
     """The server a catalogue tool name belongs to: the registry's, else the
     longest known server it is prefixed with. Never split on ``_`` alone."""
@@ -222,8 +275,10 @@ INTENT_BODY = """# Declared intent
 
 Exported from this install's effective settings. Each key is the value in
 force when it was exported: the act and confidence switches as the autonomy
-ceiling stores them, every workflow entry as stored, and each outside tool's
-class, binding and pin.
+ceiling stores them, every workflow entry as stored, each outside tool's
+class, binding and pin, and each Compose Phase procedure in force. A procedure
+is keyed by workflow id: a file workflow's id matches on another install, a
+custom workflow's (`wf-…`) is minted per install and does not.
 
 Point `VIGIL_INTENT_DIR` at this directory to apply it. Change a value here,
 in git; a local change may only narrow a managed key.
@@ -243,6 +298,8 @@ def render_intent(listed: Dict[str, str], notes: List[str]) -> str:
         front[WORKFLOWS] = flows
     if tools := _tools(listed, remote, own, pending, notes):
         front[TOOLS] = tools
+    if procs := _procedures(notes):
+        front[PROCEDURES] = procs
     text = _front(front, INTENT_BODY)
     # The whole file once more, as the applier reads it; a refusal here is a bug.
     parse_intent_strict(text, parse_tools=tools_parser(remote, own))
