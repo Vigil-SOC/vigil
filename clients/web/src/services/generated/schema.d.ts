@@ -867,6 +867,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/cost/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cost Roles
+         * @description Per workflow, version, role and model, over finished runs (#7739).
+         *
+         *     How often the role's tool sequence repeats, its share of the workflow's model
+         *     calls, tokens, dollars and model time, and three counts of a person's
+         *     reversals, never summed. Counts only. ``start``/``end`` override ``time_range``.
+         */
+        get: operations["get_api_analytics_cost_roles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals": {
         parameters: {
             query?: never;
@@ -31400,6 +31424,43 @@ export interface operations {
                 outcome?: string | null;
                 model?: string | null;
                 limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_analytics_cost_roles: {
+        parameters: {
+            query?: {
+                time_range?: string;
+                start?: string | null;
+                end?: string | null;
             };
             header?: {
                 authorization?: string | null;
