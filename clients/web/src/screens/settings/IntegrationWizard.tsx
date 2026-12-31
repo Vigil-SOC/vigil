@@ -1,3 +1,4 @@
+import { LinearSettings, type LinearChecks } from './LinearSettings'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
@@ -27,6 +28,8 @@ interface Props {
   onClose: () => void
   onSave: (id: string, config: Record<string, unknown>) => Promise<void>
   // drawer header: the stored last test, and the category line under the name
+  linearChecks?: LinearChecks
+  onLinearCheck?: (checks: LinearChecks) => void
   lastTest?: LastTest
   // the Connected table's health for this integration, so the two never disagree
   health?: Level
@@ -61,6 +64,8 @@ export default function IntegrationWizard({
   secretsSet = {},
   onClose,
   onSave,
+  linearChecks,
+  onLinearCheck,
   lastTest,
   health,
   category,
@@ -202,6 +207,7 @@ export default function IntegrationWizard({
   })
 
   const runTest = async () => {
+    if (id === 'linear') return
     setProbe({ state: 'running' })
     try {
       const { data } = await configApi.testIntegration(id)
@@ -249,10 +255,12 @@ export default function IntegrationWizard({
         }
       }
       await onSave(id, newInstance ? { ...sent, instance_of: integration.id } : sent)
-      setConfig(sent)
-      setSaved(sent)
+      const clean = { ...sent }
+      if (id === 'linear') delete clean.api_key
+      setConfig(clean)
+      setSaved(clean)
       setInstanceSaved(newInstance)
-      setStep(1)
+      setStep(id === 'linear' && sent.api_key && !sent.team_id ? 0 : 1)
       void runTest()
     } catch (e) {
       const status = (e as { response?: { status?: number } }).response?.status
@@ -271,7 +279,7 @@ export default function IntegrationWizard({
   const level: Level =
     health !== undefined ? health : tested?.success === true ? 'good' : tested?.success === false ? 'poor' : null
   const hasSecret = allFields.some((f) => f.type === 'password')
-  const lastRead = tested ? `last read ${relativeTime(tested.at)}` : 'never tested'
+  const lastRead = id === 'linear' ? 'Separate ticketing and agent checks' : tested ? `last read ${relativeTime(tested.at)}` : 'never tested'
 
   return (
     <OverlayPortal>
@@ -352,7 +360,8 @@ export default function IntegrationWizard({
                 </Field>
               )}
 
-              {mainFields.map(renderField)}
+              {mainFields.filter(f => id !== 'linear' || !['workspace_id','team_id','project_id'].includes(f.name)).map(renderField)}
+              {id === 'linear' && <LinearSettings keySaved={secretsSet.api_key} config={config} set={set} />}
 
               {Object.entries(sections).map(([name, secFields]) => (
                 <div key={name} className="card card-sq shrink-0">
@@ -387,7 +396,7 @@ export default function IntegrationWizard({
               )}
             </>
           )}
-          {step === 1 && <VerifyStep probe={probe} onRun={runTest} />}
+          {step === 1 && (id === 'linear' ? <LinearSettings config={config} set={set} verify checks={linearChecks} onCheck={onLinearCheck} /> : <VerifyStep probe={probe} onRun={runTest} />)}
           {step === 2 && (
             <StepLink to="/settings?section=alert-collection" label="Open Alert collection">
               Pull alerts from this tool on a schedule so agents can start on them. That is set in Alert collection.
@@ -415,7 +424,7 @@ export default function IntegrationWizard({
             </button>
             {step === 0 && (
               <button type="button" className="vg-side-btn primary" onClick={handleSave} disabled={saving || lostAccess}>
-                {saving ? 'Saving…' : 'Save and verify'}
+                {saving ? 'Saving…' : id === 'linear' && config.api_key && !config.team_id ? 'Save API key' : 'Save and verify'}
               </button>
             )}
           </div>

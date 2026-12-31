@@ -30,6 +30,7 @@ import CustomIntegrationBuilder from './CustomIntegrationBuilder'
 import DeclaredIntegrationsCard from './DeclaredIntegrationsCard'
 import DeclaredSourcesCard from './DeclaredSourcesCard'
 import IntegrationMark from './IntegrationMark'
+import type { LinearChecks } from './LinearSettings'
 import IntegrationWizard from './IntegrationWizard'
 import IntegrationDetails from './IntegrationDetails'
 import OAuthSignIn, { type OAuthOutcome } from './OAuthSignIn'
@@ -109,6 +110,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const { reload: reloadExtensions } = useExtensions()
   const [busy, setBusy] = useState<string | null>(null)
   const [reloadingServers, setReloadingServers] = useState(false)
+  const [linearChecks, setLinearChecks] = useState<LinearChecks>({})
   const [wizardFor, setWizardFor] = useState<IntegrationMetadata | null>(null)
   // the drawer adds another instance of wizardFor instead of editing it
   const [addingInstance, setAddingInstance] = useState(false)
@@ -116,6 +118,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const [removing, setRemoving] = useState<{ name: string; id: string } | null>(null)
   const { error, reload: reloadMcp, setServerEnabled } = mcp
   const { config: intCfg, reloadCustom, reload: reloadInt, saveIntegration, setIntegrationEnabled } = int
+  const linear = intCfg.integrations.linear
+  const ticketingState = !intCfg.enabled_integrations.includes('linear') || !linear?.ticketing ? 'Off'
+    : !intCfg.secrets_set.linear?.api_key || !linear.team_id || !linear.workspace_id ? 'Setup incomplete'
+    : !linearChecks.ticketing ? 'Configured' : linearChecks.ticketing.ok ? 'Read verified' : 'Read failed'
   const { instances, instances_allowed: instancesAllowed } = intCfg
   // an instance's row borrows its base's mark, category and description, under its own name
   const displayName = (name: string) => serverTitle(name, instances)
@@ -243,6 +249,11 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const onToggleMcp = async (name: string, want: boolean) => {
     setBusy(name)
     const res = await setServerEnabled(name, want)
+    if (name === 'linear') {
+      setLinearChecks(previous => ({ ticketing: previous.ticketing }))
+      health.reload()
+      reloadInt()
+    }
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
     else if (res.refused) refusedSwitch()
@@ -276,6 +287,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setBusy(name)
     try {
       await configApi.deleteIntegration(id)
+      if (id === 'linear') setLinearChecks({})
       notify('ok', !instances[name]
         ? `${displayName(name)} removed: its settings and stored credentials were deleted, and its server switched off.`
         : isServerless(name, instances)
@@ -615,6 +627,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                   </div>
                 </td>
                 <td>
+                  {r.name === 'linear' && <span className="int-sub">Ticketing · {ticketingState}</span>}
+                  {r.name === 'linear' && <span>Agent tools · </span>}
                   {r.level ? <LevelBadge level={r.level} variant="pill" /> : <span className="int-neutral"><Clamp text={phrase || r.word || '—'} /></span>}
                   {fix && <span className="int-sub int-note poor"><Clamp text={attentionNote(r)} /></span>}
                   {r.setupAction === FETCH_RULES && may.fetchRules && rulesRefused && <span className="int-sub int-note"><Clamp text={rulesRefused} /></span>}
@@ -626,7 +640,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                     <span>—</span>
                   )}
                 </td>
-                <td>{toggleFor(r)}</td>
+                <td>{toggleFor(r)}{r.name === 'linear' && <span className="int-sub">Agents</span>}</td>
                 <td className="col-act">
                   <div className="int-acts">
                     {inlineAction(r)}
@@ -718,13 +732,17 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             return d && { file: d.file, pending: d.status === 'pending' }
           })()}
           loglm={detailsRow.loglm && <LoglmLines row={detailsRow} />}
+          linearTicketing={detailsRow.name === 'linear' ? ticketingState : undefined}
           toggle={toggleFor(detailsRow)}
           notice={detailsRow.setupAction === FETCH_RULES && may.fetchRules ? rulesRefused : null}
           signIn={detailsRow.signsIn && (
             <OAuthSignIn
               server={detailsRow.name}
               notify={notify}
-              onChanged={reload}
+              onChanged={() => {
+                if (detailsRow.name === 'linear') setLinearChecks(prev => ({ ticketing: prev.ticketing }))
+                reload()
+              }}
               outcome={oauthOutcome?.server === detailsRow.name ? oauthOutcome : null}
             />
           )}
@@ -778,6 +796,14 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         <IntegrationWizard
           key={`${wizardFor.id}:${addingInstance}`}
           integration={wizardFor}
+          linearChecks={linearChecks}
+          onLinearCheck={result => {
+            setLinearChecks(prev => ({ ...prev, ...result }))
+            if (result.agent) {
+              health.reload()
+              reloadMcp()
+            }
+          }}
           newInstance={addingInstance}
           savedIds={Object.keys(intCfg.integrations)}
           existingConfig={addingInstance ? {} : intCfg.integrations[wizardFor.id] || {}}
@@ -800,6 +826,11 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             const created = (await saveIntegration(id, cfg))?.[id]
             const title = addingInstance ? serverTitle(id, { [id]: wizardFor.id }) : wizardFor.name
             health.reload()
+            if (id === 'linear') {
+              setLinearChecks(prev => ({ agent: prev.agent }))
+              notify('ok', cfg.api_key && !cfg.team_id ? 'Key saved. Load teams and choose a destination.' : 'Linear settings saved. Run the relevant read checks.')
+              return
+            }
             // the save that created an instance (a later save from the same drawer only edits it)
             if (created) {
               if (isServerless(wizardFor.id)) {

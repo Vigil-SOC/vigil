@@ -1,3 +1,4 @@
+import { LinearTicket } from './LinearTicket'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
@@ -634,6 +635,7 @@ export function CaseSide({ caseId, linked, openedFrom = null, owner, ownerStale,
     <>
       <Details anchor={anchor} caseId={caseId} linked={linked} openedFrom={openedFrom} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onRetrySla={onRetrySla} />
       <Alerts caseId={caseId} items={linked} />
+      <LinearTicket key={caseId} caseId={caseId} onWritten={onWritten} />
       <RelatedCases caseId={caseId} />
       <Known fold={fold} hasRun={latest !== null} keys={keys} onWritten={onWritten} />
       <People caseId={caseId} owner={owner} ownerStale={ownerStale} onWritten={onWritten} />

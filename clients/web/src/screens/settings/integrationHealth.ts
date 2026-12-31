@@ -176,7 +176,11 @@ export function buildRows(i: HealthInput): ServerRow[] {
     const runtime = mcpWord || unconfigured
     // a declared source's server (core.sources) is judged on its source-<name> row, as the Declared sources card shows it
     const declared = byId.get(`source-${name}`)
-    const judgement = failed ? null : integration ? byId.get(integration.id) ?? null : declared?.kind === 'mcp_source' ? declared : null
+    const reported = failed ? null : integration ? byId.get(integration.id) ?? null : declared?.kind === 'mcp_source' ? declared : null
+    // The Linear switch controls MCP alone. Its health snapshot may predate
+    // a switch change or reflect the separate integration configuration gate.
+    const judgement = name === 'linear' && reported && (reported.state === 'switched_off') === isEnabled
+      ? null : reported
     // no integration, or no record, is neutral — never Good
     const level = judgement ? healthLevel(judgement.state) : null
     const phrase = judgement ? healthPhrase(judgement) : ''
@@ -201,7 +205,9 @@ export function buildRows(i: HealthInput): ServerRow[] {
     // a server nobody connected has no health to report; a saved built-in stays
     // on Connected when switched off, tool server on or off
     const connected = isEnabled || configured || extConfigured || savedBuiltIn
-    const word = cellTaken ? '' : runtime || (isEnabled || (collects && configured) ? '' : 'Off')
+    const word = name === 'linear' && !failed && !judgement
+      ? (isEnabled ? runtime || 'Awaiting agent check' : 'Off')
+      : cellTaken ? '' : runtime || (isEnabled || (collects && configured) ? '' : 'Off')
     return {
       name,
       integration,
