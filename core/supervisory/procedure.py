@@ -77,6 +77,11 @@ def refusal(session: Session, key: str, expected: str) -> str | None:
     return None
 
 
+def refusal_of(value: str, expected: str) -> str | None:
+    """:data:`CHANGED` when ``value`` (calls as JSON) does not spell ``expected``."""
+    return None if _respelled(value) == _respelled(expected) else CHANGED
+
+
 def _respelled(value: str) -> str:
     try:
         return canonical(json.loads(value))

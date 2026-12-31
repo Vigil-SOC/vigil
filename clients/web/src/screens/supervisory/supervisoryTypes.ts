@@ -13,7 +13,7 @@ export interface SupervisorStatus {
   functions_watched: number
   /** Medic incidents open that hold a suggestion; 0 when none */
   medic_open_related: number
-  /** Parts of the last check that failed: a check's name, `medic_hold`, `follow_up` or `auto_model` */
+  /** Parts of the last check that failed: a check's name, `medic_hold`, `follow_up`, `auto_model` or `auto_procedure` */
   failed: string[]
 }
 
@@ -288,6 +288,22 @@ export interface EarlyLookup {
   runs: number
 }
 
+/** A compose Phase's procedure standing, worked out when read (#7755). */
+export interface PhaseStanding {
+  state: 'promoted' | 'suggested' | 'demoted' | 'not_judged' | 'none'
+  /** not_judged: why */
+  reason?: string
+  by?: string | null
+  at?: string | null
+  /** promoted or demoted; null when it can't be counted, never 0 in its place */
+  promoted_runs?: number | null
+  hand_backs?: number | null
+  /** the agent's own calls per run, before the promotion and during it */
+  calls_before?: number | null
+  calls_after?: number | null
+  no_other_call?: number | null
+}
+
 export interface WorkflowTools {
   workflow_id: string
   name: string
@@ -295,6 +311,8 @@ export interface WorkflowTools {
   runs: number
   tools: ToolRow[]
   early: EarlyLookup[]
+  /** compose only: per Phase id; `*` stands for every other Phase the check read */
+  standings?: Record<string, PhaseStanding>
 }
 
 export interface ToolRecord {

@@ -56,6 +56,7 @@ _WRITABLE = {
     "act.irreversible",
     "act.four_eyes",
     "act.auto_model_changes",
+    "act.auto_procedures",
 }
 
 # Orchestrator settings outside INTENT.md: (key, attribute, env setting, note).

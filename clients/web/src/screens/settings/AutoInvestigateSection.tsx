@@ -323,8 +323,22 @@ const INFLUENCE_ATTR = 'confidence_outside_influence'
 const READER_OFF_WARNING =
   'With the guarded reader off and Score: outside influence on, every dismissal reads unknown and is held on any workflow with a bar.'
 const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', GUARDED_READER.key, ...SCORE_FACTORS.map((f) => f.key)]
-// Vigil applying model cards itself (#6062): off is tighter, the other way round.
-const AUTO_MODEL_KEY = 'act.auto_model_changes'
+// Vigil applying model (#6062) and procedure (#7755) cards itself: off is tighter, the other way round.
+const AUTO_SWITCHES = [
+  {
+    key: 'act.auto_model_changes',
+    attr: 'auto_model_changes',
+    label: 'Automatic model changes',
+    hint: 'Vigil applies a model card from Proposed calibrations itself, when the model is the same provider class or nearer, no Act workflow drops, and it changed nothing for that function in the last 21 days. It undoes the change if the follow-up reads worse. Nothing while stopped.',
+  },
+  {
+    key: 'act.auto_procedures',
+    attr: 'auto_procedures',
+    label: 'Automatic procedures',
+    hint: "Vigil applies a procedure card from Proposed calibrations itself, so a workflow Phase's repeated read calls are made before its agent's first model turn. Whatever this says, Vigil ends a procedure when the workflow, a declared tool or the investigation model changes, and demotes it at the fifth hand-back in its last 20 runs. Nothing applied while stopped.",
+  },
+] as const
+const AUTO_KEYS: string[] = AUTO_SWITCHES.map((a) => a.key)
 type HeldRow = Ceiling['held'][number]
 const CAP_MAX = 1000
 
@@ -1012,7 +1026,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
       .getIntent()
       .then((r) => {
         const switches: Record<string, ManagedSwitch> = {}
-        for (const x of r.data.rows ?? []) if (x.managed && (ON_TIGHTER_KEYS.includes(x.key) || x.key === AUTO_MODEL_KEY)) switches[x.key] = x
+        for (const x of r.data.rows ?? []) if (x.managed && (ON_TIGHTER_KEYS.includes(x.key) || AUTO_KEYS.includes(x.key))) switches[x.key] = x
         const flows: Record<string, ManagedFlow> = {}
         for (const x of r.data.rows ?? []) {
           if (x.managed && x.key.startsWith('workflows.'))
@@ -1187,9 +1201,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   }
 
   // Why switching automatic model changes on would be refused, said before anyone tries.
-  const onRefusal = (on: boolean, stopped: boolean): string | null => {
+  const onRefusal = (key: string, on: boolean, stopped: boolean): string | null => {
     if (on) return null
-    const m = onManaged[AUTO_MODEL_KEY]
+    const m = onManaged[key]
     if (m?.declared === false)
       return `Managed by ${m.file ?? 'INTENT.md'}:${m.line ?? 1}, declared off. Change it in the declared directory.`
     return stopped ? STOPPED_LOOSEN : null
@@ -2376,20 +2390,15 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                 </div>
               )
             })()}
-            {(() => {
-              const on = ceil.auto_model_changes
-              const managedOff = onManaged[AUTO_MODEL_KEY]?.declared === false
-              const refusal = onRefusal(on, ceil.stopped)
-              const label = 'Automatic model changes'
+            {AUTO_SWITCHES.map(({ key, attr, label, hint }) => {
+              const on = ceil[attr]
+              const managedOff = onManaged[key]?.declared === false
+              const refusal = onRefusal(key, on, ceil.stopped)
               return (
-                <div className="lim-switch">
+                <div className="lim-switch" key={key}>
                   <div className="toggle-row-text">
                     <span className="toggle-row-label">{label}</span>
-                    <span className="toggle-row-hint">
-                      Vigil applies a model card from Proposed calibrations itself, when the model is the same provider
-                      class or nearer, no Act workflow drops, and it changed nothing for that function in the last 21 days.
-                      It undoes the change if the follow-up reads worse. Nothing while stopped.
-                    </span>
+                    <span className="toggle-row-hint">{hint}</span>
                     {refusal && canRaise && (
                       <span className="lim-class-note">
                         <Icon name={managedOff ? 'lock' : 'alert'} size={13} className="shrink-0" /> {refusal}
@@ -2402,16 +2411,16 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                       checked={on}
                       disabled={refusal != null}
                       title={refusal ?? undefined}
-                      onChange={(v) => saveCeiling({ auto_model_changes: v })}
+                      onChange={(v) => saveCeiling({ [attr]: v })}
                     />
                   ) : canLower && on ? (
-                    <Toggle label={label} checked onChange={() => saveCeiling({ auto_model_changes: false })} />
+                    <Toggle label={label} checked onChange={() => saveCeiling({ [attr]: false })} />
                   ) : (
                     <span className="text-sm text-tx-2">{on ? 'On' : 'Off'}</span>
                   )}
                 </div>
               )
-            })()}
+            })}
             {[GUARDED_READER, ...SCORE_FACTORS].map((f) => {
               const on = ceil[f.attr]
               const managedOn = onManaged[f.key]?.declared === true

@@ -17,6 +17,9 @@ About once an interval the daemon's scheduler runs :func:`tick`:
 5. With the autonomy ceiling's ``auto_model_changes`` on, Vigil undoes its own
    model changes that read worse and applies the model cards that qualify
    (:func:`core.supervisory.model_change.step`).
+   Vigil then ends or demotes the Phase procedures whose record turned, and,
+   with ``auto_procedures`` on, applies the open procedure cards
+   (:func:`core.supervisory.procedure_step.step`).
 6. When it ran, and when the next is due, go on the one-row state table, with
    the coverage record: what each check that counts a model's work counted
    under the model in force (:func:`cover`). A check that did not report this
@@ -50,7 +53,7 @@ from core.config import Settings, get_settings
 from core.storage.connection import get_db_manager
 from core.storage.models.supervisory import SupervisoryWorkerState
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import followup, medic_hold, model_change, store
+from core.supervisory import followup, medic_hold, model_change, procedure_step, store
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +216,15 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
         failed.append("auto_model")
     if automatic and automatic["failed"]:
         failed.append("auto_model")
+    try:
+        # Ends and demotions always run; applies only on a Medic read, as above.
+        procedures = procedure_step.step(apply=incidents is not None)
+    except Exception:  # noqa: BLE001 - the next tick tries again
+        logger.exception("supervisory automatic procedures failed")
+        procedures = None
+        failed.append("auto_procedure")
+    if procedures and procedures["failed"]:
+        failed.append("auto_procedure")
     coverage = {**((state.coverage or {}) if state else {}), **_covered}
     _write_state(now, now + timedelta(seconds=interval), failed, coverage)
     return {
@@ -221,6 +233,7 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
         "proposed": proposed,
         "followed_up": judged,
         "auto_model": automatic,
+        "auto_procedure": procedures,
         "failed": failed,
     }
 
@@ -265,8 +278,8 @@ def status(
     - running: checking on schedule.
 
     ``failed`` names the parts of the last check that failed: a check, the
-    Medic read (``medic_hold``), the follow-up (``follow_up``) or automatic
-    model changes (``auto_model``).
+    Medic read (``medic_hold``), the follow-up (``follow_up``), automatic
+    model changes (``auto_model``) or automatic procedures (``auto_procedure``).
     """
     settings = settings or get_settings()
     now = now or datetime.now(UTC)

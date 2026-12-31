@@ -5659,6 +5659,17 @@
             ],
             "title": "Auto Model Changes"
           },
+          "auto_procedures": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Procedures"
+          },
           "confidence_blind_spots": {
             "anyOf": [
               {
@@ -5811,6 +5822,10 @@
             "title": "Auto Model Changes",
             "type": "boolean"
           },
+          "auto_procedures": {
+            "title": "Auto Procedures",
+            "type": "boolean"
+          },
           "confidence_blind_spots": {
             "title": "Confidence Blind Spots",
             "type": "boolean"
@@ -5960,6 +5975,7 @@
           "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
+          "auto_procedures",
           "guarded_reader"
         ],
         "title": "CeilingResponse",
@@ -10455,6 +10471,10 @@
             "title": "Auto Model Changes",
             "type": "boolean"
           },
+          "auto_procedures": {
+            "title": "Auto Procedures",
+            "type": "boolean"
+          },
           "confidence_blind_spots": {
             "title": "Confidence Blind Spots",
             "type": "boolean"
@@ -10612,6 +10632,7 @@
           "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
+          "auto_procedures",
           "guarded_reader"
         ],
         "title": "ReleaseResponse",
@@ -10857,6 +10878,10 @@
             "title": "Auto Model Changes",
             "type": "boolean"
           },
+          "auto_procedures": {
+            "title": "Auto Procedures",
+            "type": "boolean"
+          },
           "confidence_blind_spots": {
             "title": "Confidence Blind Spots",
             "type": "boolean"
@@ -11022,6 +11047,7 @@
           "confidence_outside_influence",
           "released_per_hour",
           "auto_model_changes",
+          "auto_procedures",
           "guarded_reader"
         ],
         "title": "ResumeResponse",

@@ -246,7 +246,9 @@ def propose(
         _lock(session, key)
         if _held_back(session, key, from_value, to_value):
             return None
-        holding = _holding_attempt(session, fn, key, from_value, to_value)
+        holding = _holding_attempt(
+            session, fn, key, from_value, to_value, card.get("workflow_version")
+        )
         # The comparison results the card rests on stay with it, not on the page.
         card = {
             k: card.get(k)
@@ -446,7 +448,7 @@ def lock_orchestrator_row(session: Session) -> None:
 def _held_back(session: Session, key: str, from_value: str, to_value: str) -> bool:
     """A person dismissed this same change, or it was undone, within
     ``RESUGGEST_AFTER``; an undo of an apply that read worse is left to
-    :func:`_holding_attempt`."""
+    :func:`_holding_attempt`, and a procedure Vigil ended holds nothing."""
     since = datetime.now(UTC) - RESUGGEST_AFTER
     standing = session.execute(
         select(SupervisoryHistory.from_value, SupervisoryHistory.to_value).where(
@@ -459,6 +461,8 @@ def _held_back(session: Session, key: str, from_value: str, to_value: str) -> bo
                     SupervisoryHistory.suggestion_id.notin_(
                         select(_read_worse().c.suggestion_id)
                     ),
+                    # A procedure Vigil ended holds nothing back (#7755).
+                    SupervisoryHistory.context["ended"].astext.is_(None),
                 ),
             ),
         )
@@ -494,11 +498,17 @@ def _read_worse():
 
 
 def _holding_attempt(
-    session: Session, fn: str, key: str, from_value: str, to_value: str
+    session: Session,
+    fn: str,
+    key: str,
+    from_value: str,
+    to_value: str,
+    workflow_version: Any = None,
 ) -> dict[str, Any] | None:
     """The newest apply of this same change that read worse, was undone, and was
-    made under the Vigil version and ``fn`` model in force now: its history id
-    and that context. None when there is none."""
+    made under the Vigil version and ``fn`` model in force now, and for a
+    procedure at the ``workflow_version`` the card was drafted at: its history
+    id and that context. None when there is none."""
     worse = _read_worse()
     attempts = [
         (h.id, h.context or {})
@@ -510,11 +520,19 @@ def _holding_attempt(
     if not attempts:
         return None
     now = {"version": __version__, "model": _model_now(fn, key, from_value)}
+    procedure = key.startswith(PROCEDURE)
+    if procedure:
+        now["workflow_version"] = workflow_version
     for history_id, context in attempts:
         # A function with no model setting has null on both sides: the same. A
         # model unread at the apply is not evidence it changed: only the version.
-        if context.get("version") == now["version"] and (
-            context.get("model_unread") or context.get("model") == now["model"]
+        if (
+            context.get("version") == now["version"]
+            and (context.get("model_unread") or context.get("model") == now["model"])
+            and (
+                not procedure
+                or context.get("workflow_version") == now["workflow_version"]
+            )
         ):
             return {"history_id": history_id, **now}
     return None
@@ -916,13 +934,16 @@ def record(
     principal_id: str | None,
     note: str = "",
     replaced: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+    at: datetime | None = None,
 ) -> dict[str, Any]:
     """Write one history row and move the suggestion to the matching state. An
     apply records the context it was made under: the Vigil version and the
     function's model; for a procedure, the workflow version and the entry it
-    ``replaced``, which its undo puts back."""
+    ``replaced``, which its undo puts back. Any other outcome records
+    ``context`` as given: Vigil marks a procedure it ended or demoted (#7755).
+    ``at`` is now unless given: a declared procedure's apply is its entry's."""
     row.state = outcome
-    context = None
     if outcome == "applied":
         try:
             model = _model_now(row.fn, row.setting_key, row.from_value)
@@ -937,7 +958,7 @@ def record(
             context["replaced"] = replaced
     entry = SupervisoryHistory(
         suggestion_id=row.suggestion_id,
-        at=datetime.now(UTC),
+        at=at or datetime.now(UTC),
         setting_key=row.setting_key,
         from_value=row.from_value,
         to_value=row.to_value,
@@ -1181,6 +1202,19 @@ def _held_back_card(
     releases = f"A Vigil version other than {version}" + (
         f", or another {s.fn} model than {model}" if model else ""
     )
+    worse = "the follow-up read it worse"
+    tail = " The setting itself can still be changed in Settings."
+    if s.setting_key.startswith(PROCEDURE):
+        wv = holding.get("workflow_version")
+        under += f", workflow version {wv}"
+        releases += f", or a workflow version other than {wv}"
+        backs = ((attempt or {}).get("result") or {}).get("hand_backs")
+        if backs:
+            worse = (
+                f"Vigil demoted it at {backs['handed_back']} hand-backs in its "
+                f"last {backs['runs']} promoted runs"
+            )
+        tail = ""
     return {
         "id": s.suggestion_id,
         "fn": s.fn,
@@ -1193,10 +1227,10 @@ def _held_back_card(
         **{k: card.get(k) for k in _CARD_FIELDS},
         "attempt": attempt,
         "held_because": (
-            f"Applied{when} under {under}: the follow-up read it worse and it "
-            "was undone. It is not suggested again while both are the same."
+            f"Applied{when} under {under}: {worse} and it was undone. It is "
+            "not suggested again while these are the same."
         ),
-        "releases": f"{releases}. The setting itself can still be changed in Settings.",
+        "releases": f"{releases}.{tail}",
         "attempts": attempts,
     }
 

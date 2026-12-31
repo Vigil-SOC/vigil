@@ -108,6 +108,9 @@ class Ceiling:
     # Vigil applies a model card itself, and undoes it when the follow-up reads
     # worse (#6062). Off unless stored on; on is the loosening.
     auto_model_changes: bool = False
+    # Vigil applies a procedure card itself (#7755). On unless stored off: a
+    # procedure makes read calls only.
+    auto_procedures: bool = True
     # Agent runs read tool output through the guarded reader (#7700). Off unless
     # stored on for now; off is a loosening, governed as a factor's off is.
     guarded_reader: bool = False
@@ -127,6 +130,8 @@ CONFIDENCE_SWITCHES = {
 
 # INTENT.md key of the ceiling's automatic model changes switch (#6062).
 AUTO_MODEL_CHANGES = "act.auto_model_changes"
+# INTENT.md key of the ceiling's automatic procedures switch (#7755).
+AUTO_PROCEDURES = "act.auto_procedures"
 
 # INTENT.md key of the guarded reader switch (#7700). Not a step-score factor.
 GUARDED_READER = "agent.guarded_reader"
@@ -252,6 +257,7 @@ def _parse(value: Any) -> Ceiling:
         },
         released_per_hour=_cap(value.get("released_per_hour")),
         auto_model_changes=_flag(value.get("auto_model_changes")),
+        auto_procedures=_on(value.get("auto_procedures")),
     )
 
 
@@ -917,6 +923,7 @@ def ceiling_read() -> dict[str, Any]:
         **{attr: getattr(stored, attr) for attr in ON_TIGHTER_SWITCHES},
         "released_per_hour": stored.released_per_hour,
         "auto_model_changes": stored.auto_model_changes,
+        "auto_procedures": stored.auto_procedures,
     }
 
 
@@ -968,6 +975,7 @@ def _dump(ceiling: Ceiling) -> dict[str, Any]:
         **{attr: getattr(ceiling, attr) for attr in ON_TIGHTER_SWITCHES},
         "released_per_hour": ceiling.released_per_hour,
         "auto_model_changes": ceiling.auto_model_changes,
+        "auto_procedures": ceiling.auto_procedures,
     }
 
 
@@ -997,6 +1005,7 @@ def update_ceiling(
     confidence_outside_influence: Optional[bool] = None,
     released_per_hour: Optional[int] = None,
     auto_model_changes: Optional[bool] = None,
+    auto_procedures: Optional[bool] = None,
     guarded_reader: Optional[bool] = None,
     lowers_only: bool = False,
     locked: Optional[bool] = None,
@@ -1010,9 +1019,10 @@ def update_ceiling(
     A service account may lower an act flag. It may not raise one, resume,
     switch four-eyes, turn the crown-jewel hold, a step-score factor or the
     guarded reader off, turn automatic model changes on, or raise the hourly
-    cap. An act flag is not stored on while the environment has locked them
+    cap; it may turn automatic procedures on, as they make read calls only. An act flag is not stored on while the environment has locked them
     off. While stopped,
-    raising an act flag or the hourly cap, turning automatic model changes on,
+    raising an act flag or the hourly cap, turning automatic model changes or
+    procedures on,
     or turning four-eyes, the crown-jewel hold or a factor off is refused; a
     lower, and turning any of them on, still store.
     The refusal is decided on the locked row, so a stop that lands during
@@ -1044,6 +1054,7 @@ def update_ceiling(
             ("act.four_eyes", four_eyes),
             ("act.hold_crown_jewels", hold_crown_jewels),
             (AUTO_MODEL_CHANGES, auto_model_changes),
+            (AUTO_PROCEDURES, auto_procedures),
             *((ON_TIGHTER_SWITCHES[a], v) for a, v in factors.items()),
         )
         if value is not None
@@ -1094,6 +1105,7 @@ def update_ceiling(
             _raises(current.act_reversible, act_reversible)
             or _raises(current.act_irreversible, act_irreversible)
             or _raises(current.auto_model_changes, auto_model_changes)
+            or _raises(current.auto_procedures, auto_procedures)
             or (four_eyes is False and current.four_eyes)
             or (hold_crown_jewels is False and current.hold_crown_jewels)
             or factor_off
@@ -1109,6 +1121,7 @@ def update_ceiling(
                 ("hold_crown_jewels", hold_crown_jewels),
                 ("released_per_hour", cap),
                 ("auto_model_changes", auto_model_changes),
+                ("auto_procedures", auto_procedures),
             )
             if value is not None
         } | factors

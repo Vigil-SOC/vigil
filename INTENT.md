@@ -50,6 +50,12 @@ act:
   # follow-up reads worse. Off is tighter; no env setting moves it, and a
   # declared true waits for a person's accept. (autonomy.ceiling)
   auto_model_changes: false
+  # Let Vigil apply a procedure card itself: a workflow Phase's repeated read
+  # calls made before its agent's first model turn. Whatever this says, Vigil
+  # ends a procedure when the workflow, a declared tool or the model changes,
+  # and demotes it at the fifth hand-back in its last 20 runs. Ships on; off is
+  # tighter, and no env setting moves it. (autonomy.ceiling)
+  auto_procedures: true
 
 investigate:
   # Autonomous investigation orchestrator. (ORCHESTRATOR_ENABLED, or the

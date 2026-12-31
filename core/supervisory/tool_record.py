@@ -31,6 +31,9 @@ Given a model id, it reads only the runs under that model
 (:mod:`core.supervisory.run_model`), and each workflow says how many it left
 out (``left_out``): the read the checks on a model's work make (#6956). The
 page's record reads every run.
+
+The page's record also gives each compose Phase its procedure standing
+(:func:`standings`, #7755), worked out when read.
 """
 
 from __future__ import annotations
@@ -256,8 +259,11 @@ def record(
         early_rows = session.execute(early).all()
     out = _shape(days, workflow_rows, held_rows, called_rows, early_rows)
     if model is None:
+        standing = standings()
         for w in out["workflows"]:
             del w["left_out"]
+            if w["kind"] == "compose":
+                w["standings"] = standing.get(w["workflow_id"], {})
     else:
         out["model"] = model
     return out
@@ -323,3 +329,202 @@ def _shape(days, workflow_rows, held_rows, called_rows, early_rows) -> dict[str,
         w["early"].sort(key=lambda e: (-e["calls"], e["tool"], e["entity_kind"] or "~"))
         out.append(w)
     return {"days": days, "early_turns": EARLY_TURNS, "workflows": out}
+
+
+def standings() -> dict[str, dict[str, dict[str, Any]]]:
+    """Per compose workflow and Phase the ``procedures`` check read, or that has
+    a procedure, card or record: its standing, worked out now.
+
+    Key ``*`` stands for every other Phase of a workflow the check read.
+
+    - ``state``: ``promoted`` (an entry in force, ``by`` and ``at`` its own),
+      ``suggested`` (a live card, by the check), ``demoted`` (Vigil's last undo
+      was a demotion), ``not_judged`` with ``reason`` from the check's coverage
+      subjects, or ``none``: read, and nothing it calls repeats.
+    - promoted or demoted: ``promoted_runs`` and ``hand_backs`` (Compose
+      ``procedure`` events in the promotion), ``calls_before`` and
+      ``calls_after`` (the agent's own calls per run, procedure calls left out,
+      in the ``WINDOW_DAYS`` before it and during it; null with no runs), and
+      ``no_other_call`` (promoted runs in which the agent made no call).
+    """
+    from core.storage.models.supervisory import (
+        SupervisoryHistory,
+        SupervisorySuggestion,
+    )
+    from core.supervisory import procedure, worker
+    from core.supervisory.store import LIVE, PROCEDURE
+
+    subjects = (worker.coverage().get("procedures") or {}).get("subjects") or {}
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def put(wid: str, phase: str, **standing: Any) -> None:
+        out.setdefault(wid, {}).setdefault(phase, standing)
+
+    with unit_of_work() as session:
+        row = procedure.stored(session)
+        value = row.value if row is not None and isinstance(row.value, dict) else {}
+        live = session.execute(
+            select(
+                SupervisorySuggestion.setting_key,
+                SupervisorySuggestion.check_name,
+                SupervisorySuggestion.found_at,
+            ).where(
+                SupervisorySuggestion.setting_key.startswith(PROCEDURE),
+                SupervisorySuggestion.state.in_(LIVE),
+            )
+        ).all()
+        newest = (
+            select(func.max(SupervisoryHistory.id))
+            .where(SupervisoryHistory.setting_key.startswith(PROCEDURE))
+            .group_by(SupervisoryHistory.setting_key)
+        )
+        last = (
+            session.execute(
+                select(SupervisoryHistory).where(SupervisoryHistory.id.in_(newest))
+            )
+            .scalars()
+            .all()
+        )
+        applied_at = dict(
+            session.execute(
+                select(
+                    SupervisoryHistory.suggestion_id, func.max(SupervisoryHistory.at)
+                )
+                .where(
+                    SupervisoryHistory.suggestion_id.in_(
+                        [h.suggestion_id for h in last]
+                    ),
+                    SupervisoryHistory.outcome == "applied",
+                )
+                .group_by(SupervisoryHistory.suggestion_id)
+            ).all()
+        )
+        session.expunge_all()
+
+    for wid, phases in value.items():
+        for phase, entry in (phases if isinstance(phases, dict) else {}).items():
+            if isinstance(entry, dict) and entry.get("calls"):
+                at = entry.get("at")
+                put(
+                    wid,
+                    phase,
+                    state="promoted",
+                    by=entry.get("by"),
+                    at=at,
+                    **_figures(wid, phase, at, None),
+                )
+    for key, check_name, found_at in live:
+        wid, phase = procedure.parts(key)
+        put(
+            wid,
+            phase,
+            state="suggested",
+            by=check_name or "procedures",
+            at=found_at.isoformat() if found_at else None,
+        )
+    for h in last:
+        demoted = (h.context or {}).get("demoted") if h.outcome == "undone" else None
+        if demoted is None:
+            continue
+        wid, phase = procedure.parts(h.setting_key)
+        since = applied_at.get(h.suggestion_id)
+        put(
+            wid,
+            phase,
+            state="demoted",
+            by=h.actor,
+            at=h.at.isoformat(),
+            **_figures(wid, phase, since, h.at),
+        )
+    for wid, subject in subjects.items():
+        if not isinstance(subject, dict):
+            continue
+        for phase, why in (subject.get("phases") or {}).items():
+            put(wid, phase, state="not_judged", reason=why)
+        # Any other Phase of a workflow read: not judged with the workflow's
+        # reason, or read with nothing that repeats.
+        reason = subject.get("not_judged")
+        out.setdefault(wid, {})["*"] = (
+            {"state": "not_judged", "reason": reason} if reason else {"state": "none"}
+        )
+    return out
+
+
+def _figures(wid: str, phase: str, since: Any, until: Any) -> dict[str, Any]:
+    """A promotion's counts from ``since`` to ``until`` (now when None)."""
+    from core.supervisory.procedure_step import _at, timed_events
+
+    since = _at(since)
+    if since is None:  # no readable start: nothing counted, never a 0
+        return {
+            "promoted_runs": None,
+            "hand_backs": None,
+            "calls_before": None,
+            "calls_after": None,
+            "no_other_call": None,
+        }
+    e = timed_events.alias("e")
+    p = e.c.payload
+    mine = and_(
+        WorkflowRun.workflow_id == wid,
+        p["phase_id"].astext == phase,
+        e.c.ts > since,
+        *([e.c.ts <= until] if until is not None else []),
+    )
+    of_workflow = ledger_of(WorkflowRun.run_id) == e.c.run_id
+    call = _events.alias("call")
+    cp = call.c.payload
+    with unit_of_work() as session:
+        promoted = session.execute(
+            select(e.c.run_id, p["handed_back"].astext)
+            .select_from(e)
+            .join(WorkflowRun, of_workflow)
+            .where(e.c.kind == "procedure", mine)
+        ).all()
+        before = (
+            session.execute(
+                select(e.c.run_id)
+                .distinct()
+                .select_from(e)
+                .join(WorkflowRun, of_workflow)
+                .where(
+                    e.c.kind == "phase",
+                    WorkflowRun.workflow_id == wid,
+                    p["phase_id"].astext == phase,
+                    e.c.ts <= since,
+                    e.c.ts > since - timedelta(days=WINDOW_DAYS),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        runs = [r for r, _ in promoted] + list(before)
+        calls = (
+            dict(
+                session.execute(
+                    select(call.c.run_id, func.count())
+                    .where(
+                        call.c.run_id.in_(runs),
+                        call.c.kind == "call",
+                        cp["role"].astext == phase,
+                        models_call(call, literal("compose")),
+                        cp["tool"].astext.notin_(_OWN_TOOLS),
+                    )
+                    .group_by(call.c.run_id)
+                ).all()
+            )
+            if runs
+            else {}
+        )
+    after = [r for r, _ in promoted]
+
+    def per_run(ids: list) -> float | None:
+        return round(sum(calls.get(r, 0) for r in ids) / len(ids), 1) if ids else None
+
+    return {
+        "promoted_runs": len(after),
+        "hand_backs": sum(1 for _, why in promoted if why),
+        "calls_before": per_run(list(before)),
+        "calls_after": per_run(after),
+        "no_other_call": sum(1 for r in after if not calls.get(r)),
+    }

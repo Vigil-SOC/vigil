@@ -63,6 +63,7 @@ _CEILING_KEYS = {
     "act.four_eyes": "four_eyes",
     "act.hold_crown_jewels": "hold_crown_jewels",
     "act.auto_model_changes": "auto_model_changes",
+    "act.auto_procedures": "auto_procedures",
     **{key: attr for attr, key in ON_TIGHTER_SWITCHES.items()},
 }
 

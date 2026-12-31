@@ -23,7 +23,8 @@ def page(
 ) -> dict[str, Any]:
     """Its status, suggestions, held cards, history, the settings it watches,
     and what each check that counts a model's work counted under the model in
-    force (``coverage``).
+    force (``coverage``), and each compose Phase's procedure standing
+    (``procedures``).
 
     ``may_change_models``: the reader holds platform.write, which applying or
     undoing a model change needs on top of ai_autonomy.write.
@@ -31,6 +32,7 @@ def page(
     out of an operator agent, or putting it back, needs. ``binding``: why the
     binding save would refuse a ``facts.<tool>`` card for the reader.
     """
+    from core.supervisory import tool_record
     from core.supervisory.checks import agent_needs
 
     read = feedback()
@@ -64,6 +66,8 @@ def page(
         "history": stored["history"],
         "track_record": _track_record(stored["track_record"]),
         "coverage": _coverage(coverage),
+        # Each compose Phase's procedure standing, as the tool record shows it.
+        "procedures": tool_record.standings(),
         "settings": watched,
         "learns_from": {"days": read["history_days"], "items": read["learns_from"]},
     }
