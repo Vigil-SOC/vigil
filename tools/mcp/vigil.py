@@ -2797,7 +2797,7 @@ def turn_off_route(agent_id: str) -> str:
 
 
 @tool("Preview an agent's alert route", reads=True)
-@requires("automation.write")
+@requires("automation.write", "findings.read")
 def preview_route(
     agent_id: str,
     days: Annotated[int, Field(ge=1, le=90)] = 7,
@@ -2817,7 +2817,8 @@ def preview_route(
     review, "joined an open case with no review", or nowhere) and which route
     wins it, the critical and containment count and whether take_critical takes
     them, findings with no severity, the other routes that match, and the agent's
-    check notes. Runs and stores nothing.
+    check notes. Case destinations require ``cases.read`` and obey
+    restricted-case ACLs. Runs and stores nothing.
 
     A ``custom-`` agent that isn't saved yet can be previewed by giving its
     rules: it is tried as if saved (``as_if_saved``), last and able to run, with
@@ -2845,6 +2846,7 @@ def preview_route(
                 days,
                 _builder["registry"],
                 str(user.user_id) if user else None,
+                include_cases=permission_refusal("cases.read") is None,
             )
         )
     except (agent_routes.RouteRefused, rp.PreviewRefused) as refused:

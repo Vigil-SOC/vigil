@@ -1021,6 +1021,7 @@ export interface RoutePreview {
   other_routes: { agent_id: string; matches: number; wins: number }[]
   findings: RoutePreviewFinding[]
   findings_shown: number
+  destinations_hidden?: boolean
   check_notes: string[] | null
   check_unavailable: string | null
 }
