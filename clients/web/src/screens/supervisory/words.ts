@@ -46,17 +46,72 @@ function readWords(value: string): string {
   return kinds.length ? `fact read on ${kinds.join(', ')}` : 'no fact read'
 }
 
+/** A `procedure.<wid>.<phase>` card (#7754): its values are the Phase's declared calls as JSON, or null. */
+export const PROCEDURE = 'procedure.'
+
+export function isProcedure(key: string): boolean {
+  return key.startsWith(PROCEDURE)
+}
+
+export interface ProcedureCall {
+  tool: string
+  args?: Record<string, unknown>
+  kind?: string | null
+}
+
+/** The declared calls a procedure value carries, or null: none, or not a procedure. */
+export function procedureCalls(value: string): ProcedureCall[] | null {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    if (!Array.isArray(parsed)) return null
+    const calls = parsed.filter(
+      (c): c is ProcedureCall => !!c && typeof c === 'object' && typeof (c as { tool?: unknown }).tool === 'string',
+    )
+    return calls.length ? calls : null
+  } catch {
+    return null
+  }
+}
+
+/** "no procedure", or "1 read call (lookup_host)" / "2 read calls (lookup_host, search_findings)". */
+function procedureWords(value: string): string {
+  const calls = procedureCalls(value)
+  if (!calls) return 'no procedure'
+  const tools = Array.from(new Set(calls.map((c) => c.tool)))
+  return `${calls.length} read call${calls.length === 1 ? '' : 's'} (${tools.join(', ')})`
+}
+
+/** One call per line for Evidence: `tool {"arg":"{value}"} · {value} is the opening host`. */
+export function procedureText(value: string): string {
+  const calls = procedureCalls(value)
+  if (!calls) return 'No declared calls'
+  return calls
+    .map((c) => {
+      const args = c.args && typeof c.args === 'object' ? JSON.stringify(c.args) : '{}'
+      const opening = c.kind ? ` · {value} is the opening ${c.kind}` : ''
+      return `${c.tool} ${args}${opening}`
+    })
+    .join('\n')
+}
+
 /** One value as words: the value itself, or for a binding its fact read. */
-export const valueWords = (key: string, v: string): string => (isFacts(key) ? readWords(v) : v)
+export const valueWords = (key: string, v: string): string =>
+  isFacts(key) ? readWords(v) : isProcedure(key) ? procedureWords(v) : v
 
 /** A change as one line: "0.90 → 0.93", or for a binding "no fact read → fact read on host". */
 export function changeWords(key: string, from: string, to: string): string {
   return `${valueWords(key, from)} → ${valueWords(key, to)}`
 }
 
-/** What a key names on a card: the tool for a binding, else the setting. */
+/** What a key names on a card: the tool for a binding, workflow · phase for a procedure, else the setting. */
 export function keyWords(key: string): string {
-  return isFacts(key) ? key.slice(FACTS.length) : key
+  if (isFacts(key)) return key.slice(FACTS.length)
+  if (isProcedure(key)) {
+    const rest = key.slice(PROCEDURE.length)
+    const dot = rest.indexOf('.')
+    return dot < 0 ? rest : `${rest.slice(0, dot)} · ${rest.slice(dot + 1)}`
+  }
+  return key
 }
 
 /** What each part of the scheduled check is called on the page: a check's registered name, or another part. */
@@ -70,6 +125,7 @@ export const PART_WORD: Record<string, string> = {
   follow_up: 'follow-up',
   auto_model: 'automatic model changes',
   auto_procedure: 'automatic procedures',
+  procedures: 'procedures check',
 }
 
 export const partWord = (name: string): string => PART_WORD[name] ?? name

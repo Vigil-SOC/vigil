@@ -3,12 +3,15 @@
 Each supervisory tick, after the follow-up, :func:`step`:
 
 1. **Ends** a promotion, with no hold, when the evidence it rested on was for
-   another workflow, tool or model: the workflow's current version (the newest
-   counted run's, as the ``procedures`` check reads it) is not the entry's, a
-   declared tool is no longer among the Phase's tools or is no longer a read, or
-   the investigation model in force is not the one the apply was made under.
-   Only entries with a version (applied from a card) end; it is the card's undo,
-   as Vigil, marked ``ended`` so the same calls can be suggested again at once.
+   another workflow, tool or model: a declared tool is no longer among the
+   Phase's tools or is no longer a read (for every entry, declared ones
+   included), or—for an entry with a version (applied from a card)—the
+   workflow's current version (the newest counted run's, as the ``procedures``
+   check reads it) is not the entry's or the investigation model in force is
+   not the one the apply was made under. It is the card's undo, as Vigil,
+   marked ``ended`` so the same calls can be suggested again at once; a
+   declared entry has no apply, so its entry leaves the row and a history of
+   the declared apply and its ``ended`` undo is written with no hold.
 2. **Demotes** a Phase at ``HAND_BACKS`` hand-backs among the last ``LAST``
    Compose ``procedure`` events written for it since its entry's ``at``. The
    apply's result reads worse with the counts and it is undone, so the store's
@@ -101,7 +104,7 @@ def _judge(
     key = f"{store.PROCEDURE}{wid}.{phase}"
     why = _ended(key, wid, phase, entry, versions, tools)
     if why:
-        done["ended" if _end(key, entry, why) else "left"] += 1
+        done["ended" if _end(key, entry, why, versions.get(wid)) else "left"] += 1
         return
     since = _at(entry.get("at"))
     if since is None:  # no window to count in: never demoted on older runs
@@ -150,13 +153,58 @@ def _entries() -> list[tuple[str, str, dict[str, Any]]]:
 def _phase_tools(wids: set[str]) -> dict[str, dict[str, set[str]] | None]:
     """Per workflow, each Phase's tools as a run would resolve them now; None
     when they could not be read, so nothing ends on them."""
-    from core.integrations.mcp.registry import MCPRegistry
+    from core.config import REPO_ROOT
+    from core.integrations.mcp import in_process
+    from core.integrations.mcp.client import process_mcp_client
+    from core.integrations.mcp.registry import (
+        CACHE_FILE,
+        MCPRegistry,
+        _register,
+        eager_connect_enabled,
+        refresh_from_client,
+    )
+    from core.integrations.mcp.surface import VIGIL_SERVER
     from core.workflows.playbook_resolver import _phases_of, _tool_catalogue
     from core.workflows.workflows_service import WorkflowsService
 
     out: dict[str, dict[str, set[str]] | None] = {}
     try:
-        service, catalogue = WorkflowsService(), _tool_catalogue(MCPRegistry())
+        service = WorkflowsService()
+        registry = MCPRegistry()
+        mcp_client = process_mcp_client()
+        if mcp_client is not None:
+            refresh_from_client(registry)
+        else:
+            in_process.register(registry)
+        if VIGIL_SERVER not in registry.get_active_servers():
+            raise RuntimeError("Vigil in-process tools were not registered")
+        # In the daemon, process_mcp_client() does not dial servers, so its
+        # tools_cache is empty and get_connection_status() is all False. Read
+        # the disk cache strictly so an unreadable/corrupt cache raises here.
+        cache_path = REPO_ROOT.joinpath(*CACHE_FILE)
+        if cache_path.exists():
+            cached = json.loads(cache_path.read_text())
+            if not isinstance(cached, dict):
+                raise ValueError("MCP tools cache is not a JSON object")
+            catalog = getattr(getattr(mcp_client, "mcp_service", None), "servers", None)
+            connected = (
+                mcp_client.get_connection_status() or {}
+                if eager_connect_enabled() and mcp_client is not None
+                else {}
+            )
+            gate_live = any(connected.values())
+            active = set(registry.get_active_servers())
+            for name, server_tools in cached.items():
+                if name in active:
+                    continue
+                if gate_live and not connected.get(name, False):
+                    continue
+                if catalog is not None and name not in catalog:
+                    continue
+                _register(registry, name, server_tools)
+        catalogue = _tool_catalogue(None)
+        for tool in registry.get_all_tools():
+            catalogue.setdefault(tool["name"], tool)
     except Exception:  # noqa: BLE001 - nothing ends on an unread catalogue
         logger.warning("tool catalogue not read; no procedure ends on its tools")
         return {wid: None for wid in wids}
@@ -207,9 +255,7 @@ def _tool_refusal(calls: Any, held: set[str] | None) -> str | None:
     gone = [t for t in declared if t not in held]
     if gone:
         return f"The Phase no longer holds {', '.join(gone)}"
-    from core.supervisory.checks.procedures import _reads
-
-    reads = _reads(set(declared))
+    reads = procedure.reads(set(declared))
     acts = [t for t in declared if not reads.get(t, False)]
     return f"{', '.join(acts)} is no longer a read" if acts else None
 
@@ -231,14 +277,15 @@ def _ended(
 ) -> str | None:
     """Which condition ends this promotion, in words; None when none holds."""
     version = entry.get("version")
-    if version is None:  # declared: judged on its runs, never ended here
-        return None
-    now = versions.get(wid)
-    if now is not None and now != version:
-        return f"The workflow is at version {now}, not {version}"
+    if version is not None:
+        now = versions.get(wid)
+        if now is not None and now != version:
+            return f"The workflow is at version {now}, not {version}"
     refused = _tool_refusal(entry["calls"], _held(tools, wid, phase))
     if refused:
         return refused
+    if version is None:  # declared: workflow version and model do not end it
+        return None
     with unit_of_work() as session:
         applied = _apply_row(session, key, entry["calls"])
         context = (applied.context or {}) if applied is not None else {}
@@ -257,25 +304,37 @@ def _ended(
     return None
 
 
-def _end(key: str, entry: dict[str, Any], why: str) -> bool:
+def _end(key: str, entry: dict[str, Any], why: str, version: int | None) -> bool:
     """Undo the card that applied this entry, as Vigil, with no hold."""
     with unit_of_work() as session:
         applied = _apply_row(session, key, entry["calls"])
-        if applied is None:
-            logger.info("procedure %s ends (%s) but no apply holds it", key, why)
-            return False
         try:
-            found, row = store.locked_applied(session, str(applied.id))
-            procedure.write(
-                session,
-                key,
-                row.to_value,
-                row.from_value,
-                store.VIGIL,
-                None,
-                SYSTEM,
-                (found.context or {}).get("replaced"),
-            )
+            if applied is not None:
+                found, row = store.locked_applied(session, str(applied.id))
+                procedure.write(
+                    session,
+                    key,
+                    row.to_value,
+                    row.from_value,
+                    store.VIGIL,
+                    None,
+                    SYSTEM,
+                    (found.context or {}).get("replaced"),
+                )
+            else:
+                # A declared entry (or one written outside a card) has no apply:
+                # remove it and record the declared apply so the ended undo stands.
+                calls = procedure.canonical(entry["calls"])
+                procedure.write(session, key, calls, "null", store.VIGIL, None, SYSTEM)
+                row = _declared_suggestion(session, key, calls, version)
+                store.record(
+                    session,
+                    row,
+                    "applied",
+                    str(entry.get("by") or DECLARED),
+                    None,
+                    at=_at(entry.get("at")),
+                )
         except (store.StoreRefusal, procedure.Refused) as exc:
             logger.info("procedure %s not ended: %s", key, exc)
             return False
@@ -390,8 +449,8 @@ def _demote(
 def _declared_suggestion(
     session, key: str, calls: str, version: int | None
 ) -> SupervisorySuggestion:
-    """A suggestion standing for a declared procedure, so its demotion has a
-    history the hold reads: from none to its calls, at the workflow's version."""
+    """A suggestion standing for a declared procedure, so its demotion or
+    ending has a history: from none to its calls, at the workflow's version."""
     row = SupervisorySuggestion(
         suggestion_id=str(uuid.uuid4()),
         fn="investigation",
