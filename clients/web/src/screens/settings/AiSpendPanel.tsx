@@ -16,12 +16,13 @@ import { EmptyState, SettingsCard } from '../../shared/ui'
 import { Trend } from '../../shared/charts'
 import './spend.css'
 import { Cost, PROVENANCE_LABEL, fmtCost, type PricingSource } from '../../shared/cost'
+import { spanText } from '../../shared/duration'
 import { utcClock, utcDay, utcDayClock } from '../../shared/utc'
 import { fmtDuration } from '../workflows/runRead'
 import { ModelLine, callerLabel, modelRow } from '../workflows/runSteps'
 import {
-  useCostAnalytics, useCostCalls,
-  type CostCall, type CostCallsFilter, type CostData, type CostPoint, type CostTimeRange, type CostWindow,
+  useCostAnalytics, useCostCalls, useCostRoles,
+  type CostCall, type CostCallsFilter, type CostData, type CostPoint, type CostRoleFigures, type CostRoleRow, type CostRolesData, type CostTimeRange, type CostWindow, type CostWorkflowRow,
 } from './useSettings'
 
 export const SPEND_CARD_ID = 'ai-spend'
@@ -63,6 +64,7 @@ export default function AiSpendPanel() {
   const [pick, setPick] = useState<Focus | null>(() => (linked && params.get('outcome') === 'failed' ? { kind: 'all' } : null))
   const [failedOnly, setFailedOnly] = useState(() => linked && params.get('outcome') === 'failed')
   const cost = useCostAnalytics(range, span)
+  const roles = useCostRoles(range, span)
 
   const filter: CostCallsFilter | null = pick && {
     ...(pick.kind === 'caller' ? { caller: pick.caller, source: pick.source } : pick.kind === 'model' ? { model: pick.model } : {}),
@@ -125,6 +127,7 @@ export default function AiSpendPanel() {
           />
         )
       )}
+      <RoleFiguresSection phase={roles.phase} data={roles.data} error={roles.error} reload={roles.reload} />
     </SettingsCard>
   )
 }
@@ -345,5 +348,273 @@ function Kpi({ label, value, note, accent }: { label: string; value: string; not
       <span className="text-[22px] font-semibold tracking-[-0.02em] whitespace-nowrap" style={accent ? { color: 'var(--accent-2)' } : undefined}>{value}</span>
       {note && <span className="text-xs text-tx-faint">{note}</span>}
     </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Per-workflow, per-role figures (#7740, backed by GET /analytics/cost/roles)
+// ---------------------------------------------------------------------------
+
+// Explicit handling so 0ms timed requests do not fall through fmtDuration(0)'s '—'.
+const fmtModelTime = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : spanText(ms / 1000))
+const fmtRoleUsd = (usd: number) => fmtCost(usd, undefined, usd !== 0 && Math.abs(usd) < 0.01 ? 4 : 2)
+const callWord = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'call' : 'calls'}`
+
+function Share({ judged, share }: { judged: boolean; share: number | null }) {
+  if (!judged || share === null) return null
+  return <span className="spend-share">{fmtPct(share)}</span>
+}
+
+// Do not delegate null amounts to <Cost>/fmtCost: they label every null "not priced",
+// which is wrong for local-model and declined-before-running rows.
+function DollarsCell({ dollars, judged }: { dollars: CostRoleFigures['dollars']; judged: boolean }) {
+  const { priced_calls, not_priced_calls, usage_not_reported_calls, local_calls_no_dollar_figure, cost_usd, share } = dollars
+  if (priced_calls > 0 && cost_usd !== null) {
+    const notes = [
+      not_priced_calls > 0 ? `${not_priced_calls.toLocaleString()} not priced` : null,
+      usage_not_reported_calls > 0 ? `${usage_not_reported_calls.toLocaleString()} usage not reported` : null,
+      local_calls_no_dollar_figure > 0 ? `${local_calls_no_dollar_figure.toLocaleString()} local (no dollar figure)` : null,
+    ].filter(Boolean).join(' · ')
+    return (
+      <>
+        <span className="whitespace-nowrap">{fmtRoleUsd(cost_usd)}<Share judged={judged} share={share} /></span>
+        {notes && <span className="spend-role-sub">{notes}</span>}
+      </>
+    )
+  }
+  if (not_priced_calls > 0) {
+    const notes = [
+      usage_not_reported_calls > 0 ? `${usage_not_reported_calls.toLocaleString()} usage not reported` : null,
+      local_calls_no_dollar_figure > 0 ? `${local_calls_no_dollar_figure.toLocaleString()} local (no dollar figure)` : null,
+    ].filter(Boolean).join(' · ')
+    return (
+      <>
+        <span className="muted whitespace-nowrap">not priced</span>
+        {notes && <span className="spend-role-sub">{not_priced_calls.toLocaleString()} not priced · {notes}</span>}
+      </>
+    )
+  }
+  if (usage_not_reported_calls > 0) {
+    return (
+      <>
+        <span className="muted whitespace-nowrap">usage not reported</span>
+        {local_calls_no_dollar_figure > 0 && (
+          <span className="spend-role-sub">
+            {usage_not_reported_calls.toLocaleString()} usage not reported · {local_calls_no_dollar_figure.toLocaleString()} local (no dollar figure)
+          </span>
+        )}
+      </>
+    )
+  }
+  if (local_calls_no_dollar_figure > 0) {
+    return <span className="muted">local (no dollar figure)</span>
+  }
+  return <span className="muted">—</span>
+}
+
+function ModelTimeCell({ modelTime, judged }: { modelTime: CostRoleFigures['model_time']; judged: boolean }) {
+  const { ms, share, timed_calls, not_recorded_calls } = modelTime
+  if (timed_calls === 0 && not_recorded_calls === 0) return <span className="muted">—</span>
+  if (timed_calls === 0 && not_recorded_calls > 0) {
+    return (
+      <>
+        <span className="muted whitespace-nowrap">not recorded</span>
+        <span className="spend-role-sub">{callWord(not_recorded_calls)}</span>
+      </>
+    )
+  }
+  if (ms === null) return <span className="muted whitespace-nowrap">not recorded</span>
+  return (
+    <>
+      <span className="whitespace-nowrap">{fmtModelTime(ms)}<Share judged={judged} share={share} /></span>
+      {not_recorded_calls > 0 && (
+        <span className="spend-role-sub">{not_recorded_calls.toLocaleString()} not recorded</span>
+      )}
+    </>
+  )
+}
+
+function TokensCell({ calls, tokens, judged }: { calls: number; tokens: CostRoleFigures['tokens']; judged: boolean }) {
+  if (calls === 0) return <span className="muted">—</span>
+  if (tokens.total === 0 && tokens.not_reported_calls === calls) {
+    return (
+      <>
+        <span className="muted whitespace-nowrap">usage not reported</span>
+        <span className="spend-role-sub">{callWord(tokens.not_reported_calls)}</span>
+      </>
+    )
+  }
+  return (
+    <>
+      <span className="whitespace-nowrap">{fmtTokens(tokens.total)}<Share judged={judged} share={tokens.share} /></span>
+      <span className="spend-role-sub">
+        {fmtTokens(tokens.input)} / {fmtTokens(tokens.output)}
+        {tokens.not_reported_calls > 0 ? ` · ${tokens.not_reported_calls.toLocaleString()} usage not reported` : ''}
+      </span>
+    </>
+  )
+}
+
+function ReversalCount({ value }: { value: number }) {
+  return <span className={value > 0 ? 'spend-rev-on font-mono' : 'muted font-mono'}>{value.toLocaleString()}</span>
+}
+
+function RoleRow({ row }: { row: CostRoleRow }) {
+  const declined = row.model_note === 'declined before it ran'
+  return (
+    <tr>
+      <td>
+        <span className="font-mono font-semibold text-tx">{row.role}</span>
+        {row.models.length > 0 ? (
+          <span className="spend-role-sub spend-role-models font-mono">{row.models.join(', ')}</span>
+        ) : (
+          <span className="spend-role-sub">{row.model_note ?? 'no model recorded'}</span>
+        )}
+      </td>
+      <td className="num spend-runs-cell">
+        <span className="font-mono">{row.runs.toLocaleString()}</span>
+        {!row.judged && <span className="spend-role-sub">{row.note ?? 'not enough runs to judge'}</span>}
+      </td>
+      <td>
+        {declined ? (
+          <span className="muted">—</span>
+        ) : (
+          <>
+            <span className="whitespace-nowrap">{row.tool_sequences.distinct.toLocaleString()} distinct</span>
+            <span className="spend-role-sub">
+              {row.judged && row.tool_sequences.most_common_share !== null
+                ? `most common ${fmtPct(row.tool_sequences.most_common_share)} (${row.tool_sequences.most_common_runs}/${row.runs})`
+                : `most common ${row.tool_sequences.most_common_runs}/${row.runs}`}
+            </span>
+          </>
+        )}
+      </td>
+      <td className="num">
+        {declined ? (
+          <span className="muted">—</span>
+        ) : (
+          <span className="whitespace-nowrap">{row.model_calls.count.toLocaleString()}<Share judged={row.judged} share={row.model_calls.share} /></span>
+        )}
+      </td>
+      <td className="num"><TokensCell calls={row.model_calls.count} tokens={row.tokens} judged={row.judged} /></td>
+      <td className="num"><ModelTimeCell modelTime={row.model_time} judged={row.judged} /></td>
+      <td className="num"><DollarsCell dollars={row.dollars} judged={row.judged} /></td>
+      <td className="num"><ReversalCount value={row.reversals.containment} /></td>
+      <td className="num"><ReversalCount value={row.reversals.phase_declined} /></td>
+    </tr>
+  )
+}
+
+function WorkflowRolesGroup({ wf }: { wf: CostWorkflowRow }) {
+  const t = wf.totals
+  return (
+    <div className="spend-wf">
+      <div className="spend-wf-head">
+        <div className="spend-wf-id">
+          <span className="font-mono font-semibold text-tx">{wf.workflow_id}</span>
+          <span className={wf.workflow_version !== null ? 'font-mono text-tx-3 text-xs' : 'text-tx-3 text-xs'}>
+            {wf.workflow_version !== null ? `v${wf.workflow_version}` : (wf.version_note ?? 'version not recorded')}
+          </span>
+          <span className="text-xs text-tx-3 font-mono">{wf.runs.toLocaleString()} {wf.runs === 1 ? 'run' : 'runs'}</span>
+        </div>
+        <div className="spend-wf-revs">
+          <span>Workflow reversals:</span>
+          <span>Containment <ReversalCount value={wf.reversals.containment} /></span>
+          <span>Case <ReversalCount value={wf.reversals.case} /></span>
+        </div>
+      </div>
+      <div className="spend-wf-totals">
+        <span className="spend-wf-totals-label">Totals:</span>
+        <span>Calls <b className="font-mono text-tx-2">{t.model_calls.count.toLocaleString()}</b></span>
+        <span className="spend-wf-total-item">Tokens <TokensCell calls={t.model_calls.count} tokens={t.tokens} judged={false} /></span>
+        <span className="spend-wf-total-item">Model time <ModelTimeCell modelTime={t.model_time} judged={false} /></span>
+        <span className="spend-wf-total-item">Dollars <DollarsCell dollars={t.dollars} judged={false} /></span>
+      </div>
+      <div className="table-wrap">
+        <table className="tbl spend-roles-tbl">
+          <thead>
+            <tr>
+              <th>Role &amp; model</th>
+              <th className="num">Runs</th>
+              <th>Sequences</th>
+              <th className="num">Calls</th>
+              <th className="num">Tokens</th>
+              <th className="num">Model time</th>
+              <th className="num">Dollars</th>
+              <th className="num">Containment</th>
+              <th className="num">Phase declined</th>
+            </tr>
+          </thead>
+          <tbody>
+            {wf.roles.length === 0 ? (
+              <tr><td colSpan={9} className="muted">No role activity recorded</td></tr>
+            ) : (
+              wf.roles.map((r) => (
+                <RoleRow key={JSON.stringify([r.role, r.model_note, r.models])} row={r} />
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function RoleFiguresSection({ phase, data, error, reload }: {
+  phase: 'loading' | 'ready' | 'error'
+  data: CostRolesData | null
+  error: string | null
+  reload: () => void
+}) {
+  const leftOut = data ? [
+    data.runs.left_out.not_finished > 0 ? `${data.runs.left_out.not_finished.toLocaleString()} not finished` : null,
+    data.runs.left_out.no_ledger > 0 ? `${data.runs.left_out.no_ledger.toLocaleString()} no ledger` : null,
+    data.runs.left_out.no_run_record > 0 ? `${data.runs.left_out.no_run_record.toLocaleString()} no run record` : null,
+  ].filter(Boolean).join(' · ') : ''
+
+  return (
+    <section className="spend-roles" aria-label="By workflow and role">
+      <h4>By workflow and role</h4>
+      <p className="spend-note">
+        Finished workflow runs started in this window, split by version, role and model set.
+        Shares appear from {data?.floor ?? 20} runs. Reversal counts are shown apart and never summed.
+      </p>
+      {phase === 'loading' && <EmptyState loading compact icon="bars" title="Loading workflow and role figures…" />}
+      {phase === 'error' && (
+        <EmptyState
+          error
+          compact
+          icon="alert"
+          title="Couldn’t read workflow and role figures"
+          body={error ?? undefined}
+          primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }}
+        />
+      )}
+      {phase === 'ready' && data && (
+        <>
+          <div className="spend-roles-summary">
+            <span>
+              <b className="font-mono text-tx">{data.runs.counted.toLocaleString()}</b>{' '}
+              finished {data.runs.counted === 1 ? 'run' : 'runs'} counted
+            </span>
+            <span>{leftOut ? `Left out: ${leftOut}` : '0 left out'}</span>
+          </div>
+          {data.workflows.length === 0 ? (
+            <EmptyState
+              compact
+              icon="bars"
+              title="No finished workflow runs in this window"
+              body="Figures appear per workflow, role and model once finished runs have a ledger in this window."
+            />
+          ) : (
+            <div className="spend-wf-list">
+              {data.workflows.map((wf) => (
+                <WorkflowRolesGroup key={`${wf.workflow_id}:${wf.workflow_version ?? 'unrecorded'}`} wf={wf} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
   )
 }

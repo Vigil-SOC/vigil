@@ -1349,6 +1349,112 @@ export function useCostAnalytics(timeRange: CostTimeRange, window: CostWindow | 
   return { data, phase, error, reload }
 }
 
+/** Per workflow, version, role and model figures from GET /analytics/cost/roles (#7739). */
+export interface CostRoleFigures {
+  model_calls: { count: number; share: number | null }
+  tokens: {
+    input: number
+    output: number
+    total: number
+    share: number | null
+    not_reported_calls: number
+  }
+  model_time: {
+    ms: number | null
+    share: number | null
+    timed_calls: number
+    not_recorded_calls: number
+  }
+  dollars: {
+    cost_usd: number | null
+    share: number | null
+    priced_calls: number
+    not_priced_calls: number
+    usage_not_reported_calls: number
+    local_calls_no_dollar_figure: number
+  }
+}
+
+export interface CostRoleRow extends CostRoleFigures {
+  role: string
+  models: string[]
+  model_note: string | null
+  runs: number
+  judged: boolean
+  note: string | null
+  tool_sequences: {
+    runs_with_calls: number
+    distinct: number
+    most_common_runs: number
+    most_common_share: number | null
+  }
+  reversals: {
+    containment: number
+    phase_declined: number
+  }
+}
+
+export interface CostWorkflowRow {
+  workflow_id: string
+  workflow_version: number | null
+  version_note: string | null
+  runs: number
+  judged: boolean
+  totals: CostRoleFigures
+  reversals: {
+    containment: number
+    case: number
+  }
+  roles: CostRoleRow[]
+}
+
+export interface CostRolesData {
+  window: { start: string; end: string }
+  floor: number
+  runs: {
+    counted: number
+    left_out: {
+      not_finished: number
+      no_ledger: number
+      no_run_record: number
+    }
+  }
+  workflows: CostWorkflowRow[]
+}
+
+export function useCostRoles(timeRange: CostTimeRange, window: CostWindow | null = null) {
+  const [data, setData] = useState<CostRolesData | null>(null)
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  const start = window?.start
+  const end = window?.end
+
+  useEffect(() => {
+    let cancelled = false
+    setPhase('loading')
+    setError(null)
+    api
+      .get<CostRolesData>('/analytics/cost/roles', { params: costParams(timeRange, start && end ? { start, end } : null) })
+      .then((res) => {
+        if (cancelled) return
+        setData(res.data)
+        setPhase('ready')
+      })
+      .catch((e) => {
+        if (cancelled) return
+        setError(errorText(e, 'request failed'))
+        setPhase('error')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [timeRange, start, end, reloadKey])
+
+  return { data, phase, error, reload }
+}
+
 export type CostCall = RecordedCall
 
 export interface CostCallsFilter {
