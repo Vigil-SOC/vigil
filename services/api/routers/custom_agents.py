@@ -445,7 +445,10 @@ def put_route(
     )
 
 
-@router.post("/agents/custom/{agent_id}/route/preview", dependencies=_SETTINGS_WRITE)
+@router.post(
+    "/agents/custom/{agent_id}/route/preview",
+    dependencies=[*_SETTINGS_WRITE, permission_gate("findings.read")],
+)
 def preview_route(
     agent_id: str,
     body: Optional[RoutePreviewBody] = None,
@@ -457,6 +460,9 @@ def preview_route(
     matching findings, where each went and which route wins it, critical and
     containment alerts, findings with no severity, the other routes that match,
     and the agent's check notes. Stores nothing; never required before a save.
+
+    Reading matching findings requires ``findings.read``. Case destinations
+    require ``cases.read`` and obey restricted-case reader ACLs.
 
     A ``custom-`` agent not saved yet is previewed when ``rules`` are sent, as
     if saved (``as_if_saved``): last, able to run, with no check notes. Sent

@@ -370,7 +370,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/agents/custom/check": [["automation.read"], ["automation.write"]],
   "post /api/agents/custom/generate": [["automation.read"], ["automation.write"]],
   "post /api/agents/custom/try": [["ai_chat.use"], ["automation.read"], ["automation.write"]],
-  "post /api/agents/custom/{agent_id}/route/preview": [["automation.read"], ["automation.write"]],
+  "post /api/agents/custom/{agent_id}/route/preview": [["automation.read"], ["automation.write"], ["findings.read"]],
   "post /api/ai/model-comparisons": [["platform.read"], ["platform.write"]],
   "post /api/ai/model-comparisons/{comparison_id}/stop": [["platform.read"], ["platform.write"]],
   "post /api/ai/route-profiles/learned/promote": [["platform.read"], ["platform.write"]],

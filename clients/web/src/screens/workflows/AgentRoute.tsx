@@ -171,7 +171,7 @@ export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, on
             {canPreview && <span className="vg-side-hint">{pv.previewing ? 'previewing…' : 'nothing runs'}</span>}
           </div>
           {!canPreview
-            ? <span className="vg-side-hint">Previewing a route needs a role that can edit workflows and agents.</span>
+            ? <span className="vg-side-hint">Previewing a route needs a role that can edit workflows and agents and read alerts.</span>
             : (
               <>
                 {!pv.daysOk && <span className="vg-side-err">Days is 1 to 90.</span>}
@@ -349,6 +349,7 @@ function PreviewBody({ p, agentId }: { p: RoutePreview; agentId: string }) {
         </div>
       )}
       {p.no_severity > 0 && <span className="vg-side-hint">{p.no_severity} alert{p.no_severity === 1 ? '' : 's'} had no severity and are not counted.</span>}
+      {p.destinations_hidden && <span className="vg-side-hint">Case destinations are hidden without cases.read.</span>}
       {p.findings.length > 0 && (
         <details className="vg-ab-findings">
           <summary>Findings{p.findings_shown < p.matched ? ` (the newest ${p.findings_shown} of ${p.matched})` : ` (${p.findings.length})`}</summary>
@@ -362,7 +363,7 @@ function PreviewBody({ p, agentId }: { p: RoutePreview; agentId: string }) {
                 <span className="vg-side-hint">
                   <span className="mono">{f.finding_id}</span>{f.data_source ? ` · ${f.data_source}` : ''}
                   {' · '}{!f.taken ? 'not taken: critical' : f.winner === agentId ? 'this agent wins' : f.winner ? <>won by <span className="mono">{f.winner}</span></> : 'no route wins'}
-                  {' · '}{wentText(f)}
+                  {f.went && <>{' · '}{wentText(f)}</>}
                 </span>
                 {f.skipped.map((s) => <span key={s} className="vg-side-hint">{s}</span>)}
               </div>
