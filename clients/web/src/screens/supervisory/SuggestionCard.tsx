@@ -7,7 +7,7 @@ import { utcDayClock } from '../../shared/utc'
 import { DISMISS_REASONS, type DismissReason, type HistoryEntry, type EvidenceCell, type EvidenceColumnKind, type HeldBackSuggestion, type HeldSuggestion, type Suggestion } from './supervisoryTypes'
 import { Attempts, Prediction } from './Record'
 import { useModelUndo } from './modelUndo'
-import { FN_LABEL, ago, changeWords, factRead, isFacts, keyWords, partWord, since } from './words'
+import { FN_LABEL, ago, changeWords, factRead, isFacts, isProcedure, keyWords, partWord, procedureText, since, valueWords } from './words'
 
 /** agent_need.<agent>.<need>: a need in an operator agent's manifest (an agent id holds no dot). */
 function agentNeed(key: string): { agent: string; need: string } | null {
@@ -21,6 +21,7 @@ function agentNeed(key: string): { agent: string; need: string } | null {
  *  "Apply · take out <need>" for an agent's need. */
 function applyLabel(s: Suggestion): string {
   if (isFacts(s.key)) return 'Apply · add the fact read'
+  if (isProcedure(s.key)) return 'Apply · promote the Phase'
   const an = agentNeed(s.key)
   if (an) return `Apply · take out ${an.need}`
   return /^turn /i.test(s.verb) ? `Apply · ${s.verb.toLowerCase()}` : `Apply ${s.from} → ${s.to}`
@@ -66,6 +67,12 @@ function Evidence({ s, openCase }: { s: Suggestion; openCase: (id: string) => vo
         <div className="spv-ev-draft">
           <span className="spv-sub">The draft fact read, in full</span>
           <pre className="spv-draft">{factReadText(factRead(s.to) ?? {})}</pre>
+        </div>
+      )}
+      {isProcedure(s.key) && (
+        <div className="spv-ev-draft">
+          <span className="spv-sub">The draft procedure, in full</span>
+          <pre className="spv-draft">{procedureText(s.to)}</pre>
         </div>
       )}
       <div className="spv-ev-replay">
@@ -201,8 +208,8 @@ export function SuggestionCard({
             )}
             <span className="spv-applied" role="status">
               {failed === 'undo'
-                ? <span className="spv-failed" role="alert">{lost ? 'Your role can no longer undo it' : "Couldn't undo it"}; <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'still has the fact read' : `is still ${applied.to}`}</span>
-                : <><Icon name="check" size={13} />Applied · <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'now answers at run start' : `is now ${applied.to}`}</>}
+                ? <span className="spv-failed" role="alert">{lost ? 'Your role can no longer undo it' : "Couldn't undo it"}; <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'still has the fact read' : isProcedure(s.key) ? `still has ${valueWords(s.key, applied.to)}` : `is still ${applied.to}`}</span>
+                : <><Icon name="check" size={13} />Applied · <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'now answers at run start' : isProcedure(s.key) ? `now has ${valueWords(s.key, applied.to)}` : `is now ${applied.to}`}</>}
             </span>
             {back.preview && <p className={`spv-why-not spv-undo-preview${back.preview.drops ? ' drops' : ''}`} role="status">{back.preview.text}</p>}
           </div>
@@ -250,7 +257,7 @@ export function SuggestionCard({
 
 export function HeldCard({ h, onOpenIncident }: { h: HeldSuggestion; onOpenIncident: () => void }) {
   return (
-    <article className="spv-card spv-held" aria-label={`Held: ${h.verb} ${h.key}`}>
+    <article className="spv-card spv-held" aria-label={`Held: ${h.verb} ${keyWords(h.key)}`}>
       <div className="spv-held-text">
         <span className="spv-tags">
           <span className="spv-fn">{FN_LABEL[h.fn]}</span>

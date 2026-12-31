@@ -7,7 +7,7 @@ import { MeterBar } from '../../shared/MeterBar'
 import type { Coverage, CurrentSetting, FailureReason, HistoryEntry, LearnsFrom, TrackRecord } from './supervisoryTypes'
 import { ResultMeasured, ResultVerdict } from './Record'
 import { useModelUndo } from './modelUndo'
-import { FN_LABEL, VERDICT_WORD, ago, changeWords, modelWords, partTitle, valueWords } from './words'
+import { FN_LABEL, VERDICT_WORD, ago, changeWords, keyWords, modelWords, partTitle, valueWords } from './words'
 
 const HISTORY_SHOWN = 3
 const SHORT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
@@ -148,7 +148,7 @@ export function HistoryPanel({ items, canUndo, onUndo, openSuggestion }: {
         const o = outcomeLine(h)
         return (
           <div key={h.id} className="spv-hist">
-            <span><span className="spv-quiet" title={h.at}>{SHORT_DAY.format(new Date(h.at))}</span> · <code>{h.key} {changeWords(h.key, h.from, h.to)}</code></span>
+            <span><span className="spv-quiet" title={h.at}>{SHORT_DAY.format(new Date(h.at))}</span> · <code>{keyWords(h.key)} {changeWords(h.key, h.from, h.to)}</code></span>
             <span className={`spv-outcome ${o.tone}`}>
               {o.text}
               {h.result && <> <ResultVerdict result={h.result} /></>}
