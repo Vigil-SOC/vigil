@@ -14,7 +14,6 @@ export default function IntegrationDetails({
   description,
   managedBy,
   loglm,
-  linearTicketing,
   toggle,
   signIn,
   notice,
@@ -29,7 +28,6 @@ export default function IntegrationDetails({
   /** LogLM's per-part lines */
   loglm?: ReactNode
   /** the row's own switch */
-  linearTicketing?: string
   toggle: ReactNode
   /** OAuth sign-in: status, Connect and Disconnect */
   signIn?: ReactNode
@@ -91,8 +89,7 @@ export default function IntegrationDetails({
           <div className="int-sec">
             <span className="int-sec-h">Health and diagnostics</span>
             <dl className="int-detail-kv">
-              {linearTicketing && <><dt>Case ticketing</dt><dd>{linearTicketing}</dd></>}
-              <dt>{linearTicketing ? 'Agent tools' : 'Status'}</dt>
+              <dt>Status</dt>
               <dd>{STATUS_LABELS[tileState(row)]}</dd>
               {/* a fault's wording is in the note already: once is enough */}
               {phrase && !note.includes(phrase) && (
@@ -113,7 +110,7 @@ export default function IntegrationDetails({
                   <dd>{facts}</dd>
                 </>
               )}
-              <dt>{linearTicketing ? 'Agent switch' : 'Switch'}</dt>
+              <dt>Switch</dt>
               <dd>{toggle}</dd>
             </dl>
             {loglm && <div className="int-detail-lines">{loglm}</div>}
@@ -121,7 +118,7 @@ export default function IntegrationDetails({
 
           {signIn && (
             <div className="int-sec">
-              <span className="int-sec-h">{linearTicketing ? 'Agent sign-in · OAuth' : 'Sign-in'}</span>
+              <span className="int-sec-h">Sign-in</span>
               {signIn}
             </div>
           )}

@@ -1,35 +1,26 @@
-"""Independent hosted agent and case-ticketing connections."""
+"""Linear descriptor — source of truth for its registry entries."""
 
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
-    IntegrationField,
     register_descriptor,
 )
 
+# Linear's hosted MCP server at a fixed URL; the credential is the OAuth grant made
+# with Connect (its entry's "oauth"), so there is nothing to configure. Its tools
+# read and write issues within that grant, under Vigil's tool classes and
+# approvals. A site with no outbound connection leaves it not connected. See
+# docs/mcp-oauth.md
 LINEAR = register_descriptor(
     IntegrationDescriptor(
         id="linear",
-        name="Linear",
         category="Incident Management",
-        description="Connect agent tools with OAuth. Optionally create and link issues from cases with a separate API key.",
-        docs_url="https://linear.app/docs/mcp",
         mcp_servers={"linear": {"url": "https://mcp.linear.app/mcp", "oauth": True}},
-        fields=(
-            IntegrationField(
-                "api_key",
-                secret=True,
-                label="Case ticketing API key",
-                help="Use a dedicated team-restricted key with Read and Create and update issues.",
-            ),
-            IntegrationField("workspace_id", label="Workspace ID"),
-            IntegrationField("team_id", label="Team ID"),
-            IntegrationField("project_id", label="Project ID (optional)"),
-            IntegrationField(
-                "ticketing",
-                label="Enable case ticketing",
-                value_type="bool",
-                default=False,
-            ),
+        fields=(),
+        name="Linear",
+        description=(
+            "Read, create and update Linear issues from agent runs. "
+            "Connect signs in to Linear once."
         ),
+        docs_url="https://linear.app/docs/mcp",
     )
 )

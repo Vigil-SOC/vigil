@@ -1086,13 +1086,10 @@ def delete_case(session: Session, case_id: str) -> Optional[List[str]]:
     and the delete share a transaction so a run claimed in between cannot have
     its ``case_id`` SET NULL out from under it.
     """
-    from core.cases.linear_ticketing import guard_pending
-    from core.storage.service import OPEN, case_for_write
-
-    case = case_for_write(session, case_id, write=OPEN)
-    if not isinstance(case, Case) or not may_read_case(case):
+    case = session.get(Case, case_id)
+    # A restricted case the caller may not read is not there (#4354).
+    if case is None or not may_read_case(case):
         return None
-    guard_pending(session, case_id)
 
     live = live_investigation_ids(session, case_id)
     if live:

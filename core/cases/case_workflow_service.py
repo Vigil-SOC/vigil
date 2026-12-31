@@ -1865,10 +1865,6 @@ class CaseWorkflowService:
                 raise NotFoundError(f"Target case {target_case_id} not found")
             if not isinstance(source, Case):
                 raise NotFoundError(f"Source case {source_case_id} not found")
-            from core.cases.linear_ticketing import guard_pending
-
-            guard_pending(session, source_case_id)
-            guard_pending(session, target_case_id)
             # A closed target merged away itself is never reopened (#7104).
             if target.status == CLOSED and (
                 home := merged_home(session, target_case_id)
@@ -2043,7 +2039,6 @@ class CaseWorkflowService:
 
             threads = slack_thread.move_threads(session, source_case_id, target_case_id)
             jira_readback.move_links(session, source_case_id, target_case_id, now)
-            slack_thread.move_links(session, source_case_id, target_case_id, "linear")
 
             _carry_leftovers(session, source, target, owner, merged_activity)
             # An attack nobody has goes on the target; before the close ends it.

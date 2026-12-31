@@ -42,10 +42,6 @@ logger = logging.getLogger(__name__)
 RESERVED_PREFIX = "agent_run_"
 RESERVED_TYPES = frozenset(
     {
-        "linear_linked",
-        "linear_unlinked",
-        "linear_rejected",
-        "linear_released",
         "actions_proposed",
         "action_already_requested",
         "proposal_rejected",
