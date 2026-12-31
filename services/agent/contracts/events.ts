@@ -357,6 +357,9 @@ export interface CallPayload {
   // A failed call only: whose it is, where its kind's default owner (facts.json) is wrong.
   // Absent otherwise, as on every call journaled before owners were.
   owner?: FailureOwner;
+  // Made by the Phase's procedure before its agent's first model call, not chosen by
+  // the model. Absent on every other call, so readers that count choices leave it out.
+  procedure?: true;
 }
 
 // The answer the run ends on, in the shape its plugin declared.

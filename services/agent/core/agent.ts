@@ -28,7 +28,7 @@ import { GatewayExhausted } from "./limiter.js";
 import { announceOpen, noAnnounce, type Announce } from "./checkpoints.js";
 import type { Harness, Outcome, SkillBodies, TurnConfig } from "./loop.js";
 import { TOOL_APPROVAL } from "./loop.js";
-import type { Message } from "./provider.js";
+import type { Message, ToolCall } from "./provider.js";
 import { registryOf, type Registry } from "./registry.js";
 import { ADDED_SKILLS, withAddedSkills } from "../plugins/registry.js";
 import { DENIAL_RECHECK_MS } from "./leases.js";
@@ -1076,7 +1076,7 @@ function factsAsk(options: Pick<AgentOptions, "spec" | "run_kind" | "conversatio
 }
 
 // Sorted and de-duplicated, as every workflow opens its read: one subject asks in one order.
-function openingKeys(spec: RunSpec): readonly string[] {
+export function openingKeys(spec: RunSpec): readonly string[] {
   const held = spec.sections["recall_keys"];
   if (!Array.isArray(held)) return [];
   return [...new Set(held.filter((key): key is string => typeof key === "string" && key !== ""))].sort();
@@ -1201,6 +1201,9 @@ export interface Subturn {
   // role, and runs the call it parked on once approved (#5077). Only for a role that
   // names one step: a role reused across turns on purpose would see the others' calls.
   resume?: boolean;
+  // Read calls made before the first model call (TurnConfig.procedure). settled is told,
+  // once they are done, how many were made and why the rest were not.
+  procedure?: { calls: readonly ToolCall[]; handed_back: string | null; settled: (made: number, handed_back: string | null) => Promise<void> };
 }
 
 export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<Outcome<T>> {
@@ -1223,6 +1226,7 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
     task: sub.task,
     schema: sub.schema,
     ...(sub.resume === true ? { history: historyOf(own), resume_approved: true } : {}),
+    ...(sub.procedure === undefined ? {} : { procedure: { calls: sub.procedure.calls, handed_back: sub.procedure.handed_back } }),
     max_turns: sub.max_turns ?? options.spec.runtime.max_turns,
     answer_within_cap: true,
     own_cap: true,
@@ -1259,8 +1263,9 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
       turn += 1;
       asked = true;
     }
+    if (seen.type === "procedure") await sub.procedure?.settled(seen.made, seen.handed_back);
     if (seen.type !== "tool_result") continue;
-    // A result before any model call is the approved one, on a turn of its own as the parking turn was.
+    // A result before any model call is the approved one or the procedure's, on a turn of their own.
     if (!asked) {
       turn += 1;
       asked = true;
@@ -1279,6 +1284,7 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
       ...measuredBy(seen.call.tool, seen.attempt.result),
       ...servedBy(seen.attempt.result),
       role: sub.role,
+      ...(seen.procedure === true ? { procedure: true as const } : {}),
       ...(seen.attempt.duration_ms === undefined ? {} : { duration_ms: seen.attempt.duration_ms }),
       ...(seen.attempt.redacted === undefined ? {} : { redacted: seen.attempt.redacted }),
       ...(seen.attempt.shown === undefined ? {} : { shown: seen.attempt.shown, read: seen.attempt.read }),

@@ -47,7 +47,9 @@ export type StreamEvent<T = unknown> =
   | { type: "reasoning_delta"; text: string }
   | { type: "usage"; payload: SpendPayload }
   | { type: "tool_call"; call: ToolCall }
-  | { type: "tool_result"; call: ToolCall; attempt: Attempt; ref?: string }
+  | { type: "tool_result"; call: ToolCall; attempt: Attempt; ref?: string; procedure?: true }
+  // Once the declared calls are done: how many were made, and why the rest were not.
+  | { type: "procedure"; made: number; handed_back: string | null }
   | { type: "folded"; folded: number; remaining: number }
   // Before every model call: what it is about to be shown. The caller journals it.
   | { type: "frame"; frame: FrameSeen }
@@ -200,6 +202,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     this.searches = reserved ? Math.max(0, this.cfg.max_turns - 1) : this.cfg.max_turns;
     const resumed = yield* this.resumeApproved();
     if (resumed !== null) return yield* announce(resumed);
+    yield* this.declared();
     const ended = yield* this.toolLoop(submit);
     if (ended !== null) return yield* announce(ended);
     // Prose was already streamed as it arrived, so asking for it again would bill
@@ -329,14 +332,45 @@ class Run<T, Kinds extends Record<string, unknown>> {
     if (parked === undefined || fold.answered.get(parked.checkpoint_id) !== "approve" || fold.executed.has(parked.checkpoint_id)) return null;
     const tool = this.tools.find((granted) => granted.id === parked.tool);
     if (tool === undefined) return null;
-    const call: ToolCall = { id: `call_${parked.checkpoint_id}`, tool: tool.id, args: parked.args };
-    this.transcript.push(maskedMessage({ role: "assistant", content: "", tool_calls: [call] }, this.personal));
-    const measured = await this.invoke(tool, call.args, call.id, parked.checkpoint_id);
-    yield* this.record(call, measured.result, parked.checkpoint_id, measured.duration_ms, measured.redacted);
-    if (this.cfg.park_on_denial === true && !measured.result.ok && measured.result.failure.kind === "denied") {
-      return this.done("waiting_approval", null, measured.result.failure.detail);
+    const result = yield* this.made(tool, { id: `call_${parked.checkpoint_id}`, tool: tool.id, args: parked.args }, parked.checkpoint_id);
+    if (this.cfg.park_on_denial === true && !result.ok && result.failure.kind === "denied") {
+      return this.done("waiting_approval", null, result.failure.detail);
     }
     return null;
+  }
+
+  // The Phase's declared reads, before the model is asked anything: the same door as a
+  // call the model makes. A call that cannot be made hands back, never parks: the rest
+  // are not made and the model starts with what was.
+  private async *declared(): AsyncGenerator<StreamEvent<T>, void> {
+    const procedure = this.cfg.procedure;
+    // A run the store has settled makes no reads; toolLoop reports how it ended.
+    if (procedure === undefined || this.settled(await this.folder.advance()) !== null) return;
+    let made = 0;
+    let handed_back: string | null = null;
+    for (const call of procedure.calls) {
+      const tool = this.tools.find((granted) => granted.id === call.tool);
+      if (tool === undefined || this.cfg.approvals.has(tool.id)) {
+        handed_back = tool === undefined ? `${call.tool} is not among this phase's tools` : `${call.tool} asks a person first`;
+        break;
+      }
+      const result = yield* this.made(tool, call, undefined, true);
+      made += 1;
+      if (!result.ok) {
+        const { failure } = result;
+        handed_back = `${call.tool} ${failure.kind === "refused" || failure.kind === "denied" ? "was refused" : "failed"}: ${failure.kind === "timeout" ? `timed out after ${failure.timeoutMs}ms` : failure.detail}`;
+        break;
+      }
+    }
+    yield { type: "procedure", made, handed_back: handed_back ?? procedure.handed_back };
+  }
+
+  // One call the model did not ask for in this stream, run and recorded as if it had.
+  private async *made(tool: RegisteredTool, call: ToolCall, checkpoint?: string, procedure = false): AsyncGenerator<StreamEvent<T>, ToolResult> {
+    this.transcript.push(maskedMessage({ role: "assistant", content: "", tool_calls: [call] }, this.personal));
+    const measured = await this.invoke(tool, call.args, call.id, checkpoint);
+    yield* this.record(call, measured.result, checkpoint, measured.duration_ms, measured.redacted, procedure);
+    return measured.result;
   }
 
   // Returns an outcome only when the run ends here; otherwise the loop stops
@@ -619,6 +653,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     gated?: string,
     duration_ms?: number,
     redacted?: number,
+    procedure = false,
   ): AsyncGenerator<StreamEvent<T>, void> {
     yield { type: "tool_call", call };
     const refs = this.cfg.refs;
@@ -655,7 +690,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const emulator = this.cfg.emulators?.has(call.tool) === true && tool !== undefined;
     if (gated !== undefined) await this.journalExecuted(gated, call.tool, result, emulator);
     else if (emulator || call.tool === CANDIDATE_CHECK) await this.journalExecuted(`dsp-${call.id}`, call.tool, result, emulator);
-    yield { type: "tool_result", call, attempt, ...(ref === undefined ? {} : { ref }) };
+    yield { type: "tool_result", call, attempt, ...(ref === undefined ? {} : { ref }), ...(procedure ? { procedure: true as const } : {}) };
   }
 
   // The dispatch event's own id is the checkpoint's, so the next pass finds it by

@@ -3,7 +3,7 @@ import type { Budget, Refusal } from "../contracts/budget.js";
 import type { RunKind, StopCause } from "../contracts/events.js";
 import type { ToolResult } from "../contracts/tool.js";
 import type { Blocker } from "./brief.js";
-import type { Message, Provider } from "./provider.js";
+import type { Message, Provider, ToolCall } from "./provider.js";
 import type { Registry } from "./registry.js";
 import type { Wrapped } from "./security.js";
 import type { Memory, State, ToolDispatch } from "./seams.js";
@@ -90,6 +90,10 @@ export interface TurnConfig {
   // On a resume, the approved tool call this role parked on and has not made runs once,
   // through the invoke door under its checkpoint, before the first model call (#5077).
   resume_approved?: boolean;
+  // Calls made before the first model call, in order, each journaled as the procedure's.
+  // The first that cannot be made stops the rest: handed_back is why, or the caller's
+  // own reason when it could not fill a later call. Nothing parks or ends on one.
+  procedure?: { calls: readonly ToolCall[]; handed_back: string | null };
   // The harness's own cap on tool turns, held whatever a workflow asks for.
   max_turns: number;
   // Which tools ask a human first is deployment's answer, not a property of the

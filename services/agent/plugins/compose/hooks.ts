@@ -1,12 +1,14 @@
+import { createHash } from "node:crypto";
 import type { SpendPayload } from "../../contracts/budget.js";
 import type { CheckpointPayload, DispatchPayload, NewEvent, ResolutionPayload, TerminalPayload } from "../../contracts/events.js";
-import { callsIn, runSubturn, unwrittenNote, type Early, type PluginContext, type PluginHooks } from "../../core/agent.js";
+import { callsIn, openingKeys, runSubturn, unwrittenNote, type Early, type PluginContext, type PluginHooks, type Subturn } from "../../core/agent.js";
 import type { Outcome } from "../../core/loop.js";
 import { scrub } from "../../core/security.js";
 import type { State } from "../../core/seams.js";
-import type { PhaseSpec, RunSpec } from "../../core/spec.js";
+import type { ToolCall } from "../../core/provider.js";
+import type { PhaseSpec, ProcedureCall, RunSpec } from "../../core/spec.js";
 import type { Mirror, PhaseUpdate, TerminalResult } from "./mirror.js";
-import { PHASE_APPROVAL, PHASE_SCHEMA, type ComposeKinds, type PhaseAnswer, type PhasePayload } from "./vocabulary.js";
+import { PHASE_APPROVAL, PHASE_SCHEMA, type ComposeKinds, type PhaseAnswer, type PhasePayload, type ProcedurePayload } from "./vocabulary.js";
 
 // The compose plugin's code: the playbook decided the order, so this walks it.
 // No step is skipped, reordered or repeated, and no decision is taken here.
@@ -41,6 +43,7 @@ export function composeHooks(mirror: Mirror): PluginHooks {
         if (gate !== null) return gate;
 
         await mirror.phase(run_id, { ...at(phase, order), ...answered(phase, ledger), status: "running" });
+        const procedure = await procedureOf(ctx, phase);
         const outcome = await runSubturn<PhaseAnswer>(ctx, {
           // The step, not its agent: grants are per step, and spend attributed to an
           // agent would merge two steps the playbook deliberately kept apart.
@@ -57,6 +60,7 @@ export function composeHooks(mirror: Mirror): PluginHooks {
           cite: true,
           // A step resumed after an approval runs the approved call, then goes on from its own calls.
           resume: true,
+          ...(procedure === undefined ? {} : { procedure }),
         });
 
         // Denied (#3306): nobody approves it, so no checkpoint. The run waits for
@@ -142,6 +146,51 @@ async function declareUnbound(ctx: PluginContext): Promise<void> {
     ),
   );
   if (unbound.length > 0) await append(ctx, unbound);
+}
+
+// The phase's declared calls as this run makes them, or none: no procedure in force, or one
+// this run already settled (a phase resumed after a later approval). A call already on the
+// ledger as the procedure's is not made again; the first that cannot be filled hands back.
+async function procedureOf(ctx: PluginContext, phase: PhaseSpec): Promise<Subturn["procedure"]> {
+  const declared = phase.procedure?.calls ?? [];
+  if (declared.length === 0) return undefined;
+  const events = await state(ctx).read(ctx.options.run_id);
+  if (events.some((event) => event.kind === "procedure" && (event.payload as ProcedurePayload).phase_id === phase.id)) return undefined;
+  const done = callsIn(events).filter((call) => call.role === phase.id && call.procedure === true);
+  const keys = openingKeys(ctx.options.spec);
+  const calls: ToolCall[] = [];
+  let handed_back: string | null = null;
+  for (const [index, call] of declared.entries()) {
+    const args = filled(call, keys);
+    if (args.reason !== undefined) {
+      handed_back = args.reason;
+      break;
+    }
+    // Short and fixed per phase and index: OpenAI-shaped wires cap ids at 40 characters.
+    calls.push({ id: `call_prc_${createHash("sha256").update(`${phase.id}\n${index}`).digest("hex").slice(0, 16)}`, tool: call.tool, args: args.json });
+  }
+  const left = calls.filter((call) => !done.some((one) => one.call_id === call.id));
+  const before = calls.length - left.length;
+  return {
+    calls: left,
+    handed_back,
+    settled: async (made, reason) => {
+      const payload: ProcedurePayload = { phase_id: phase.id, declared: declared.length, made: before + made, handed_back: reason };
+      await append(ctx, [{ run_id: ctx.options.run_id, run_kind: "compose", kind: "procedure", payload }]);
+    },
+  };
+}
+
+// A call's arguments with "{value}" filled from the run's one opening key of its kind.
+function filled(call: ProcedureCall, keys: readonly string[]): { json: string; reason?: undefined } | { reason: string } {
+  if (call.kind === null) return { json: JSON.stringify(call.args) };
+  const prefix = `${call.kind}:`;
+  const held = keys.filter((key) => key.startsWith(prefix));
+  if (held.length !== 1) return { reason: `${call.tool} takes the run's one opening ${call.kind} key, and the run has ${held.length}` };
+  const value = held[0]!.slice(prefix.length);
+  const fill = (part: unknown): unknown =>
+    part === "{value}" ? value : Array.isArray(part) ? part.map(fill) : part !== null && typeof part === "object" ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, fill(v)])) : part;
+  return { json: JSON.stringify(fill(call.args)) };
 }
 
 // Enough of a phase to address its row over there. Order is the list's, so a

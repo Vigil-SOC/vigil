@@ -102,13 +102,15 @@ SELECT run_id, role, model, provider_type, pricing_source,
        count(*) FILTER (WHERE usage_reported IS FALSE) AS untokened_calls
 FROM s GROUP BY run_id, role, model, provider_type, pricing_source
 """
-# Tool names in order, per ledger and role; arguments out, failed calls in.
+# Tool names in order, per ledger and role; arguments out, failed calls in, a
+# procedure's calls out (the model did not choose them).
 _CALLS = """
 SELECT e.run_id::text AS run_id, coalesce(e.payload->>'role', :agent) AS role,
        array_agg(coalesce(e.payload->>'tool', '') ORDER BY e.ts, e.seq) AS tools,
        array_agg(e.ts ORDER BY e.ts, e.seq) AS ats
 FROM agent_events e
 WHERE e.kind = 'call' AND e.run_id = ANY(CAST(:ids AS uuid[]))
+  AND e.payload->>'procedure' IS DISTINCT FROM 'true'
 GROUP BY e.run_id, coalesce(e.payload->>'role', :agent)
 """
 

@@ -506,6 +506,50 @@ def _phases_of(
     return resolved
 
 
+# The system_config row the procedures in force live in (#7752, decision 9).
+PROCEDURES_KEY = "workflow.procedures"
+
+
+# Each phase's procedure in force, resolved onto it as needs and prompt are. An entry
+# recorded against another version of the definition is not in force; a declared one
+# (version null) is. A row that cannot be read leaves every phase to its agent.
+def _with_procedures(
+    definition: Any, phases: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    from core.storage import config_service as config_store
+
+    try:
+        row = config_store.get_config_service().read_system_config(PROCEDURES_KEY)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("workflow procedures not read; none in force: %s", exc)
+        return phases
+    entries = (row or {}).get(definition.id) if isinstance(row, dict) else None
+    if not isinstance(entries, dict):
+        return phases
+    for phase in phases:
+        entry = entries.get(phase["id"])
+        if not isinstance(entry, dict) or not entry.get("calls"):
+            continue
+        version = entry.get("version")
+        if version is not None and version != definition.version:
+            continue
+        # A malformed call is left out rather than refusing the run its start.
+        calls = [
+            {
+                "tool": c["tool"],
+                "kind": c["kind"] if isinstance(c.get("kind"), str) else None,
+                "args": c.get("args") or {},
+            }
+            for c in entry["calls"]
+            if isinstance(c, dict)
+            and isinstance(c.get("tool"), str)
+            and isinstance(c.get("args") or {}, dict)
+        ]
+        if calls:
+            phase["procedure"] = {"calls": calls}
+    return phases
+
+
 # The tools the phases name, as this deployment carries them. A catalogue handed
 # to the registry would widen every grant to everything, which is deny-by-default
 # inverted. Phases hold only bound ids; _phase_tools reports the needs that bound none.
@@ -664,7 +708,7 @@ def resolve(
         raise UnknownPlaybook(f"no such workflow: {workflow_id}")
 
     catalogue = _tool_catalogue(registry)
-    phases = _phases_of(definition, catalogue)
+    phases = _with_procedures(definition, _phases_of(definition, catalogue))
     # A lead has no steps; its playbook is the objectives and the body. Compose
     # with none completes instantly having done nothing, which reads exactly
     # like a run that worked.
