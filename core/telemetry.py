@@ -406,6 +406,8 @@ _NOISY_LOGGERS = (
     "urllib3",
     "watchfiles",
     "asyncio",
+    # Logs truncated job args/results (prompt and answer prefixes) at INFO.
+    "arq.worker",
 )
 
 
