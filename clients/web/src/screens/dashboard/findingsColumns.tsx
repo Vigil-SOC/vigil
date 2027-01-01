@@ -33,14 +33,23 @@ export function baseFindingColumns(
   return [
     {
       key: 'id', label: 'Finding ID',
-      render: (f) => (
-        <span className="id-cell">
-          {f.id}
-          {!!f.excludedIps?.length && (
-            <span className="tag excluded-tag" title={`Names excluded IP ${f.excludedIps.join(', ')}`}>excluded</span>
-          )}
-        </span>
-      ),
+      render: (f) => {
+        const isExcluded = Boolean(f.excludedIps?.length || f.excludedBy?.length)
+        const byLabels = (f.excludedBy ?? [])
+          .map((e) => (e.entity_keys ?? []).join(' + '))
+          .filter(Boolean)
+        const excludedTitle = byLabels.length
+          ? `Matches exclusion: ${byLabels.join('; ')}`
+          : `Names excluded IP ${(f.excludedIps ?? []).join(', ')}`
+        return (
+          <span className="id-cell">
+            {f.id}
+            {isExcluded && (
+              <span className="tag excluded-tag" title={excludedTitle}>excluded</span>
+            )}
+          </span>
+        )
+      },
       searchVal: (f) => f.id,
     },
     {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { exclusionsApi, type IpExclusion } from '../../services/api'
+import { exclusionsApi, type Exclusion } from '../../services/api'
 import { refusalOf } from '../../shared/decisionOffer'
 
 export function apiError(e: unknown, fallback: string): string {
@@ -10,7 +10,7 @@ export function apiError(e: unknown, fallback: string): string {
 
 /** active exclusions, and on request the removed ones beside them */
 export function useExclusions(refreshKey = 0) {
-  const [rows, setRows] = useState<IpExclusion[]>([])
+  const [rows, setRows] = useState<Exclusion[]>([])
   const [hiddenTotal, setHiddenTotal] = useState(0)
   const [history, setHistory] = useState(false)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')

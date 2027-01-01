@@ -380,7 +380,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
           />
           <FilterGroup label="Source" value={src} onSelect={setSrc} options={srcOptions} />
           <FilterGroup
-            label="Excluded IPs"
+            label="Excluded findings"
             value={exView}
             onSelect={(value) => {
               if (isExclusionView(value)) setExView(value)
@@ -448,8 +448,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <div className="exclusions-banner" role="status">
           <Icon name="eye" size={14} />
           {exView === 'only'
-            ? 'Showing only findings that name an excluded IP. They stay out of the queue and KPIs.'
-            : 'Showing excluded findings alongside the queue. Rows marked “excluded” name an excluded IP.'}
+            ? 'Showing only excluded findings. They stay out of the queue and KPIs.'
+            : 'Showing excluded findings alongside the queue. Rows marked “excluded” match an active exclusion.'}
           <button className="btn ghost" onClick={() => setExView('hide')}>Hide them</button>
         </div>
       )}
@@ -471,7 +471,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
               <EmptyState
                 table
                 icon="filter"
-                title="No findings name an excluded IP"
+                title="No excluded findings"
                 body="Nothing is being hidden from the queue right now."
                 primary={{ label: 'Back to the queue', onClick: () => setExView('hide'), icon: 'close' }}
               />
