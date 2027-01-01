@@ -50,9 +50,12 @@ A release branch runs the workflows it was cut with, not `main`'s. A fix to rele
 
 Add the `backport` label to a PR that merged into `main`, or label it before it merges: the copy starts when the PR is merged and labeled, whichever happens last. [`backport.yml`](../.github/workflows/backport.yml) then:
 
-- cherry-picks the PR's squash commit onto the highest `release/X.Y.x` (older open lines get nothing automatically) with `git cherry-pick -x` (the copy names the original commit, and keeps its title for the release changelog), and opens `Backport #N: <title>` into that branch with the release-please App token, so CI runs on it;
-- opens it as a **draft with the conflict markers committed** if the commit does not apply cleanly, and does nothing more. `release-guard.yml` fails it until someone resolves the conflicts and marks it ready;
-- comments on the PR and stops if no release branch exists yet, and stops if a `backport/N-*` branch already exists (the label was added twice).
+- cherry-picks the PR's squash commit onto every open `release/X.Y.x` branch, newest first, with `git cherry-pick -x` (the copy names the original commit, and keeps its title for the release changelog), and opens one `Backport #N: <title>` PR into each branch with the release-please App token, so CI runs on it. Each line's PR is merged or closed on its own;
+- opens a line's PR as a **draft with the conflict markers committed** if the commit does not apply cleanly there, and does nothing more. `release-guard.yml` fails it until someone resolves the conflicts and marks it ready;
+- skips each line that already has this PR's copy (a `backport/N-to-release/X.Y.x` branch), so removing and re-adding the label opens only the missing copies: on a line cut since, or where an earlier copy was closed and its branch deleted. If every line already has one, it stops;
+- comments on the PR and stops if no release branch exists yet.
+
+A draft on an older line whose code never had the bug is closed, not resolved.
 
 Only that one commit is copied. A fix that depends on earlier commits that are not on the release branch conflicts; resolve it by hand or leave it on `main`.
 
@@ -74,7 +77,7 @@ Not code, so an admin sets them:
 
 - The release-please GitHub App (`RELEASE_PLEASE_APP_ID`, `RELEASE_PLEASE_PRIVATE_KEY`) writes the `Release-As` commit straight to the branch and creates and deletes `release/*` branches. It must be a bypass actor on the rulesets below.
 - Add a `release/**` ruleset mirroring the "main branch protection" ruleset: pull requests and CI required for everyone else, the App (installation id as in main's `bypass_actors`) as bypass. Without it the flow still works, but the release branch is unprotected.
-- A `backport` label: `gh label create backport -d "Copy this merged fix onto the current release branch"`.
+- A `backport` label: `gh label create backport -d "Copy this merged fix onto every open release branch"`.
 - Label nothing `backport` until the factory's default-branch-only review setting ([vigil-factory#24](https://github.com/Vigil-SOC/vigil-factory/issues/24)) is on. Without it the factory treats the copy PRs as outside PRs, and can close them as already on `main` or merge `main` into them.
 - Require the `Release guard` check on the `release/**` ruleset, next to CI.
 - The `release-approvals` check (`release-approvals.yml`) is required by a ruleset of its own, "release approvals", on `main` and `release/**`, whose only bypass actor is the release-please App. It fails on a release PR (head branch `release-please--*` or `medic-pack/*`) until two people with write access have approved, and passes at once on every other PR. A release PR lists two `release-approvals` entries, one per trigger; each review re-runs the `pull_request` one so both agree. If that re-run fails, the review run logs an error saying so, and the `pull_request` check has to be re-run by hand.
