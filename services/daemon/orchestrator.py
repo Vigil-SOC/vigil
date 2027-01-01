@@ -2379,9 +2379,7 @@ class Orchestrator:
             if finding is not None and matching_exclusions(
                 finding, cached_active_exclusions()
             ):
-                self._decide_trigger(
-                    row.get("id"), state="expired", reason="excluded"
-                )
+                self._decide_trigger(row.get("id"), state="expired", reason="excluded")
                 return None
             if finding is not None:
                 held, lead = self._lead_or_attach(finding, row.get("id"))

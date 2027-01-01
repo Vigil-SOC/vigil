@@ -220,9 +220,7 @@ def normalize_exclusion_keys(raw_keys: Any) -> List[str]:
     return result
 
 
-def _resolve_keys(
-    *, entity_keys: Any = None, ip: Any = None
-) -> List[str]:
+def _resolve_keys(*, entity_keys: Any = None, ip: Any = None) -> List[str]:
     has_keys = entity_keys is not None
     has_ip = ip is not None
     if has_keys and has_ip:

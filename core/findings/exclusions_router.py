@@ -106,9 +106,7 @@ class ExclusionPreviewRequest(BaseModel):
         max_length=64,
         description="Legacy single IPv4 or IPv6 address. Mutually exclusive with entity_keys.",
     )
-    days: int = Field(
-        PREVIEW_DEFAULT_DAYS, ge=PREVIEW_MIN_DAYS, le=PREVIEW_MAX_DAYS
-    )
+    days: int = Field(PREVIEW_DEFAULT_DAYS, ge=PREVIEW_MIN_DAYS, le=PREVIEW_MAX_DAYS)
 
 
 class ExclusionPreviewCase(BaseModel):
