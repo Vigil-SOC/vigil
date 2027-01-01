@@ -1,11 +1,18 @@
 /* The embedded VStrike NetworkContextPanel is deliberately not ported: it needs
    the VStrike provider, which isn't mounted under the console shell. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { format } from 'date-fns'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
-import { exclusionsApi, findingsApi } from '../../services/api'
+import { exclusionsApi, findingsApi, type FindingExclusionRef } from '../../services/api'
 import { findingIps } from '../../data/findingIps'
+import {
+  MAX_EXCLUSION_ENTITY_KEYS,
+  findingEntities,
+  formatExclusionLabel,
+  splitEntityKey,
+  todayUtcYmd,
+} from '../../data/exclusionEntities'
 import { ipRoleLabels } from '../../data/ipRoles'
 import { useToast } from '../../shell/toast'
 import { useAuth } from '../../contexts/AuthContext'
@@ -21,8 +28,10 @@ import { Pseudonym } from '../../shared/PseudonymPivot'
 import type { Phase } from '../cases/useCases'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from './SourceEvidenceSection'
+import { ExclusionPreviewBox, useExclusionPreview } from './ExclusionPreviewBox'
 import { RuleGuide } from '../../shared/RuleGuide'
 import { ruleGuideOf } from '../../shared/ruleGuideOf'
+import { apiError } from './useExclusions'
 
 /** core.detections.inventory.catalog.rule_for_finding */
 interface DetectionRuleRef {
@@ -38,6 +47,7 @@ interface RawFinding extends ApiFinding {
   description?: string
   cluster_id?: string | null
   detection_rule?: DetectionRuleRef | null
+  excluded_by?: FindingExclusionRef[]
 }
 
 // One line: the rule and version that fired the finding, or why it is unknown.
@@ -80,7 +90,7 @@ export default function FindingPopup({
   // the finding the triage note belongs to; a reply for any other finding is dropped
   const triageFor = useRef<string | null>(null)
 
-  // excluding an address from here, while looking at the finding that names it
+  // excluding an address or entity combination from here, while looking at the finding
   const { notify } = useToast()
   // each action is offered only when the server would take it (a hidden-identity role reads, #6994)
   const { can, refreshUser } = useAuth()
@@ -93,11 +103,20 @@ export default function FindingPopup({
   const canDismiss = can('post /api/findings/{finding_id}/noise') && can('delete /api/findings/{finding_id}/noise')
   const canExclude = can('post /api/exclusions')
   const canTriage = can('post /api/findings/{finding_id}/intake')
+
   const [excludeIp, setExcludeIp] = useState<string | null>(null)
   const [excludeReason, setExcludeReason] = useState('')
+  const [excludeExpiresAt, setExcludeExpiresAt] = useState('')
   const [excluding, setExcluding] = useState(false)
   const [excludeError, setExcludeError] = useState<string | null>(null)
   const [justExcluded, setJustExcluded] = useState<Set<string>>(new Set())
+
+  const [comboOpen, setComboOpen] = useState(false)
+  const [comboSelected, setComboSelected] = useState<string[]>([])
+  const [comboReason, setComboReason] = useState('')
+  const [comboExpiresAt, setComboExpiresAt] = useState('')
+  const [comboBusy, setComboBusy] = useState(false)
+  const [comboError, setComboError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!id) return
@@ -110,8 +129,16 @@ export default function FindingPopup({
     setTriageError(null)
     setExcludeIp(null)
     setExcludeReason('')
+    setExcludeExpiresAt('')
+    setExcluding(false)
     setExcludeError(null)
     setJustExcluded(new Set())
+    setComboOpen(false)
+    setComboSelected([])
+    setComboReason('')
+    setComboExpiresAt('')
+    setComboBusy(false)
+    setComboError(null)
     setDismissError(null)
     setCause('')
     findingsApi
@@ -138,24 +165,100 @@ export default function FindingPopup({
     }
   }, [id, loadAttempt])
 
+  const refreshFinding = (target: string) => {
+    findingsApi
+      .getById(target)
+      .then((res) => {
+        if (triageFor.current === target) setRaw(res.data as RawFinding)
+      })
+      .catch(() => {
+        // Leave current finding visible if the follow-up read fails.
+      })
+  }
+
+  const ipPreviewKeys = useMemo(
+    () => (excludeIp ? [`ip:${excludeIp.replace(/^\[|\]$/g, '')}`] : []),
+    [excludeIp],
+  )
+  const ipPreview = useExclusionPreview(ipPreviewKeys, Boolean(excludeIp && canExclude))
+  const comboPreview = useExclusionPreview(comboSelected, Boolean(comboOpen && canExclude))
+
   const submitExclusion = () => {
     if (!id || !excludeIp || !excludeReason.trim()) return
+    const target = id
+    const cleanIp = excludeIp.replace(/^\[|\]$/g, '')
     setExcluding(true)
     setExcludeError(null)
     exclusionsApi
-      .create({ ip: excludeIp, reason: excludeReason.trim(), origin: 'finding', origin_ref: id })
+      .create({
+        entity_keys: [`ip:${cleanIp}`],
+        reason: excludeReason.trim(),
+        origin: 'finding',
+        origin_ref: target,
+        ...(excludeExpiresAt ? { expires_at: excludeExpiresAt } : {}),
+      })
       .then((res) => {
-        setJustExcluded((prev) => new Set(prev).add(excludeIp.toLowerCase()).add(res.data.ip))
-        notify('ok', `Excluded ${res.data.ip}. Findings naming it are hidden from the queue.`)
-        setExcludeIp(null)
-        setExcludeReason('')
+        const label = formatExclusionLabel(res.data)
+        notify('ok', `Excluded ${label}. Findings naming it are hidden from the queue.`)
+        if (triageFor.current === target) {
+          setJustExcluded((prev) => new Set(prev).add(cleanIp.toLowerCase()).add(label.toLowerCase()))
+          setExcludeIp(null)
+          setExcludeReason('')
+          setExcludeExpiresAt('')
+          refreshFinding(target)
+        }
         onChanged?.()
       })
       .catch((e) => {
-        const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-        setExcludeError(refusedAs(e, 'Your role can no longer exclude addresses.') ?? (typeof detail === 'string' ? detail : (e as { message?: string })?.message || 'Could not exclude this address'))
+        if (triageFor.current === target) {
+          setExcludeError(
+            refusedAs(e, 'Your role can no longer exclude addresses.') ??
+              apiError(e, 'Could not exclude this address'),
+          )
+        }
       })
-      .finally(() => setExcluding(false))
+      .finally(() => {
+        if (triageFor.current === target) setExcluding(false)
+      })
+  }
+
+  const submitCombo = () => {
+    if (!id || comboSelected.length < 2 || comboSelected.length > MAX_EXCLUSION_ENTITY_KEYS || !comboReason.trim()) {
+      return
+    }
+    const target = id
+    setComboBusy(true)
+    setComboError(null)
+    exclusionsApi
+      .create({
+        entity_keys: comboSelected,
+        reason: comboReason.trim(),
+        origin: 'finding',
+        origin_ref: target,
+        ...(comboExpiresAt ? { expires_at: comboExpiresAt } : {}),
+      })
+      .then((res) => {
+        notify('ok', `Excluded ${formatExclusionLabel(res.data)}. Matching findings are hidden from the queue.`)
+        if (triageFor.current === target) {
+          setComboOpen(false)
+          setComboSelected([])
+          setComboReason('')
+          setComboExpiresAt('')
+          refreshFinding(target)
+        }
+        onChanged?.()
+      })
+      .catch((e) => {
+        if (triageFor.current === target) {
+          setComboError(
+            refusedAs(e, 'Your role can no longer add exclusions.') ??
+              apiError(e, 'Could not add this exclusion'),
+          )
+        }
+      })
+      .finally(() => {
+        if (triageFor.current === target) setComboBusy(false)
+      })
   }
 
   // Dismiss is the noise mark; the finding is re-read so the Status row shows the state it lands in.
@@ -196,7 +299,27 @@ export default function FindingPopup({
   const guide = ruleGuideOf((ec as Record<string, unknown>).rule_guide)
   const ips = findingIps(ec)
   const ipRoles = ipRoleLabels(ec)
+  const candidates = useMemo(() => findingEntities(raw?.entity_context), [raw?.entity_context])
   const excludedSet = new Set((raw?.excluded_ips ?? []).map((ip) => ip.toLowerCase()))
+  const excludedBy = raw?.excluded_by ?? []
+  const canCombo = canExclude && candidates.length >= 2
+
+  const openCombo = () => {
+    setComboSelected(candidates.slice(0, 2).map((c) => c.key))
+    setComboReason('')
+    setComboExpiresAt('')
+    setComboError(null)
+    setComboOpen(true)
+  }
+
+  const toggleComboKey = (key: string) => {
+    setComboError(null)
+    setComboSelected((prev) => {
+      if (prev.includes(key)) return prev.filter((k) => k !== key)
+      if (prev.length >= MAX_EXCLUSION_ENTITY_KEYS) return prev
+      return [...prev, key]
+    })
+  }
 
   const title =
     phase === 'ready' && f ? (
@@ -315,7 +438,12 @@ export default function FindingPopup({
                         canExclude && excludeIp !== ip && (
                           <button
                             className="btn ghost fp-ip-exclude"
-                            onClick={() => { setExcludeIp(ip); setExcludeReason(''); setExcludeError(null) }}
+                            onClick={() => {
+                              setExcludeIp(ip)
+                              setExcludeReason('')
+                              setExcludeExpiresAt('')
+                              setExcludeError(null)
+                            }}
                             title="Hide findings naming this address from every analyst's queue"
                           >
                             Exclude
@@ -323,26 +451,40 @@ export default function FindingPopup({
                         )
                       )}
                       {excludeIp === ip && (
-                        <form
-                          className="fp-ip-form"
-                          onSubmit={(e) => { e.preventDefault(); submitExclusion() }}
-                        >
-                          <input
-                            className="field-input"
-                            aria-label={`Reason for excluding ${ip}`}
-                            placeholder="Why exclude it? (required)"
-                            value={excludeReason}
-                            maxLength={2000}
-                            autoFocus
-                            onChange={(e) => setExcludeReason(e.target.value)}
-                          />
-                          <button className="btn primary" type="submit" disabled={excluding || !excludeReason.trim()}>
-                            {excluding ? 'Excluding…' : 'Exclude'}
-                          </button>
-                          <button className="btn ghost" type="button" onClick={() => setExcludeIp(null)} disabled={excluding}>
-                            Cancel
-                          </button>
-                        </form>
+                        <div className="fp-ip-form-wrap">
+                          <form
+                            className="fp-ip-form"
+                            onSubmit={(e) => { e.preventDefault(); submitExclusion() }}
+                          >
+                            <input
+                              className="field-input"
+                              aria-label={`Reason for excluding ${ip}`}
+                              placeholder="Why exclude it? (required)"
+                              value={excludeReason}
+                              maxLength={2000}
+                              autoFocus
+                              onChange={(e) => setExcludeReason(e.target.value)}
+                            />
+                            <label className="exclusions-date-wrap">
+                              <span className="muted">End date (UTC)</span>
+                              <input
+                                className="field-input exclusions-date"
+                                type="date"
+                                aria-label="End date (UTC, optional)"
+                                min={todayUtcYmd()}
+                                value={excludeExpiresAt}
+                                onChange={(e) => setExcludeExpiresAt(e.target.value)}
+                              />
+                            </label>
+                            <button className="btn primary" type="submit" disabled={excluding || !excludeReason.trim()}>
+                              {excluding ? 'Excluding…' : 'Exclude'}
+                            </button>
+                            <button className="btn ghost" type="button" onClick={() => setExcludeIp(null)} disabled={excluding}>
+                              Cancel
+                            </button>
+                          </form>
+                          <ExclusionPreviewBox preview={ipPreview} onNavigateCase={onClose} />
+                        </div>
                       )}
                     </li>
                   )
@@ -351,9 +493,126 @@ export default function FindingPopup({
               {excludeError && <div className="field-hint err" role="alert">{excludeError}</div>}
               {canExclude && (
                 <p className="fp-ip-note muted">
-                  Excluding hides this address’s findings from every analyst’s queue. Vigil keeps ingesting and storing them,
-                  and removing the exclusion (Findings → Excluded IPs) brings them back unchanged.
+                  Excluding hides matching findings from every analyst’s queue. Vigil keeps ingesting and storing them,
+                  and removing the exclusion (Findings → Exclusions) brings them back unchanged.
                 </p>
+              )}
+            </div>
+          )}
+
+          {(excludedBy.length > 0 || canCombo) && (
+            <div className="modal-section">
+              <div className="fp-excl-head">
+                <h4>Exclusions</h4>
+                {canCombo && !comboOpen && (
+                  <button
+                    type="button"
+                    className="btn ghost fp-ip-exclude"
+                    onClick={openCombo}
+                  >
+                    Exclude combination
+                  </button>
+                )}
+              </div>
+
+              {excludedBy.length > 0 && (
+                <ul className="fp-excl-list">
+                  {excludedBy.map((ex) => (
+                    <li key={ex.exclusion_id} className="fp-excl-row">
+                      <span className="tag excluded-tag">excluded</span>
+                      <div className="fp-chips">
+                        {(ex.entity_keys ?? []).map((key) => {
+                          const { type, value } = splitEntityKey(key)
+                          return (
+                            <span key={key} className="chip mono excl-row-chip">
+                              <span className="excl-key-text">
+                                {type && <span className="excl-key-type">{type}:</span>}
+                                <Pseudonym value={value} findingId={f.id} />
+                              </span>
+                            </span>
+                          )
+                        })}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {comboOpen && (
+                <form
+                  className="fp-combo-form"
+                  onSubmit={(e) => { e.preventDefault(); submitCombo() }}
+                >
+                  <div className="muted fp-combo-hint">
+                    Select 2–{MAX_EXCLUSION_ENTITY_KEYS} entities from this finding to exclude together.
+                  </div>
+                  <div className="fp-combo-picks">
+                    {candidates.map((c) => {
+                      const checked = comboSelected.includes(c.key)
+                      const disabled = !checked && comboSelected.length >= MAX_EXCLUSION_ENTITY_KEYS
+                      return (
+                        <label
+                          key={c.key}
+                          className={`chip mono fp-combo-pick${checked ? ' selected' : ''}${disabled ? ' disabled' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => toggleComboKey(c.key)}
+                          />
+                          <span className="excl-key-text">
+                            <span className="excl-key-type">{c.type}:</span>
+                            {c.value}
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                  {comboSelected.length < 2 && (
+                    <div className="field-hint">Select at least 2 entities to exclude a combination.</div>
+                  )}
+                  <div className="fp-ip-form">
+                    <input
+                      className="field-input"
+                      aria-label="Reason for excluding combination"
+                      placeholder="Why exclude this combination? (required)"
+                      value={comboReason}
+                      maxLength={2000}
+                      onChange={(e) => setComboReason(e.target.value)}
+                    />
+                    <label className="exclusions-date-wrap">
+                      <span className="muted">End date (UTC)</span>
+                      <input
+                        className="field-input exclusions-date"
+                        type="date"
+                        aria-label="End date (UTC, optional)"
+                        min={todayUtcYmd()}
+                        value={comboExpiresAt}
+                        onChange={(e) => setComboExpiresAt(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <ExclusionPreviewBox preview={comboPreview} onNavigateCase={onClose} />
+                  {comboError && <div className="field-hint err" role="alert">{comboError}</div>}
+                  <div className="fp-combo-actions">
+                    <button
+                      className="btn primary"
+                      type="submit"
+                      disabled={comboBusy || comboSelected.length < 2 || !comboReason.trim()}
+                    >
+                      {comboBusy ? 'Excluding…' : 'Exclude'}
+                    </button>
+                    <button
+                      className="btn ghost"
+                      type="button"
+                      disabled={comboBusy}
+                      onClick={() => setComboOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
               )}
             </div>
           )}

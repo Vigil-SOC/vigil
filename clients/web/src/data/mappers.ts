@@ -52,6 +52,8 @@ export interface ApiFinding {
   }
   /** set by the findings API: the finding's addresses that are excluded */
   excluded_ips?: string[]
+  /** set by the findings API: active exclusions matching this finding */
+  excluded_by?: Schema<'FindingExclusionRef'>[]
 }
 
 export function initials(name?: string): string {
@@ -334,6 +336,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     caseRestricted: f.case_restricted ?? false,
     extra: extraEntities(ec),
     excludedIps: f.excluded_ips ?? [],
+    excludedBy: f.excluded_by ?? [],
     ips: findingIps(ec),
     volume: findingVolume(f.data_source, ec),
   }

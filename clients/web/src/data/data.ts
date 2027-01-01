@@ -73,6 +73,8 @@ export interface Finding {
   /** addresses on this finding an analyst has excluded; non-empty means the
    *  queue hides it by default */
   excludedIps?: string[]
+  /** active exclusions (single-IP or multi-entity) matching this finding */
+  excludedBy?: Schema<'FindingExclusionRef'>[]
   /** Addresses from the finding's structured IP fields, before array values become table text. */
   ips?: string[]
   volume?: string

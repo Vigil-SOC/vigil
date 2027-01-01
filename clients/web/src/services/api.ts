@@ -311,21 +311,19 @@ export const findingsApi = {
     ),
 }
 
-export interface IpExclusion {
-  exclusion_id: string
-  ip: string
-  reason: string
-  origin: 'ad_hoc' | 'finding' | 'case' | 'run'
-  origin_ref?: string | null
-  created_by: string
-  created_at?: string | null
-  removed_at?: string | null
-  removed_by?: string | null
-  removal_reason?: string | null
-  active: boolean
-  /** stored findings naming this address; active rows only */
-  hidden_findings?: number | null
+export type Exclusion = Schema<'ExclusionOut'>
+export type IpExclusion = Exclusion
+export type ExclusionOrigin = Schema<'ExclusionCreate'>['origin']
+export type ExclusionCreateRequest = Omit<Schema<'ExclusionCreate'>, 'origin'> & {
+  origin?: ExclusionOrigin
 }
+export type ExclusionListResponse = Schema<'ExclusionListResponse'>
+export type ExclusionPreviewRequest = Omit<Schema<'ExclusionPreviewRequest'>, 'days'> & {
+  days?: number
+}
+export type ExclusionPreview = Schema<'ExclusionPreviewOut'>
+export type ExclusionPreviewCase = Schema<'ExclusionPreviewCase'>
+export type FindingExclusionRef = Schema<'FindingExclusionRef'>
 
 /** Other cases and findings holding the entity a pseudonym stands for (#7127). */
 export interface EntityPivot {
@@ -343,17 +341,14 @@ export const pivotApi = {
 
 export const exclusionsApi = {
   list: (includeRemoved = false) =>
-    api.get<{ exclusions: IpExclusion[]; total: number; hidden_findings_total: number }>('/exclusions', {
+    api.get<ExclusionListResponse>('/exclusions', {
       params: { include_removed: includeRemoved },
     }),
-  create: (body: {
-    ip: string
-    reason: string
-    origin?: IpExclusion['origin']
-    origin_ref?: string
-  }) => api.post<IpExclusion>('/exclusions', body),
+  create: (body: ExclusionCreateRequest) => api.post<Exclusion>('/exclusions', body),
+  preview: (body: ExclusionPreviewRequest, signal?: AbortSignal) =>
+    api.post<ExclusionPreview>('/exclusions/preview', body, { signal }),
   remove: (id: string, reason?: string) =>
-    api.post<IpExclusion>(`/exclusions/${encodeURIComponent(id)}/remove`, { reason: reason || null }),
+    api.post<Exclusion>(`/exclusions/${encodeURIComponent(id)}/remove`, { reason: reason || null }),
 }
 
 export type Note = Schema<'NoteOut'>
