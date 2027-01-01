@@ -14,9 +14,19 @@ A merge to `main` makes no release. Daily betas of `main` are a separate path ([
 `main` always has one open release PR, titled for the next minor (`chore(main): release 1.3.0`). It collects the changelog as PRs merge and stays open until a maintainer decides it is time. To release, merge it. That tags `v1.3.0`, which:
 
 1. runs `release.yml` to build and publish the images, and
-2. runs [`release-branch.yml`](../.github/workflows/release-branch.yml), which creates `release/1.3.x` at the tag's commit and deletes every other `release/*` branch.
+2. runs [`release-branch.yml`](../.github/workflows/release-branch.yml), which creates `release/1.3.x` at the tag's commit.
 
-There is exactly one release branch at a time, so the previous line (`release/1.2.x`) stops getting fixes the moment `1.3.0` ships. Until the first `X.Y.0` after this flow landed, no release branch exists.
+Each minor adds a release branch; older ones stay, and keep taking fix releases, until a maintainer retires them. The open lines are the [`release/*` branches](https://github.com/Vigil-SOC/vigil/branches/all?query=release%2F).
+
+### Retiring a line
+
+Run **Actions → Release branch → Run workflow** with `retire` set to the branch, e.g. `release/1.2.x`. It deletes that branch and its release-please branch (`release-please--branches--release/1.2.x--components--vigil`) if present, and lists both in the run's summary. Tags, images and GitHub releases stay. It refuses, and deletes nothing, when:
+
+- the name is not `release/<major>.<minor>.x`, or no such branch exists;
+- it is the highest `release/*` branch (the current line is not retired this way);
+- a pull request into it is open (the run lists them; merge or close them first).
+
+Nothing retires a line automatically, so someone has to remember to. The day the branch is retired is the line's end of support ([SECURITY.md](../SECURITY.md#supported-versions)).
 
 For a major, run the **release-please** workflow from `main` with `major` (**Actions → release-please → Run workflow**), then merge the PR it opens or updates.
 
@@ -26,11 +36,13 @@ A fix release carries no database migration and no schema change. Every fix merg
 
 A commit landing on `release/X.Y.x` makes release-please open a release PR on that branch for `X.Y.(Z+1)`. Merging it tags `vX.Y.(Z+1)` and `release.yml` builds it. The release PR bumps only the patch: the workflow adds a `Release-As: X.Y.(Z+1)` commit to the branch, which pins the version whatever `main`'s versioning setting says.
 
-The release branch carries its own `.github/.release-please-manifest.json`, which starts at `X.Y.0`. After a fix release, `main`'s manifest and `VERSION` still read `X.Y.0`; that is expected. Betas are numbered from `main`'s `VERSION`.
+Each open line has its own release PR and its own `.github/.release-please-manifest.json`, which starts at `X.Y.0`. After a fix release, `main`'s manifest and `VERSION` still read `X.Y.0`; that is expected. Betas are numbered from `main`'s `VERSION`.
 
 A stable build of a version below the highest `vX.Y.Z` tag (a fix release for an older minor, or a re-run of an older tag's release workflow) pushes `<version>`, `<major>.<minor>` and `sha-<short>` only, and leaves `latest`, `stable` and the GitHub Release "Latest" badge on the highest tag.
 
 CI (the CI/CD Pipeline, and the Helm chart check for chart changes) runs on pushes to and pull requests into `release/**`, as it does for `main`.
+
+A release branch runs the workflows it was cut with, not `main`'s. A fix to release tooling, or a newly required check, has to be copied to each open line like any other fix.
 
 [`release-cve-scan.yml`](../.github/workflows/release-cve-scan.yml) runs Trivy weekly against the published images of the newest tag on each open `release/X.Y.x` branch, with that branch's `.trivyignore`, and its summary lists every fixable CRITICAL by line, image and fixed version. A red run means that line needs a fix release with the bumped dependency or base image, made like any other fix: on `main` first, then copied to the release branch. The job only reports; a person decides. To scan one version or line by hand, run it with a `target` (`1.2.1` or `1.4.x`).
 
@@ -38,7 +50,7 @@ CI (the CI/CD Pipeline, and the Helm chart check for chart changes) runs on push
 
 Add the `backport` label to a PR that merged into `main`, or label it before it merges: the copy starts when the PR is merged and labeled, whichever happens last. [`backport.yml`](../.github/workflows/backport.yml) then:
 
-- cherry-picks the PR's squash commit onto `release/X.Y.x` with `git cherry-pick -x` (the copy names the original commit, and keeps its title for the release changelog), and opens `Backport #N: <title>` into that branch with the release-please App token, so CI runs on it;
+- cherry-picks the PR's squash commit onto the highest `release/X.Y.x` (older open lines get nothing automatically) with `git cherry-pick -x` (the copy names the original commit, and keeps its title for the release changelog), and opens `Backport #N: <title>` into that branch with the release-please App token, so CI runs on it;
 - opens it as a **draft with the conflict markers committed** if the commit does not apply cleanly, and does nothing more. `release-guard.yml` fails it until someone resolves the conflicts and marks it ready;
 - comments on the PR and stops if no release branch exists yet, and stops if a `backport/N-*` branch already exists (the label was added twice).
 

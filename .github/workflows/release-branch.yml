@@ -1,9 +1,11 @@
 # .github/workflows/release-branch.yml
 #
 # Every vX.Y.0 tag (a minor, merged by hand from main's release PR) gets a
-# release/X.Y.x branch cut at the tag's commit; every other release/* branch
-# is deleted, so exactly one exists. Fix releases (X.Y.1, ...) come from that
-# branch through its own release PR (see release-please.yml, docs/releasing.md).
+# release/X.Y.x branch cut at the tag's commit. Older release/* branches stay,
+# and keep taking fix releases through their own release PRs (see
+# release-please.yml, docs/releasing.md), until a maintainer retires one by
+# running this workflow with `retire`. Retiring deletes branches only, never
+# tags or releases.
 
 name: Release branch
 
@@ -11,10 +13,17 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.0"
+  workflow_dispatch:
+    inputs:
+      retire:
+        description: "Release branch to retire, e.g. release/1.3.x (never the highest line)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+# Shared, so a retire run and a cut run never overlap.
 concurrency:
   group: release-branch
   cancel-in-progress: false
@@ -22,7 +31,7 @@ concurrency:
 jobs:
   release-branch:
     # Canonical repo only: forks lack the release-please App vars/secrets.
-    if: github.repository == 'Vigil-SOC/vigil'
+    if: github.repository == 'Vigil-SOC/vigil' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,7 +44,7 @@ jobs:
           app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
 
-      - name: Cut release branch and prune the old ones
+      - name: Cut release branch
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -51,10 +60,55 @@ jobs:
             gh api "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$SHA" --silent
             echo "Created $branch at $SHA"
           fi
-          # Never the branch just made.
-          gh api --paginate "repos/$REPO/git/matching-refs/heads/release/" --jq '.[].ref' |
-            { grep -vxF "refs/heads/$branch" || true; } |
-            while read -r ref; do
-              gh api -X DELETE "repos/$REPO/git/$ref" --silent
-              echo "Deleted $ref"
-            done
+
+  retire:
+    if: github.repository == 'Vigil-SOC/vigil' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The App token: deleting a release/** branch needs the ruleset bypass.
+      - name: Mint GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
+
+      - name: Retire release branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.retire }}
+        run: |
+          set -euo pipefail
+          [[ "$BRANCH" =~ ^release/[0-9]+\.[0-9]+\.x$ ]] ||
+            { echo "::error::'$BRANCH' is not a release branch name (release/<major>.<minor>.x)."; exit 1; }
+          gh api "repos/$REPO/git/ref/heads/$BRANCH" --silent 2>/dev/null ||
+            { echo "::error::$BRANCH does not exist."; exit 1; }
+          highest=$(gh api --paginate "repos/$REPO/git/matching-refs/heads/release/" --jq '.[].ref' |
+            sed 's|^refs/heads/||' | sort -V | tail -n1)
+          [ "$BRANCH" != "$highest" ] ||
+            { echo "::error::$BRANCH is the highest release line; the current line is not retired this way."; exit 1; }
+          open=$(gh pr list --repo "$REPO" --base "$BRANCH" --state open --limit 100 --json number,title,url \
+            --jq '.[] | "#\(.number) \(.title) \(.url)"')
+          if [ -n "$open" ]; then
+            echo "::error::$BRANCH has open pull requests into it; merge or close them first."
+            echo "$open"
+            exit 1
+          fi
+          # Delete a branch; a refusal here is the release/** ruleset.
+          delete() {
+            gh api -X DELETE "repos/$REPO/git/refs/heads/$1" --silent ||
+              { echo "::error::Deleting $1 was refused. The ruleset on release/** must list the release-please App as a bypass actor (as release-please.yml needs)."; exit 1; }
+            echo "Deleted $1"
+            echo "- Deleted \`$1\`" >> "$GITHUB_STEP_SUMMARY"
+          }
+          echo "### Retired $BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          delete "$BRANCH"
+          rp="release-please--branches--$BRANCH--components--vigil"
+          if gh api "repos/$REPO/git/ref/heads/$rp" --silent 2>/dev/null; then
+            delete "$rp"
+          else
+            echo "- No \`$rp\` to delete" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "Tags and GitHub releases are kept." >> "$GITHUB_STEP_SUMMARY"
