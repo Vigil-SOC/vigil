@@ -34,7 +34,7 @@ RUN npm run build
 # Stage 2: install Python dependencies
 # (separate stage so dep layer is cached independently of app code)
 # ---------------------------------------------------------------------------
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS python-deps
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python-deps
 
 WORKDIR /install
 
@@ -55,7 +55,7 @@ RUN pip install --no-cache-dir --prefix=/install/deps -r requirements.lock
 # dependencies held to skillspector-constraints.txt. git and
 # the compilers exist only in this stage; the venv alone is copied forward.
 # The venv is built at its final path so its scripts' shebangs stay valid.
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS skillspector
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS skillspector
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
@@ -71,7 +71,7 @@ RUN python -m venv /opt/skillspector \
 # ---------------------------------------------------------------------------
 # Stage 4: runtime image
 # ---------------------------------------------------------------------------
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 
 ARG VIGIL_VERSION=
 ARG TARGETARCH
