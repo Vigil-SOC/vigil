@@ -1706,7 +1706,7 @@ services:
       - elastic
 
   kibana:
-    image: docker.elastic.co/kibana/kibana:9.5.7
+    image: docker.elastic.co/kibana/kibana:9.6.0
     container_name: deeptempo-kibana
     hostname: kibana
     environment:
