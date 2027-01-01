@@ -13,16 +13,17 @@ The machine-readable version of this policy is published per
 
 ## Supported Versions
 
-Reports are handled against the latest release line. Its security fixes merge
-to `main` and ship in the next release, or in a fix release of that line when one
-ships. The line stops being supported when the next minor or major ships; that
-release's date on the [releases page](https://github.com/Vigil-SOC/vigil/releases)
-is the end date.
+A release line is supported while its release branch exists: the
+[`release/*` branches](https://github.com/Vigil-SOC/vigil/branches/all?query=release%2F)
+are the supported lines. Security fixes merge to `main` and ship in the next
+release, and in a fix release of each supported line they are copied to. A new
+minor does not end the previous line; a line's end date is the day its release
+branch is retired. There is no fixed support period.
 
 | Version | Supported | Notes |
 |---------|-----------|-------|
-| Latest release line ([latest release](https://github.com/Vigil-SOC/vigil/releases/latest)) | ✅ | Reports are handled against it, with fixes shipping as described above. Upgrade before reporting a bug you can only reproduce on an older tag. |
-| Older releases | ❌ | Not supported. |
+| Lines with a release branch (`release/X.Y.x`) | ✅ | Reports are handled against them, with fixes shipping as described above. Upgrade to a supported line before reporting a bug you can only reproduce on an older tag. |
+| Lines without one | ❌ | Not supported. |
 | `main` and its betas | Reports welcome | Name the commit SHA or beta version. |
 
 Container images (`ghcr.io/vigil-soc/vigil-backend`, `vigil-daemon`, `vigil-agent`,

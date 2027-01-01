@@ -52,8 +52,8 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
-      # Exactly one release/* branch exists (release-branch.yml); take the
-      # highest if that ever stops being true. Stop if this PR already has a
+      # Several release/* branches can be open (release-branch.yml); this
+      # copies onto the highest line only. Stop if this PR already has a
       # backport branch (the label was added twice).
       - name: Find the release branch
         id: target
