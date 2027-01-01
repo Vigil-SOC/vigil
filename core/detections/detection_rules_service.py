@@ -632,7 +632,11 @@ class DetectionRulesService:
         The agent's save creates it out of band; a long-lived instance writing
         its older list would drop it, and the next sync would turn its rules off.
         """
-        if self._overlay_removed or self.get_source(OVERLAY_ID) is not None or not saved:
+        if (
+            self._overlay_removed
+            or self.get_source(OVERLAY_ID) is not None
+            or not saved
+        ):
             return
         self.sources.extend(s for s in saved if s.get("id") == OVERLAY_ID)
 
