@@ -32,6 +32,8 @@ A stable build of a version below the highest `vX.Y.Z` tag (a fix release for an
 
 CI (the CI/CD Pipeline, and the Helm chart check for chart changes) runs on pushes to and pull requests into `release/**`, as it does for `main`.
 
+[`release-cve-scan.yml`](../.github/workflows/release-cve-scan.yml) runs Trivy weekly against the published images of the newest tag on each open `release/X.Y.x` branch, with that branch's `.trivyignore`, and its summary lists every fixable CRITICAL by line, image and fixed version. A red run means that line needs a fix release with the bumped dependency or base image, made like any other fix: on `main` first, then copied to the release branch. The job only reports; a person decides. To scan one version or line by hand, run it with a `target` (`1.2.1` or `1.4.x`).
+
 ### Backporting a fix
 
 Add the `backport` label to a PR that merged into `main`, or label it before it merges: the copy starts when the PR is merged and labeled, whichever happens last. [`backport.yml`](../.github/workflows/backport.yml) then:
