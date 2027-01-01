@@ -7125,6 +7125,27 @@
         "title": "FalsePositiveCause",
         "type": "string"
       },
+      "FindingExclusionRef": {
+        "description": "One active exclusion matching a finding.",
+        "properties": {
+          "entity_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entity Keys",
+            "type": "array"
+          },
+          "exclusion_id": {
+            "title": "Exclusion Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exclusion_id"
+        ],
+        "title": "FindingExclusionRef",
+        "type": "object"
+      },
       "FindingListResponse": {
         "properties": {
           "findings": {
@@ -7282,6 +7303,13 @@
               }
             ],
             "title": "Evidence Links"
+          },
+          "excluded_by": {
+            "items": {
+              "$ref": "#/components/schemas/FindingExclusionRef"
+            },
+            "title": "Excluded By",
+            "type": "array"
           },
           "excluded_ips": {
             "items": {
@@ -18155,13 +18183,13 @@
             }
           },
           {
-            "description": "Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`.",
+            "description": "Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`.",
             "in": "query",
             "name": "exclusions",
             "required": false,
             "schema": {
               "default": "include",
-              "description": "Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`.",
+              "description": "Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`.",
               "enum": [
                 "include",
                 "hide",
@@ -18253,13 +18281,13 @@
             }
           },
           {
-            "description": "Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`.",
+            "description": "Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`.",
             "in": "query",
             "name": "exclusions",
             "required": false,
             "schema": {
               "default": "include",
-              "description": "Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`.",
+              "description": "Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`.",
               "enum": [
                 "include",
                 "hide",
@@ -18434,13 +18462,13 @@
         "operationId": "get_api_v1_findings_stats_summary",
         "parameters": [
           {
-            "description": "Count findings naming an analyst-excluded IP (include, the default), leave them out (hide), or count only them (only).",
+            "description": "Count findings matching an analyst exclusion (include, the default), leave them out (hide), or count only them (only).",
             "in": "query",
             "name": "exclusions",
             "required": false,
             "schema": {
               "default": "include",
-              "description": "Count findings naming an analyst-excluded IP (include, the default), leave them out (hide), or count only them (only).",
+              "description": "Count findings matching an analyst exclusion (include, the default), leave them out (hide), or count only them (only).",
               "enum": [
                 "include",
                 "hide",

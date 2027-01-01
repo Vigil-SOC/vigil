@@ -176,6 +176,7 @@ _NOT_PICKED_UP_REASONS = {
         "Expired while AutoOps was off: no agent could pick it up, "
         "and nobody has looked at it."
     ),
+    "excluded": "Taken off the queue: it matched an active exclusion at the time.",
     "excluded_ip": "Taken off the queue: it named an excluded IP at the time.",
     "case_closed": "Taken off the queue: the case it names was closed after it was requested.",
 }

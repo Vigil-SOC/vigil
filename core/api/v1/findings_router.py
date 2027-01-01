@@ -42,7 +42,11 @@ from core.findings.alert_outcomes import (
     unreadable_cases,
 )
 from core.findings.csv_export import EXPORT_ROW_CAP, findings_csv, in_subnet
-from core.findings.exclusions import current_active_ips, excluded_ips_of
+from core.findings.exclusions import (
+    current_active_exclusions,
+    excluded_ips_of,
+    matching_exclusions,
+)
 from core.findings.source_evidence import (
     StoredSourceEvidence,
     normalize_finding_source_evidence,
@@ -84,14 +88,14 @@ _STATE_QUERY = Query(
 _EXCLUSIONS_QUERY = Query(
     "include",
     description=(
-        "Findings naming an analyst-excluded IP: include them (default), hide "
-        "them, or return only them. Each finding carries `excluded_ips`."
+        "Findings matching an analyst exclusion: include them (default), hide "
+        "them, or return only them. Each finding carries `excluded_ips` and `excluded_by`."
     ),
 )
 _SUMMARY_EXCLUSIONS_QUERY = Query(
     "include",
     description=(
-        "Count findings naming an analyst-excluded IP (include, the default), "
+        "Count findings matching an analyst exclusion (include, the default), "
         "leave them out (hide), or count only them (only)."
     ),
 )
@@ -99,6 +103,10 @@ _SUMMARY_EXCLUSIONS_QUERY = Query(
 
 def _annotate_exclusions(finding: Dict[str, Any], active) -> Dict[str, Any]:
     finding["excluded_ips"] = excluded_ips_of(finding, active)
+    finding["excluded_by"] = [
+        {"exclusion_id": match.exclusion_id, "entity_keys": list(match.entity_keys)}
+        for match in matching_exclusions(finding, active)
+    ]
     return finding
 
 
@@ -171,6 +179,13 @@ TolerantEntityContext = Annotated[
 ]
 
 
+class FindingExclusionRef(BaseModel):
+    """One active exclusion matching a finding."""
+
+    exclusion_id: str
+    entity_keys: List[str] = Field(default_factory=list)
+
+
 class FindingRecord(FindingSchema):
     """A finding as the API returns it.
 
@@ -180,6 +195,7 @@ class FindingRecord(FindingSchema):
 
     entity_context: TolerantEntityContext = None
     excluded_ips: List[str] = Field(default_factory=list)
+    excluded_by: List[FindingExclusionRef] = Field(default_factory=list)
     # core.findings.alert_outcomes: the one state a finding is in, and its case
     terminal_state: Optional[str] = None
     terminal_label: Optional[str] = None
@@ -271,7 +287,7 @@ def get_findings(
         sort_order=sort_order,
         exclusions=exclusions,
     )
-    active = current_active_ips()
+    active = current_active_exclusions()
 
     return {
         "findings": _annotate_states(
@@ -465,7 +481,7 @@ def get_finding(finding_id: str):
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found")
     finding = _annotate_exclusions(
-        normalize_finding_source_evidence(finding), current_active_ips()
+        normalize_finding_source_evidence(finding), current_active_exclusions()
     )
     finding["detection_rule"] = rule_for_finding(finding)
     return _annotate_states([finding])[0]

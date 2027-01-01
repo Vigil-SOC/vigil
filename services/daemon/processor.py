@@ -14,7 +14,7 @@ from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig, ProcessingConfig, ResponseConfig
 from core.findings import triage_citations as citations
 from core.findings.dismissal_samples import TRIAGE_DISMISS_PREFIX
-from core.findings.exclusions import cached_active_ips, excluded_ips_of
+from core.findings.exclusions import cached_active_exclusions, matching_exclusions
 from core.ingestion.ack import settle_ack
 from core.ingestion.dedup import RedisDedupSet
 from core.ingestion.triage_signal import CHANNEL as TRIAGE_SIGNAL_CHANNEL
@@ -819,17 +819,17 @@ class FindingProcessor:
         the ingest path, the signalled triage and the backfill sweeper. Once the
         slot is free the stored row is re-read: a Finding no longer due is passed
         over. Returns ``_NOT_DUE`` or ``_READ_FAILED`` for a pass-over, else None."""
-        # A finding naming an excluded IP stays stored but is not triaged or
+        # A finding matching an active exclusion stays stored but is not triaged or
         # offered to response. Probes always run (#923): an analyst may
         # exclude the documentation addresses they name.
         if finding.get("data_source") != PROBE_DATA_SOURCE:
-            excluded = excluded_ips_of(finding, cached_active_ips())
+            excluded = matching_exclusions(finding, cached_active_exclusions())
             if excluded:
                 self.stats["skipped_excluded"] += 1
                 logger.info(
-                    "Skipping triage of %s: names excluded IP(s) %s",
+                    "Skipping triage of %s: matched exclusion(s) %s",
                     finding.get("finding_id", "unknown"),
-                    ", ".join(excluded),
+                    ", ".join(e.exclusion_id for e in excluded),
                 )
                 return None
         finding_id = finding.get("finding_id")

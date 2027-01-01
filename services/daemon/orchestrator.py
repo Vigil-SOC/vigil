@@ -108,7 +108,7 @@ from core.agents.queue import (
     job_state,
     workers_running,
 )
-from core.findings.exclusions import cached_active_ips, excluded_ips_of
+from core.findings.exclusions import cached_active_exclusions, matching_exclusions
 from core.memory.entity_keys import finding_entity_keys, normalise_keys
 from core.orchestrator_settings import STALE_THRESHOLD_FLOOR
 from core.reporting.kev_hunts import TRIGGER as KEV_TRIGGER
@@ -2374,11 +2374,13 @@ class Orchestrator:
         if row.get("kind") == "detection":
             finding = self._hydrate_detection_finding(row)
             row["_finding"] = finding
-            # A detection queued before its address was excluded must not open
+            # A detection queued before it matched an exclusion must not open
             # a case now; an unhydrated finding stays queued as before.
-            if finding is not None and excluded_ips_of(finding, cached_active_ips()):
+            if finding is not None and matching_exclusions(
+                finding, cached_active_exclusions()
+            ):
                 self._decide_trigger(
-                    row.get("id"), state="expired", reason="excluded_ip"
+                    row.get("id"), state="expired", reason="excluded"
                 )
                 return None
             if finding is not None:

@@ -7056,15 +7056,36 @@ export interface paths {
         };
         /**
          * Get Exclusions
-         * @description Active exclusions, newest first; ``include_removed`` adds the history.
+         * @description Active and ended exclusions, newest first; ``include_removed`` adds manual removals.
          */
         get: operations["get_api_exclusions"];
         put?: never;
         /**
          * Add Exclusion
-         * @description Exclude one address. 409 when it is already actively excluded.
+         * @description Exclude one IP or a conjunction of 2-8 entity keys. 409 when already active.
          */
         post: operations["post_api_exclusions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exclusions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview
+         * @description Count recent findings and readable person-closed confirmed-attack cases
+         *     an exclusion would match, without saving or refusing.
+         */
+        post: operations["post_api_exclusions_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7082,8 +7103,7 @@ export interface paths {
         put?: never;
         /**
          * Remove
-         * @description Stop excluding the address. The row is kept, marked removed, so the
-         *     queue's history stays explainable; its findings reappear unchanged.
+         * @description Stop excluding the entry. Already-removed and already-expired rows stay unchanged.
          */
         post: operations["post_api_exclusions_exclusion_id_remove"];
         delete?: never;
@@ -20176,10 +20196,20 @@ export interface components {
         /** ExclusionCreate */
         ExclusionCreate: {
             /**
-             * Ip
-             * @description One IPv4 or IPv6 address.
+             * Entity Keys
+             * @description Canonical type:value Entity Keys (1 ip: key or 2-8 distinct keys). Mutually exclusive with ip.
              */
-            ip: string;
+            entity_keys?: string[] | null;
+            /**
+             * Expires At
+             * @description Optional ISO-8601 datetime or YYYY-MM-DD (end of UTC day).
+             */
+            expires_at?: string | null;
+            /**
+             * Ip
+             * @description Legacy single IPv4 or IPv6 address. Mutually exclusive with entity_keys.
+             */
+            ip?: string | null;
             /**
              * Origin
              * @default ad_hoc
@@ -20214,15 +20244,24 @@ export interface components {
             created_at?: string | null;
             /** Created By */
             created_by: string;
+            /** Entity Keys */
+            entity_keys: string[];
             /** Exclusion Id */
             exclusion_id: string;
             /**
+             * Expired
+             * @default false
+             */
+            expired: boolean;
+            /** Expires At */
+            expires_at?: string | null;
+            /**
              * Hidden Findings
-             * @description Stored findings naming this address (active rows only).
+             * @description Stored findings matching this exclusion (active rows only).
              */
             hidden_findings?: number | null;
             /** Ip */
-            ip: string;
+            ip?: string | null;
             /** Origin */
             origin: string;
             /** Origin Ref */
@@ -20235,6 +20274,46 @@ export interface components {
             removed_at?: string | null;
             /** Removed By */
             removed_by?: string | null;
+        };
+        /** ExclusionPreviewCase */
+        ExclusionPreviewCase: {
+            /** Case Id */
+            case_id: string;
+            /** Closure Category */
+            closure_category: string;
+            /** Title */
+            title: string;
+        };
+        /** ExclusionPreviewOut */
+        ExclusionPreviewOut: {
+            /** Confirmed Attack Case Count */
+            confirmed_attack_case_count: number;
+            /** Confirmed Attack Cases */
+            confirmed_attack_cases: components["schemas"]["ExclusionPreviewCase"][];
+            /** Days */
+            days: number;
+            /** Entity Keys */
+            entity_keys: string[];
+            /** Matching Findings */
+            matching_findings: number;
+        };
+        /** ExclusionPreviewRequest */
+        ExclusionPreviewRequest: {
+            /**
+             * Days
+             * @default 30
+             */
+            days: number;
+            /**
+             * Entity Keys
+             * @description Entity Keys to preview. Mutually exclusive with ip.
+             */
+            entity_keys?: string[] | null;
+            /**
+             * Ip
+             * @description Legacy single IPv4 or IPv6 address. Mutually exclusive with entity_keys.
+             */
+            ip?: string | null;
         };
         /** ExclusionRemove */
         ExclusionRemove: {
@@ -20315,6 +20394,16 @@ export interface components {
             /** Port */
             port?: number | null;
         };
+        /**
+         * FindingExclusionRef
+         * @description One active exclusion matching a finding.
+         */
+        FindingExclusionRef: {
+            /** Entity Keys */
+            entity_keys?: string[];
+            /** Exclusion Id */
+            exclusion_id: string;
+        };
         /** FindingListResponse */
         FindingListResponse: {
             /** Findings */
@@ -20364,6 +20453,8 @@ export interface components {
             entity_context?: components["schemas"]["EntityContext"] | null;
             /** Evidence Links */
             evidence_links?: unknown | null;
+            /** Excluded By */
+            excluded_by?: components["schemas"]["FindingExclusionRef"][];
             /** Excluded Ips */
             excluded_ips?: string[];
             /** External Id */
@@ -42259,6 +42350,41 @@ export interface operations {
             };
         };
     };
+    post_api_exclusions_preview: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExclusionPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExclusionPreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_exclusions_exclusion_id_remove: {
         parameters: {
             query?: never;
@@ -42556,7 +42682,7 @@ export interface operations {
                 limit?: number;
                 sort_by?: string;
                 sort_order?: string;
-                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                /** @description Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`. */
                 exclusions?: "include" | "hide" | "only";
             };
             header?: {
@@ -42623,7 +42749,7 @@ export interface operations {
             query?: {
                 severity?: string | null;
                 data_source?: string | null;
-                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                /** @description Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`. */
                 exclusions?: "include" | "hide" | "only";
                 sort_by?: "timestamp" | "created_at" | "anomaly_score" | "severity" | "data_source";
                 sort_order?: "asc" | "desc";
@@ -42668,7 +42794,7 @@ export interface operations {
     get_api_findings_stats_summary: {
         parameters: {
             query?: {
-                /** @description Count findings naming an analyst-excluded IP (include, the default), leave them out (hide), or count only them (only). */
+                /** @description Count findings matching an analyst exclusion (include, the default), leave them out (hide), or count only them (only). */
                 exclusions?: "include" | "hide" | "only";
                 /** @description The finding's derived state: open (not dismissed, in no closed case), dismissed, or resolved (in a closed case, not dismissed). Absent is all. */
                 state?: ("open" | "dismissed" | "resolved") | null;
@@ -54031,7 +54157,7 @@ export interface operations {
                 limit?: number;
                 sort_by?: string;
                 sort_order?: string;
-                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                /** @description Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`. */
                 exclusions?: "include" | "hide" | "only";
             };
             header?: {
@@ -54067,7 +54193,7 @@ export interface operations {
             query?: {
                 severity?: string | null;
                 data_source?: string | null;
-                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or return only them. Each finding carries `excluded_ips`. */
+                /** @description Findings matching an analyst exclusion: include them (default), hide them, or return only them. Each finding carries `excluded_ips` and `excluded_by`. */
                 exclusions?: "include" | "hide" | "only";
                 sort_by?: "timestamp" | "created_at" | "anomaly_score" | "severity" | "data_source";
                 sort_order?: "asc" | "desc";
@@ -54112,7 +54238,7 @@ export interface operations {
     get_api_v1_findings_stats_summary: {
         parameters: {
             query?: {
-                /** @description Count findings naming an analyst-excluded IP (include, the default), leave them out (hide), or count only them (only). */
+                /** @description Count findings matching an analyst exclusion (include, the default), leave them out (hide), or count only them (only). */
                 exclusions?: "include" | "hide" | "only";
                 /** @description The finding's derived state: open (not dismissed, in no closed case), dismissed, or resolved (in a closed case, not dismissed). Absent is all. */
                 state?: ("open" | "dismissed" | "resolved") | null;

@@ -356,9 +356,12 @@ def _exclusions(
     for row in rows:
         if not isinstance(row, dict):
             continue
+        entity_keys = row.get("entity_keys")
         ip = row.get("ip")
-        if not isinstance(ip, str) or not ip:
-            continue
+        if not isinstance(entity_keys, list) or not entity_keys:
+            if not isinstance(ip, str) or not ip:
+                continue
+            entity_keys = [f"ip:{ip}"]
         created = _in_window(row.get("created_at"), start, end)
         if created is not None:
             item: dict[str, Any] = {
@@ -366,23 +369,26 @@ def _exclusions(
                 "action": "added",
                 "at": _iso(created),
                 "screen": _EXCLUSIONS_SCREEN,
-                "ip": ip,
+                "entity_keys": list(entity_keys),
             }
+            if isinstance(ip, str) and ip:
+                item["ip"] = ip
             hidden = row.get("hidden_findings")
             if row.get("active") is True and isinstance(hidden, int):
                 item["hidden_findings"] = hidden
             items.append(item)
         removed = _in_window(row.get("removed_at"), start, end)
         if removed is not None:
-            items.append(
-                {
-                    "kind": "exclusion",
-                    "action": "removed",
-                    "at": _iso(removed),
-                    "screen": _EXCLUSIONS_SCREEN,
-                    "ip": ip,
-                }
-            )
+            rem_item: dict[str, Any] = {
+                "kind": "exclusion",
+                "action": "removed",
+                "at": _iso(removed),
+                "screen": _EXCLUSIONS_SCREEN,
+                "entity_keys": list(entity_keys),
+            }
+            if isinstance(ip, str) and ip:
+                rem_item["ip"] = ip
+            items.append(rem_item)
     return items, None
 
 

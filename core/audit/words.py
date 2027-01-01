@@ -747,6 +747,24 @@ def _note(verb: str) -> Callable[[Mapping[str, Any]], str]:
     )
 
 
+def _exclusion_keys(p: Mapping[str, Any]) -> str:
+    keys = p.get("entity_keys")
+    if isinstance(keys, (list, tuple)) and keys:
+        return ", ".join(str(k) for k in keys)
+    return str(p.get("exclusion_id") or "an exclusion")
+
+
+def _exclusion_created(p: Mapping[str, Any]) -> str:
+    line = f"Created exclusion for {_exclusion_keys(p)}"
+    if p.get("expires_at"):
+        line += f" (until {p['expires_at']})"
+    return line
+
+
+def _exclusion_removed(p: Mapping[str, Any]) -> str:
+    return f"Removed exclusion for {_exclusion_keys(p)}"
+
+
 def _role(verb: str) -> Callable[[Mapping[str, Any]], str]:
     return lambda p: (
         f"{verb} role {p['role_id']}" if p.get("role_id") else f"{verb} a role"
@@ -1264,6 +1282,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     trail.ACTION_FINDING_RESCUE: _rescue,
     trail.ACTION_FINDING_DISMISS: _dismiss,
     trail.ACTION_FINDING_EXPORT: _finding_export,
+    trail.ACTION_FINDING_EXCLUSION_CREATED: _exclusion_created,
+    trail.ACTION_FINDING_EXCLUSION_REMOVED: _exclusion_removed,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",
