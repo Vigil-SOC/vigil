@@ -105,7 +105,7 @@ STRIP_INFO = {
     },
     "waiting": {
         "source": "Alerts that arrived today (UTC day) and are waiting for triage.",
-        "calculation": "A count of alerts in the Waiting state right now, as Overview counts them. Noise-marked alerts, alerts on a case and alerts naming an excluded IP are left out; queued schedule and ask rows are not alerts.",
+        "calculation": "A count of alerts in the Waiting state right now, as Overview counts them. Noise-marked alerts, alerts on a case and alerts matching an active exclusion are left out; queued schedule and ask rows are not alerts.",
     },
     "cases_created_today": {
         "source": "Intake rows launched today (UTC day) that opened a case.",
@@ -135,7 +135,7 @@ STRIP_INFO_ALL = {
     },
     "waiting": {
         "source": "Alerts waiting for triage, from any day.",
-        "calculation": "A count of alerts in the Waiting state right now, as Overview counts them. Noise-marked alerts, alerts on a case and alerts naming an excluded IP are left out; queued schedule and ask rows are not alerts.",
+        "calculation": "A count of alerts in the Waiting state right now, as Overview counts them. Noise-marked alerts, alerts on a case and alerts matching an active exclusion are left out; queued schedule and ask rows are not alerts.",
     },
     "cases_created_today": {
         "source": "Intake rows from any day that launched and opened a case.",
