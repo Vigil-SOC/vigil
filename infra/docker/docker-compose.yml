@@ -1655,7 +1655,7 @@ services:
   # › Elastic Security with http://elasticsearch:9200. Elasticsearch stores the
   # password on first start; later changes need elasticsearch-reset-password.
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
     container_name: deeptempo-elasticsearch
     hostname: elasticsearch
     environment:
@@ -1685,7 +1685,7 @@ services:
   # Sets kibana_system's password (Kibana may not log in as the elastic
   # superuser), then exits. Repeats on every start, so .env stays the source.
   elastic-setup:
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
     container_name: deeptempo-elastic-setup
     environment:
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-}
