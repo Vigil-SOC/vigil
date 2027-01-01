@@ -13,6 +13,8 @@ from typing import List, Optional, Tuple
 
 # `host`, not `hostname`: this is memory's spelling. The shared-IOC minter aliases
 # it back on the way in, so the keys that subsystem writes are unchanged.
+# public.finding_entity_keys() (revision 0234) lists the same non-IP fields to
+# fill findings.entity_keys; change both together.
 CONTEXT_LISTS: Tuple[Tuple[str, Tuple[str, ...], Optional[str]], ...] = (
     ("ip", ("src_ips",), "src_ip"),
     ("ip", ("dest_ips", "dst_ips"), "dst_ip"),

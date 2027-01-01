@@ -65,6 +65,8 @@ ACTION_FINDING_RESCUE = "finding.rescue"
 ACTION_FINDING_DISMISS = "finding.dismiss"
 # A person exported findings with real values (#7121): the filters and the row count, never a value.
 ACTION_FINDING_EXPORT = "finding.export"
+ACTION_FINDING_EXCLUSION_CREATED = "finding.exclusion.created"
+ACTION_FINDING_EXCLUSION_REMOVED = "finding.exclusion.removed"
 OUTCOME_DONE = "done"
 OUTCOME_DENIED = "denied"
 OUTCOME_RECORDED_LATE = "recorded late"

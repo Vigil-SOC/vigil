@@ -547,7 +547,7 @@ SECURITY_DETECTION_TOOLS = [
 DEEPTEMPO_FINDING_TOOLS = [
     {
         "name": "list_findings",
-        "description": "List security findings with server-side pagination and compact summaries. Each summary names the hosts, users and indicators the finding carries; use get_finding for the finding's triage and a sample of its source records. Supports filtering by severity, data_source, state, and pagination via offset/limit. Each summary carries the finding's terminal state (e.g. waiting, working, resolved_auto, dismissed). Findings on an analyst-excluded IP are left out of the counts and results; excluded_ip_findings, when present, says how many were left out.",
+        "description": "List security findings with server-side pagination and compact summaries. Each summary names the hosts, users and indicators the finding carries; use get_finding for the finding's triage and a sample of its source records. Supports filtering by severity, data_source, state, and pagination via offset/limit. Each summary carries the finding's terminal state (e.g. waiting, working, resolved_auto, dismissed). Findings matching an analyst exclusion are left out of the counts and results; excluded_ip_findings, when present, says how many were left out.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -609,7 +609,7 @@ DEEPTEMPO_FINDING_TOOLS = [
             "page of compact summaries. Answer count questions from the counts "
             "in one call with a low limit; do not page to count. Use "
             "get_finding for one finding's triage and source records. Findings "
-            "on an analyst-excluded IP are left out; excluded_ip_findings says "
+            "matching an analyst exclusion are left out; excluded_ip_findings says "
             "how many."
         ),
         "input_schema": {
@@ -657,7 +657,7 @@ DEEPTEMPO_FINDING_TOOLS = [
     },
     {
         "name": "get_findings_stats",
-        "description": "Get aggregate statistics about all findings without returning individual finding data. Returns counts by severity, data source and state (open, dismissed, resolved). Takes no filters: for counts over a subset, use search_findings. Use this to get an overview before drilling into specific findings. Findings on an analyst-excluded IP are left out of the counts and results; excluded_ip_findings, when present, says how many were left out.",
+        "description": "Get aggregate statistics about all findings without returning individual finding data. Returns counts by severity, data source and state (open, dismissed, resolved). Takes no filters: for counts over a subset, use search_findings. Use this to get an overview before drilling into specific findings. Findings matching an analyst exclusion are left out of the counts and results; excluded_ip_findings, when present, says how many were left out.",
         "input_schema": {"type": "object", "properties": {}},
     },
     {

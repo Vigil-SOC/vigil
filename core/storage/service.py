@@ -47,7 +47,10 @@ from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
 from core.storage.connection import get_db_manager
 from core.storage.intake_return import return_removed_findings
 from core.storage.ip_address import normalize_ip
-from core.storage.ip_exclusion_repository import exclusion_view_filter
+from core.storage.ip_exclusion_repository import (
+    backfill_exclusion_filter,
+    exclusion_view_filter,
+)
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
     Case,
@@ -1373,7 +1376,7 @@ class DatabaseService:
             if max_age_hours:
                 cutoff = utcnow() - timedelta(hours=max_age_hours)
                 query = query.where(Finding.created_at >= cutoff)
-            exclusion_filter = exclusion_view_filter(exclusions)
+            exclusion_filter = backfill_exclusion_filter(exclusions)
             if exclusion_filter is not None:
                 # services.daemon.probes.PROBE_DATA_SOURCE; storage can't import it.
                 query = query.where(

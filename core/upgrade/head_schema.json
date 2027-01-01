@@ -89,6 +89,16 @@
   "nullable": false,
   "type": "timestamp with time zone"
  },
+ "column agent_guarded_reader.value": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column agent_personal_data_masking.value": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column agent_route_step_downs.count": {
   "default": "1",
   "nullable": false,
@@ -779,6 +789,121 @@
   "nullable": false,
   "type": "text"
  },
+ "column capped_recheck_batches.actor_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column capped_recheck_batches.batch_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column capped_recheck_batches.control_count": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column capped_recheck_batches.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column capped_recheck_batches.origin": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column capped_recheck_batches.post_install_closures": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column capped_recheck_batches.quota_hold": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column capped_recheck_batches.record_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column capped_recheck_batches.resumed_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column capped_recheck_batches.status": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.batch_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column capped_recheck_tickets.dispatch_token": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.dispatch_until": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column capped_recheck_tickets.id": {
+  "default": "nextval('capped_recheck_tickets_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column capped_recheck_tickets.import_finished_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column capped_recheck_tickets.import_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.position": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column capped_recheck_tickets.random_key": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.run_id": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(80)"
+ },
+ "column capped_recheck_tickets.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.ticket_group": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column capped_recheck_tickets.ticket_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column case_attachments.attachment_id": {
   "default": "nextval('case_attachments_attachment_id_seq'::regclass)",
   "nullable": false,
@@ -929,6 +1054,11 @@
   "nullable": false,
   "type": "character varying(100)"
  },
+ "column case_closure_info.closed_by_run_id": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(80)"
+ },
  "column case_closure_info.closed_by_text": {
   "default": null,
   "nullable": true,
@@ -993,6 +1123,21 @@
   "default": null,
   "nullable": true,
   "type": "text"
+ },
+ "column case_closure_info.sample_answer": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(32)"
+ },
+ "column case_closure_info.sample_answered_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column case_closure_info.sample_answered_by": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(100)"
  },
  "column case_closure_info.sampled_at": {
   "default": null,
@@ -1979,6 +2124,11 @@
   "nullable": true,
   "type": "character varying(50)[]"
  },
+ "column cases.recheck_mark": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column cases.resolution_steps": {
   "default": null,
   "nullable": true,
@@ -2861,10 +3011,185 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column engagement_steps.action": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.address": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.agent": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.campaign": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.citations": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column engagement_steps.ended_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column engagement_steps.engagement_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column engagement_steps.exit_code": {
+  "default": null,
+  "nullable": true,
+  "type": "bigint"
+ },
+ "column engagement_steps.exit_reported": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column engagement_steps.hostname": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.parent": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.reported_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column engagement_steps.rescore": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column engagement_steps.scored_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column engagement_steps.set_aside_kind": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.started_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column engagement_steps.state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column engagement_steps.step_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.step_key": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column engagement_steps.subject": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.technique_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagement_steps.verdict": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagements.attacker": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column engagements.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column engagements.ended_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column engagements.ended_by": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagements.ends_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column engagements.engagement_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column engagements.name": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column engagements.recorded_by": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column engagements.recorded_by_principal_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column engagements.scope": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column engagements.starts_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
  "column engagements.test_key": {
   "default": null,
   "nullable": true,
   "type": "text"
+ },
+ "column engagements.updated_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
  },
  "column entity_facts.case_id": {
   "default": null,
@@ -3206,6 +3531,11 @@
   "nullable": false,
   "type": "jsonb"
  },
+ "column episodic_read_log.hold_run_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column episodic_read_log.id": {
   "default": "nextval('episodic_read_log_id_seq'::regclass)",
   "nullable": false,
@@ -3215,6 +3545,11 @@
   "default": null,
   "nullable": false,
   "type": "text[]"
+ },
+ "column episodic_read_log.own_case": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
  },
  "column episodic_read_log.ranking": {
   "default": null,
@@ -3496,15 +3831,20 @@
   "nullable": true,
   "type": "text"
  },
+ "column findings.emulation": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column findings.entity_context": {
   "default": null,
   "nullable": true,
   "type": "jsonb"
  },
- "column findings.emulation": {
-  "default": null,
+ "column findings.entity_keys": {
+  "default": "finding_entity_keys(entity_context)",
   "nullable": true,
-  "type": "jsonb"
+  "type": "text[]"
  },
  "column findings.evidence_links": {
   "default": null,
@@ -3591,6 +3931,51 @@
   "nullable": false,
   "type": "timestamp without time zone"
  },
+ "column history_alerts.alert_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column history_alerts.alert_time": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column history_alerts.description": {
+  "default": "''::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column history_alerts.entity_keys": {
+  "default": "'{}'::text[]",
+  "nullable": false,
+  "type": "text[]"
+ },
+ "column history_alerts.id": {
+  "default": "nextval('history_alerts_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column history_alerts.import_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column history_alerts.rule_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column history_alerts.severity": {
+  "default": "'unknown'::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column history_alerts.title": {
+  "default": "''::text",
+  "nullable": false,
+  "type": "text"
+ },
  "column history_imports.bulk_not_tested": {
   "default": "0",
   "nullable": false,
@@ -3600,6 +3985,11 @@
   "default": null,
   "nullable": true,
   "type": "timestamp with time zone"
+ },
+ "column history_imports.dropped_columns": {
+  "default": "'{}'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
  },
  "column history_imports.error": {
   "default": null,
@@ -4321,14 +4711,24 @@
   "nullable": false,
   "type": "character varying(100)"
  },
+ "column ip_exclusions.entity_keys": {
+  "default": null,
+  "nullable": false,
+  "type": "text[]"
+ },
  "column ip_exclusions.exclusion_id": {
   "default": null,
   "nullable": false,
   "type": "character varying(50)"
  },
+ "column ip_exclusions.expires_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
  "column ip_exclusions.ip": {
   "default": null,
-  "nullable": false,
+  "nullable": true,
   "type": "character varying(45)"
  },
  "column ip_exclusions.origin": {
@@ -4360,6 +4760,41 @@
   "default": null,
   "nullable": true,
   "type": "character varying(100)"
+ },
+ "column kev_host_entries.cve_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column kev_host_entries.device_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column kev_host_entries.host": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column kev_host_entries.id": {
+  "default": "nextval('kev_host_entries_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column kev_host_entries.short_name": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column kev_host_entries.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column kev_host_entries.vendor_state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
  },
  "column llm_interaction_logs.agent_id": {
   "default": null,
@@ -4946,6 +5381,151 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column parallel_run_arrivals.arrived_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_run_arrivals.counts": {
+  "default": "'{}'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column parallel_run_arrivals.run_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column parallel_run_arrivals.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column parallel_run_pulls.failure": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column parallel_run_pulls.run_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column parallel_run_pulls.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column parallel_run_pulls.tried_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_run_tickets.alert_ids": {
+  "default": "'{}'::text[]",
+  "nullable": false,
+  "type": "text[]"
+ },
+ "column parallel_run_tickets.bulk_closed": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column parallel_run_tickets.category": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column parallel_run_tickets.close_unknown": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column parallel_run_tickets.closed_approximate": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column parallel_run_tickets.closed_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_run_tickets.created_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_run_tickets.id": {
+  "default": "nextval('parallel_run_tickets_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column parallel_run_tickets.run_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column parallel_run_tickets.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column parallel_run_tickets.ticket_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column parallel_run_tickets.ticket_text": {
+  "default": "''::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column parallel_run_tickets.title": {
+  "default": "''::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column parallel_runs.freeze_reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column parallel_runs.frozen_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_runs.length_days": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column parallel_runs.planned_end": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_runs.run_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column parallel_runs.sources": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column parallel_runs.started_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column parallel_runs.started_by": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column principals.created_at": {
   "default": "now()",
   "nullable": false,
@@ -5000,6 +5580,122 @@
   "default": null,
   "nullable": true,
   "type": "timestamp without time zone"
+ },
+ "column recheck_reviews.actor": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column recheck_reviews.call": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column recheck_reviews.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column recheck_reviews.id": {
+  "default": "nextval('recheck_reviews_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column recheck_reviews.ticket_id": {
+  "default": null,
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column report_records.actor_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column report_records.checks": {
+  "default": null,
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column report_records.evidence": {
+  "default": "'{}'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column report_records.modules": {
+  "default": null,
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column report_records.preface": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column report_records.record_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column report_records.recorded_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column report_records.run_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column report_records.trigger": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column report_records.vigil_version": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column report_runs.actor_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column report_runs.edition": {
+  "default": null,
+  "nullable": true,
+  "type": "smallint"
+ },
+ "column report_runs.progressed_at": {
+  "acl": [
+   "app:UPDATE"
+  ],
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column report_runs.reason": {
+  "acl": [
+   "app:UPDATE"
+  ],
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column report_runs.run_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column report_runs.started_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column report_runs.trigger": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
  },
  "column roles.created_at": {
   "default": "now()",
@@ -5226,12 +5922,22 @@
   "nullable": false,
   "type": "character varying(20)"
  },
+ "column sign_ins.capped_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
  "column sign_ins.confirm_failures": {
   "default": "0",
   "nullable": false,
   "type": "integer"
  },
  "column sign_ins.confirmed_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column sign_ins.counted_from": {
   "default": null,
   "nullable": true,
   "type": "timestamp without time zone"
@@ -5796,6 +6502,170 @@
   "nullable": false,
   "type": "text"
  },
+ "column supervisory_history.actor": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_history.actor_principal_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column supervisory_history.at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column supervisory_history.context": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column supervisory_history.from_value": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_history.id": {
+  "default": "nextval('supervisory_history_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column supervisory_history.improved": {
+  "acl": [
+   "app:UPDATE"
+  ],
+  "default": null,
+  "nullable": true,
+  "type": "boolean"
+ },
+ "column supervisory_history.note": {
+  "acl": [
+   "app:UPDATE"
+  ],
+  "default": "''::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_history.outcome": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_history.result": {
+  "acl": [
+   "app:UPDATE"
+  ],
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column supervisory_history.setting_key": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_history.suggestion_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column supervisory_history.to_value": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.card": {
+  "default": null,
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column supervisory_suggestions.check_name": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column supervisory_suggestions.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column supervisory_suggestions.fn": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.found_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp with time zone"
+ },
+ "column supervisory_suggestions.from_value": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.held_incident": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column supervisory_suggestions.setting_key": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.suggestion_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(36)"
+ },
+ "column supervisory_suggestions.to_value": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.verb": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_suggestions.widens_autonomy": {
+  "default": "false",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column supervisory_worker_state.coverage": {
+  "default": "'{}'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column supervisory_worker_state.id": {
+  "default": null,
+  "nullable": false,
+  "type": "smallint"
+ },
+ "column supervisory_worker_state.last_check_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column supervisory_worker_state.last_error": {
+  "default": "''::text",
+  "nullable": false,
+  "type": "text"
+ },
+ "column supervisory_worker_state.next_check_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
  "column system_config.config_type": {
   "default": "'general'::character varying",
   "nullable": false,
@@ -6351,6 +7221,11 @@
   "nullable": true,
   "type": "integer"
  },
+ "column workflow_runs.ending": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column workflow_runs.error": {
   "default": null,
   "nullable": true,
@@ -6500,11 +7375,18 @@
  "constraint auth_links.auth_links_pkey": "PRIMARY KEY (link_id)",
  "constraint auth_links.auth_links_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
  "constraint breached_passwords.breached_passwords_pkey": "PRIMARY KEY (entry)",
+ "constraint capped_recheck_batches.capped_recheck_batches_origin_check": "CHECK ((origin = ANY (ARRAY['person'::text, 'sweep'::text])))",
+ "constraint capped_recheck_batches.capped_recheck_batches_pkey": "PRIMARY KEY (batch_id)",
+ "constraint capped_recheck_batches.capped_recheck_batches_record_id_fkey": "FOREIGN KEY (record_id) REFERENCES report_records(record_id)",
+ "constraint capped_recheck_tickets.capped_recheck_tickets_batch_id_fkey": "FOREIGN KEY (batch_id) REFERENCES capped_recheck_batches(batch_id) ON DELETE CASCADE",
+ "constraint capped_recheck_tickets.capped_recheck_tickets_batch_position_key": "UNIQUE (batch_id, \"position\")",
+ "constraint capped_recheck_tickets.capped_recheck_tickets_group_check": "CHECK ((ticket_group = ANY (ARRAY['top'::text, 'control'::text])))",
+ "constraint capped_recheck_tickets.capped_recheck_tickets_pkey": "PRIMARY KEY (id)",
  "constraint case_attachments.case_attachments_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_attachments.case_attachments_pkey": "PRIMARY KEY (attachment_id)",
  "constraint case_audit_logs.case_audit_logs_pkey": "PRIMARY KEY (audit_id)",
  "constraint case_closure_info.case_closure_info_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
- "constraint case_closure_info.case_closure_info_close_channel_check": "CHECK (((close_channel)::text = ANY ((ARRAY['cookie'::character varying, 'agent'::character varying, 'jira'::character varying])::text[])))",
+ "constraint case_closure_info.case_closure_info_close_channel_check": "CHECK (((close_channel)::text = ANY ((ARRAY['cookie'::character varying, 'agent'::character varying, 'jira'::character varying, 'chat'::character varying, 'api_token'::character varying, 'mcp'::character varying, 'local'::character varying])::text[])))",
  "constraint case_closure_info.case_closure_info_pkey": "PRIMARY KEY (case_id)",
  "constraint case_comments.case_comments_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_comments.case_comments_parent_comment_id_fkey": "FOREIGN KEY (parent_comment_id) REFERENCES case_comments(comment_id) ON DELETE CASCADE",
@@ -6598,6 +7480,14 @@
  "constraint dismissal_samples.dismissal_samples_finding_id_fkey": "FOREIGN KEY (finding_id) REFERENCES findings(finding_id) ON DELETE CASCADE",
  "constraint dismissal_samples.dismissal_samples_kind_check": "CHECK ((kind = ANY (ARRAY['triage'::text, 'run'::text])))",
  "constraint dismissal_samples.dismissal_samples_pkey": "PRIMARY KEY (finding_id)",
+ "constraint engagement_steps.engagement_steps_engagement_id_fkey": "FOREIGN KEY (engagement_id) REFERENCES engagements(engagement_id) ON DELETE CASCADE",
+ "constraint engagement_steps.engagement_steps_pkey": "PRIMARY KEY (engagement_id, step_key)",
+ "constraint engagement_steps.engagement_steps_scored_check": "CHECK ((((state = 'kept'::text) AND (verdict IS NOT NULL) AND (set_aside_kind IS NULL)) OR ((state = 'set_aside'::text) AND (verdict IS NULL) AND (set_aside_kind IS NOT NULL))))",
+ "constraint engagement_steps.engagement_steps_state_check": "CHECK ((state = ANY (ARRAY['kept'::text, 'set_aside'::text])))",
+ "constraint engagement_steps.engagement_steps_verdict_check": "CHECK ((verdict = ANY (ARRAY['rule'::text, 'loglm'::text, 'both'::text, 'missed'::text, 'unknown'::text])))",
+ "constraint engagements.engagements_name_check": "CHECK (((char_length(name) >= 1) AND (char_length(name) <= 200)))",
+ "constraint engagements.engagements_pkey": "PRIMARY KEY (engagement_id)",
+ "constraint engagements.engagements_window_check": "CHECK ((ends_at > starts_at))",
  "constraint entity_facts.entity_facts_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint entity_facts.entity_facts_pkey": "PRIMARY KEY (id)",
  "constraint entity_links.entity_links_pkey": "PRIMARY KEY (id)",
@@ -6647,6 +7537,10 @@
  "constraint finding_mitre_predictions.finding_mitre_predictions_finding_id_fkey": "FOREIGN KEY (finding_id) REFERENCES findings(finding_id) ON DELETE CASCADE",
  "constraint finding_mitre_predictions.finding_mitre_predictions_pkey": "PRIMARY KEY (finding_id, technique_id)",
  "constraint findings.findings_pkey": "PRIMARY KEY (finding_id)",
+ "constraint history_alerts.history_alerts_import_alert_key": "UNIQUE (import_id, alert_id)",
+ "constraint history_alerts.history_alerts_import_id_fkey": "FOREIGN KEY (import_id) REFERENCES history_imports(id) ON DELETE CASCADE",
+ "constraint history_alerts.history_alerts_pkey": "PRIMARY KEY (id)",
+ "constraint history_alerts.history_alerts_severity_check": "CHECK ((severity = ANY (ARRAY['critical'::text, 'high'::text, 'medium'::text, 'low'::text, 'info'::text, 'unknown'::text])))",
  "constraint history_imports.history_imports_pkey": "PRIMARY KEY (id)",
  "constraint history_imports.history_imports_status_check": "CHECK ((status = ANY (ARRAY['running'::text, 'done'::text, 'failed'::text])))",
  "constraint history_tickets.history_tickets_category_check": "CHECK ((category = ANY (ARRAY['resolved'::text, 'benign'::text, 'false_positive'::text, 'unable_to_resolve'::text])))",
@@ -6666,9 +7560,11 @@
  "constraint investigation_replay.investigation_replay_status_check": "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'stopped'::character varying, 'not_run'::character varying])::text[])))",
  "constraint investigations.investigations_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE SET NULL",
  "constraint investigations.investigations_pkey": "PRIMARY KEY (investigation_id)",
+ "constraint ip_exclusions.ck_ip_exclusions_entity_keys": "CHECK ((cardinality(entity_keys) >= 1))",
  "constraint ip_exclusions.ck_ip_exclusions_origin": "CHECK (((origin)::text = ANY ((ARRAY['ad_hoc'::character varying, 'finding'::character varying, 'case'::character varying, 'run'::character varying])::text[])))",
  "constraint ip_exclusions.ck_ip_exclusions_removal": "CHECK (((removed_at IS NULL) = (removed_by IS NULL)))",
  "constraint ip_exclusions.ip_exclusions_pkey": "PRIMARY KEY (exclusion_id)",
+ "constraint kev_host_entries.kev_host_entries_pkey": "PRIMARY KEY (id)",
  "constraint llm_interaction_logs.llm_interaction_logs_interaction_id_key": "UNIQUE (interaction_id)",
  "constraint llm_interaction_logs.llm_interaction_logs_pkey": "PRIMARY KEY (id)",
  "constraint llm_provider_configs.llm_provider_configs_pkey": "PRIMARY KEY (provider_id)",
@@ -6699,8 +7595,30 @@
  "constraint oauth_pending.oauth_pending_pkey": "PRIMARY KEY (request_hash)",
  "constraint oauth_pending.oauth_pending_user_id_fkey": "FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE",
  "constraint opencti_sightings.opencti_sightings_pkey": "PRIMARY KEY (stix_id)",
+ "constraint parallel_run_arrivals.parallel_run_arrivals_pkey": "PRIMARY KEY (run_id, source)",
+ "constraint parallel_run_arrivals.parallel_run_arrivals_run_id_fkey": "FOREIGN KEY (run_id) REFERENCES parallel_runs(run_id) ON DELETE CASCADE",
+ "constraint parallel_run_pulls.parallel_run_pulls_pkey": "PRIMARY KEY (run_id, source)",
+ "constraint parallel_run_pulls.parallel_run_pulls_run_id_fkey": "FOREIGN KEY (run_id) REFERENCES parallel_runs(run_id) ON DELETE CASCADE",
+ "constraint parallel_run_tickets.parallel_run_tickets_pkey": "PRIMARY KEY (id)",
+ "constraint parallel_run_tickets.parallel_run_tickets_run_id_fkey": "FOREIGN KEY (run_id) REFERENCES parallel_runs(run_id) ON DELETE CASCADE",
+ "constraint parallel_run_tickets.parallel_run_tickets_run_source_ticket_key": "UNIQUE (run_id, source, ticket_id)",
+ "constraint parallel_runs.parallel_runs_freeze_reason_check": "CHECK ((freeze_reason = ANY (ARRAY['tickets'::text, 'without_tickets'::text])))",
+ "constraint parallel_runs.parallel_runs_frozen_check": "CHECK (((frozen_at IS NULL) = (freeze_reason IS NULL)))",
+ "constraint parallel_runs.parallel_runs_length_check": "CHECK (((length_days >= 1) AND (length_days <= 60)))",
+ "constraint parallel_runs.parallel_runs_pkey": "PRIMARY KEY (run_id)",
+ "constraint parallel_runs.parallel_runs_window_check": "CHECK ((planned_end > started_at))",
  "constraint principals.principals_kind_check": "CHECK (((kind)::text = ANY ((ARRAY['person'::character varying, 'service_account'::character varying, 'agent'::character varying, 'system'::character varying])::text[])))",
  "constraint principals.principals_pkey": "PRIMARY KEY (principal_id)",
+ "constraint recheck_reviews.recheck_reviews_call_check": "CHECK ((call = ANY (ARRAY['real'::text, 'not real'::text, 'can''t tell'::text])))",
+ "constraint recheck_reviews.recheck_reviews_pkey": "PRIMARY KEY (id)",
+ "constraint recheck_reviews.recheck_reviews_ticket_id_fkey": "FOREIGN KEY (ticket_id) REFERENCES capped_recheck_tickets(id) ON DELETE CASCADE",
+ "constraint report_records.report_records_pkey": "PRIMARY KEY (record_id)",
+ "constraint report_records.report_records_run_id_fkey": "FOREIGN KEY (run_id) REFERENCES report_runs(run_id)",
+ "constraint report_records.report_records_run_id_key": "UNIQUE (run_id)",
+ "constraint report_records.report_records_trigger_check": "CHECK ((trigger = ANY (ARRAY['readiness'::text, 'fallback'::text, 'on_demand'::text, 'recurring'::text, 'production'::text, 'production_on_demand'::text, 'proof'::text, 'proof_on_demand'::text, 'use_case_check'::text])))",
+ "constraint report_runs.report_runs_edition_check": "CHECK ((edition = ANY (ARRAY[7, 30])))",
+ "constraint report_runs.report_runs_pkey": "PRIMARY KEY (run_id)",
+ "constraint report_runs.report_runs_trigger_check": "CHECK ((trigger = ANY (ARRAY['readiness'::text, 'fallback'::text, 'on_demand'::text, 'recurring'::text, 'production'::text, 'production_on_demand'::text, 'proof'::text, 'proof_on_demand'::text, 'use_case_check'::text])))",
  "constraint roles.roles_name_key": "UNIQUE (name)",
  "constraint roles.roles_pkey": "PRIMARY KEY (role_id)",
  "constraint rss_entries.rss_entries_feed_id_fkey": "FOREIGN KEY (feed_id) REFERENCES integration_configs(integration_id) ON DELETE CASCADE",
@@ -6737,6 +7655,15 @@
  "constraint source_health.source_health_pkey": "PRIMARY KEY (source_id)",
  "constraint sso_links.sso_links_pkey": "PRIMARY KEY (link_id)",
  "constraint sso_links.sso_links_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
+ "constraint supervisory_history.supervisory_history_outcome_check": "CHECK ((outcome = ANY (ARRAY['applied'::text, 'dismissed'::text, 'undone'::text])))",
+ "constraint supervisory_history.supervisory_history_pkey": "PRIMARY KEY (id)",
+ "constraint supervisory_history.supervisory_history_suggestion_id_fkey": "FOREIGN KEY (suggestion_id) REFERENCES supervisory_suggestions(suggestion_id) ON DELETE RESTRICT",
+ "constraint supervisory_suggestions.supervisory_suggestions_fn_check": "CHECK ((fn = ANY (ARRAY['triage'::text, 'investigation'::text, 'response'::text])))",
+ "constraint supervisory_suggestions.supervisory_suggestions_held_check": "CHECK (((state <> 'held'::text) OR (held_incident IS NOT NULL)))",
+ "constraint supervisory_suggestions.supervisory_suggestions_pkey": "PRIMARY KEY (suggestion_id)",
+ "constraint supervisory_suggestions.supervisory_suggestions_state_check": "CHECK ((state = ANY (ARRAY['open'::text, 'held'::text, 'held_back'::text, 'dismissed'::text, 'applied'::text, 'undone'::text, 'superseded'::text])))",
+ "constraint supervisory_worker_state.supervisory_worker_state_one_row": "CHECK ((id = 1))",
+ "constraint supervisory_worker_state.supervisory_worker_state_pkey": "PRIMARY KEY (id)",
  "constraint system_config.system_config_pkey": "PRIMARY KEY (key)",
  "constraint team_memberships.team_memberships_pkey": "PRIMARY KEY (team_id, principal_id)",
  "constraint team_memberships.team_memberships_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
@@ -6794,6 +7721,22 @@
   "definition": "CREATE OR REPLACE FUNCTION public.agent_events_assign_hashes()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'public'\nAS $function$\nBEGIN\n  SELECT event_hash INTO NEW.prev_hash\n    FROM agent_events\n    WHERE run_id = NEW.run_id AND seq < NEW.seq\n    ORDER BY seq DESC\n    LIMIT 1;\n  NEW.prev_hash := coalesce(NEW.prev_hash, '');\n  NEW.event_hash := agent_event_hash(NEW.prev_hash, NEW.payload);\n  RETURN NEW;\nEND;\n$function$\n",
   "owner": "owner"
  },
+ "function agent_events_end_children()": {
+  "acl": [
+   "PUBLIC:EXECUTE",
+   "owner:EXECUTE"
+  ],
+  "definition": "CREATE OR REPLACE FUNCTION public.agent_events_end_children()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'public'\nAS $function$\nDECLARE\n  child record;\nBEGIN\n  FOR child IN\n    SELECT run_id, run_kind, schema_version FROM agent_events\n     WHERE kind = 'run' AND (payload->'parent'->>'run_id') = NEW.run_id::text\n  LOOP\n    PERFORM pg_advisory_xact_lock(hashtext(child.run_id::text)::bigint);\n    IF NOT EXISTS (SELECT 1 FROM agent_events\n                    WHERE run_id = child.run_id AND kind = 'terminal') THEN\n      INSERT INTO agent_events (run_id, run_kind, seq, kind, payload, schema_version)\n      VALUES (child.run_id, child.run_kind,\n              (SELECT max(seq) FROM agent_events WHERE run_id = child.run_id) + 1,\n              'terminal',\n              jsonb_build_object('outcome', 'abandoned', 'stop_cause', 'parent_ended',\n                                 'reason', 'its parent run ' || NEW.run_id || ' ended'),\n              child.schema_version);\n    END IF;\n  END LOOP;\n  RETURN NULL;\nEND;\n$function$\n",
+  "owner": "owner"
+ },
+ "function agent_events_one_terminal()": {
+  "acl": [
+   "PUBLIC:EXECUTE",
+   "owner:EXECUTE"
+  ],
+  "definition": "CREATE OR REPLACE FUNCTION public.agent_events_one_terminal()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'public'\nAS $function$\nBEGIN\n  IF NEW.kind NOT IN ('terminal', 'run') THEN\n    RETURN NEW;\n  END IF;\n  PERFORM pg_advisory_xact_lock(hashtext(NEW.run_id::text)::bigint);\n  IF EXISTS (SELECT 1 FROM agent_events\n              WHERE run_id = NEW.run_id AND kind = 'terminal') THEN\n    RAISE EXCEPTION 'run % has already ended: a % event is refused', NEW.run_id, NEW.kind\n      USING ERRCODE = 'VR001';\n  END IF;\n  RETURN NEW;\nEND;\n$function$\n",
+  "owner": "owner"
+ },
  "function audit_trail_assign()": {
   "acl": [
    "PUBLIC:EXECUTE",
@@ -6823,7 +7766,31 @@
    "PUBLIC:EXECUTE",
    "owner:EXECUTE"
   ],
-  "definition": "CREATE OR REPLACE FUNCTION public.detection_proposal_events_append_only()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n    RAISE EXCEPTION 'detection_proposal_events is append-only: % refused', TG_OP\n        USING ERRCODE = 'insufficient_privilege';\nEND\n$function$\n",
+  "definition": "CREATE OR REPLACE FUNCTION public.detection_proposal_events_append_only()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n    -- Erasure's rewrite only: just the actor changed, to the erased form that\n    -- erase_append_only_actors set for this transaction.\n    IF TG_OP = 'UPDATE'\n       AND NEW.actor LIKE 'erased-%'\n       AND NEW.actor = current_setting('vigil.erasing_actor', true)\n       AND to_jsonb(NEW) - 'actor' = to_jsonb(OLD) - 'actor' THEN\n        RETURN NEW;\n    END IF;\n    RAISE EXCEPTION 'detection_proposal_events is append-only: % refused', TG_OP\n        USING ERRCODE = 'insufficient_privilege';\nEND\n$function$\n",
+  "owner": "owner"
+ },
+ "function erase_append_only_actors(text,text)": {
+  "acl": [
+   "app:EXECUTE",
+   "owner:EXECUTE"
+  ],
+  "definition": "CREATE OR REPLACE FUNCTION public.erase_append_only_actors(principal text, old_username text)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nDECLARE\n  erased text := 'erased-' || principal;\nBEGIN\n  IF coalesce(principal, '') = '' OR coalesce(old_username, '') = ''\n     OR old_username = erased THEN\n    RAISE EXCEPTION 'erasure rewrite needs a principal and its username'\n      USING ERRCODE = '22023';\n  END IF;\n  PERFORM 1 FROM public.users AS u\n  WHERE u.principal_id = principal\n    AND u.username = old_username;\n  IF NOT FOUND THEN\n    RAISE EXCEPTION 'erasure rewrite refused: not that account''s username'\n      USING ERRCODE = '22023';\n  END IF;\n\n  PERFORM set_config('vigil.erasing_actor', erased, true);\n  UPDATE public.detection_proposal_events SET actor = erased WHERE actor = old_username;\n  PERFORM set_config('vigil.erasing_actor', '', true);\n  UPDATE public.detection_rule_stages SET actor = erased WHERE actor = old_username;\n  UPDATE public.detection_rule_exceptions SET created_by = erased\n  WHERE created_by = old_username;\nEND;\n$function$\n",
+  "owner": "owner"
+ },
+ "function erase_redecision_ledgers(text[])": {
+  "acl": [
+   "app:EXECUTE",
+   "owner:EXECUTE"
+  ],
+  "definition": "CREATE OR REPLACE FUNCTION public.erase_redecision_ledgers(run_ids text[])\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\nDECLARE\n  wanted integer;\n  marked integer;\n  removed integer;\n  given text;\nBEGIN\n  IF run_ids IS NULL OR cardinality(run_ids) = 0 THEN\n    RAISE EXCEPTION 're-decision erase needs run ids'\n      USING ERRCODE = '22023';\n  END IF;\n\n  SELECT count(*) INTO wanted FROM unnest(run_ids) AS g(run_id);\n\n  PERFORM 1\n  FROM public.workflow_runs\n  WHERE run_id IN (SELECT g.run_id FROM unnest(run_ids) AS g(run_id))\n  ORDER BY run_id\n  FOR UPDATE;\n\n  SELECT count(*) INTO marked\n  FROM unnest(run_ids) AS g(run_id)\n  JOIN public.workflow_runs AS w ON w.run_id = g.run_id\n  WHERE w.trigger_context -> 're_decision' = 'true'::jsonb;\n\n  IF marked IS DISTINCT FROM wanted THEN\n    RAISE EXCEPTION 're-decision erase refused: a run is not marked'\n      USING ERRCODE = '22023';\n  END IF;\n\n  -- The ledger writer holds this lock for the whole append (services/agent/ledger/repository.ts).\n  -- Take it first, in run_id order, so an append in flight commits and is then deleted,\n  -- and this call cannot miss those rows.\n  FOR given IN\n    SELECT DISTINCT g.run_id\n    FROM unnest(run_ids) AS g(run_id)\n    ORDER BY g.run_id\n  LOOP\n    PERFORM pg_advisory_xact_lock(hashtext(given)::bigint);\n  END LOOP;\n\n  DELETE FROM public.agent_events\n  WHERE run_id IN (\n    SELECT g.run_id::uuid FROM unnest(run_ids) AS g(run_id)\n  );\n\n  DELETE FROM public.workflow_runs\n  WHERE run_id IN (SELECT g.run_id FROM unnest(run_ids) AS g(run_id));\n  GET DIAGNOSTICS removed = ROW_COUNT;\n  RETURN removed;\nEND;\n$function$\n",
+  "owner": "owner"
+ },
+ "function finding_entity_keys(jsonb)": {
+  "acl": [
+   "PUBLIC:EXECUTE",
+   "owner:EXECUTE"
+  ],
+  "definition": "CREATE OR REPLACE FUNCTION public.finding_entity_keys(entity_context jsonb)\n RETURNS text[]\n LANGUAGE sql\n IMMUTABLE PARALLEL SAFE\n SET search_path TO 'pg_catalog', 'public', 'pg_temp'\nAS $function$\n  WITH raw_items AS (\n    SELECT 'ip'::text AS kind, v AS raw_val\n    FROM unnest(public.finding_ips(entity_context)) AS v\n    WHERE jsonb_typeof(entity_context) = 'object'\n    UNION ALL\n    SELECT m.kind, v.val\n    FROM (VALUES\n      ('host', 'hostnames'),\n      ('host', 'hostname'),\n      ('user', 'usernames'),\n      ('user', 'users'),\n      ('user', 'user'),\n      ('hash', 'file_hashes'),\n      ('domain', 'domains'),\n      ('process', 'processes'),\n      ('url', 'urls'),\n      ('email', 'emails'),\n      ('agent', 'agents'),\n      ('arn', 'arns'),\n      ('gcp_resource', 'gcp_resources'),\n      ('azure_resource', 'azure_resources'),\n      ('workload', 'workloads')\n    ) AS m(kind, field)\n    CROSS JOIN LATERAL (\n      SELECT entity_context ->> m.field AS val\n      WHERE jsonb_typeof(entity_context) = 'object'\n        AND jsonb_typeof(entity_context -> m.field) = 'string'\n      UNION ALL\n      SELECT e #>> '{}' AS val\n      FROM jsonb_array_elements(\n        CASE WHEN jsonb_typeof(entity_context) = 'object'\n          AND jsonb_typeof(entity_context -> m.field) = 'array'\n          THEN entity_context -> m.field END\n      ) AS e\n      WHERE jsonb_typeof(e) = 'string'\n    ) AS v\n  ),\n  trimmed AS (\n    SELECT\n      kind,\n      btrim(\n        raw_val,\n        U&'\\0009\\000A\\000B\\000C\\000D\\001C\\001D\\001E\\001F\\0020\\0085\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF'\n      ) AS val\n    FROM raw_items\n    WHERE raw_val IS NOT NULL\n  ),\n  defanged AS (\n    SELECT\n      kind,\n      regexp_replace(\n        replace(\n          regexp_replace(\n            regexp_replace(val, '\\[\\.\\]|\\(\\.\\)|\\{\\.\\}', '.', 'g'),\n            '(^|[^A-Za-z0-9_])hxxp',\n            '\\1http',\n            'gi'\n          ),\n          '[:]',\n          ':'\n        ),\n        '\\[at\\]',\n        '@',\n        'gi'\n      ) AS val\n    FROM trimmed\n    WHERE val <> ''\n  ),\n  folded AS (\n    SELECT\n      kind,\n      CASE\n        WHEN kind IN ('arn', 'gcp_resource', 'workload') THEN val\n        WHEN kind = 'process' AND left(val, 1) = '/' THEN val\n        WHEN kind = 'azure_resource' THEN rtrim(lower(val), '/')\n        WHEN kind = 'url' THEN (\n          SELECT lower(p.prefix || p.head) || substr(p.rest, length(p.head) + 1)\n          FROM (\n            SELECT\n              CASE WHEN s.sep > 0 THEN substr(val, 1, s.sep + 2) ELSE '' END AS prefix,\n              CASE WHEN s.sep > 0 THEN substr(val, s.sep + 3) ELSE val END AS rest\n            FROM (SELECT strpos(val, '://') AS sep) AS s\n          ) AS split_scheme\n          CROSS JOIN LATERAL (\n            SELECT\n              split_scheme.prefix,\n              split_scheme.rest,\n              coalesce(substring(split_scheme.rest FROM '^[^/?#]*'), '') AS head\n          ) AS p\n        )\n        ELSE lower(val)\n      END AS val\n    FROM defanged\n  )\n  SELECT coalesce(\n    array_agg(DISTINCT (kind || ':' || val) ORDER BY (kind || ':' || val)),\n    '{}'\n  )\n  FROM folded\n  WHERE val <> '';\n$function$\n",
   "owner": "owner"
  },
  "function finding_ips(jsonb)": {
@@ -6911,14 +7878,23 @@
  "index audit_feed_state_pkey": "CREATE UNIQUE INDEX audit_feed_state_pkey ON public.audit_feed_state USING btree (id)",
  "index audit_legacy_copy_pkey": "CREATE UNIQUE INDEX audit_legacy_copy_pkey ON public.audit_legacy_copy USING btree (id)",
  "index audit_trail_anchor_pkey": "CREATE UNIQUE INDEX audit_trail_anchor_pkey ON public.audit_trail_anchor USING btree (id)",
+ "index audit_trail_case_changes_idx": "CREATE INDEX audit_trail_case_changes_idx ON public.audit_trail USING btree (occurred_at) WHERE ((payload ->> 'action'::text) = ANY (ARRAY['case.close'::text, 'case.reopen'::text]))",
+ "index audit_trail_case_idx": "CREATE INDEX audit_trail_case_idx ON public.audit_trail USING btree (((payload ->> 'case_id'::text)), seq)",
+ "index audit_trail_challenge_idx": "CREATE INDEX audit_trail_challenge_idx ON public.audit_trail USING btree (occurred_at) WHERE ((payload ->> 'action'::text) = 'case.challenge'::text)",
  "index audit_trail_held_pkey": "CREATE UNIQUE INDEX audit_trail_held_pkey ON public.audit_trail_held USING btree (id)",
  "index audit_trail_held_window_key_key": "CREATE UNIQUE INDEX audit_trail_held_window_key_key ON public.audit_trail_held USING btree (window_key)",
+ "index audit_trail_late_run_idx": "CREATE INDEX audit_trail_late_run_idx ON public.audit_trail USING btree (occurred_at) WHERE (((payload ->> 'action'::text) = 'case.journal'::text) AND ((payload ->> 'late_run'::text) IS NOT NULL))",
  "index audit_trail_pkey": "CREATE UNIQUE INDEX audit_trail_pkey ON public.audit_trail USING btree (seq)",
+ "index audit_trail_refused_idx": "CREATE INDEX audit_trail_refused_idx ON public.audit_trail USING btree (occurred_at) WHERE ((payload ->> 'action'::text) = 'case.close.refused'::text)",
  "index audit_webhook_state_pkey": "CREATE UNIQUE INDEX audit_webhook_state_pkey ON public.audit_webhook_state USING btree (id)",
  "index auth_keys_one_current": "CREATE UNIQUE INDEX auth_keys_one_current ON public.auth_keys USING btree (purpose) WHERE (state = 'current'::text)",
  "index auth_keys_pkey": "CREATE UNIQUE INDEX auth_keys_pkey ON public.auth_keys USING btree (purpose, version)",
  "index auth_links_pkey": "CREATE UNIQUE INDEX auth_links_pkey ON public.auth_links USING btree (link_id)",
  "index breached_passwords_pkey": "CREATE UNIQUE INDEX breached_passwords_pkey ON public.breached_passwords USING btree (entry)",
+ "index capped_recheck_batches_pkey": "CREATE UNIQUE INDEX capped_recheck_batches_pkey ON public.capped_recheck_batches USING btree (batch_id)",
+ "index capped_recheck_tickets_batch_idx": "CREATE INDEX capped_recheck_tickets_batch_idx ON public.capped_recheck_tickets USING btree (batch_id, \"position\")",
+ "index capped_recheck_tickets_batch_position_key": "CREATE UNIQUE INDEX capped_recheck_tickets_batch_position_key ON public.capped_recheck_tickets USING btree (batch_id, \"position\")",
+ "index capped_recheck_tickets_pkey": "CREATE UNIQUE INDEX capped_recheck_tickets_pkey ON public.capped_recheck_tickets USING btree (id)",
  "index case_attachments_pkey": "CREATE UNIQUE INDEX case_attachments_pkey ON public.case_attachments USING btree (attachment_id)",
  "index case_audit_logs_pkey": "CREATE UNIQUE INDEX case_audit_logs_pkey ON public.case_audit_logs USING btree (audit_id)",
  "index case_closure_info_pkey": "CREATE UNIQUE INDEX case_closure_info_pkey ON public.case_closure_info USING btree (case_id)",
@@ -6958,6 +7934,11 @@
  "index directory_groups_pkey": "CREATE UNIQUE INDEX directory_groups_pkey ON public.directory_groups USING btree (group_id)",
  "index directory_pending_pkey": "CREATE UNIQUE INDEX directory_pending_pkey ON public.directory_pending USING btree (pending_id)",
  "index dismissal_samples_pkey": "CREATE UNIQUE INDEX dismissal_samples_pkey ON public.dismissal_samples USING btree (finding_id)",
+ "index engagement_steps_page_idx": "CREATE INDEX engagement_steps_page_idx ON public.engagement_steps USING btree (engagement_id, state, started_at, step_key)",
+ "index engagement_steps_pkey": "CREATE UNIQUE INDEX engagement_steps_pkey ON public.engagement_steps USING btree (engagement_id, step_key)",
+ "index engagement_steps_rescore_idx": "CREATE INDEX engagement_steps_rescore_idx ON public.engagement_steps USING btree (engagement_id) WHERE rescore",
+ "index engagements_created_at_idx": "CREATE INDEX engagements_created_at_idx ON public.engagements USING btree (created_at DESC)",
+ "index engagements_pkey": "CREATE UNIQUE INDEX engagements_pkey ON public.engagements USING btree (engagement_id)",
  "index engagements_test_key_idx": "CREATE UNIQUE INDEX engagements_test_key_idx ON public.engagements USING btree (test_key) WHERE (test_key IS NOT NULL)",
  "index entity_facts_pkey": "CREATE UNIQUE INDEX entity_facts_pkey ON public.entity_facts USING btree (id)",
  "index entity_links_pkey": "CREATE UNIQUE INDEX entity_links_pkey ON public.entity_links USING btree (id)",
@@ -6977,11 +7958,14 @@
  "index federation_sources_pkey": "CREATE UNIQUE INDEX federation_sources_pkey ON public.federation_sources USING btree (source_id)",
  "index finding_mitre_predictions_pkey": "CREATE UNIQUE INDEX finding_mitre_predictions_pkey ON public.finding_mitre_predictions USING btree (finding_id, technique_id)",
  "index findings_pkey": "CREATE UNIQUE INDEX findings_pkey ON public.findings USING btree (finding_id)",
+ "index history_alerts_import_alert_key": "CREATE UNIQUE INDEX history_alerts_import_alert_key ON public.history_alerts USING btree (import_id, alert_id)",
+ "index history_alerts_pkey": "CREATE UNIQUE INDEX history_alerts_pkey ON public.history_alerts USING btree (id)",
  "index history_imports_pkey": "CREATE UNIQUE INDEX history_imports_pkey ON public.history_imports USING btree (id)",
  "index history_tickets_import_position_key": "CREATE UNIQUE INDEX history_tickets_import_position_key ON public.history_tickets USING btree (import_id, \"position\")",
  "index history_tickets_pkey": "CREATE UNIQUE INDEX history_tickets_pkey ON public.history_tickets USING btree (id)",
  "index identifier_reservations_pkey": "CREATE UNIQUE INDEX identifier_reservations_pkey ON public.identifier_reservations USING btree (hash)",
  "index idx_agent_directives_run": "CREATE INDEX idx_agent_directives_run ON public.agent_directives USING btree (run_id, id)",
+ "index idx_agent_events_parent": "CREATE INDEX idx_agent_events_parent ON public.agent_events USING btree ((((payload -> 'parent'::text) ->> 'run_id'::text))) WHERE (kind = 'run'::text)",
  "index idx_agent_events_spend_ts": "CREATE INDEX idx_agent_events_spend_ts ON public.agent_events USING btree (ts) WHERE (kind = 'spend'::text)",
  "index idx_agent_events_terminal": "CREATE INDEX idx_agent_events_terminal ON public.agent_events USING btree (run_id) WHERE (kind = 'terminal'::text)",
  "index idx_agent_run_leases_due": "CREATE INDEX idx_agent_run_leases_due ON public.agent_run_leases USING btree (claim_until)",
@@ -7096,6 +8080,7 @@
  "index idx_episodic_gaps_subjects": "CREATE INDEX idx_episodic_gaps_subjects ON public.episodic_gaps USING gin (subject_entities)",
  "index idx_episodic_notes_recall": "CREATE INDEX idx_episodic_notes_recall ON public.episodic_notes USING btree (entity_key, concluded_at DESC, id)",
  "index idx_episodic_read_log_keys": "CREATE INDEX idx_episodic_read_log_keys ON public.episodic_read_log USING gin (keys)",
+ "index idx_episodic_read_log_own_case": "CREATE INDEX idx_episodic_read_log_own_case ON public.episodic_read_log USING btree (own_case) WHERE (own_case IS NOT NULL)",
  "index idx_episodic_read_log_ts": "CREATE INDEX idx_episodic_read_log_ts ON public.episodic_read_log USING btree (ts)",
  "index idx_episodic_sightings_investigation": "CREATE INDEX idx_episodic_sightings_investigation ON public.episodic_sightings USING btree (investigation_kind, investigation_id)",
  "index idx_episodic_sightings_recall": "CREATE INDEX idx_episodic_sightings_recall ON public.episodic_sightings USING btree (entity_key, concluded_at DESC, id)",
@@ -7110,6 +8095,7 @@
  "index idx_finding_data_source": "CREATE INDEX idx_finding_data_source ON public.findings USING btree (data_source)",
  "index idx_finding_description": "CREATE INDEX idx_finding_description ON public.findings USING gin (description gin_trgm_ops)",
  "index idx_finding_entity_context_trgm": "CREATE INDEX idx_finding_entity_context_trgm ON public.findings USING gin (((entity_context)::text) gin_trgm_ops)",
+ "index idx_finding_entity_keys": "CREATE INDEX idx_finding_entity_keys ON public.findings USING gin (entity_keys)",
  "index idx_finding_event_end": "CREATE INDEX idx_finding_event_end ON public.findings USING btree ((\nCASE\n    WHEN (jsonb_typeof((entity_context -> 'event_end_time'::text)) = 'number'::text) THEN ((entity_context ->> 'event_end_time'::text))::numeric\n    ELSE NULL::numeric\nEND)) WHERE (jsonb_typeof((entity_context -> 'event_end_time'::text)) = 'number'::text)",
  "index idx_finding_finding_id_trgm": "CREATE INDEX idx_finding_finding_id_trgm ON public.findings USING gin (finding_id gin_trgm_ops)",
  "index idx_finding_ip_addresses": "CREATE INDEX idx_finding_ip_addresses ON public.findings USING gin (ip_addresses)",
@@ -7130,7 +8116,10 @@
  "index idx_investigation_priority": "CREATE INDEX idx_investigation_priority ON public.investigations USING btree (priority)",
  "index idx_investigation_status": "CREATE INDEX idx_investigation_status ON public.investigations USING btree (status)",
  "index idx_investigation_workflow_id": "CREATE INDEX idx_investigation_workflow_id ON public.investigations USING btree (workflow_id)",
+ "index idx_ip_exclusions_active": "CREATE INDEX idx_ip_exclusions_active ON public.ip_exclusions USING btree (expires_at) WHERE (removed_at IS NULL)",
  "index idx_ip_exclusions_created_at": "CREATE INDEX idx_ip_exclusions_created_at ON public.ip_exclusions USING btree (created_at DESC)",
+ "index idx_kev_host_entries_short_name": "CREATE INDEX idx_kev_host_entries_short_name ON public.kev_host_entries USING btree (short_name)",
+ "index idx_kev_host_entries_source_cve": "CREATE INDEX idx_kev_host_entries_source_cve ON public.kev_host_entries USING btree (source, cve_id)",
  "index idx_llm_interaction_agent": "CREATE INDEX idx_llm_interaction_agent ON public.llm_interaction_logs USING btree (agent_id)",
  "index idx_llm_interaction_caller": "CREATE INDEX idx_llm_interaction_caller ON public.llm_interaction_logs USING btree (caller, created_at)",
  "index idx_llm_interaction_created": "CREATE INDEX idx_llm_interaction_created ON public.llm_interaction_logs USING btree (created_at)",
@@ -7195,6 +8184,7 @@
  "index ix_rss_entries_feed_seen": "CREATE INDEX ix_rss_entries_feed_seen ON public.rss_entries USING btree (feed_id, first_seen_at, id)",
  "index ix_rss_entries_seen": "CREATE INDEX ix_rss_entries_seen ON public.rss_entries USING btree (first_seen_at, id)",
  "index ix_site_traffic_totals_day": "CREATE INDEX ix_site_traffic_totals_day ON public.site_traffic_totals USING btree (day, source)",
+ "index kev_host_entries_pkey": "CREATE UNIQUE INDEX kev_host_entries_pkey ON public.kev_host_entries USING btree (id)",
  "index llm_interaction_logs_interaction_id_key": "CREATE UNIQUE INDEX llm_interaction_logs_interaction_id_key ON public.llm_interaction_logs USING btree (interaction_id)",
  "index llm_interaction_logs_pkey": "CREATE UNIQUE INDEX llm_interaction_logs_pkey ON public.llm_interaction_logs USING btree (id)",
  "index llm_provider_configs_pkey": "CREATE UNIQUE INDEX llm_provider_configs_pkey ON public.llm_provider_configs USING btree (provider_id)",
@@ -7208,7 +8198,21 @@
  "index oauth_pending_code_hash_key": "CREATE UNIQUE INDEX oauth_pending_code_hash_key ON public.oauth_pending USING btree (code_hash)",
  "index oauth_pending_pkey": "CREATE UNIQUE INDEX oauth_pending_pkey ON public.oauth_pending USING btree (request_hash)",
  "index opencti_sightings_pkey": "CREATE UNIQUE INDEX opencti_sightings_pkey ON public.opencti_sightings USING btree (stix_id)",
+ "index parallel_run_arrivals_pkey": "CREATE UNIQUE INDEX parallel_run_arrivals_pkey ON public.parallel_run_arrivals USING btree (run_id, source)",
+ "index parallel_run_pulls_pkey": "CREATE UNIQUE INDEX parallel_run_pulls_pkey ON public.parallel_run_pulls USING btree (run_id, source)",
+ "index parallel_run_tickets_pkey": "CREATE UNIQUE INDEX parallel_run_tickets_pkey ON public.parallel_run_tickets USING btree (id)",
+ "index parallel_run_tickets_run_source_ticket_key": "CREATE UNIQUE INDEX parallel_run_tickets_run_source_ticket_key ON public.parallel_run_tickets USING btree (run_id, source, ticket_id)",
+ "index parallel_runs_one_unfrozen_idx": "CREATE UNIQUE INDEX parallel_runs_one_unfrozen_idx ON public.parallel_runs USING btree ((true)) WHERE (frozen_at IS NULL)",
+ "index parallel_runs_pkey": "CREATE UNIQUE INDEX parallel_runs_pkey ON public.parallel_runs USING btree (run_id)",
+ "index parallel_runs_started_at_idx": "CREATE INDEX parallel_runs_started_at_idx ON public.parallel_runs USING btree (started_at DESC)",
  "index principals_pkey": "CREATE UNIQUE INDEX principals_pkey ON public.principals USING btree (principal_id)",
+ "index recheck_reviews_pkey": "CREATE UNIQUE INDEX recheck_reviews_pkey ON public.recheck_reviews USING btree (id)",
+ "index recheck_reviews_ticket_idx": "CREATE INDEX recheck_reviews_ticket_idx ON public.recheck_reviews USING btree (ticket_id, id)",
+ "index report_records_pkey": "CREATE UNIQUE INDEX report_records_pkey ON public.report_records USING btree (record_id)",
+ "index report_records_recorded_at_idx": "CREATE INDEX report_records_recorded_at_idx ON public.report_records USING btree (recorded_at DESC)",
+ "index report_records_run_id_key": "CREATE UNIQUE INDEX report_records_run_id_key ON public.report_records USING btree (run_id)",
+ "index report_runs_pkey": "CREATE UNIQUE INDEX report_runs_pkey ON public.report_runs USING btree (run_id)",
+ "index report_runs_started_at_idx": "CREATE INDEX report_runs_started_at_idx ON public.report_runs USING btree (started_at DESC)",
  "index roles_name_key": "CREATE UNIQUE INDEX roles_name_key ON public.roles USING btree (name)",
  "index roles_pkey": "CREATE UNIQUE INDEX roles_pkey ON public.roles USING btree (role_id)",
  "index rss_entries_pkey": "CREATE UNIQUE INDEX rss_entries_pkey ON public.rss_entries USING btree (id)",
@@ -7226,6 +8230,10 @@
  "index sla_policies_pkey": "CREATE UNIQUE INDEX sla_policies_pkey ON public.sla_policies USING btree (policy_id)",
  "index source_health_pkey": "CREATE UNIQUE INDEX source_health_pkey ON public.source_health USING btree (source_id)",
  "index sso_links_pkey": "CREATE UNIQUE INDEX sso_links_pkey ON public.sso_links USING btree (link_id)",
+ "index supervisory_history_at_idx": "CREATE INDEX supervisory_history_at_idx ON public.supervisory_history USING btree (at DESC, id DESC)",
+ "index supervisory_history_pkey": "CREATE UNIQUE INDEX supervisory_history_pkey ON public.supervisory_history USING btree (id)",
+ "index supervisory_suggestions_pkey": "CREATE UNIQUE INDEX supervisory_suggestions_pkey ON public.supervisory_suggestions USING btree (suggestion_id)",
+ "index supervisory_worker_state_pkey": "CREATE UNIQUE INDEX supervisory_worker_state_pkey ON public.supervisory_worker_state USING btree (id)",
  "index system_config_pkey": "CREATE UNIQUE INDEX system_config_pkey ON public.system_config USING btree (key)",
  "index team_memberships_pkey": "CREATE UNIQUE INDEX team_memberships_pkey ON public.team_memberships USING btree (team_id, principal_id)",
  "index teams_pkey": "CREATE UNIQUE INDEX teams_pkey ON public.teams USING btree (team_id)",
@@ -7233,12 +8241,12 @@
  "index threat_indicators_unique": "CREATE UNIQUE INDEX threat_indicators_unique ON public.threat_indicators USING btree (source, indicator_type, indicator_value)",
  "index tool_effect_classes_pkey": "CREATE UNIQUE INDEX tool_effect_classes_pkey ON public.tool_effect_classes USING btree (tool_name)",
  "index uniq_findings_source_extid": "CREATE UNIQUE INDEX uniq_findings_source_extid ON public.findings USING btree (data_source, external_id) WHERE ((data_source IS NOT NULL) AND (external_id IS NOT NULL))",
- "index uniq_ip_exclusions_active_ip": "CREATE UNIQUE INDEX uniq_ip_exclusions_active_ip ON public.ip_exclusions USING btree (ip) WHERE (removed_at IS NULL)",
  "index uq_approval_actions_idempotency_key": "CREATE UNIQUE INDEX uq_approval_actions_idempotency_key ON public.approval_actions USING btree (idempotency_key) WHERE ((idempotency_key IS NOT NULL) AND ((status)::text <> 'failed'::text))",
  "index uq_auth_links_open_email": "CREATE UNIQUE INDEX uq_auth_links_open_email ON public.auth_links USING btree (principal_id) WHERE (((kind)::text = 'email'::text) AND (used_at IS NULL) AND (revoked_at IS NULL))",
  "index uq_auth_links_open_invite": "CREATE UNIQUE INDEX uq_auth_links_open_invite ON public.auth_links USING btree (lower(email)) WHERE (((kind)::text = 'invite'::text) AND (used_at IS NULL) AND (revoked_at IS NULL))",
  "index uq_auth_links_token_hash": "CREATE UNIQUE INDEX uq_auth_links_token_hash ON public.auth_links USING btree (token_hash)",
  "index uq_case_external_links": "CREATE UNIQUE INDEX uq_case_external_links ON public.case_external_links USING btree (case_id, system, external_ref)",
+ "index uq_cases_recheck_run": "CREATE UNIQUE INDEX uq_cases_recheck_run ON public.cases USING btree (((recheck_mark ->> 'run_id'::text))) WHERE (recheck_mark IS NOT NULL)",
  "index uq_chat_messages_conv_seq": "CREATE UNIQUE INDEX uq_chat_messages_conv_seq ON public.chat_messages USING btree (conversation_id, seq)",
  "index uq_directory_groups_external": "CREATE UNIQUE INDEX uq_directory_groups_external ON public.directory_groups USING btree (external_id)",
  "index uq_directory_pending_external": "CREATE UNIQUE INDEX uq_directory_pending_external ON public.directory_pending USING btree (external_id)",
@@ -7251,6 +8259,7 @@
  "index uq_shared_ioc_case_key": "CREATE UNIQUE INDEX uq_shared_ioc_case_key ON public.shared_iocs USING btree (case_id, ioc_type, value)",
  "index uq_sso_links_directory": "CREATE UNIQUE INDEX uq_sso_links_directory ON public.sso_links USING btree (issuer, directory_id) WHERE (directory_id IS NOT NULL)",
  "index uq_sso_links_subject": "CREATE UNIQUE INDEX uq_sso_links_subject ON public.sso_links USING btree (issuer, subject)",
+ "index uq_supervisory_suggestions_live": "CREATE UNIQUE INDEX uq_supervisory_suggestions_live ON public.supervisory_suggestions USING btree (setting_key) WHERE (state = ANY (ARRAY['open'::text, 'held'::text, 'held_back'::text]))",
  "index uq_teams_is_default": "CREATE UNIQUE INDEX uq_teams_is_default ON public.teams USING btree (is_default) WHERE is_default",
  "index uq_teams_name": "CREATE UNIQUE INDEX uq_teams_name ON public.teams USING btree (lower(name))",
  "index user_preferences_pkey": "CREATE UNIQUE INDEX user_preferences_pkey ON public.user_preferences USING btree (user_id)",
@@ -7320,6 +8329,52 @@
    "owner:UPDATE"
   ],
   "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation agent_guarded_reader": {
+  "acl": [
+   "agent:SELECT",
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "v",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation agent_personal_data_masking": {
+  "acl": [
+   "agent:SELECT",
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "v",
   "owner": "owner",
   "row_security": [
    false,
@@ -7659,6 +8714,66 @@
    false
   ],
   "sequence": null
+ },
+ "relation capped_recheck_batches": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation capped_recheck_tickets": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation capped_recheck_tickets_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
  },
  "relation case_attachments": {
   "acl": [
@@ -8804,6 +9919,50 @@
   ],
   "sequence": null
  },
+ "relation engagement_steps": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation engagements": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
  "relation entity_facts": {
   "acl": [
    "app:DELETE",
@@ -9256,6 +10415,44 @@
   ],
   "sequence": null
  },
+ "relation history_alerts": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation history_alerts_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
  "relation history_imports": {
   "acl": [
    "app:DELETE",
@@ -9539,6 +10736,44 @@
   ],
   "sequence": null
  },
+ "relation kev_host_entries": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation kev_host_entries_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
  "relation llm_interaction_logs": {
   "acl": [
    "app:DELETE",
@@ -9753,6 +10988,110 @@
   ],
   "sequence": null
  },
+ "relation parallel_run_arrivals": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation parallel_run_pulls": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation parallel_run_tickets": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation parallel_run_tickets_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
+ "relation parallel_runs": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
  "relation principals": {
   "acl": [
    "app:DELETE",
@@ -9790,6 +11129,84 @@
    "owner:UPDATE"
   ],
   "kind": "v",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation recheck_reviews": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation recheck_reviews_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
+ "relation report_records": {
+  "acl": [
+   "app:INSERT",
+   "app:SELECT",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation report_runs": {
+  "acl": [
+   "app:INSERT",
+   "app:SELECT",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
   "owner": "owner",
   "row_security": [
    false,
@@ -10244,6 +11661,88 @@
   ],
   "sequence": null
  },
+ "relation supervisory_history": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation supervisory_history_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
+ "relation supervisory_suggestions": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation supervisory_worker_state": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
  "relation system_config": {
   "acl": [
    "app:DELETE",
@@ -10491,6 +11990,8 @@
   "owner": "pg_database_owner"
  },
  "trigger agent_events.agent_events_assign_hashes": "CREATE TRIGGER agent_events_assign_hashes BEFORE INSERT ON public.agent_events FOR EACH ROW EXECUTE FUNCTION agent_events_assign_hashes()",
+ "trigger agent_events.agent_events_end_children": "CREATE TRIGGER agent_events_end_children AFTER INSERT ON public.agent_events FOR EACH ROW WHEN ((new.kind = 'terminal'::text)) EXECUTE FUNCTION agent_events_end_children()",
+ "trigger agent_events.agent_events_one_terminal": "CREATE TRIGGER agent_events_one_terminal BEFORE INSERT ON public.agent_events FOR EACH ROW EXECUTE FUNCTION agent_events_one_terminal()",
  "trigger ai_model_configs.trigger_ai_model_configs_updated_at": "CREATE TRIGGER trigger_ai_model_configs_updated_at BEFORE UPDATE ON public.ai_model_configs FOR EACH ROW EXECUTE FUNCTION update_ai_model_configs_timestamp()",
  "trigger audit_trail.audit_trail_assign": "CREATE TRIGGER audit_trail_assign BEFORE INSERT ON public.audit_trail FOR EACH ROW EXECUTE FUNCTION audit_trail_assign()",
  "trigger custom_agents.trigger_custom_agents_updated_at": "CREATE TRIGGER trigger_custom_agents_updated_at BEFORE UPDATE ON public.custom_agents FOR EACH ROW EXECUTE FUNCTION update_custom_agents_timestamp()",
@@ -10502,6 +12003,8 @@
  "trigger team_memberships.team_memberships_person": "CREATE TRIGGER team_memberships_person BEFORE INSERT OR UPDATE ON public.team_memberships FOR EACH ROW EXECUTE FUNCTION team_membership_person()",
  "trigger user_preferences.trigger_user_preferences_updated_at": "CREATE TRIGGER trigger_user_preferences_updated_at BEFORE UPDATE ON public.user_preferences FOR EACH ROW EXECUTE FUNCTION update_user_preferences_timestamp()",
  "trigger users.update_users_updated_at": "CREATE TRIGGER update_users_updated_at BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()",
+ "view agent_guarded_reader": " SELECT (value -> 'guarded_reader'::text) AS value\n   FROM system_config\n  WHERE ((key)::text = 'autonomy.ceiling'::text);",
+ "view agent_personal_data_masking": " SELECT value\n   FROM system_config\n  WHERE ((key)::text = 'llm.personal_data_masking'::text);",
  "view enabled_integrations": " SELECT integration_id,\n    integration_name,\n    integration_type,\n    config,\n    last_test_at,\n    last_test_success,\n    updated_at\n   FROM integration_configs\n  WHERE (enabled = true)\n  ORDER BY integration_name;",
  "view recent_config_changes": " SELECT config_type,\n    config_key,\n    action,\n    changed_by,\n    \"timestamp\",\n    change_reason\n   FROM config_audit_log\n  ORDER BY \"timestamp\" DESC\n LIMIT 100;"
 }
