@@ -442,20 +442,23 @@ def _negated_selections(detection: dict[str, Any]) -> set[str]:
     }
 
 
-_FIELD = r"(?<![\w.@])([A-Za-z_@][\w.@-]*)"
-_QUOTED = r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\''
+# Allow Lucene's leading `-field` negation without restarting mid-identifier.
+_FIELD = r"(?<![\w.@])(?<![\w.@-]-)([A-Za-z_@][\w.@-]*+)"
+_QUOTED = r'"((?:[^"\\]|\\.)*+)"|\'((?:[^\'\\]|\\.)*+)\''
 # field <op> value; a bare value is a literal only where the language says so.
 _PAIR = re.compile(
     _FIELD
-    + r"\s*(?:==|!=|=|:|(?i:like|in)~(?=\s|\()|(?i:like)(?=\s))\s*(?:"
+    + r"\s*+(?:==|!=|=|:|(?i:like|in)~(?=\s|\()|(?i:like)(?=\s))\s*+(?:"
     + _QUOTED
-    + r"|([^\s()|,\"'=]+)(?![^\s()|,\"'=]*\s*\())"
+    + r"|([^\s()|,\"'=]+))"
 )
 # field IN (a, b) / field:(a OR b)
-_LIST = re.compile(_FIELD + r"\s*(?:(?i:\s+in~?\s*)|:)\s*\(([^)]*)\)")
-# A pipe outside double quotes: where an SPL command starts.
-_SPL_PIPE = re.compile(r'\|(?=(?:[^"]*"[^"]*")*[^"]*$)')
+_LIST = re.compile(_FIELD + r"(?:(?i:\s++in~?)|\s*+:)\s*+\(([^)]*+)\)")
+# A quoted string (even unclosed) or a pipe outside double quotes.
+_SPL_PIPE = re.compile(r'"(?:[^"\\]|\\.)*+"?|(\|)')
 _LIST_ITEM = re.compile(_QUOTED + r"|([^\s,]+)")
+_FILLNULL = re.compile(r"(?i)\bfillnull\b")
+_FILLNULL_VALUE = re.compile(r'(?i)\bvalue\s*+=\s*+"?([^"\s|]+)')
 _SPL_SEARCHES = ("search", "tstats")  # search syntax: a bare value is a literal
 
 
@@ -475,14 +478,12 @@ def lint_query(query: str, language: str) -> dict[str, Any]:
     # Addresses and hosts anywhere in the query, whatever field holds them.
     add(_findings_for("query", text))
     # A value the search fills in itself (fillnull value=NotDA) is no literal.
-    filled = {
-        v.lower()
-        for v in re.findall(r'(?i)\bfillnull\b[^|]*?\bvalue\s*=\s*"?([^"\s|]+)', text)
-    }
+    filled = _fillnull_values(text)
     for field, value, negated in _query_pairs(text, language):
         if value.strip().strip("'\"").lower() in filled:
             continue
-        add([f for f in _findings_for(field, value) if f["kind"] == "user"])
+        if _is_user_field(field):
+            add([f for f in _findings_for(field, value) if f["kind"] == "user"])
         host = _host_finding(field, value)
         if host is None:
             continue
@@ -834,12 +835,45 @@ def lint_record(record: Any, copy: bool = False) -> Optional[dict[str, Any]]:
     return lint_query(record.query, language) if language in _NATIVE else None
 
 
+def _split_spl_pipes(text: str) -> list[str]:
+    """Split SPL on pipes outside double-quoted strings in linear time."""
+    segments: list[str] = []
+    start = 0
+    for m in _SPL_PIPE.finditer(text):
+        if m.group(1) is not None:
+            segments.append(text[start : m.start()])
+            start = m.end()
+    segments.append(text[start:])
+    return segments
+
+
+def _fillnull_values(text: str) -> set[str]:
+    """Collect lowercase ``value=`` literals from ``fillnull`` segments in linear time."""
+    filled: set[str] = set()
+    for seg in text.split("|"):
+        pos = 0
+        while m := _FILLNULL.search(seg, pos):
+            val = _FILLNULL_VALUE.search(seg, m.end())
+            if val is None:
+                break
+            filled.add(val.group(1).lower())
+            pos = val.end()
+    return filled
+
+
+def _before_call(part: str, pos: int) -> bool:
+    """Whether ``(`` follows ``pos`` after optional whitespace without slicing."""
+    while pos < len(part) and part[pos].isspace():
+        pos += 1
+    return pos < len(part) and part[pos] == "("
+
+
 def _query_pairs(text: str, language: str) -> Iterable[tuple[str, str, bool]]:
     """(field, literal, negated) triples. EQL/ES|QL bare words, and SPL where's,
     are fields. ``negated``: the pair is excluded (!=, NOT IN, or NOT/not/!/- just
     before it or before its opening parenthesis)."""
     if language == "splunk":
-        segments = _SPL_PIPE.split(text)
+        segments = _split_spl_pipes(text)
         parts = [(segments[0], True)]
         for seg in segments[1:]:
             command = seg.strip().split(" ", 1)[0].lower()
@@ -850,27 +884,31 @@ def _query_pairs(text: str, language: str) -> Iterable[tuple[str, str, bool]]:
     for part, bare in parts:
         for m in _PAIR.finditer(part):
             value = m.group(2) if m.group(2) is not None else m.group(3)
-            if value is None and bare:
+            if value is None and bare and not _before_call(part, m.end()):
                 value = m.group(4)
             if value is not None:
                 op = m.group(0)[len(m.group(1)) :].lstrip()
                 negated = op.startswith("!=") or _negated_before(part, m.start())
                 yield m.group(1), value.replace("\\\\", "\\"), negated
-        for m in _LIST.finditer(part):
-            op = m.group(0)[len(m.group(1)) : m.group(0).index("(")]
-            negated = bool(re.search(r"(?i)\bnot\b", op)) or _negated_before(
-                part, m.start()
-            )
-            for item in _LIST_ITEM.finditer(m.group(2)):
-                value = item.group(1) if item.group(1) is not None else item.group(2)
-                if (
-                    value is None
-                    and bare
-                    and item.group(3).upper() not in ("OR", "AND", "NOT")
-                ):
-                    value = item.group(3)
-                if value is not None:
-                    yield m.group(1), value, negated
+        end = part.rfind(")")
+        if end != -1:
+            for m in _LIST.finditer(part, 0, end + 1):
+                op = m.group(0)[len(m.group(1)) : m.group(0).index("(")]
+                negated = bool(re.search(r"(?i)\bnot\b", op)) or _negated_before(
+                    part, m.start()
+                )
+                for item in _LIST_ITEM.finditer(m.group(2)):
+                    value = (
+                        item.group(1) if item.group(1) is not None else item.group(2)
+                    )
+                    if (
+                        value is None
+                        and bare
+                        and item.group(3).upper() not in ("OR", "AND", "NOT")
+                    ):
+                        value = item.group(3)
+                    if value is not None:
+                        yield m.group(1), value, negated
 
 
 _NOT_BEFORE = re.compile(r"(?i)(?:\bnot|!)\s*\(?\s*$|(?:^|[\s(])-$")

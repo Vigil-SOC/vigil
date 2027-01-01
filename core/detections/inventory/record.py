@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 # SPL's comment syntax: ```anything```.
 _SPL_COMMENT = re.compile(r"```.*?```", re.DOTALL)
 # A KQL line comment. Only at line start: '//' also opens URLs.
-_KQL_LINE_COMMENT = re.compile(r"^\s*//.*$", re.MULTILINE)
+_KQL_LINE_COMMENT = re.compile(r"^[ \t]*//.*$", re.MULTILINE)
 _WHITESPACE = re.compile(r"\s+")
 
 # Runtime rules, run by their sensor or web edge, never by Vigil (#7551, #7679),
