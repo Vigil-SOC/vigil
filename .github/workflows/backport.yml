@@ -1,10 +1,10 @@
 # .github/workflows/backport.yml
 #
 # A merged PR labeled `backport` has its squash commit cherry-picked (-x) onto
-# the current release/X.Y.x branch and a PR opened there (docs/releasing.md,
-# "Fix releases"). A conflict opens the PR as a draft with the first conflict
-# committed; it fails CI until someone resolves it. release-guard.yml checks
-# what lands on the release branch.
+# every open release/X.Y.x branch, newest first, with one PR per line
+# (docs/releasing.md, "Fix releases"). A conflict opens that line's PR as a
+# draft with the first conflict committed; it fails CI until someone resolves
+# it. release-guard.yml checks what lands on each release branch.
 #
 # pull_request_target so it also works for PRs from forks. It never checks out
 # the PR head: the checkout is main, and the action picks the merge commit that
@@ -52,33 +52,44 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
-      # Several release/* branches can be open (release-branch.yml); this
-      # copies onto the highest line only. Stop if this PR already has a
-      # backport branch (the label was added twice).
-      - name: Find the release branch
+      # Every open release/* line, newest first. A line that already has this
+      # PR's copy (backport/<PR>-to-<branch>) is skipped, so labeling again
+      # opens only the missing copies.
+      - name: Find the release branches
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          branch=$(git ls-remote --heads origin 'release/*' | sed 's|.*refs/heads/||' | sort -V | tail -n1)
-          if [ -z "$branch" ]; then
+          all=$(git ls-remote --heads origin 'release/*' | sed 's|.*refs/heads/||' | sort -rV)
+          if [ -z "$all" ]; then
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
               --body "No \`release/*\` branch exists yet, so there is nothing to copy this fix onto. A release branch is cut at each minor release (docs/releasing.md); label the PR again once one exists."
             echo "No release branch; commented and stopping."
-          elif [ -n "$(git ls-remote --heads origin "backport/$PR-*")" ]; then
-            echo "A backport branch for #$PR already exists; stopping."
+            exit 0
+          fi
+          branches=""
+          for branch in $all; do
+            if [ -n "$(git ls-remote --heads origin "backport/$PR-to-$branch")" ]; then
+              echo "$branch already has a copy of #$PR; skipping."
+            else
+              branches="${branches:+$branches }$branch"
+            fi
+          done
+          if [ -z "$branches" ]; then
+            echo "Every release branch already has a copy of #$PR; stopping."
           else
-            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+            echo "Copying #$PR onto: $branches"
+            echo "branches=$branches" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cherry-pick onto the release branch
-        if: steps.target.outputs.branch != ''
+      - name: Cherry-pick onto the release branches
+        if: steps.target.outputs.branches != ''
         uses: korthout/backport-action@9dce6d167545b056008566103faa694b173d3b3f # v5.1.0
         with:
           github_token: ${{ steps.app-token.outputs.token }}
-          target_branches: ${{ steps.target.outputs.branch }}
+          target_branches: ${{ steps.target.outputs.branches }}
           # The squash commit (the only merge method), copied with `cherry-pick -x`.
           cherry_picking: auto
           experimental: '{"conflict_resolution":"draft_commit_conflicts"}'
@@ -87,4 +98,4 @@ jobs:
           pull_description: |-
             Copy of #${pull_number} onto `${target_branch}`, picked with `git cherry-pick -x`.
 
-            Opened by the `backport` label. A draft means the pick conflicted: the first conflict is committed as is, so CI fails until it is resolved. See [Fix releases](https://github.com/Vigil-SOC/vigil/blob/main/docs/releasing.md#fix-releases).
+            Opened by the `backport` label, which opens one such PR on each open release branch; merge or close each on its own. A draft means the pick conflicted: the first conflict is committed as is, so CI fails until it is resolved. See [Fix releases](https://github.com/Vigil-SOC/vigil/blob/main/docs/releasing.md#fix-releases).
