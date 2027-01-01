@@ -84,7 +84,7 @@ _GROUPS = (
     ),
     ("case_idle", "Idle", "On an open case no agent is working."),
     ("working", "Working", "On a case an agent is working."),
-    ("excluded", "Excluded", "Names an excluded address, so triage is skipped."),
+    ("excluded", "Excluded", "Matches an active exclusion, so triage is skipped."),
     ("scoring", "Scoring", "Queued for triage."),
     ("waiting", "Waiting", "Not picked up."),
 )

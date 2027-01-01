@@ -1,6 +1,7 @@
 import { Fragment } from 'react'
 import { Link } from 'react-router-dom'
 import type { Schema } from '../../services/apiTypes'
+import { formatExclusionLabel } from '../../data/exclusionEntities'
 import { InfoTip } from '../../shared/InfoTip'
 import { reportStamp } from './stamp'
 import { kindWord, outcomeTone, outcomeWord, pct } from './format'
@@ -542,7 +543,15 @@ type ChangeItem =
       current_min_severity: string | null
       current_floor_unread: boolean
     }
-  | { kind: 'exclusion'; at: string | null; screen: string; action: 'added' | 'removed'; ip: string; hidden_findings: number | null }
+  | {
+      kind: 'exclusion'
+      at: string | null
+      screen: string
+      action: 'added' | 'removed'
+      ip: string | null
+      entity_keys: string[]
+      hidden_findings: number | null
+    }
   | { kind: 'switched_off'; at: string | null; screen: string; source_id: string }
 
 type Changes = {
@@ -607,17 +616,23 @@ function readItem(raw: Record<string, unknown>): ChangeItem | null {
         current_min_severity: textOf(raw.current_min_severity),
         current_floor_unread: raw.current_floor_unread === true,
       }
-    case 'exclusion':
-      if (typeof raw.ip !== 'string' || !raw.ip) return null
+    case 'exclusion': {
+      const ip = textOf(raw.ip)
+      const entity_keys = Array.isArray(raw.entity_keys)
+        ? raw.entity_keys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+        : []
+      if (ip === null && entity_keys.length === 0) return null
       if (raw.action !== 'added' && raw.action !== 'removed') return null
       return {
         kind: 'exclusion',
         at,
         screen,
         action: raw.action,
-        ip: raw.ip,
+        ip,
+        entity_keys,
         hidden_findings: typeof raw.hidden_findings === 'number' ? raw.hidden_findings : null,
       }
+    }
     case 'switched_off':
       if (typeof raw.source_id !== 'string' || !raw.source_id) return null
       return { kind: 'switched_off', at, screen, source_id: raw.source_id }
@@ -726,7 +741,7 @@ function changeText(item: ChangeItem, anchor: string | null): string {
         item.action === 'added' && item.hidden_findings != null
           ? ` Hides ${item.hidden_findings} ${item.hidden_findings === 1 ? 'alert' : 'alerts'}.`
           : ''
-      return `${verb} exclusion ${item.ip}.${hides}`
+      return `${verb} exclusion ${formatExclusionLabel(item)}.${hides}`
     }
     case 'switched_off': {
       const when = anchor ? ` of ${reportStamp(anchor)}` : ''
