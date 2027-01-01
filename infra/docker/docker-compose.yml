@@ -1431,7 +1431,7 @@ services:
   # Prometheus — scrapes /metrics from daemon and backend
   prometheus:
     logging: *logging
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     container_name: deeptempo-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
