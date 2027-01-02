@@ -244,7 +244,9 @@ upstream, a rate limit, a tighter backend, or a deny. Vigil writes membership
 only. It never writes a route or handler, never creates the list, and has no
 mode or action argument. It carries `mark_ip`
 ([acts.md](acts.md)) beside Palo Alto: a proposal on an
-address offers each bound carrier, and the person picks one.
+address offers each bound carrier, and the person picks one. Worked example
+routing a marked address into an AI-attack-agent decoy network:
+[`examples/trapman.md`](examples/trapman.md#route-3-mark_ip-via-caddy-vigil_mark).
 
 ```json
 {"match": [{"remote_ip": {"@id": "vigil_mark", "ranges": []}}],

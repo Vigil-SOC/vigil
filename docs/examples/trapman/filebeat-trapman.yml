@@ -1,0 +1,39 @@
+# Filebeat 8.19 config for shipping Trapman events.jsonl to Elasticsearch.
+# Run Filebeat with a UID that can read Trapman's mode-0600 events.jsonl
+# (uid 1000 in the Trapman container image).
+#
+# Create an index template mapping `source.ip` as `ip` before starting:
+#   PUT _index_template/trapman-events
+#   {"index_patterns":["trapman-events*"],
+#    "template":{"mappings":{"properties":{"source":{"properties":{"ip":{"type":"ip"}}}}}}}
+
+filebeat.inputs:
+  - type: filestream
+    id: trapman
+    paths:
+      - /data/events.jsonl
+    parsers:
+      - ndjson:
+          target: trapman
+    processors:
+      # Trapman records IPv6 visitors as a 4-group /64 prefix, which is not a
+      # valid Elasticsearch `ip` value. Drop it so the document still indexes.
+      - drop_fields:
+          when:
+            regexp:
+              trapman.ip: ":"
+          fields: ["trapman.ip"]
+          ignore_missing: true
+      - rename:
+          fields:
+            - from: trapman.ip
+              to: source.ip
+          ignore_missing: true
+    index: trapman-events
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "trapman-events"
+
+setup.ilm.enabled: false
+setup.template.enabled: false

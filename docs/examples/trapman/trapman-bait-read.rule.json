@@ -1,0 +1,17 @@
+{
+  "type": "threshold",
+  "name": "Trapman bait read",
+  "description": "A host used a leaked credential on a non-entry service in the Trapman decoy network. Grouped by source.ip to suppress repeat reads on Elastic Basic.",
+  "index": ["trapman-events*"],
+  "language": "kuery",
+  "query": "trapman.auth: true and trapman.host: * and not trapman.host: \"api\"",
+  "threshold": {
+    "field": ["source.ip"],
+    "value": 1
+  },
+  "severity": "high",
+  "risk_score": 73,
+  "interval": "10m",
+  "from": "now-11m",
+  "enabled": true
+}
