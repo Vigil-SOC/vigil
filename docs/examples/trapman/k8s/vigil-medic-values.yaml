@@ -1,0 +1,13 @@
+# Helm values snippet mounting the supplied Trapman Medic add-on pack.
+# Create the ConfigMap first in Vigil's release namespace:
+#   kubectl -n vigil create configmap trapman-medic-addon \
+#     --from-file=addon.json=docs/examples/trapman/medic-addon/addon.json
+medic:
+  extraVolumes:
+    - name: trapman-medic-addon
+      configMap:
+        name: trapman-medic-addon
+  extraVolumeMounts:
+    - name: trapman-medic-addon
+      mountPath: /etc/vigil-medic/addon
+      readOnly: true

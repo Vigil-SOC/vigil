@@ -40,3 +40,9 @@ once and does not change the facts.
 Vigil reads every instance from one loop that wakes every 15 s. Each replica
 claims an instance before it reads (so one reads per interval), up to four reads
 run at once, and an endpoint that never answers costs only its own 10 s.
+
+## Worked example
+
+For a complete setup pairing a declared `metrics-endpoint` with a supplied
+Medic add-on pack (and Kubernetes manifests), see
+[Trapman decoy network: Watching the decoy with Medic](examples/trapman.md#watching-the-decoy-with-medic).

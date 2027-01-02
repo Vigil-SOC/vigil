@@ -1,0 +1,93 @@
+# Default-deny ingress and egress on the Trapman pod.
+# Namespaces are selected via kubernetes.io/metadata.name and Vigil pods via
+# app.kubernetes.io/name + app.kubernetes.io/component (no hardcoded Helm
+# release instance label).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: trapman-netpol
+  namespace: trapman
+  labels:
+    app.kubernetes.io/name: trapman
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: trapman
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Maze traffic. Narrow `from:` to your internal segment CIDR or edge proxy.
+    - ports:
+        - protocol: TCP
+          port: 8088
+    # Metrics scrapes from Vigil's backend pod only.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: vigil
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vigil
+              app.kubernetes.io/component: backend
+      ports:
+        - protocol: TCP
+          port: 9598
+  egress:
+    # Vector ships bait reads to Vigil's daemon webhook on port 8081 only.
+    # NetworkPolicy is pod-scoped: see docs/examples/trapman.md for the RWX
+    # two-pod alternative if you need strict zero-egress on the Trapman container.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: vigil
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vigil
+              app.kubernetes.io/component: daemon
+      ports:
+        - protocol: TCP
+          port: 8081
+    # DNS resolution for Vigil's daemon Service name.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Companion policy in Vigil's namespace allowing the Trapman pod (Vector
+# sidecar) to reach daemon:8081 when Vigil runs with networkPolicies.enabled=true.
+# Vigil's vigil-deny-all already permits backend egress, so no extra egress
+# policy is needed for backend -> trapman-metrics:9598.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vigil-daemon-allow-trapman
+  namespace: vigil
+  labels:
+    app.kubernetes.io/name: trapman
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: vigil
+      app.kubernetes.io/component: daemon
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: trapman
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: trapman
+      ports:
+        - protocol: TCP
+          port: 8081

@@ -1,0 +1,9 @@
+# Keep Trapman in its own namespace, separate from Vigil's release namespace,
+# so Vigil's in-namespace podSelector: {} NetworkPolicies do not expose Vigil's
+# backend or daemon to Trapman.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: trapman
+  labels:
+    app.kubernetes.io/name: trapman

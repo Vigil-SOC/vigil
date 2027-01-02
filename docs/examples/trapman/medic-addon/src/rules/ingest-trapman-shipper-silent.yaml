@@ -1,0 +1,28 @@
+apiVersion: medic.rules/v1
+kind: Rule
+id: ingest.trapman-shipper-silent
+title: Trapman shipper has read no new log lines
+revision: 1
+fault: {class: ingest, mode: I-1, causes: [I-1.d]}
+lane: 3
+detection: absence
+signals:
+  collected: {sample: {signal: integration_health, key: metrics_endpoint.collected_at, by: [endpoint]}}
+  received:  {sample: {signal: integration_health, key: metric.vector_component_received_events_total, labels: {component_id: trapman_log, component_kind: source, component_type: file}, by: [endpoint]}}
+group_by: [endpoint]
+when:
+  all:
+    - {fn: age, signal: collected, op: "<", value: 300}
+    - {fn: changes, signal: received, window: {param: quiet_window}, op: "==", value: 0}
+for: 2m
+keep_firing_for: 5m
+params:
+  quiet_window: {type: duration, default: 6h, min: 2m, max: 48h}
+advice:
+  summary: Vector has read no new lines from Trapman's events.jsonl during the quiet window while metrics scrapes succeeded.
+  fix: >-
+    Verify that Trapman is running and receiving traffic, that /data/events.jsonl
+    is still growing and readable by Vector's UID (1000), and that the file has
+    not hit Trapman's TRAP_MAX_LOG_MB cap. Send a test request to Trapman to
+    confirm the counter advances; the incident clears 5 minutes after new lines
+    are read.
