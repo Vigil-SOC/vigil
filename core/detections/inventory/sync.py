@@ -940,9 +940,18 @@ def sync_repos() -> List[Any]:
 
     with _sync_lock():
         service = DetectionRulesService()
-        sources = service.list_sources()
-        reports = [_sync_one(service, source) for source in sources]
-        removed = _remove_unconfigured([readers.source_name(s) for s in sources])
+        if service.config_error:
+            logger.warning(
+                "detection rules: skipping repo sync (%s)", service.config_error
+            )
+            reports: List[Any] = [
+                SourceReport(source="repo", error=service.config_error)
+            ]
+            removed = 0
+        else:
+            sources = service.list_sources()
+            reports = [_sync_one(service, source) for source in sources]
+            removed = _remove_unconfigured([readers.source_name(s) for s in sources])
         # Wazuh's searches go before Kibana's Sees backlog can spend the budget.
         wazuh_report = _wazuh_synced()
         reports.append(wazuh_report)

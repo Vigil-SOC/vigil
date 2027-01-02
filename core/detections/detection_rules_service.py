@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
+import tempfile
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -30,6 +32,7 @@ logger = logging.getLogger(__name__)
 # Default detection repos that match the existing setup
 DEFAULT_SOURCES = [
     {
+        "id": "sigma",
         "name": "Sigma Rules",
         "type": "git",
         "git_url": "https://github.com/SigmaHQ/sigma.git",
@@ -38,6 +41,7 @@ DEFAULT_SOURCES = [
         "clone_name": "sigma",
     },
     {
+        "id": "splunk-escu",
         "name": "Splunk ESCU",
         "type": "git",
         "git_url": "https://github.com/splunk/security_content.git",
@@ -47,6 +51,7 @@ DEFAULT_SOURCES = [
         "story_subdirectory": "stories",
     },
     {
+        "id": "elastic-rules",
         "name": "Elastic Rules",
         "type": "git",
         "git_url": "https://github.com/elastic/detection-rules.git",
@@ -55,6 +60,7 @@ DEFAULT_SOURCES = [
         "clone_name": "detection-rules",
     },
     {
+        "id": "kql-queries",
         "name": "KQL Queries",
         "type": "git",
         "git_url": "https://github.com/Bert-JanP/Hunting-Queries-Detection-Rules.git",
@@ -207,24 +213,35 @@ def _deploy_target_of(sources: List[Dict[str, Any]], fmt: str) -> Optional[Dict]
     )
 
 
+def _read_sources_file(path: Path) -> List[Dict[str, Any]]:
+    """Read and validate the ``sources`` list from ``path``; raises FileNotFoundError
+    when absent, OSError when unreadable, or ValueError on invalid JSON/shape."""
+    with open(path, "r") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("detection sources config must be a JSON object")
+    sources = data.get("sources")
+    if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
+        raise ValueError("detection sources config 'sources' must be a list of objects")
+    return sources
+
+
 def read_deploy_target(fmt: str) -> Optional[Dict[str, Any]]:
     """The ``fmt`` deploy target as saved, without the service's rescan; raises
     when the file is unreadable."""
-    path = vigil_path(_CONFIG_FILENAME)
-    if not path.exists():
+    try:
+        return _deploy_target_of(_read_sources_file(vigil_path(_CONFIG_FILENAME)), fmt)
+    except FileNotFoundError:
         return None
-    with open(path, "r") as f:
-        return _deploy_target_of(json.load(f).get("sources", []), fmt)
 
 
 def read_saved_sources() -> List[Dict[str, Any]]:
     """The repository sources as last saved, without a rescan (not the overlay,
     which is Vigil's own directory); raises when the file is unreadable."""
-    path = vigil_path(_CONFIG_FILENAME)
-    if not path.exists():
+    try:
+        sources = _read_sources_file(vigil_path(_CONFIG_FILENAME))
+    except FileNotFoundError:
         return []
-    with open(path, "r") as f:
-        sources = json.load(f).get("sources", [])
     return [s for s in sources if s.get("id") != OVERLAY_ID]
 
 
@@ -325,36 +342,50 @@ class DetectionRulesService:
         self.config_path = vigil_path(_CONFIG_FILENAME)
         self.base_dir = _safe_home() / "security-detections"
         self.sources: List[Dict[str, Any]] = []
+        self.config_error: Optional[str] = None
         self._overlay_removed = False
         self._load_config()
 
-    def _load_config(self):
-        """Load sources from config, rescanning them against disk; seed on first run."""
-        if self.config_path.exists():
-            try:
-                with open(self.config_path, "r") as f:
-                    data = json.load(f)
-                self.sources = data.get("sources", [])
-                logger.info(
-                    f"Loaded {len(self.sources)} detection rule sources from config"
-                )
-            except Exception as e:
-                logger.error(f"Error loading detection sources config: {e}")
-            else:
-                # Both run on every construction, in the API workers and the
-                # daemon alike: each writes only when something moved.
-                if self._as_libraries() | self._clear_stray_targets():
-                    self._save_config()
-                # Outside the try: a rescan failure must not fall through to
-                # _seed_defaults, which would overwrite the user's sources.
-                # The saved status is a snapshot from whenever the file was last
-                # written; repos cloned since then (#968) only show up if we look.
-                self.rescan_sources()
-                return
+    def _ensure_config_readable(self) -> None:
+        """Refuse writes while the sources file is unreadable so we never overwrite it."""
+        if self.config_error:
+            raise OSError(
+                f"Refusing to save detection sources config while "
+                f"{self.config_path} is unreadable ({self.config_error})"
+            )
 
-        # First run or corrupt config -- seed defaults
-        logger.info("No detection sources config found, seeding defaults")
-        self._seed_defaults()
+    def _load_config(self):
+        """Load sources from config, rescanning them against disk; seed only when missing."""
+        try:
+            sources = _read_sources_file(self.config_path)
+        except FileNotFoundError:
+            self.config_error = None
+            logger.info("No detection sources config found, seeding defaults")
+            self._seed_defaults()
+            return
+        except (OSError, ValueError) as e:
+            self.config_error = f"{type(e).__name__}: {e}"
+            logger.error(
+                f"Error loading detection sources config {self.config_path}: {e}; "
+                "keeping last good sources and refusing saves until readable"
+            )
+            return
+
+        self.config_error = None
+        self.sources = sources
+        logger.info(f"Loaded {len(self.sources)} detection rule sources from config")
+        # Both run on every construction, in the API workers and the
+        # daemon alike: each writes only when something moved.
+        if self._as_libraries() | self._clear_stray_targets():
+            try:
+                self._save_config()
+            except OSError as e:
+                logger.error(f"Error saving detection sources config: {e}")
+        # Outside the try: a rescan failure must not fall through to
+        # _seed_defaults, which would overwrite the user's sources.
+        # The saved status is a snapshot from whenever the file was last
+        # written; repos cloned since then (#968) only show up if we look.
+        self.rescan_sources()
 
     def _as_libraries(self) -> bool:
         """Make each git source saved before rule libraries existed a library.
@@ -390,18 +421,27 @@ class DetectionRulesService:
 
         This instance may be long-lived (the API's) while another process, a
         worker or an /mcp call, saved a library since; writing the older list
-        would drop it. An unreadable file keeps what this instance holds.
+        would drop it. An unreadable file keeps what this instance holds and
+        marks the config unreadable so saves are refused.
         """
         try:
-            with open(self.config_path, "r") as f:
-                sources = json.load(f).get("sources")
-        except (OSError, ValueError, AttributeError):
+            sources = _read_sources_file(self.config_path)
+        except FileNotFoundError:
             return
-        if isinstance(sources, list):
-            self.sources = sources
+        except (OSError, ValueError) as e:
+            self.config_error = f"{type(e).__name__}: {e}"
+            logger.error(
+                f"Error refreshing detection sources config {self.config_path}: {e}; "
+                "keeping last good sources and refusing saves until readable"
+            )
+            return
+        self.config_error = None
+        self.sources = sources
 
     def rescan_sources(self):
         """Re-derive status and rule_count for every source from what is on disk."""
+        if self.config_error:
+            return
         changed = False
         for source in self.sources:
             local_path = source.get("local_path")
@@ -438,8 +478,11 @@ class DetectionRulesService:
             changed = True
         # Only write when something moved: this runs on every construction, and
         # the service is built in more than one process.
-        if changed:
-            self._save_config()
+        if changed and not self.config_error:
+            try:
+                self._save_config()
+            except OSError as e:
+                logger.error(f"Error saving detection sources config: {e}")
         _seed_health(self.sources)
 
     def _seed_defaults(self):
@@ -448,7 +491,7 @@ class DetectionRulesService:
         for default in DEFAULT_SOURCES:
             clone_dir = self.base_dir / default["clone_name"]
             source = {
-                "id": str(uuid.uuid4())[:8],
+                "id": default["id"],
                 "name": default["name"],
                 "type": default["type"],
                 "git_url": default["git_url"],
@@ -479,17 +522,73 @@ class DetectionRulesService:
             self.sources.append(source)
 
         self._as_libraries()
-        self._save_config()
+        try:
+            self._save_config()
+        except OSError as e:
+            logger.error(f"Error saving seeded detection sources config: {e}")
 
     def _save_config(self, strict: bool = False):
-        """Write the sources; ``strict`` raises a failed write instead of logging it."""
+        """Atomically write the sources; refuses to overwrite an unreadable file."""
+        # Always refuse when unreadable, even with strict=False, so callers
+        # never report success or write audit entries for a refused save.
+        self._ensure_config_readable()
+        # Check the actual write target (vigil_path() without fallback to legacy
+        # ~/.deeptempo) so a corrupt file at the write target is never overwritten.
+        write_target = vigil_path() / _CONFIG_FILENAME
+        existing_mode: Optional[int] = None
+        try:
+            saved: Optional[List[Dict[str, Any]]] = _read_sources_file(write_target)
+            try:
+                existing_mode = stat.S_IMODE(os.stat(write_target).st_mode)
+            except OSError:
+                pass
+        except FileNotFoundError:
+            if self.config_path != write_target:
+                try:
+                    saved = _read_sources_file(self.config_path)
+                except FileNotFoundError:
+                    saved = None
+                except (OSError, ValueError) as e:
+                    self.config_error = f"{type(e).__name__}: {e}"
+                    logger.error(
+                        f"Error reading detection sources config {self.config_path} before save: {e}"
+                    )
+                    self._ensure_config_readable()
+                    return
+            else:
+                saved = None
+        except (OSError, ValueError) as e:
+            self.config_error = f"{type(e).__name__}: {e}"
+            logger.error(
+                f"Error reading detection sources config {write_target} before save: {e}"
+            )
+            self._ensure_config_readable()
+            return
         # Resolved here, not in __init__: write=True creates the directory, and
         # this service is constructed on the API startup path (#695).
-        self._keep_overlay()
+        self._keep_overlay(saved)
         self._clear_stray_targets()
+        payload = json.dumps({"sources": self.sources, "version": 1}, indent=2)
         try:
-            with open(vigil_path(_CONFIG_FILENAME, write=True), "w") as f:
-                json.dump({"sources": self.sources, "version": 1}, f, indent=2)
+            target = vigil_path(_CONFIG_FILENAME, write=True)
+            fd, tmp = tempfile.mkstemp(
+                dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(payload)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if existing_mode is not None:
+                    os.chmod(tmp, existing_mode)
+                os.replace(tmp, target)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            self.config_path = target
         except Exception as e:
             if strict:
                 raise
@@ -522,18 +621,17 @@ class DetectionRulesService:
                 )
         return cleared
 
-    def _keep_overlay(self):
+    def _keep_overlay(self, saved: Optional[List[Dict[str, Any]]] = None):
         """Carry over the overlay source another instance saved since this one loaded.
 
         The agent's save creates it out of band; a long-lived instance writing
         its older list would drop it, and the next sync would turn its rules off.
         """
-        if self._overlay_removed or self.get_source(OVERLAY_ID) is not None:
-            return
-        try:
-            with open(self.config_path, "r") as f:
-                saved = json.load(f).get("sources", [])
-        except (OSError, ValueError, AttributeError):
+        if (
+            self._overlay_removed
+            or self.get_source(OVERLAY_ID) is not None
+            or not saved
+        ):
             return
         self.sources.extend(s for s in saved if s.get("id") == OVERLAY_ID)
 
@@ -613,8 +711,11 @@ class DetectionRulesService:
         Not added through add_source: VIGIL_DIR may sit outside every allowed
         local root, and the overlay is Vigil's own directory, not a user's path.
         """
+        self.refresh()
+        self._ensure_config_readable()
         root = vigil_path("detections", OVERLAY_ID, write=True)
         root.mkdir(exist_ok=True)
+        prev_sources = [dict(s) for s in self.sources]
         source = self.get_source(OVERLAY_ID)
         if source is None:
             source = {
@@ -636,7 +737,11 @@ class DetectionRulesService:
         source["rule_count"] = self._count_rules(root, "auto")
         source["last_updated"] = datetime.now().isoformat()
         source["status"] = "ready"
-        self._save_config()
+        try:
+            self._save_config()
+        except OSError:
+            self.sources = prev_sources
+            raise
         return source
 
     def get_source(self, source_id: str) -> Optional[Dict[str, Any]]:
@@ -697,6 +802,7 @@ class DetectionRulesService:
         """
         source_id = str(uuid.uuid4())[:8]
         self.refresh()
+        self._ensure_config_readable()
 
         if source_type == "git":
             raise ValueError(
@@ -731,6 +837,7 @@ class DetectionRulesService:
         if existing is not None:
             if not Path(local_path).exists():
                 raise ValueError(f"Local path does not exist: {local_path}")
+            prev_sources = [dict(s) for s in self.sources]
             existing["rule_count"] = self._count_rules(
                 Path(local_path), format, subdirectory
             )
@@ -739,7 +846,11 @@ class DetectionRulesService:
             if deploy_target:
                 existing["deploy_target"] = True
                 existing["github_enterprise"] = bool(github_enterprise)
-            self._save_config()
+            try:
+                self._save_config()
+            except OSError:
+                self.sources = prev_sources
+                raise
             logger.info(
                 f"Source already registered as {existing['name']!r} "
                 f"({existing['id']}); not adding {name!r} again"
@@ -770,8 +881,13 @@ class DetectionRulesService:
         source["rule_count"] = self._count_rules(local_dir, format, subdirectory)
         source["last_updated"] = datetime.now().isoformat()
 
+        prev_sources = [dict(s) for s in self.sources]
         self.sources.append(source)
-        self._save_config()
+        try:
+            self._save_config()
+        except OSError:
+            self.sources = prev_sources
+            raise
         _record_health(source)
         logger.info(f"Added source: {name} ({source['rule_count']} rules)")
         return source
@@ -779,9 +895,21 @@ class DetectionRulesService:
     def remove_source(self, source_id: str, delete_files: bool = False) -> bool:
         """Remove a rule source by ID."""
         self.refresh()
+        self._ensure_config_readable()
         source = self.get_source(source_id)
         if not source:
             return False
+
+        prev_sources = [dict(s) for s in self.sources]
+        prev_overlay_removed = self._overlay_removed
+        self.sources = [s for s in self.sources if s["id"] != source_id]
+        self._overlay_removed = self._overlay_removed or source_id == OVERLAY_ID
+        try:
+            self._save_config()
+        except OSError:
+            self.sources = prev_sources
+            self._overlay_removed = prev_overlay_removed
+            raise
 
         if delete_files and source["type"] == "git":
             import shutil
@@ -800,9 +928,6 @@ class DetectionRulesService:
                 except Exception as e:
                     logger.error(f"Failed to delete {clone_dir}: {e}")
 
-        self.sources = [s for s in self.sources if s["id"] != source_id]
-        self._overlay_removed = self._overlay_removed or source_id == OVERLAY_ID
-        self._save_config()
         logger.info(f"Removed source: {source['name']}")
         return True
 
@@ -838,6 +963,7 @@ class DetectionRulesService:
         says the repo's non-github.com host is GitHub Enterprise.
         """
         self.refresh()
+        self._ensure_config_readable()
         source = self.get_source(source_id)
         if not source:
             raise LookupError(f"Source not found: {source_id}")
@@ -846,11 +972,16 @@ class DetectionRulesService:
             if github_enterprise is None
             else {"github_enterprise": bool(github_enterprise)}
         )
+        prev_sources = [dict(s) for s in self.sources]
         if on:
             self._check_deploy_target({**source, **marked})
             source.update(marked)
         source["deploy_target"] = bool(on)
-        self._save_config()
+        try:
+            self._save_config()
+        except OSError:
+            self.sources = prev_sources
+            raise
         logger.info(f"Deploy target {'set' if on else 'cleared'}: {source['name']}")
         return source
 
@@ -864,6 +995,7 @@ class DetectionRulesService:
         """Update a single source: a library takes its repo whole at the commit
         read now; a local source is rescanned."""
         self.refresh()
+        self._ensure_config_readable()
         source = self.get_source(source_id)
         if not source:
             raise LookupError(f"Source not found: {source_id}")
@@ -879,12 +1011,17 @@ class DetectionRulesService:
                 raise
 
         # Rescan rule count
+        prev_sources = [dict(s) for s in self.sources]
         source["rule_count"] = self._count_rules(
             Path(source["local_path"]), source["format"], source.get("subdirectory", "")
         )
         source["last_updated"] = datetime.now().isoformat()
         source["status"] = "ready"
-        self._save_config()
+        try:
+            self._save_config()
+        except OSError:
+            self.sources = prev_sources
+            raise
         _record_health(source)
         logger.info(f"Updated source: {source['name']} ({source['rule_count']} rules)")
         return source
@@ -961,9 +1098,8 @@ class DetectionRulesService:
         Empty when no source has rules on disk.
         """
         try:
-            with open(self.config_path, "r") as f:
-                sources = json.load(f).get("sources", [])
-        except (OSError, ValueError, AttributeError):
+            sources = _read_sources_file(self.config_path)
+        except (OSError, ValueError):
             sources = self.sources
         return self._mcp_env_vars(sources)
 
