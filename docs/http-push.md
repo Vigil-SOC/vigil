@@ -10,7 +10,9 @@ tool.
 Worked examples: [Canarytokens](#canarytokens-self-hosted) and
 [HoneyMCP](#honeymcp). Their declared files are in
 [`examples/http-push/`](examples/http-push/). OpenCanary, a network decoy, has
-its own page: [`examples/opencanary.md`](examples/opencanary.md). A runtime
+its own page: [`examples/opencanary.md`](examples/opencanary.md), as does
+Trapman, a decoy network for AI attack agents shipped through Vector:
+[`examples/trapman.md`](examples/trapman.md). A runtime
 sensor such as Falco posts the same way: [Runtime sensors](runtime-sensors.md).
 A Jira automation rule can post an exported issue's reopen the same way:
 [Reopening an exported Jira issue](jira-reopen.md).

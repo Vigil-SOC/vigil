@@ -1,0 +1,9 @@
+{
+	admin 10.0.5.10:2019 # a network only Vigil reaches
+}
+
+http://tarnwick.test, http://*.tarnwick.test {
+	@marked remote_ip 192.0.2.254
+	reverse_proxy @marked trapman:8088
+	reverse_proxy real:8080
+}

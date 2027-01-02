@@ -80,7 +80,7 @@ was read as, else the **source** address it came from (`src_ips`/`src_ip`, as
 decoy's own `identified_by` matches: that key is the decoy, not its reader. So
 a network or OT decoy that reports only an address starts a restricted hunt on
 the host at that address (worked example:
-[OpenCanary](examples/opencanary.md)), and a second read from it while that
+[OpenCanary](examples/opencanary.md) and [Trapman](examples/trapman.md)), and a second read from it while that
 hunt's coverage lasts joins its Case, as for an agent or an account.
 
 ## Planted bait
@@ -287,6 +287,8 @@ decoys are. A site can keep that path restricted in its Git host.
 ## Worked examples
 
 Each example below was run against Vigil, and the results reported are from that run.
+For a whole decoy network built for AI attack agents, with both a SIEM route
+and a no-SIEM HTTP push route, see [Trapman](examples/trapman.md).
 Each reaches Vigil the same way: the decoy's log goes to the site's SIEM, a SIEM
 rule names the read, and that rule name is on the decoy lead list. The third
 adds a push source for a canary tool's alerts. The SIEM

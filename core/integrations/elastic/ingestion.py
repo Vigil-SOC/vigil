@@ -539,24 +539,21 @@ class ElasticIngestion(SIEMIngestionService):
                 "agents": [],
             }
 
-            # Source / destination IPs
-            src = source.get("source", {})
-            dst = source.get("destination", {})
-            if src.get("ip"):
-                entity_context["src_ips"].append(str(src["ip"]))
-            if dst.get("ip"):
-                entity_context["dest_ips"].append(str(dst["ip"]))
+            # Source / destination IPs, host, and user (nested ECS or flat-dotted,
+            # e.g. Elastic Security threshold alerts).
+            for field, key in (
+                ("source.ip", "src_ips"),
+                ("destination.ip", "dest_ips"),
+                ("host.name", "hostnames"),
+                ("user.name", "usernames"),
+            ):
+                for value in _as_list(_dotted(source, field)):
+                    _add(entity_context[key], value)
 
-            # Host
-            host = source.get("host", {})
-            if host.get("name"):
-                entity_context["hostnames"].append(str(host["name"]))
-
-            # User
-            user = source.get("user", {})
-            if user.get("name"):
-                entity_context["usernames"].append(str(user["name"]))
-            elif _dotted(source, "azure.signinlogs.category") in APP_SIGNINS:
+            if (
+                not entity_context["usernames"]
+                and _dotted(source, "azure.signinlogs.category") in APP_SIGNINS
+            ):
                 # An Entra service-principal or managed-identity sign-in has no
                 # user.name: the app that signed in is
                 # azure.signinlogs.properties.app_id (#6588). Only for these, as a

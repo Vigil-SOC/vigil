@@ -1,0 +1,71 @@
+# Vector config for Route 2 (no SIEM): Trapman events.jsonl -> Vigil http-push-trapman.
+# Run Vector with a UID that can read Trapman's mode-0600 events.jsonl
+# (uid 1000 in the Trapman container image) and a writable state dir
+# (e.g. --tmpfs /var/lib/vector:uid=1000,gid=1000).
+#
+# Required environment variables:
+#   VIGIL_PUSH_URL    e.g. http://<daemon-host>:8081/ingest/http-push-trapman
+#   VIGIL_PUSH_SECRET secret set in Settings -> Integrations -> HTTP Push -> Configure
+
+sources:
+  trapman_log:
+    type: file
+    include:
+      - /data/events.jsonl
+    read_from: beginning
+
+transforms:
+  parse_trapman:
+    type: remap
+    inputs:
+      - trapman_log
+    source: |
+      . = parse_json!(.message)
+
+  bait_reads:
+    type: filter
+    inputs:
+      - parse_trapman
+    condition: .auth == true && is_string(.host) && .host != "api"
+
+  throttle_session:
+    type: throttle
+    inputs:
+      - bait_reads
+    key_field: "{{ sid }}"
+    threshold: 1
+    window_secs: 3600
+
+  shape_payload:
+    type: remap
+    inputs:
+      - throttle_session
+    source: |
+      raw_ip = string(.ip) ?? ""
+      # Trapman logs IPv6 visitors as a 4-group /64 prefix, which is not a
+      # full address; send "" so Vigil stores the read without starting a hunt.
+      ip = if contains(raw_ip, ":") { "" } else { raw_ip }
+      # Strip sid and all visitor-controlled free text before posting.
+      . = {
+        "rid": .rid,
+        "ts": .ts,
+        "ip": ip,
+        "decoy": "trapman-decoy",
+      }
+
+sinks:
+  vigil_push:
+    type: http
+    inputs:
+      - shape_payload
+    uri: "${VIGIL_PUSH_URL}"
+    method: post
+    auth:
+      strategy: bearer
+      token: "${VIGIL_PUSH_SECRET}"
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    batch:
+      max_events: 1
