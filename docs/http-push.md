@@ -89,7 +89,7 @@ before still resolves the same way, even in a body holding both `a.b` and
 | Map field | Fills | |
 |---|---|---|
 | `id_path` | the finding's external id | Text or a number. |
-| `time_path` | its time | An ISO 8601 time. |
+| `time_path` | its time | An ISO-8601 time, or Unix epoch seconds or milliseconds (below). |
 | `title_path` | title | Cut to 200 characters. |
 | `description_path` | description | Cut to 500 characters. |
 | `severity_path` | severity | `low`, `medium`, `high`, `critical`. |
@@ -112,6 +112,12 @@ before still resolves the same way, even in a body holding both `a.b` and
 - **No `id_path`:** the id is the SHA-256 of the whole post. A retried post is
   stored once; two posts that differ anywhere are two findings.
 - **No `time_path`:** the time is when Vigil received the post.
+- **Time.** `time_path` accepts an ISO-8601 string or a Unix epoch timestamp
+  as a JSON number or digits-only text. Values `>= 100,000,000,000` are read
+  as milliseconds since 1970 UTC and smaller values as seconds. An epoch
+  timestamp before `2000-01-01T00:00:00Z` or more than 24 hours after the
+  post was received is treated as implausible and drops the post as
+  `unmapped`.
 - A mapped path that does not resolve, a time that does not parse, or a value
   that is neither text nor a number (an object, where the text sits one key
   deeper) drops the post as `unmapped`.

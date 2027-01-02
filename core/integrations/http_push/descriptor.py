@@ -28,8 +28,10 @@ _PATH_FORM = {
     ),
     "time_path": (
         "Time Path",
-        "A path, as for ID Path, to an ISO-8601 time. Unset: the time Vigil "
-        "received the post. A time that does not parse drops the post.",
+        "A path, as for ID Path, to an ISO-8601 time or a Unix epoch timestamp in "
+        "seconds or milliseconds (number or digits-only text). Unset: the time "
+        "Vigil received the post. A time that does not parse, or an implausible "
+        "epoch number, drops the post.",
     ),
     "title_path": ("Title Path", _AS_ID),
     "description_path": ("Description Path", _AS_ID),
