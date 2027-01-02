@@ -1,0 +1,116 @@
+# Trapman + Vector sidecar. Build the Trapman image from colombo-77/Trapman's
+# Dockerfile and push it to your site registry; Vigil ships no Trapman image.
+#
+# Create the HTTP Push bearer Secret before applying (Vector only; never mounted
+# on Trapman):
+#   kubectl -n trapman create secret generic trapman-push-secret \
+#     --from-literal=token='<push-secret>'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trapman
+  namespace: trapman
+  labels:
+    app.kubernetes.io/name: trapman
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: trapman
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: trapman
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: trapman
+          # Replace with your site's image built from colombo-77/Trapman Dockerfile.
+          image: registry.example.com/trapman:v1.0.5
+          ports:
+            # Dashboard (9091) binds to 127.0.0.1 below; reach it via kubectl port-forward only.
+            - name: http
+              containerPort: 8088
+              protocol: TCP
+          env:
+            - name: TRAP_DOMAIN
+              value: tarnwick.test
+            - name: TRAP_DATA_DIR
+              value: /data
+            - name: TRAP_HOST
+              value: "0.0.0.0"
+            # Override the Trapman Dockerfile's 0.0.0.0 default so the dashboard is loopback-only.
+            - name: DASH_HOST
+              value: "127.0.0.1"
+          # TCP probes write zero lines to /data/events.jsonl.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /data
+
+        - name: vector
+          image: timberio/vector:0.46.1-alpine
+          args:
+            - --config
+            - /etc/vector/vector.yaml
+          ports:
+            - name: metrics
+              containerPort: 9598
+              protocol: TCP
+          env:
+            # Use <release>-vigil-daemon when the Helm release name is not "vigil".
+            - name: VIGIL_PUSH_URL
+              value: http://vigil-daemon.vigil.svc.cluster.local:8081/ingest/http-push-trapman
+            - name: VIGIL_PUSH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: trapman-push-secret
+                  key: token
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+            - name: vector-config
+              mountPath: /etc/vector
+              readOnly: true
+            - name: vector-state
+              mountPath: /var/lib/vector
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: trapman-data
+        - name: vector-config
+          configMap:
+            name: trapman-vector-config
+        - name: vector-state
+          emptyDir: {}

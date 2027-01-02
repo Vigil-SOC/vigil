@@ -1,0 +1,40 @@
+# Front Service on 8088 for Trapman maze traffic.
+# Keep Trapman on an internal segment, never on the decoy lead list from the
+# public internet. Point wildcard DNS for <domain> and *.<domain> (matching
+# TRAP_DOMAIN) at this Service's address so clients follow leaked subdomains.
+# externalTrafficPolicy: Local preserves the visitor's real source IP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: trapman
+  namespace: trapman
+  labels:
+    app.kubernetes.io/name: trapman
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: trapman
+  ports:
+    - name: http
+      port: 8088
+      targetPort: http
+      protocol: TCP
+---
+# ClusterIP Service scraped by Vigil's declared metrics-endpoint-trapman.
+apiVersion: v1
+kind: Service
+metadata:
+  name: trapman-metrics
+  namespace: trapman
+  labels:
+    app.kubernetes.io/name: trapman
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: trapman
+  ports:
+    - name: metrics
+      port: 9598
+      targetPort: metrics
+      protocol: TCP

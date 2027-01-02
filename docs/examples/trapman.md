@@ -212,7 +212,10 @@ fields:
 
 ### Vector configuration
 
-[`trapman/vector-trapman.yaml`](trapman/vector-trapman.yaml):
+[`trapman/vector-trapman.yaml`](trapman/vector-trapman.yaml) tails
+`/data/events.jsonl` for Route 2 HTTP Push and exposes Prometheus metrics on
+`:9598/metrics` for Medic (use `timberio/vector:0.46.1-alpine`, which includes
+`sh` and BusyBox `stat`):
 
 ```yaml
 sources:
@@ -221,6 +224,22 @@ sources:
     include:
       - /data/events.jsonl
     read_from: beginning
+
+  internal_metrics:
+    type: internal_metrics
+    scrape_interval_secs: 15
+
+  trapman_log_size:
+    type: exec
+    mode: scheduled
+    scheduled:
+      exec_interval_secs: 15
+    command:
+      - sh
+      - -c
+      - 'stat -c ''{"bytes": %s}'' /data/events.jsonl 2>/dev/null || echo ''{"bytes": 0}'''
+    decoding:
+      codec: json
 
 transforms:
   parse_trapman:
@@ -258,6 +277,16 @@ transforms:
         "decoy": "trapman-decoy",
       }
 
+  trapman_log_bytes_metric:
+    type: log_to_metric
+    inputs:
+      - trapman_log_size
+    metrics:
+      - type: gauge
+        field: bytes
+        namespace: trapman
+        name: log_bytes
+
 sinks:
   vigil_push:
     type: http
@@ -274,9 +303,24 @@ sinks:
       method: newline_delimited
     batch:
       max_events: 1
+
+  prometheus_metrics:
+    type: prometheus_exporter
+    inputs:
+      - internal_metrics
+      - trapman_log_bytes_metric
+    address: "0.0.0.0:9598"
 ```
 
 - `trapman_log` is the `file` source component ID.
+- Keep the `exec` `command` argument a single-line string (avoid a YAML `|`
+  block scalar with a trailing newline, which breaks Prometheus text parsing on
+  the `command` label). Set `namespace: trapman` and `name: log_bytes` on
+  `log_to_metric` with `default_namespace` unset on `prometheus_exporter` so
+  Vector emits exact `trapman_log_bytes` alongside
+  `vector_component_received_events_total` (`namespace: ""` emits
+  `_trapman_log_bytes`, and omitting `namespace` emits
+  `vector_trapman_log_bytes`).
 - `is_string(.host)` drops `host: null` lines from unrecognized `Host` headers.
 - `throttle` keeps one event per `sid` per 3600 seconds so a busy attack agent
   stays well under `max_per_hour: 60`. `shape_payload` strips `sid` and every
@@ -439,6 +483,253 @@ Trapman `v1.0.5`
      because `coraza` was not connected in the daemon process. Running the full
      `mcp-runner` stack connects `coraza` when Caddy's admin address is in
      `MCP_RUNNER_EGRESS_ALLOW`.
+
+## Watching the decoy with Medic
+
+When running Route 2, Vector exposes Prometheus text on `:9598/metrics`
+carrying its `file` source event counter
+(`vector_component_received_events_total{component_id="trapman_log", component_kind="source", component_type="file"}`)
+and `/data/events.jsonl` size in bytes (`trapman_log_bytes`). Pairing a
+declared [metrics endpoint](../metrics-endpoint.md) with the supplied Medic
+add-on pack under [`trapman/medic-addon/`](trapman/medic-addon/) alerts when
+Vector stops answering, stops reading new lines, or approaches Trapman's
+200 MiB log cap (`TRAP_MAX_LOG_MB`).
+
+### Declared metrics endpoint
+
+[`trapman/integrations/metrics-endpoint-trapman.md`](trapman/integrations/metrics-endpoint-trapman.md):
+
+```yaml
+---
+enabled: true
+instance_of: metrics-endpoint
+fields:
+  url: http://trapman-metrics.trapman.svc.cluster.local:9598/metrics
+  interval_seconds: 60
+  metric_names: vector_component_received_events_total,trapman_log_bytes
+---
+```
+
+- On a single-host deployment, point `url` at Vector's reachable address (for
+  example `http://vector-trapman:9598/metrics`).
+- Lower `interval_seconds` to `15` (the minimum) for faster detection of
+  scrape failures or stalls.
+
+### Supplied Medic add-on pack
+
+The add-on pack source sits in
+[`trapman/medic-addon/src/`](trapman/medic-addon/src/) (`pack.yaml` with
+`slot: addon`, `engine_api: "1.0"`, `fingerprint: fp1`, plus two rule files)
+and its reproducibly built file is
+[`trapman/medic-addon/addon.json`](trapman/medic-addon/addon.json). Keep
+`addon.json` outside `src/`: `services/medic/contracts/pack_build.py` refuses
+stray files inside the source tree.
+
+Mount `addon.json` at `/etc/vigil-medic/addon/addon.json` (readable by uid
+`10001`):
+
+- **Compose:** create a small override file mounting
+  `docs/examples/trapman/medic-addon/addon.json:/etc/vigil-medic/addon/addon.json:ro`
+  and set `VIGIL_MEDIC_COMPOSE_OVERRIDE=/path/to/medic-addon.yml` in the
+  repo's **`.env`** (not `compose.env`; see
+  [Turning Medic on](../medic/enable.md#an-add-on-pack-supplied-with-the-install)).
+- **Helm:** create the ConfigMap in Vigil's release namespace and pass
+  [`trapman/k8s/vigil-medic-values.yaml`](trapman/k8s/vigil-medic-values.yaml):
+
+  ```sh
+  kubectl -n vigil create configmap trapman-medic-addon \
+    --from-file=addon.json=docs/examples/trapman/medic-addon/addon.json
+  ```
+
+  ```yaml
+  medic:
+    extraVolumes:
+      - name: trapman-medic-addon
+        configMap:
+          name: trapman-medic-addon
+    extraVolumeMounts:
+      - name: trapman-medic-addon
+        mountPath: /etc/vigil-medic/addon
+        readOnly: true
+  ```
+
+### The three incidents
+
+| Rule | Pack | Lane | Fires when | Defaults |
+| --- | --- | --- | --- | --- |
+| `ingest.metrics-endpoint-failing` | `medic-core` | 2 | Vector's `/metrics` URL fails 3 scrapes in a row | `min_failures: 3`, `for: 2m`, `keep_firing_for: 5m` |
+| `ingest.trapman-shipper-silent` | `trapman-monitoring` (add-on) | 3 (`absence`) | Vector reads no new line from `trapman_log` during `quiet_window` while `age(metrics_endpoint.collected_at) < 300` | `quiet_window: 6h` (`2m`–`48h`), `for: 2m`, `keep_firing_for: 5m` |
+| `ingest.trapman-log-near-limit` | `trapman-monitoring` (add-on) | 2 (`event`) | `trapman_log_bytes >= max_bytes` while `age(metrics_endpoint.collected_at) < 300` | `max_bytes: 167772160` (160 MiB, 80% of 200 MiB default), `min: 1024`, `max: 10737418240`, `for: 2m`, `keep_firing_for: 5m` |
+
+- Both add-on rules guard on `age(metrics_endpoint.collected_at) < 300` and
+  `group_by: [endpoint]` so they never judge stale cached samples while Vector
+  is unreachable.
+- **Brand-new empty logs:** Vector only emits
+  `vector_component_received_events_total{component_id="trapman_log", ...}`
+  after `trapman_log` reads its first line from `/data/events.jsonl`. Before
+  any traffic arrives, `ingest.trapman-shipper-silent` reads `unknown` and
+  never false-fires.
+
+### What Medic does not see
+
+- **Trapman's own process health directly.** Unless Trapman itself exposes a
+  metrics endpoint, Medic only observes Vector's `/metrics` exporter and the
+  bytes/lines of `/data/events.jsonl`. A hung Trapman process that accepts TCP
+  connections without writing lines is caught indirectly after `quiet_window`
+  elapses.
+- **Confirmed decoy status stays 90 days.** Once a bait read confirms
+  `trapman-decoy`, Vigil keeps it `confirmed` for 90 days (`confirm_days: 90`).
+  Medic is the live operational signal that the shipper and log are still
+  healthy during that window.
+
+## Running on Kubernetes
+
+Plain Kubernetes manifests (no Helm chart for Trapman) live in
+[`trapman/k8s/`](trapman/k8s/). Build Trapman from
+`colombo-77/Trapman`'s own `Dockerfile` and push it to your site's registry;
+Vigil ships no Trapman image.
+
+1. Create the `trapman` namespace (separate from Vigil's release namespace so
+   Vigil's in-namespace `podSelector: {}` NetworkPolicies do not expose Vigil's
+   backend or daemon to Trapman) and the Vector push Secret (mounted only on
+   the `vector` container, never on `trapman`):
+
+   ```sh
+   kubectl apply -f docs/examples/trapman/k8s/namespace.yaml
+   kubectl -n trapman create secret generic trapman-push-secret \
+     --from-literal=token='<push-secret>'
+   ```
+
+2. Apply the remaining manifests (updating `image:` in `deployment.yaml` to
+   your registry's Trapman image, and `VIGIL_PUSH_URL` if your Helm release
+   name is not `vigil`):
+
+   ```sh
+   kubectl apply \
+     -f docs/examples/trapman/k8s/pvc.yaml \
+     -f docs/examples/trapman/k8s/configmap-vector.yaml \
+     -f docs/examples/trapman/k8s/deployment.yaml \
+     -f docs/examples/trapman/k8s/service.yaml \
+     -f docs/examples/trapman/k8s/networkpolicy.yaml
+   ```
+
+3. **Declared directory and push secret on Helm.** With the chart's default
+   `emptyDir` State Directory, Settings refuses saving integration secrets.
+   To supply `HTTP_PUSH_TRAPMAN_TOKEN` via `daemon.extraEnv` (and
+   `backend.extraEnv`), let the daemon create `http-push-trapman` from
+   `VIGIL_INTENT_DIR` **before** adding `HTTP_PUSH_TRAPMAN_TOKEN` to
+   `daemon.extraEnv`; otherwise Vigil's boot-env collision check
+   (`core/integrations/integration_bridge_service.py`) skips creating the new
+   instance (`its setting HTTP_PUSH_TRAPMAN_TOKEN would collide with one that
+   exists`). Sites using a persistent `stateDirectory.volume` can save the
+   secret in Settings instead.
+
+### Isolation and networking notes
+
+- **Security context:** `replicas: 1`, `strategy: {type: Recreate}`,
+  `automountServiceAccountToken: false`, pod `runAsNonRoot: true`,
+  `runAsUser: 1000`, `runAsGroup: 1000`, `fsGroup: 1000`, and both containers
+  set `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, and
+  `capabilities: {drop: [ALL]}`. Vector mounts an `emptyDir` at
+  `/var/lib/vector` and reads `/data` read-only.
+- **TCP readiness probe:** `readinessProbe` uses `tcpSocket` on port `8088` so
+  kubelet probes write zero lines to `/data/events.jsonl`.
+- **Loopback-bound dashboard:** `deployment.yaml` sets `DASH_HOST=127.0.0.1`
+  (overriding Trapman's Dockerfile `0.0.0.0` default). Reach the dashboard only
+  via `kubectl -n trapman port-forward deploy/trapman 9091:9091`.
+- **Wildcard DNS and visitor IP:** Point `<domain>` and `*.<domain>` (matching
+  `TRAP_DOMAIN`) at the `trapman` front Service address. The Service sets
+  `externalTrafficPolicy: Local` to preserve visitor source IP.
+- **Pod-scoped NetworkPolicy and RWX alternative:** `networkpolicy.yaml`
+  selects namespaces via `kubernetes.io/metadata.name` and Vigil pods via
+  `app.kubernetes.io/name: vigil` + `app.kubernetes.io/component` (no hardcoded
+  `app.kubernetes.io/instance`). Ingress admits TCP `8088` (maze traffic; narrow
+  `from:` to your internal segment or edge proxy) and TCP `9598` from Vigil's
+  `backend` pod only. Egress admits only DNS (`53` UDP/TCP to `kube-dns`) and
+  TCP `8081` to Vigil's `daemon` pod (paired with companion ingress policy
+  `vigil-daemon-allow-trapman` in Vigil's namespace when
+  `networkPolicies.enabled=true`). Because NetworkPolicy is pod-scoped,
+  allowing Vector to reach `daemon:8081` also permits the `trapman` container
+  in the same pod to reach that port (though Trapman holds no push secret and
+  makes no outbound connections). If you need strict zero-egress on the Trapman
+  container itself, split Trapman and Vector into two pods sharing a
+  `ReadWriteMany` PVC for `/data` and apply a deny-all egress policy to the
+  Trapman pod alone.
+
+### Observed Kubernetes and Medic results (`kind`)
+
+Verified live on a throwaway `kind` cluster (`kindnet` CNI enforcing
+NetworkPolicy) beside Vigil Helm chart `1.4.0` (`medic.enabled=true`,
+`networkPolicies.enabled=true`, `bifrost.enabled=false`,
+`llmWorker/agentServe/agentWorker/mcpRunner/agentShell` off,
+`medic.extraVolumes` mounting `trapman-medic-addon`, and `VIGIL_INTENT_DIR`
+mounting `site/zones.md`, `decoys/trapman.md`, `integrations/http-push-trapman.md`,
+and `integrations/metrics-endpoint-trapman.md`).
+
+1. **Security, probes, and isolation:** Both `trapman` and `vector` ran as
+   `uid=1000`, `gid=1000`, `CapEff: 0000000000000000`, `NoNewPrivs: 1`, with no
+   service account token mounted, read-only rootfs enforced, and no
+   `VIGIL_PUSH_SECRET` in `trapman` env. After rollout and readiness checks,
+   `/data/events.jsonl` did not exist (`0` lines). Pod IP `:9091` timed out
+   while `kubectl -n trapman port-forward deploy/trapman 19091:9091` returned
+   HTTP `200`. NetworkPolicy checks:
+   - `trapman -> 1.1.1.1:443`: `TIMEOUT`
+   - `trapman -> vigil-backend:6987`: `TIMEOUT`
+   - `trapman -> vigil-postgres:5432`: `TIMEOUT`
+   - `trapman -> vigil-daemon:8081`: `CONNECTED`
+   - `vigil-daemon -> trapman-metrics:9598`: `TimeoutError`
+   - `vigil-backend -> trapman-metrics:9598/metrics`: HTTP `200` with exact
+     `trapman_log_bytes 0` and single-line `command` label on
+     `trapman_log_size`.
+2. **Decoy intake on Kubernetes:** Authenticated bait reads using the leaked
+   credential from `/v1/documents/D4016-0` (`10.244.0.31` on
+   `vault-ops-1a3fd0.tarnwick.test` and `10.244.0.32` on
+   `metrics-int-779981.tarnwick.test`) flowed Trapman → Vector →
+   `http-push-trapman`, storing findings
+   `push-trapman-91a40f94-a19d-46a5-8d3d-a64ab6716037` (`2027-01-02
+   12:14:08.989000`) and `push-trapman-3712badd-9f75-420f-b1de-fd9e3a5ab1bb`
+   (`2027-01-02 12:24:14.394000`). With `orchestrator.settings` enabled and
+   reader `user-9fb240e2a572`, both opened restricted Cases
+   (`case-2027-01-02-98ac1a5f` and `case-2027-01-02-cfe0aa66`,
+   `reader_principal_ids: ["user-9fb240e2a572"]`) with `threat-hunt` runs
+   (`b9beee17-fb69-5fce-a76f-6974b3394df0` and
+   `f9e1128a-0027-55f4-a60c-6e2183632147`). `core.decoys.coverage()` reported
+   `1` decoy declared, `1` `confirmed`, `0` uncovered paths (`confirm_days:
+   90`). `source_health` showed `http-push-trapman` healthy
+   (`consecutive_failures: 0`, `dropped_total: 0`, `filtered_total: 0`) and
+   `metrics-endpoint-trapman` collecting both `trapman_log_bytes` and
+   `vector_component_received_events_total{component_id="trapman_log",
+   component_kind="source", component_type="file"}`.
+3. **Add-on loading and Medic incident open/clear:** With the committed
+   `addon.json` (`0.1.0`, sha256
+   `242075ba93bcd391a9355c84b7ed0bd405aee0781dddb888357f801ca76f26b5`),
+   `GET /v1/pack` reported `addon.source: "bundled"`, `supplied_addon.status:
+   "same"`, `addon_refused: []`, `stale: false`, `in_vigil_range: true`, and
+   `rules_skipped: 0`. To exercise `ingest.trapman-shipper-silent` inside the
+   run budget, the test used `interval_seconds: 15` and a temporary `0.1.1`
+   add-on build with `quiet_window.default: 2m` (the committed pack ships
+   `quiet_window.default: 6h` and `interval_seconds: 60`). Because this
+   checkout's bundled `services/medic/packs/bundled/medic-core.json` is still
+   `0.11.0` (predating `ingest-metrics-endpoint-failing.yaml`), a temporary
+   `medic-core` `0.15.0` pack built from `services/medic/packs/medic-core` was
+   imported into Medic to exercise `ingest.metrics-endpoint-failing`:
+   - `ingest.trapman-shipper-silent` (`inc_753ab8a5256e85d7a4f63fc6`): held
+     silent after seeding one request → `active_since 12:18:15Z`, `opened
+     12:20:15Z`; sent one request → `resolving` → `resolved 12:30:30Z`
+     (`cleared`).
+   - `ingest.trapman-log-near-limit` (`inc_2c4330e6b268e0228ac1d9ff`): ran
+     `truncate -s 170000000 /data/events.jsonl` (162.1 MiB) → `active_since
+     12:22:00Z`, `opened 12:24:00Z`; ran `truncate -s 0 /data/events.jsonl` →
+     `resolved 12:30:30Z` (`cleared`).
+   - `ingest.metrics-endpoint-failing` (`inc_966f642ed3bf6f543d081fdf`):
+     scaled `deploy/trapman` to `0` (`consecutive_failures: 21`,
+     `unhealthy`; also moved the re-opened `ingest.trapman-shipper-silent`
+     incident `inc_083d65b4c5a3b953cf8da0b9` to `resolving` once
+     `age(metrics_endpoint.collected_at) >= 300`, proving the freshness guard)
+     → `active_since 12:37:15Z`, `opened 12:39:15Z`; scaled back to `1` →
+     `resolved 12:45:30Z` (`cleared`).
+   - `python -m services.medic.store verify` passed (`ok: 30 records, head seq
+     29 hash 577b1b0d4f3a291bb1bf06420041a6d525871552f30e478b3e0f0b9ab8195681`).
 
 ## A test read
 

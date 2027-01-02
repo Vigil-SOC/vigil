@@ -1,7 +1,9 @@
-# Vector config for Route 2 (no SIEM): Trapman events.jsonl -> Vigil http-push-trapman.
+# Vector config for Route 2 (no SIEM): Trapman events.jsonl -> Vigil http-push-trapman
+# plus Prometheus metrics on :9598/metrics for Medic monitoring.
+# Use timberio/vector:0.46.1-alpine (includes sh and BusyBox stat).
 # Run Vector with a UID that can read Trapman's mode-0600 events.jsonl
 # (uid 1000 in the Trapman container image) and a writable state dir
-# (e.g. --tmpfs /var/lib/vector:uid=1000,gid=1000).
+# (e.g. --tmpfs /var/lib/vector:uid=1000,gid=1000 or an emptyDir in Kubernetes).
 #
 # Required environment variables:
 #   VIGIL_PUSH_URL    e.g. http://<daemon-host>:8081/ingest/http-push-trapman
@@ -13,6 +15,22 @@ sources:
     include:
       - /data/events.jsonl
     read_from: beginning
+
+  internal_metrics:
+    type: internal_metrics
+    scrape_interval_secs: 15
+
+  trapman_log_size:
+    type: exec
+    mode: scheduled
+    scheduled:
+      exec_interval_secs: 15
+    command:
+      - sh
+      - -c
+      - 'stat -c ''{"bytes": %s}'' /data/events.jsonl 2>/dev/null || echo ''{"bytes": 0}'''
+    decoding:
+      codec: json
 
 transforms:
   parse_trapman:
@@ -53,6 +71,16 @@ transforms:
         "decoy": "trapman-decoy",
       }
 
+  trapman_log_bytes_metric:
+    type: log_to_metric
+    inputs:
+      - trapman_log_size
+    metrics:
+      - type: gauge
+        field: bytes
+        namespace: trapman
+        name: log_bytes
+
 sinks:
   vigil_push:
     type: http
@@ -69,3 +97,10 @@ sinks:
       method: newline_delimited
     batch:
       max_events: 1
+
+  prometheus_metrics:
+    type: prometheus_exporter
+    inputs:
+      - internal_metrics
+      - trapman_log_bytes_metric
+    address: "0.0.0.0:9598"

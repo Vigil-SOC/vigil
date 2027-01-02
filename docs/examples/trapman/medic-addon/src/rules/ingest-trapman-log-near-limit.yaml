@@ -1,0 +1,27 @@
+apiVersion: medic.rules/v1
+kind: Rule
+id: ingest.trapman-log-near-limit
+title: Trapman event log is approaching its size cap
+revision: 1
+fault: {class: ingest, mode: I-3, causes: [I-3.h]}
+lane: 2
+detection: event
+signals:
+  collected: {sample: {signal: integration_health, key: metrics_endpoint.collected_at, by: [endpoint]}}
+  log_bytes: {sample: {signal: integration_health, key: metric.trapman_log_bytes, by: [endpoint]}}
+group_by: [endpoint]
+when:
+  all:
+    - {fn: age, signal: collected, op: "<", value: 300}
+    - {fn: latest, signal: log_bytes, op: ">=", value: {param: max_bytes}}
+for: 2m
+keep_firing_for: 5m
+params:
+  max_bytes: {type: number, default: 167772160, min: 1024, max: 10737418240}
+advice:
+  summary: Trapman's events.jsonl is at or above the configured byte threshold (default 160 MiB, 80% of Trapman's 200 MiB cap).
+  fix: >-
+    Rotate or truncate /data/events.jsonl (or raise TRAP_MAX_LOG_MB on Trapman)
+    before it reaches its cap and stops appending new events. Keep the file
+    owned by uid 1000 with mode 0600 so Vector can continue reading it. The
+    incident clears 5 minutes after the reported size drops below the threshold.

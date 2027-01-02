@@ -1,0 +1,14 @@
+# Keeps Trapman's secret and events.jsonl across pod restarts.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: trapman-data
+  namespace: trapman
+  labels:
+    app.kubernetes.io/name: trapman
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

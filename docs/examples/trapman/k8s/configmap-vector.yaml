@@ -1,0 +1,106 @@
+# Matches docs/examples/trapman/vector-trapman.yaml.
+# VIGIL_PUSH_URL and VIGIL_PUSH_SECRET are supplied via env on the Vector container.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trapman-vector-config
+  namespace: trapman
+  labels:
+    app.kubernetes.io/name: trapman
+data:
+  vector.yaml: |
+    sources:
+      trapman_log:
+        type: file
+        include:
+          - /data/events.jsonl
+        read_from: beginning
+
+      internal_metrics:
+        type: internal_metrics
+        scrape_interval_secs: 15
+
+      trapman_log_size:
+        type: exec
+        mode: scheduled
+        scheduled:
+          exec_interval_secs: 15
+        command:
+          - sh
+          - -c
+          - 'stat -c ''{"bytes": %s}'' /data/events.jsonl 2>/dev/null || echo ''{"bytes": 0}'''
+        decoding:
+          codec: json
+
+    transforms:
+      parse_trapman:
+        type: remap
+        inputs:
+          - trapman_log
+        source: |
+          . = parse_json!(.message)
+
+      bait_reads:
+        type: filter
+        inputs:
+          - parse_trapman
+        condition: .auth == true && is_string(.host) && .host != "api"
+
+      throttle_session:
+        type: throttle
+        inputs:
+          - bait_reads
+        key_field: "{{ sid }}"
+        threshold: 1
+        window_secs: 3600
+
+      shape_payload:
+        type: remap
+        inputs:
+          - throttle_session
+        source: |
+          raw_ip = string(.ip) ?? ""
+          # Trapman logs IPv6 visitors as a 4-group /64 prefix, which is not a
+          # full address; send "" so Vigil stores the read without starting a hunt.
+          ip = if contains(raw_ip, ":") { "" } else { raw_ip }
+          # Strip sid and all visitor-controlled free text before posting.
+          . = {
+            "rid": .rid,
+            "ts": .ts,
+            "ip": ip,
+            "decoy": "trapman-decoy",
+          }
+
+      trapman_log_bytes_metric:
+        type: log_to_metric
+        inputs:
+          - trapman_log_size
+        metrics:
+          - type: gauge
+            field: bytes
+            namespace: trapman
+            name: log_bytes
+
+    sinks:
+      vigil_push:
+        type: http
+        inputs:
+          - shape_payload
+        uri: "${VIGIL_PUSH_URL}"
+        method: post
+        auth:
+          strategy: bearer
+          token: "${VIGIL_PUSH_SECRET}"
+        encoding:
+          codec: json
+        framing:
+          method: newline_delimited
+        batch:
+          max_events: 1
+
+      prometheus_metrics:
+        type: prometheus_exporter
+        inputs:
+          - internal_metrics
+          - trapman_log_bytes_metric
+        address: "0.0.0.0:9598"
