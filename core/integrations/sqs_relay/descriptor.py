@@ -24,11 +24,13 @@ _ONE_ITEM = "A single value becomes a one-item list."
 _PATH_FORM = {
     "time_path": (
         "Time Path",
-        "A path into the envelope's payload, to an ISO-8601 time: dot-separated "
-        "keys, a digit indexing a list (additional_data.src_ip, metadata.agents.0). "
-        "A key holding dots is written as it is (output_fields.k8s.pod.name). "
-        "Unset: the envelope's received_at. A time that does not parse leaves the "
-        "message on the queue for its dead-letter queue.",
+        "A path into the envelope's payload, to an ISO-8601 time or a Unix epoch "
+        "timestamp in seconds or milliseconds (number or digits-only text): "
+        "dot-separated keys, a digit indexing a list (additional_data.src_ip, "
+        "metadata.agents.0). A key holding dots is written as it is "
+        "(output_fields.k8s.pod.name). Unset: the envelope's received_at. A time "
+        "that does not parse, or an implausible epoch number, leaves the message "
+        "on the queue for its dead-letter queue.",
     ),
     "title_path": ("Title Path", _AS_TIME),
     "description_path": ("Description Path", _AS_TIME),

@@ -11,8 +11,8 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime, timezone
-from typing import Any, Dict, Mapping, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Mapping, Optional, Union
 
 from core.federation.adapters._base import parse_alert_time
 from core.integrations.http_feed.adapter import feed_finding
@@ -41,6 +41,9 @@ LIST_KEYS = (
 TECHNIQUE = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")
 LIST_MAX = 100
 VALUE_MAX = 512
+_EPOCH_MIN = datetime(2000, 1, 1)
+_EPOCH_MS_MIN = 100_000_000_000
+_EPOCH_FUTURE_MAX = timedelta(days=1)
 
 
 class Unmapped(ValueError):
@@ -76,6 +79,40 @@ def _items(raw: Any) -> list:
     values = raw if isinstance(raw, list) else [raw]
     kept = [_text(v).strip()[:VALUE_MAX] for v in values if v is not None]
     return [v for v in kept if v][:LIST_MAX]
+
+
+def _parse_time(raw: Any, received_at: datetime) -> Optional[datetime]:
+    """ISO-8601 (via ``parse_alert_time``) or Unix epoch seconds/milliseconds."""
+    value: Optional[Union[int, float]] = None
+    if isinstance(raw, str):
+        s = raw.strip()
+        # Route all-digit strings other than 8-digit YYYYMMDD dates straight to
+        # epoch parsing: fromisoformat accepts any digit as a date/time separator.
+        if s and s.isascii() and s.isdigit() and len(s) != 8:
+            try:
+                value = int(s)
+            except ValueError:
+                return None
+        else:
+            return parse_alert_time(raw)
+    elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = raw
+    else:
+        return parse_alert_time(raw)
+
+    try:
+        if not math.isfinite(value):
+            return None
+        seconds = value / 1000.0 if value >= _EPOCH_MS_MIN else float(value)
+        ts = datetime.fromtimestamp(seconds, tz=timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError, OSError):
+        return None
+    ceiling = (
+        received_at.astimezone(timezone.utc).replace(tzinfo=None)
+        if received_at.tzinfo is not None
+        else received_at
+    ) + _EPOCH_FUTURE_MAX
+    return ts if _EPOCH_MIN <= ts <= ceiling else None
 
 
 def _canonical_id(post: Any) -> str:
@@ -114,7 +151,7 @@ def to_finding(
     else:
         rec = {"id": _text(at("id")) if "id" in paths else _canonical_id(post)}
     if "timestamp" in paths:
-        ts = parse_alert_time(at("timestamp"))
+        ts = _parse_time(at("timestamp"), received_at)
         if ts is None:
             raise Unmapped("time does not parse")
     else:
