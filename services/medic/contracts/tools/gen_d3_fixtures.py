@@ -435,6 +435,25 @@ o["values"] = [
     ),
 ]
 V["endpoint-json-integration-health-metrics"] = o
+# endpoint · an HTTP Push source's health, over_cap absent (D1 integration_health, #7794)
+o = base(
+    "sample",
+    "integration_health",
+    "integration_health",
+    "backend",
+    "2026-10-07T10:01:00Z",
+    instance="http-push-canary",
+)
+SRC = {"source": "http-push-canary"}
+o["values"] = [
+    val("push_source.switched_on", "bool", True, labels=SRC),
+    val("push_source.last_success_at", "timestamp", "2026-10-07T09:58:12Z", labels=SRC),
+    val(
+        "push_source.last_unmapped_at", "timestamp", "2026-10-07T10:00:30Z", labels=SRC
+    ),
+    val("push_source.last_over_cap_at", "timestamp", None, state="absent", labels=SRC),
+]
+V["endpoint-json-integration-health-push"] = o
 
 for k, o in V.items():
     (OUT / "valid" / f"{k}.json").write_text(json.dumps(o, indent=2) + "\n")

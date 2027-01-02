@@ -1,0 +1,66 @@
+{
+  "v": 1,
+  "id": "integration_health:01JA8Z3K4M:20",
+  "kind": "sample",
+  "signal": "integration_health",
+  "sensor": {
+    "id": "integration_health",
+    "run": "01JA8Z3K4M",
+    "seq": 20
+  },
+  "target": {
+    "service": "backend",
+    "instance": "http-push-canary",
+    "shape": "compose"
+  },
+  "t": "2026-10-07T10:01:00Z",
+  "observed_at": "2026-10-07T10:01:00Z",
+  "source_ts": null,
+  "outcome": "ok",
+  "redaction": {
+    "version": "k2-0",
+    "hits": 0
+  },
+  "values": [
+    {
+      "key": "push_source.switched_on",
+      "type": "bool",
+      "state": "present",
+      "value": true,
+      "trust": "trusted",
+      "labels": {
+        "source": "http-push-canary"
+      }
+    },
+    {
+      "key": "push_source.last_success_at",
+      "type": "timestamp",
+      "state": "present",
+      "value": "2026-10-07T09:58:12Z",
+      "trust": "trusted",
+      "labels": {
+        "source": "http-push-canary"
+      }
+    },
+    {
+      "key": "push_source.last_unmapped_at",
+      "type": "timestamp",
+      "state": "present",
+      "value": "2026-10-07T10:00:30Z",
+      "trust": "trusted",
+      "labels": {
+        "source": "http-push-canary"
+      }
+    },
+    {
+      "key": "push_source.last_over_cap_at",
+      "type": "timestamp",
+      "state": "absent",
+      "value": null,
+      "trust": "trusted",
+      "labels": {
+        "source": "http-push-canary"
+      }
+    }
+  ]
+}

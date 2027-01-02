@@ -1,0 +1,32 @@
+# I-3.h · an enabled HTTP Push source dropped posts because its field map could
+# not read them (labels.unmapped on Integration Health). One incident per source.
+# Absent timestamps (never dropped, switched off, or reset on Settings save)
+# evaluate false rather than unknown, so quiet decoy and canary sources never fire.
+apiVersion: medic.rules/v1
+kind: Rule
+id: ingest.push-source-unmapped
+title: HTTP Push source is dropping unmapped posts
+revision: 1
+fault: {class: ingest, mode: I-3, causes: [I-3.h]}
+lane: 2
+detection: event
+signals:
+  switched_on:   {sample: {signal: integration_health, key: push_source.switched_on, by: [source]}}
+  last_unmapped: {sample: {signal: integration_health, key: push_source.last_unmapped_at, by: [source]}}
+group_by: [source]
+when:
+  all:
+    - {fn: latest, signal: switched_on, op: "==", value: true}
+    - {fn: age, signal: last_unmapped, op: "<", value: {param: drop_window}}
+for: 2m
+keep_firing_for: 5m
+params:
+  drop_window: {type: duration, default: 1h, min: 5m, max: 24h}
+advice:
+  summary: This HTTP Push source dropped recent posts because its field map could not read them.
+  fix: >-
+    Open Settings, Integrations and check this HTTP Push source's field map
+    against the JSON payload the sender posts (missing or non-text/numeric
+    mapped fields, or an unparseable time_path, drop the post). Saving an updated
+    configuration resets the drop record; the incident clears 5 minutes later,
+    or 5 minutes after the drop window passes with no further unmapped posts.

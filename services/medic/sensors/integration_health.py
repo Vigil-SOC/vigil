@@ -29,6 +29,15 @@ timestamp that won't convert, is absent. A sample that can't be carried as is
 is skipped, never rewritten: a name outside the key pattern, a label name
 outside Medic's, more than 7 labels of its own, or its own `endpoint` label.
 Samples are emitted as stored, stale or not; a rule guards on `collected_at`.
+
+Every HTTP Push source row (#7794: the base `http-push` or an instance
+`http-push-<label>`) is also one reading, with `instance` its source id and
+values labelled `source`: `push_source.switched_on` (`bool`),
+`push_source.last_success_at` (`timestamp`), and the two fixed drop-reason
+timestamps `push_source.last_unmapped_at` and `push_source.last_over_cap_at`
+(read only from `labels["unmapped"]` and `labels["over_cap"]`, never iterating
+sender-controlled keys). Timestamps are absent while switched off, when
+`last_dropped_at` is absent, or when the label timestamp precedes `reset_at`.
 """
 
 from __future__ import annotations
@@ -49,9 +58,11 @@ SIGNAL = "integration_health"
 CALLS = (GatewayCall("/api/integration-health"),)
 SOURCE = "opencti"
 METRICS = "metrics-endpoint"
+PUSH = "http-push"
 # core.integrations.integration_bridge_service's instance label (base_of): Medic
 # imports nothing from core, so the id's form is checked here.
 INSTANCE = re.compile(rf"{METRICS}(-(?!tmp$)[a-z][a-z0-9]{{0,11}})?")
+PUSH_INSTANCE = re.compile(rf"{PUSH}(-(?!tmp$)[a-z][a-z0-9]{{0,11}})?")
 KEY = re.compile(r"[a-z_][a-z0-9_]{0,63}(\.[a-z_][a-z0-9_]{0,63}){0,5}")
 LABEL = re.compile(r"[a-z][a-z0-9_]{0,31}")
 MAX_OWN_LABELS = 7  # a value carries 8; `endpoint` is one
@@ -124,12 +135,71 @@ def _metrics(row: Mapping[str, Any]) -> Reading:
     return Reading(SIGNAL, "backend", values=values, instance=source_id)
 
 
+def _parse_utc(raw: object) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.strip())
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def _drop_at(
+    labels: Mapping[str, Any],
+    key: str,
+    *,
+    on: bool,
+    has_drop: bool,
+    reset_at: datetime | None,
+) -> str | None:
+    if not on or not has_drop:
+        return None
+    raw = labels.get(key)
+    parsed = _parse_utc(raw)
+    if parsed is None:
+        return None
+    # Compare parsed UTC datetimes, not _timestamp() strings (trailing zeros stripped).
+    if reset_at is not None and parsed < reset_at:
+        return None
+    return _timestamp(raw)
+
+
+def _push(row: Mapping[str, Any]) -> Reading:
+    source_id = row["source_id"]
+    record = row.get("record") if isinstance(row.get("record"), dict) else {}
+    labels = record.get("labels") if isinstance(record.get("labels"), dict) else {}
+    on = row.get("switched_on") is True
+    has_drop = _parse_utc(record.get("last_dropped_at")) is not None
+    reset_at = _parse_utc(record.get("reset_at"))
+    at = {"source": source_id}
+    values = [
+        Value.flag("push_source.switched_on", on, at),
+        Value.timestamp(
+            "push_source.last_success_at",
+            _timestamp(record.get("last_success_at")) if on else None,
+            at,
+        ),
+        Value.timestamp(
+            "push_source.last_unmapped_at",
+            _drop_at(labels, "unmapped", on=on, has_drop=has_drop, reset_at=reset_at),
+            at,
+        ),
+        Value.timestamp(
+            "push_source.last_over_cap_at",
+            _drop_at(labels, "over_cap", on=on, has_drop=has_drop, reset_at=reset_at),
+            at,
+        ),
+    ]
+    return Reading(SIGNAL, "backend", values=values, instance=source_id)
+
+
 def _parse(body: Any) -> list[Reading] | None:
     """None when the body isn't `{sources: [{source_id, ...}], ...}`."""
     if not isinstance(body, dict) or not isinstance(body.get("sources"), list):
         return None
     facts: Mapping[str, Any] = {}
-    metrics = []
+    extra = []
     for row in body["sources"]:
         if not isinstance(row, dict) or not isinstance(row.get("source_id"), str):
             return None
@@ -138,8 +208,10 @@ def _parse(body: Any) -> list[Reading] | None:
             got = record.get("facts") if isinstance(record, dict) else None
             facts = got if isinstance(got, dict) else {}
         elif INSTANCE.fullmatch(row["source_id"]):
-            metrics.append(_metrics(row))
-    return [Reading(SIGNAL, "backend", values=_values(facts)), *metrics]
+            extra.append(_metrics(row))
+        elif PUSH_INSTANCE.fullmatch(row["source_id"]):
+            extra.append(_push(row))
+    return [Reading(SIGNAL, "backend", values=_values(facts)), *extra]
 
 
 @dataclass

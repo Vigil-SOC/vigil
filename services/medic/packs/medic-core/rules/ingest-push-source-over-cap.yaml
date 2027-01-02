@@ -1,0 +1,33 @@
+# I-3.h · an enabled HTTP Push source dropped posts because they exceeded its
+# hourly cap (labels.over_cap on Integration Health). One incident per source.
+# Absent timestamps (never dropped, switched off, or reset on Settings save)
+# evaluate false rather than unknown, so quiet decoy and canary sources never fire.
+apiVersion: medic.rules/v1
+kind: Rule
+id: ingest.push-source-over-cap
+title: HTTP Push source is dropping posts over its hourly cap
+revision: 1
+fault: {class: ingest, mode: I-3, causes: [I-3.h]}
+lane: 2
+detection: event
+signals:
+  switched_on:   {sample: {signal: integration_health, key: push_source.switched_on, by: [source]}}
+  last_over_cap: {sample: {signal: integration_health, key: push_source.last_over_cap_at, by: [source]}}
+group_by: [source]
+when:
+  all:
+    - {fn: latest, signal: switched_on, op: "==", value: true}
+    - {fn: age, signal: last_over_cap, op: "<", value: {param: drop_window}}
+for: 2m
+keep_firing_for: 5m
+params:
+  drop_window: {type: duration, default: 1h, min: 5m, max: 24h}
+advice:
+  summary: This HTTP Push source dropped recent posts because they exceeded its hourly limit.
+  fix: >-
+    Open Settings, Integrations and raise Max Findings per Hour for this HTTP
+    Push source, or reduce noisy posts at the sender (with Sender Retries on,
+    over-cap posts receive HTTP 429; otherwise HTTP 202 and are dropped). Saving
+    an updated configuration resets the drop record; the incident clears 5
+    minutes later, or 5 minutes after the drop window passes with no further
+    over-cap drops.

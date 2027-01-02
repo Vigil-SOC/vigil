@@ -2171,6 +2171,263 @@ V["v43-metrics-endpoint-failing"] = {
     },
 }
 
+# v44–v45 · HTTP Push sources (#7794): firing on recent unmapped / over_cap drops,
+# staying inactive while never dropped or switched off, and clearing after the
+# drop window or after a Settings reset sets the timestamp absent.
+PUSH_A = {"source": "http-push-a"}
+PUSH_B = {"source": "http-push-b"}
+PUSH_QUIET = {"source": "http-push-quiet"}
+PUSH_OFF = {"source": "http-push-off"}
+PUSH_ON = "push_source.switched_on"
+PUSH_UNMAPPED_KEY = "push_source.last_unmapped_at"
+PUSH_UNMAPPED = "ingest.push-source-unmapped"
+PUSH_OVER_CAP_KEY = "push_source.last_over_cap_at"
+PUSH_OVER_CAP = "ingest.push-source-over-cap"
+
+V["v44-push-source-unmapped"] = {
+    "title": "An enabled HTTP Push source with a recent unmapped drop opens push-source-unmapped and clears after the drop window or on reset; quiet and switched-off sources stay inactive",
+    "covers": ["§2 age", "§2 latest absent", "§3 groups", "§4 keep_firing_for"],
+    "end": "+90m",
+    "rules": [{"ref": "ingest-push-source-unmapped.yaml"}],
+    "sensors": [HEALTH],
+    "types": {"integration_health": {PUSH_ON: "bool", PUSH_UNMAPPED_KEY: "timestamp"}},
+    "series": [
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_A,
+            "steps": [["+0s", True]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_UNMAPPED_KEY,
+            "labels": PUSH_A,
+            "steps": [["+0s", None], ["+10m", ts(10)]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_B,
+            "steps": [["+0s", True]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_UNMAPPED_KEY,
+            "labels": PUSH_B,
+            "steps": [["+0s", None], ["+10m", ts(10)], ["+25m", None]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_QUIET,
+            "steps": [["+0s", True]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_UNMAPPED_KEY,
+            "labels": PUSH_QUIET,
+            "steps": [["+0s", None]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_OFF,
+            "steps": [["+0s", False]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_UNMAPPED_KEY,
+            "labels": PUSH_OFF,
+            "steps": [["+0s", None], ["+10m", ts(10)]],
+        },
+    ],
+    "expect": [
+        e(
+            "+9m",
+            PUSH_UNMAPPED,
+            False,
+            "inactive",
+            group=PUSH_A,
+            note="absent before drop",
+        ),
+        e("+10m", PUSH_UNMAPPED, True, "pending", group=PUSH_A),
+        e("+12m", PUSH_UNMAPPED, True, "firing", "A", group=PUSH_A),
+        e("+12m", PUSH_UNMAPPED, True, "firing", "B", group=PUSH_B),
+        e(
+            "+12m",
+            PUSH_UNMAPPED,
+            False,
+            "inactive",
+            group=PUSH_QUIET,
+            note="never dropped: absent",
+        ),
+        e(
+            "+12m",
+            PUSH_UNMAPPED,
+            False,
+            "inactive",
+            group=PUSH_OFF,
+            note="switched off",
+        ),
+        e(
+            "+25m",
+            PUSH_UNMAPPED,
+            False,
+            "resolving",
+            "B",
+            group=PUSH_B,
+            note="reset clears timestamp",
+        ),
+        e("+30m", PUSH_UNMAPPED, False, "inactive", group=PUSH_B),
+        e(
+            "+69m45s",
+            PUSH_UNMAPPED,
+            True,
+            "firing",
+            "A",
+            group=PUSH_A,
+            note="still inside 1h window",
+        ),
+        e(
+            "+70m",
+            PUSH_UNMAPPED,
+            False,
+            "resolving",
+            "A",
+            group=PUSH_A,
+            note="age equals 1h window",
+        ),
+        e("+75m", PUSH_UNMAPPED, False, "inactive", group=PUSH_A),
+    ],
+    "incidents": {
+        "A": inc(
+            PUSH_UNMAPPED,
+            "+10m",
+            "+12m",
+            "+70m",
+            "+75m",
+            group=PUSH_A,
+            routed_at="+12m",
+        ),
+        "B": inc(
+            PUSH_UNMAPPED,
+            "+10m",
+            "+12m",
+            "+25m",
+            "+30m",
+            group=PUSH_B,
+            routed_at="+12m",
+        ),
+    },
+}
+
+V["v45-push-source-over-cap"] = {
+    "title": "An enabled HTTP Push source with a recent over_cap drop opens push-source-over-cap with a custom drop_window and clears after the window or on reset",
+    "covers": ["§2 age", "§2 latest absent", "§3 groups", "§4 keep_firing_for"],
+    "end": "+35m",
+    "rules": [
+        {"ref": "ingest-push-source-over-cap.yaml", "params": {"drop_window": "15m"}}
+    ],
+    "sensors": [HEALTH],
+    "types": {"integration_health": {PUSH_ON: "bool", PUSH_OVER_CAP_KEY: "timestamp"}},
+    "series": [
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_A,
+            "steps": [["+0s", True]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_OVER_CAP_KEY,
+            "labels": PUSH_A,
+            "steps": [["+0s", None], ["+5m", ts(5)]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_B,
+            "steps": [["+0s", True]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_OVER_CAP_KEY,
+            "labels": PUSH_B,
+            "steps": [["+0s", None], ["+5m", ts(5)], ["+12m", None]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_ON,
+            "labels": PUSH_OFF,
+            "steps": [["+0s", False]],
+        },
+        {
+            "signal": "integration_health",
+            "key": PUSH_OVER_CAP_KEY,
+            "labels": PUSH_OFF,
+            "steps": [["+0s", None], ["+5m", ts(5)]],
+        },
+    ],
+    "expect": [
+        e(
+            "+4m",
+            PUSH_OVER_CAP,
+            False,
+            "inactive",
+            group=PUSH_A,
+            note="absent before drop",
+        ),
+        e("+5m", PUSH_OVER_CAP, True, "pending", group=PUSH_A),
+        e("+7m", PUSH_OVER_CAP, True, "firing", "A", group=PUSH_A),
+        e("+7m", PUSH_OVER_CAP, True, "firing", "B", group=PUSH_B),
+        e(
+            "+7m",
+            PUSH_OVER_CAP,
+            False,
+            "inactive",
+            group=PUSH_OFF,
+            note="switched off",
+        ),
+        e(
+            "+12m",
+            PUSH_OVER_CAP,
+            False,
+            "resolving",
+            "B",
+            group=PUSH_B,
+            note="reset clears timestamp",
+        ),
+        e("+17m", PUSH_OVER_CAP, False, "inactive", group=PUSH_B),
+        e(
+            "+19m45s",
+            PUSH_OVER_CAP,
+            True,
+            "firing",
+            "A",
+            group=PUSH_A,
+            note="still inside 15m window",
+        ),
+        e(
+            "+20m",
+            PUSH_OVER_CAP,
+            False,
+            "resolving",
+            "A",
+            group=PUSH_A,
+            note="age equals 15m window",
+        ),
+        e("+25m", PUSH_OVER_CAP, False, "inactive", group=PUSH_A),
+    ],
+    "incidents": {
+        "A": inc(
+            PUSH_OVER_CAP, "+5m", "+7m", "+20m", "+25m", group=PUSH_A, routed_at="+7m"
+        ),
+        "B": inc(
+            PUSH_OVER_CAP, "+5m", "+7m", "+12m", "+17m", group=PUSH_B, routed_at="+7m"
+        ),
+    },
+}
+
 for vid, body in V.items():
     doc = {
         "id": vid,

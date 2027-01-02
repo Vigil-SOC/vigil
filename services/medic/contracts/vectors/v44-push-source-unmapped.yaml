@@ -1,0 +1,172 @@
+id: v44-push-source-unmapped
+title: An enabled HTTP Push source with a recent unmapped drop opens push-source-unmapped and clears after the drop window
+  or on reset; quiet and switched-off sources stay inactive
+covers:
+- §2 age
+- §2 latest absent
+- §3 groups
+- §4 keep_firing_for
+start: '2026-10-07T10:00:00Z'
+end: +90m
+rules:
+- ref: ingest-push-source-unmapped.yaml
+sensors:
+- id: http.integration-health
+  covers:
+  - integration_health
+  interval: 60s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  integration_health:
+    push_source.switched_on: bool
+    push_source.last_unmapped_at: timestamp
+series:
+- signal: integration_health
+  key: push_source.switched_on
+  labels: &id001
+    source: http-push-a
+  steps:
+  - - +0s
+    - true
+- signal: integration_health
+  key: push_source.last_unmapped_at
+  labels: *id001
+  steps:
+  - - +0s
+    - null
+  - - +10m
+    - '2026-10-07T10:10:00Z'
+- signal: integration_health
+  key: push_source.switched_on
+  labels: &id002
+    source: http-push-b
+  steps:
+  - - +0s
+    - true
+- signal: integration_health
+  key: push_source.last_unmapped_at
+  labels: *id002
+  steps:
+  - - +0s
+    - null
+  - - +10m
+    - '2026-10-07T10:10:00Z'
+  - - +25m
+    - null
+- signal: integration_health
+  key: push_source.switched_on
+  labels: &id003
+    source: http-push-quiet
+  steps:
+  - - +0s
+    - true
+- signal: integration_health
+  key: push_source.last_unmapped_at
+  labels: *id003
+  steps:
+  - - +0s
+    - null
+- signal: integration_health
+  key: push_source.switched_on
+  labels: &id004
+    source: http-push-off
+  steps:
+  - - +0s
+    - false
+- signal: integration_health
+  key: push_source.last_unmapped_at
+  labels: *id004
+  steps:
+  - - +0s
+    - null
+  - - +10m
+    - '2026-10-07T10:10:00Z'
+expect:
+- at: +9m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: inactive
+  group: *id001
+  note: absent before drop
+- at: +10m
+  rule: ingest.push-source-unmapped
+  eval: true
+  state: pending
+  group: *id001
+- at: +12m
+  rule: ingest.push-source-unmapped
+  eval: true
+  state: firing
+  group: *id001
+  incident: A
+- at: +12m
+  rule: ingest.push-source-unmapped
+  eval: true
+  state: firing
+  group: *id002
+  incident: B
+- at: +12m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: inactive
+  group: *id003
+  note: 'never dropped: absent'
+- at: +12m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: inactive
+  group: *id004
+  note: switched off
+- at: +25m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: resolving
+  group: *id002
+  incident: B
+  note: reset clears timestamp
+- at: +30m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: inactive
+  group: *id002
+- at: +69m45s
+  rule: ingest.push-source-unmapped
+  eval: true
+  state: firing
+  group: *id001
+  incident: A
+  note: still inside 1h window
+- at: +70m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: resolving
+  group: *id001
+  incident: A
+  note: age equals 1h window
+- at: +75m
+  rule: ingest.push-source-unmapped
+  eval: false
+  state: inactive
+  group: *id001
+incidents:
+  A:
+    rule: ingest.push-source-unmapped
+    active_since: +10m
+    opened_at: +12m
+    resolving_since: +70m
+    resolved_at: +75m
+    reason: cleared
+    group: *id001
+    routed_at: +12m
+  B:
+    rule: ingest.push-source-unmapped
+    active_since: +10m
+    opened_at: +12m
+    resolving_since: +25m
+    resolved_at: +30m
+    reason: cleared
+    group: *id002
+    routed_at: +12m

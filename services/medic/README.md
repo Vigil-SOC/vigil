@@ -151,6 +151,61 @@ when:
 Pick the guard's limit from the endpoint's interval: 300 s is a few reads at
 the default 60 s.
 
+## Rules on an HTTP Push source
+
+The `integration_health` sensor emits one reading per configured HTTP Push
+source (`http-push` or `http-push-<label>`, #7794), labelled `source`:
+`push_source.switched_on` (`bool`), `push_source.last_success_at` (`timestamp`),
+`push_source.last_unmapped_at` (`timestamp`), and `push_source.last_over_cap_at`
+(`timestamp`). Only the fixed `"unmapped"` and `"over_cap"` keys are read from
+`record.labels`. Details and absent/reset semantics are in
+`contracts/ENGINE_API.md` §3.2.
+
+`medic-core` ships two lane-2 rules (`ingest.push-source-unmapped` and
+`ingest.push-source-over-cap`), both using a `drop_window` duration parameter
+(default `1h`, range `5m`–`24h`), `for: 2m`, and `keep_firing_for: 5m`. When a
+push source has never dropped posts, is switched off, or has its health record
+reset by a Settings save that changes a field or secret, or enables the source,
+the drop timestamps read absent and evaluate false rather than unknown. Incidents
+clear 5 minutes after the drop window passes with no further drops, or 5 minutes
+after the reset is observed.
+
+`medic-core` ships no default silence rule on `push_source.last_success_at`
+because decoy and canary push sources are legitimately quiet between hits. Sites
+that expect regular posts from a heartbeat or high-volume push source can add a
+rule in an add-on pack (filtering to the relevant source). Note that `age`
+evaluates `false` when `last_success_at` is absent (never succeeded or just
+reset); pair it with `absent_for` inside `any:` if you also want to alert
+before the first accepted post:
+
+```yaml
+apiVersion: medic.rules/v1
+kind: Rule
+id: ingest.push-source-silent
+title: Heartbeat HTTP Push source has delivered no posts
+revision: 1
+fault: {class: ingest, mode: I-1, causes: [I-1.d]}
+lane: 3
+detection: absence
+signals:
+  switched_on: {sample: {signal: integration_health, key: push_source.switched_on, labels: {source: http-push-heartbeat}, by: [source]}}
+  last_ok:     {sample: {signal: integration_health, key: push_source.last_success_at, labels: {source: http-push-heartbeat}, by: [source]}}
+group_by: [source]
+when:
+  all:
+    - {fn: latest, signal: switched_on, op: "==", value: true}
+    - {fn: age, signal: last_ok, op: ">", value: {param: max_silence}}
+for: 5m
+keep_firing_for: 10m
+params:
+  max_silence: {type: duration, default: 1h, min: 5m, max: 24h}
+advice:
+  summary: No accepted posts arrived from this HTTP Push source within the configured silence window.
+  fix: >-
+    Confirm the sender is running and can reach the daemon's /ingest endpoint,
+    and verify the source's secret and field map in Settings, Integrations.
+```
+
 ## Isolation
 
 Medic imports nothing from `core`, `tools` or any other service, and has its own
