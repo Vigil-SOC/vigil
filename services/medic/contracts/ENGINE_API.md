@@ -72,6 +72,24 @@ The `integration_health` signal carries the samples Vigil keeps from each metric
 
 Worked rules: `services/medic/README.md`, "Rules on a metrics endpoint". Vectors v41–v43.
 
+### 3.2 HTTP Push source health (#7794)
+
+The `integration_health` signal also carries one reading per configured HTTP Push source (`http-push`, `http-push-<label>`), read from `GET /api/integration-health`.
+
+| Key | Type | Labels |
+|---|---|---|
+| `push_source.switched_on` | `bool`: `true` when the source is enabled with a secret set, else `false` | `source` |
+| `push_source.last_success_at` | `timestamp`: when the backend last accepted a post; absent while switched off or before any success | `source` |
+| `push_source.last_unmapped_at` | `timestamp`: when the source last dropped an unmapped post (`labels["unmapped"]`) | `source` |
+| `push_source.last_over_cap_at` | `timestamp`: when the source last dropped an over-cap post (`labels["over_cap"]`) | `source` |
+
+- **`source`** is the integration's id (`http-push`, `http-push-<label>`), passed raw to the choke point so `label_safe` runs once.
+- **Fixed keys only.** `record.labels` is marked sender-controlled in `core/storage/source_health.py`; the sensor reads only `"unmapped"` and `"over_cap"` and never iterates arbitrary keys.
+- **Absent, never zero.** All three timestamps are absent while `switched_on` is not `true` or when `record` is absent (`null`). Drop timestamps are also absent when `last_dropped_at` is absent or when the parsed UTC label timestamp is older than `reset_at` (compared as UTC `datetime`s, not strings).
+- **No default silence rule.** `medic-core` ships no silence rule on `push_source.last_success_at`, because decoy and canary push sources are legitimately quiet between hits. Sites that want silence alerts on heartbeat or high-volume push sources can write an add-on rule.
+
+Worked rules: `services/medic/README.md`, "Rules on an HTTP Push source". Vectors v44–v45.
+
 ## 4. Functions and operators
 
 | `fn` | Input | Needs | True or false from |
